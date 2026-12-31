@@ -252,6 +252,7 @@ impl LastUses {
             b3_roots: BTreeMap::new(),
             b3_roots_bits: BTreeMap::new(),
             call_borrowed_roots: BTreeMap::new(),
+            inplace_borrow_aliases: BTreeMap::new(),
             loops: Vec::new(),
             return_live,
             recording: true,
@@ -583,6 +584,7 @@ fn partition_and_analyze(
             b3_roots: BTreeMap::new(),
             b3_roots_bits: BTreeMap::new(),
             call_borrowed_roots: BTreeMap::new(),
+            inplace_borrow_aliases: BTreeMap::new(),
             loops: Vec::new(),
             return_live: index.empty_live(),
             recording: true,
@@ -938,6 +940,537 @@ fn is_pure_sort_callee<'a>(mut callee: &'a TypedExpr, module: &'a CheckedModule)
     }
 }
 
+/// PS09 (FP-D17): metadata for a `NewArray(xs.length, Closure(fn_id, [ref xs, ...]))` whose
+/// initializer only reads `xs[i]` at the current loop index `i`, enabling in-place buffer reuse
+/// when `xs` is a last-used owned array of matching element layout.
+pub(in crate::llvm) struct InplaceNewArrayInfo {
+    pub(in crate::llvm) src_id: usize,
+    pub(in crate::llvm) src_elem: Type,
+    pub(in crate::llvm) fn_id: usize,
+    pub(in crate::llvm) src_cap_idx: usize,
+    /// True when `src_param[idx_param]` occurs once by-value (not borrowed, not inside a nested
+    /// loop or lambda), so `old = load A, ptr data[i]` can move directly into the body with 0
+    /// element clones.
+    pub(in crate::llvm) single_by_value_read: bool,
+    /// True when the initializer body is literally `src_param[idx_param]` (identity map).
+    pub(in crate::llvm) is_identity: bool,
+}
+
+/// Resolves an immutable shared-borrow alias (`let values = ref xs`) to its underlying owned
+/// `Type::Array(elem)` local `(xs_id, elem_ty)`, or returns `(id, elem_ty)` directly when `expr`
+/// already names an owned array local.
+fn resolve_array_src_with_aliases(
+    expr: &TypedExpr,
+    aliases: &BTreeMap<usize, (usize, Type, usize)>,
+) -> Option<(usize, Type, Option<usize>)> {
+    let peeled = peel_shared_borrow(expr);
+    let TypedExprKind::Local(id) = peeled.kind else {
+        return None;
+    };
+    if let Type::Array(elem) = &peeled.ty {
+        return Some((id, elem.as_ref().clone(), None));
+    }
+    if let Some((root_id, elem_ty, borrow_addr)) = aliases.get(&id) {
+        return Some((*root_id, elem_ty.clone(), Some(*borrow_addr)));
+    }
+    None
+}
+
+pub(in crate::llvm) fn new_array_inplace_source_with_aliases(
+    length: &TypedExpr,
+    initializer: &TypedExpr,
+    module: &CheckedModule,
+    aliases: &BTreeMap<usize, (usize, Type, usize)>,
+) -> Option<(InplaceNewArrayInfo, Option<usize>)> {
+    let TypedExprKind::Length(len_target) = &length.kind else {
+        return None;
+    };
+    let (src_id, src_elem, len_alias_addr) = resolve_array_src_with_aliases(len_target, aliases)?;
+    let TypedExprKind::Closure(fn_id, caps) = &initializer.kind else {
+        return None;
+    };
+    let mut src_cap_idx: Option<usize> = None;
+    let mut cap_alias_addr: Option<usize> = len_alias_addr;
+    for (idx, cap) in caps.iter().enumerate() {
+        let cap_matches =
+            matches!(
+                cap.kind,
+                TypedExprKind::Local(_)
+                    | TypedExprKind::Borrow(_, false)
+                    | TypedExprKind::BorrowOperand(_)
+            ) && resolve_array_src_with_aliases(cap, aliases).is_some_and(|(rid, _, addr)| {
+                if rid == src_id {
+                    cap_alias_addr = cap_alias_addr.or(addr);
+                    true
+                } else {
+                    false
+                }
+            });
+        if cap_matches {
+            if src_cap_idx.is_some() {
+                return None;
+            }
+            src_cap_idx = Some(idx);
+        } else if expr_mentions_id(cap, src_id) {
+            return None;
+        }
+    }
+    let src_cap_idx = src_cap_idx?;
+    let func = module.functions.get(*fn_id)?;
+    if func.capture_count != caps.len() || func.parameters.len() != caps.len() + 1 {
+        return None;
+    }
+    let src_param_id = func.parameters[src_cap_idx].id;
+    let idx_param_id = func.parameters[caps.len()].id;
+    let mut count = 0usize;
+    let mut all_by_value = true;
+    if !analyze_inplace_index_reads(
+        &func.body,
+        src_param_id,
+        idx_param_id,
+        false,
+        false,
+        &mut count,
+        &mut all_by_value,
+    ) {
+        return None;
+    }
+    let is_identity = matches!(
+        &func.body.kind,
+        TypedExprKind::Index(base, idx)
+            if matches!(peel_shared_borrow(base).kind, TypedExprKind::Local(id) if id == src_param_id)
+                && matches!(idx.kind, TypedExprKind::Local(id) if id == idx_param_id)
+    );
+    Some((
+        InplaceNewArrayInfo {
+            src_id,
+            src_elem,
+            fn_id: *fn_id,
+            src_cap_idx,
+            single_by_value_read: count == 1 && all_by_value,
+            is_identity,
+        },
+        cap_alias_addr,
+    ))
+}
+
+/// PS09 (FP-D17): recognizes a fused exact-size `Vec.with_cap` builder over an owned array
+/// `src_id` (`let $n = src.length; ...; let mut b = Vec.with_cap $n; for i in 0 ..< $n do { ...
+/// Vec.__push_within(val, b) }; ... Vec.__into_array(b)`) where every read of `src` inside the
+/// loop is `src[i]` before the single unconditional push at the end of the loop body.
+pub(in crate::llvm) fn match_inplace_vec_builder_in_block(
+    bindings: &[(crate::check::Local, TypedExpr)],
+    result: &TypedExpr,
+    b_idx: usize,
+    module: &CheckedModule,
+    aliases: &BTreeMap<usize, (usize, Type, usize)>,
+) -> Option<(usize, Type, Type, Option<usize>)> {
+    let (b_local, b_init) = bindings.get(b_idx)?;
+    let Type::Vec(dst_elem) = &b_local.ty else {
+        return None;
+    };
+    let TypedExprKind::Call(callee, args) = &b_init.kind else {
+        return None;
+    };
+    let is_with_cap = match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(inst)) => {
+            inst.builtin == crate::check::Builtin::VecWithCapacity
+        }
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            crate::llvm::call_specialization::builtin_wrapper(&module.functions[*id])
+                .is_some_and(|inst| inst.builtin == crate::check::Builtin::VecWithCapacity)
+        }
+        _ => false,
+    };
+    let [cap_arg] = args.as_slice() else {
+        return None;
+    };
+    if !is_with_cap {
+        return None;
+    }
+    // Resolve `cap_arg` to `Length(src)` (directly or via an earlier immutable binding `$n = src.length`).
+    let len_expr = match &cap_arg.kind {
+        TypedExprKind::Local(id) => bindings[..b_idx]
+            .iter()
+            .rev()
+            .find(|(l, _)| l.id == *id && !l.mutable)
+            .map(|(_, e)| e)
+            .unwrap_or(cap_arg),
+        _ => cap_arg,
+    };
+    let TypedExprKind::Length(len_target) = &len_expr.kind else {
+        return None;
+    };
+    let (src_id, src_elem, alias_addr) = resolve_array_src_with_aliases(len_target, aliases)?;
+    // Expect the immediately following binding to be `ForRange(0 ..< cap_arg)` whose body ends
+    // with a single unconditional `Vec.__push_within(val, b)`.
+    let (_, loop_expr) = bindings.get(b_idx + 1)?;
+    let TypedExprKind::ForRange(fr) = &loop_expr.kind else {
+        return None;
+    };
+    if fr.descending
+        || !fr.exclusive
+        || fr.start_open
+        || !matches!(fr.start.kind, TypedExprKind::Int(0))
+        || !matches!(fr.step.kind, TypedExprKind::Int(1))
+    {
+        return None;
+    }
+    let finish_matches = match (&fr.finish.kind, &cap_arg.kind) {
+        (TypedExprKind::Local(a), TypedExprKind::Local(b)) => a == b,
+        (TypedExprKind::Length(a), TypedExprKind::Length(b)) => {
+            resolve_array_src_with_aliases(a, aliases).map(|(r, _, _)| r) == Some(src_id)
+                && resolve_array_src_with_aliases(b, aliases).map(|(r, _, _)| r) == Some(src_id)
+        }
+        _ => false,
+    };
+    if !finish_matches {
+        return None;
+    }
+    // Check that `fr.body` ends with a single unconditional `Vec.__push_within(_, ref mut b)`,
+    // never mentions `b` elsewhere, and only reads `src_id` (or its alias) at index `fr.local.id`.
+    let mut inner = fr.body.as_ref();
+    let mut body_pre: Vec<&TypedExpr> = Vec::new();
+    while let TypedExprKind::Block {
+        bindings: bb,
+        result: br,
+    } = &inner.kind
+    {
+        for (_, e) in bb {
+            body_pre.push(e);
+        }
+        inner = br.as_ref();
+    }
+    let TypedExprKind::Call(p_callee, p_args) = &inner.kind else {
+        return None;
+    };
+    let is_push_within = match &p_callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(inst)) => {
+            inst.builtin == crate::check::Builtin::VecPushWithinStd
+        }
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            crate::llvm::call_specialization::builtin_wrapper(&module.functions[*id])
+                .is_some_and(|inst| inst.builtin == crate::check::Builtin::VecPushWithinStd)
+        }
+        _ => false,
+    };
+    let [push_val, push_ref] = p_args.as_slice() else {
+        return None;
+    };
+    if !is_push_within
+        || !matches!(&push_ref.kind, TypedExprKind::Borrow(t, true) if matches!(t.kind, TypedExprKind::Local(id) if id == b_local.id))
+        || expr_mentions_id(push_val, b_local.id)
+        || body_pre.iter().any(|e| expr_mentions_id(e, b_local.id))
+    {
+        return None;
+    }
+    // Verify every access to `src_id` (and any alias of `src_id`) inside `body_pre` and `push_val`
+    // is strictly `Index(_, Local(fr.local.id))`.
+    let mut src_ids = vec![src_id];
+    for (&aid, &(rid, _, _)) in aliases {
+        if rid == src_id {
+            src_ids.push(aid);
+        }
+    }
+    for &sid in &src_ids {
+        for e in body_pre.iter().copied().chain(std::iter::once(push_val)) {
+            let mut cnt = 0usize;
+            let mut bv = true;
+            if !analyze_inplace_index_reads(e, sid, fr.local.id, false, false, &mut cnt, &mut bv) {
+                return None;
+            }
+        }
+    }
+    // Verify `b_local` is consumed by `Vec.__into_array(b_local)` right after the loop (either
+    // in `result` or `bindings[b_idx + 2]`) and neither `b_local` nor `src_id` is used after!
+    let is_into_array = |e: &TypedExpr| -> bool {
+        let TypedExprKind::Call(c, a) = &e.kind else {
+            return false;
+        };
+        let ok_b = match &c.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(inst)) => {
+                inst.builtin == crate::check::Builtin::VecIntoArray
+            }
+            TypedExprKind::Function(FunctionRef::User(id)) => {
+                crate::llvm::call_specialization::builtin_wrapper(&module.functions[*id])
+                    .is_some_and(|inst| inst.builtin == crate::check::Builtin::VecIntoArray)
+            }
+            _ => false,
+        };
+        ok_b && matches!(a.as_slice(), [arg] if matches!(arg.kind, TypedExprKind::Local(id) if id == b_local.id))
+    };
+    let finish_in_result = b_idx + 2 == bindings.len() && is_into_array(result);
+    let finish_in_next = !finish_in_result
+        && b_idx + 2 < bindings.len()
+        && is_into_array(&bindings[b_idx + 2].1)
+        && !bindings[b_idx + 3..]
+            .iter()
+            .any(|(_, e)| expr_mentions_id(e, b_local.id))
+        && !expr_mentions_id(result, b_local.id);
+    if !finish_in_result && !finish_in_next {
+        return None;
+    }
+    // Also ensure `src_id` (and aliases) are not mentioned in bindings after the loop or `result`.
+    if bindings[b_idx + 2..]
+        .iter()
+        .any(|(_, e)| src_ids.iter().any(|&sid| expr_mentions_id(e, sid)))
+        || src_ids.iter().any(|&sid| expr_mentions_id(result, sid))
+    {
+        return None;
+    }
+    Some((src_id, src_elem, dst_elem.as_ref().clone(), alias_addr))
+}
+
+fn peel_shared_borrow(mut expr: &TypedExpr) -> &TypedExpr {
+    loop {
+        match &expr.kind {
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+            _ => return expr,
+        }
+    }
+}
+
+fn expr_mentions_id(expr: &TypedExpr, target: usize) -> bool {
+    let mut stack = vec![expr];
+    while let Some(node) = stack.pop() {
+        if matches!(node.kind, TypedExprKind::Local(id) if id == target) {
+            return true;
+        }
+        let _ = node.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    false
+}
+
+/// Verifies that every occurrence of `src_param_id` inside `body` is strictly `src_param[idx_param]`,
+/// counting occurrences and whether the single occurrence is a non-loop by-value read.
+fn analyze_inplace_index_reads(
+    expr: &TypedExpr,
+    src_param_id: usize,
+    idx_param_id: usize,
+    in_loop_or_lambda: bool,
+    under_borrow_or_proj: bool,
+    count: &mut usize,
+    all_by_value: &mut bool,
+) -> bool {
+    match &expr.kind {
+        TypedExprKind::Local(id) if *id == src_param_id => false,
+        TypedExprKind::Index(base, idx) if matches!(peel_shared_borrow(base).kind, TypedExprKind::Local(id) if id == src_param_id) =>
+        {
+            if !matches!(idx.kind, TypedExprKind::Local(id) if id == idx_param_id) {
+                return false;
+            }
+            *count += 1;
+            if in_loop_or_lambda || under_borrow_or_proj {
+                *all_by_value = false;
+            }
+            true
+        }
+        TypedExprKind::Borrow(inner, _)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::Field(inner, _)
+        | TypedExprKind::Length(inner)
+        | TypedExprKind::Slice { value: inner, .. } => {
+            if let TypedExprKind::Slice { start, end, .. } = &expr.kind {
+                if let Some(s) = start
+                    && !analyze_inplace_index_reads(
+                        s,
+                        src_param_id,
+                        idx_param_id,
+                        in_loop_or_lambda,
+                        false,
+                        count,
+                        all_by_value,
+                    )
+                {
+                    return false;
+                }
+                if let Some(e) = end
+                    && !analyze_inplace_index_reads(
+                        e,
+                        src_param_id,
+                        idx_param_id,
+                        in_loop_or_lambda,
+                        false,
+                        count,
+                        all_by_value,
+                    )
+                {
+                    return false;
+                }
+            }
+            analyze_inplace_index_reads(
+                inner,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                true,
+                count,
+                all_by_value,
+            )
+        }
+        TypedExprKind::ForEach(fe) => {
+            analyze_inplace_index_reads(
+                &fe.source,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                true,
+                count,
+                all_by_value,
+            ) && analyze_inplace_index_reads(
+                &fe.body,
+                src_param_id,
+                idx_param_id,
+                true,
+                false,
+                count,
+                all_by_value,
+            )
+        }
+        TypedExprKind::ForRange(fr) => {
+            analyze_inplace_index_reads(
+                &fr.start,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                false,
+                count,
+                all_by_value,
+            ) && analyze_inplace_index_reads(
+                &fr.step,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                false,
+                count,
+                all_by_value,
+            ) && analyze_inplace_index_reads(
+                &fr.finish,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                false,
+                count,
+                all_by_value,
+            ) && analyze_inplace_index_reads(
+                &fr.body,
+                src_param_id,
+                idx_param_id,
+                true,
+                false,
+                count,
+                all_by_value,
+            )
+        }
+        TypedExprKind::While { condition, body } => {
+            analyze_inplace_index_reads(
+                condition,
+                src_param_id,
+                idx_param_id,
+                true,
+                false,
+                count,
+                all_by_value,
+            ) && analyze_inplace_index_reads(
+                body,
+                src_param_id,
+                idx_param_id,
+                true,
+                false,
+                count,
+                all_by_value,
+            )
+        }
+        TypedExprKind::Lambda(lam) => {
+            !lam.captures.iter().any(|c| c.id == src_param_id)
+                && !expr_mentions_id(&lam.body, src_param_id)
+        }
+        TypedExprKind::Closure(_, caps) => caps.iter().all(|c| !expr_mentions_id(c, src_param_id)),
+        TypedExprKind::Assign(place, val) => {
+            !expr_mentions_id(place, src_param_id)
+                && analyze_inplace_index_reads(
+                    val,
+                    src_param_id,
+                    idx_param_id,
+                    in_loop_or_lambda,
+                    false,
+                    count,
+                    all_by_value,
+                )
+        }
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            if !analyze_inplace_index_reads(
+                condition,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                false,
+                count,
+                all_by_value,
+            ) {
+                return false;
+            }
+            let after_cond = *count;
+            let mut then_count = 0usize;
+            let mut else_count = 0usize;
+            let mut then_bv = true;
+            let mut else_bv = true;
+            if !analyze_inplace_index_reads(
+                then_branch,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                under_borrow_or_proj,
+                &mut then_count,
+                &mut then_bv,
+            ) || !analyze_inplace_index_reads(
+                else_branch,
+                src_param_id,
+                idx_param_id,
+                in_loop_or_lambda,
+                under_borrow_or_proj,
+                &mut else_count,
+                &mut else_bv,
+            ) {
+                return false;
+            }
+            *count = after_cond + then_count + else_count;
+            *all_by_value &= then_bv && else_bv;
+            true
+        }
+        _ => {
+            let mut ok = true;
+            let _ = expr.try_for_each_child(&mut |child| {
+                if ok
+                    && !analyze_inplace_index_reads(
+                        child,
+                        src_param_id,
+                        idx_param_id,
+                        in_loop_or_lambda,
+                        false,
+                        count,
+                        all_by_value,
+                    )
+                {
+                    ok = false;
+                }
+                Ok(())
+            });
+            ok
+        }
+    }
+}
+
 fn is_immut_param_callee(callee: &TypedExpr, immut_params: &BTreeSet<usize>) -> bool {
     let mut expr = callee;
     if let TypedExprKind::BorrowOperand(inner) = &expr.kind {
@@ -970,6 +1503,8 @@ struct Analysis<'a> {
     b3_roots: BTreeMap<usize, BTreeSet<usize>>,
     b3_roots_bits: BTreeMap<usize, Live>,
     call_borrowed_roots: BTreeMap<usize, Live>,
+    /// PS09 (FP-D17): immutable `let alias = ref xs` bindings to owned arrays (`alias_id -> (xs_id, elem_ty, borrow_expr_addr)`).
+    inplace_borrow_aliases: BTreeMap<usize, (usize, Type, usize)>,
     loops: Vec<LoopContext>,
     return_live: Live,
     recording: bool,
@@ -1075,7 +1610,10 @@ impl Analysis<'_> {
         let mut total_uses: BTreeMap<usize, usize> = BTreeMap::new();
         let mut all_borrows: Vec<(&TypedExpr, usize)> = Vec::new();
         let mut calls: Vec<(&TypedExpr, usize)> = Vec::new();
+        let mut new_arrays: Vec<&TypedExpr> = Vec::new();
+        let mut blocks: Vec<&TypedExpr> = Vec::new();
         let mut b3_bindings: Vec<(usize, &Type, &TypedExpr, usize)> = Vec::new();
+        let mut raw_borrow_aliases: Vec<(usize, usize, Type, usize)> = Vec::new();
 
         let mut pending = vec![(root_expr, 0usize)];
         while let Some((expression, depth)) = pending.pop() {
@@ -1105,10 +1643,32 @@ impl Analysis<'_> {
                     self.applies_locals |= root(callee).is_some();
                     calls.push((expression, depth));
                 }
+                NewArray(..) => {
+                    new_arrays.push(expression);
+                }
                 Block { bindings, .. } => {
+                    blocks.push(expression);
                     for (local, init) in bindings {
                         if matches!(init.kind, Call(..)) {
                             b3_bindings.push((local.id, &local.ty, init, depth + 1));
+                        } else if !local.mutable
+                            && let Some((r_id, chain)) = self.borrow_chain(init)
+                            && chain.len() == 1
+                            && matches!(
+                                init.kind,
+                                TypedExprKind::Borrow(ref inner, false)
+                                    | TypedExprKind::BorrowOperand(ref inner)
+                                    if matches!(inner.kind, TypedExprKind::Local(_))
+                                        && matches!(inner.ty, Type::Array(_))
+                            )
+                            && let Type::Array(elem) = &peel_shared_borrow(init).ty
+                        {
+                            raw_borrow_aliases.push((
+                                local.id,
+                                r_id,
+                                elem.as_ref().clone(),
+                                chain[0],
+                            ));
                         }
                     }
                 }
@@ -1239,6 +1799,103 @@ impl Analysis<'_> {
                 }
             }
         }
+
+        // PS09 (FP-D17): collect immutable `let values = ref xs` borrow aliases whose root is
+        // never assigned, then approve synchronous `NewArray` and fused exact-size `Vec.with_cap`
+        // builders that only read `xs[i]` at the current index.
+        let mut alias_map: BTreeMap<usize, (usize, Type, usize)> = BTreeMap::new();
+        for (alias_id, root_id, elem_ty, borrow_addr) in raw_borrow_aliases {
+            if !assigned.contains(&alias_id) && !assigned.contains(&root_id) {
+                alias_map.insert(alias_id, (root_id, elem_ty, borrow_addr));
+            }
+        }
+        for na_expr in new_arrays {
+            if result_holds_loan(&na_expr.ty, &types) {
+                continue;
+            }
+            let TypedExprKind::NewArray(length, initializer) = &na_expr.kind else {
+                continue;
+            };
+            let Some((info, alias_addr)) =
+                new_array_inplace_source_with_aliases(length, initializer, self.module, &alias_map)
+            else {
+                continue;
+            };
+            if let Some(addr) = alias_addr {
+                // Only approve the alias borrow when the alias is ONLY used inside this `NewArray`
+                // (`length` and `caps[src_cap_idx]`, total 2 mentions).
+                let alias_id = match &length.kind {
+                    TypedExprKind::Length(t) => match peel_shared_borrow(t).kind {
+                        TypedExprKind::Local(id) if alias_map.contains_key(&id) => Some(id),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(aid) = alias_id
+                    && total_uses.get(&aid).copied().unwrap_or(0) <= 2
+                {
+                    approved_borrows.insert(addr);
+                    call_b1_args
+                        .entry(expr_addr(na_expr))
+                        .or_default()
+                        .push(info.src_id);
+                }
+            }
+            if let TypedExprKind::Length(len_target) = &length.kind
+                && let Some((r_id, len_chain)) = self.borrow_chain(len_target)
+                && r_id == info.src_id
+            {
+                approved_borrows.extend(len_chain);
+            }
+            if let TypedExprKind::Closure(_, caps) = &initializer.kind
+                && let Some((r_id, cap_chain)) = self.borrow_chain(&caps[info.src_cap_idx])
+                && r_id == info.src_id
+            {
+                approved_borrows.extend(cap_chain);
+                call_b1_args
+                    .entry(expr_addr(na_expr))
+                    .or_default()
+                    .push(r_id);
+            }
+        }
+        for block_expr in blocks {
+            let TypedExprKind::Block { bindings, result } = &block_expr.kind else {
+                continue;
+            };
+            for b_idx in 0..bindings.len() {
+                if let Some((src_id, _, _, alias_addr)) = match_inplace_vec_builder_in_block(
+                    bindings,
+                    result,
+                    b_idx,
+                    self.module,
+                    &alias_map,
+                ) {
+                    if let Some(addr) = alias_addr {
+                        approved_borrows.insert(addr);
+                    }
+                    // Approve any direct shared borrow of `src_id` inside `$n = src.length` or
+                    // the `ForRange` loop body.
+                    for (_, e) in &bindings[..=b_idx + 1] {
+                        if let Some((r_id, chain)) = self.borrow_chain(e)
+                            && r_id == src_id
+                        {
+                            approved_borrows.extend(chain);
+                        }
+                        if let TypedExprKind::Length(inner) = &e.kind
+                            && let Some((r_id, chain)) = self.borrow_chain(inner)
+                            && r_id == src_id
+                        {
+                            approved_borrows.extend(chain);
+                        }
+                    }
+                    call_b1_args
+                        .entry(expr_addr(&bindings[b_idx].1))
+                        .or_default()
+                        .push(src_id);
+                }
+            }
+        }
+        self.inplace_borrow_aliases = alias_map;
 
         // B3: `let L = call(...)` where `call` returns a loan-carrying value, has no other
         // loan-storing argument/callee, `L` is never reassigned and has no user `Drop`, and every
@@ -1682,8 +2339,31 @@ impl Analysis<'_> {
             }
             Block { bindings, result } => {
                 self.visit(result, live, depth + 1);
-                for (local, value) in bindings.iter().rev() {
+                let mut prev_live: Option<Live> = None;
+                for (b_idx, (local, value)) in bindings.iter().enumerate().rev() {
                     live.remove(local.id, self.index);
+                    if self.recording
+                        && let Some((src_id, _, _, _)) = match_inplace_vec_builder_in_block(
+                            bindings,
+                            result,
+                            b_idx,
+                            self.module,
+                            &self.inplace_borrow_aliases,
+                        )
+                    {
+                        let after_loop = prev_live.as_ref().unwrap_or(live);
+                        let last = after_loop.unread(src_id, self.index)
+                            && !self.lent.contains(&src_id)
+                            && !self.excluded.contains(&src_id);
+                        self.borrow_reads
+                            .entry((key(value.span), src_id))
+                            .and_modify(|old| *old &= last)
+                            .or_insert(last);
+                    }
+                    // Save liveness right before visiting a `ForRange` loop so the preceding
+                    // `Vec.with_cap` binding can check whether `src_id` is dead after the loop.
+                    prev_live =
+                        matches!(value.kind, TypedExprKind::ForRange(_)).then(|| live.clone());
                     if local.name == "$contract.result"
                         && local.provenance == crate::syntax::Provenance::Generated
                     {
@@ -1773,6 +2453,29 @@ impl Analysis<'_> {
                 } else {
                     self.visit(value, live, depth + 1);
                 }
+            }
+            NewArray(length, initializer) => {
+                if self.recording
+                    && let Some((info, _)) = new_array_inplace_source_with_aliases(
+                        length,
+                        initializer,
+                        self.module,
+                        &self.inplace_borrow_aliases,
+                    )
+                {
+                    let last = live.unread(info.src_id, self.index)
+                        && !self.lent.contains(&info.src_id)
+                        && !self.excluded.contains(&info.src_id);
+                    self.borrow_reads
+                        .entry((key(expression.span), info.src_id))
+                        .and_modify(|old| *old &= last)
+                        .or_insert(last);
+                }
+                if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
+                    live.union_with(roots);
+                }
+                self.opaque(initializer, live, depth + 1);
+                self.opaque(length, live, depth + 1);
             }
             _ => self.opaque(expression, live, depth),
         }

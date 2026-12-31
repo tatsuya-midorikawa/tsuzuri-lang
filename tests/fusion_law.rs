@@ -3601,12 +3601,14 @@ test "GB88 filter then map to f64" =
     let ir_fm = emit_test_ir(filter_map_source, false, llvm::Allocator::Counting, false);
     let fm_body = fn_body(&ir_fm, "filter_map_f64");
     assert_eq!(
-        fm_body.matches("@tz.builtin.Vec.push_mut.f64").count(),
+        fm_body.matches("@tz.builtin.Vec.push_mut.f64").count()
+            + fm_body.matches("@tz.builtin.Vec.__push_within.f64").count(),
         1,
-        "filter_map_f64 must synthesize one Vec.push_mut.f64:\n{fm_body}"
+        "filter_map_f64 must synthesize one f64 Vec push builtin:\n{fm_body}"
     );
     assert!(
-        !fm_body.contains("@tz.builtin.Vec.push_mut.i64"),
+        !fm_body.contains("@tz.builtin.Vec.push_mut.i64")
+            && !fm_body.contains("@tz.builtin.Vec.__push_within.i64"),
         "filter_map_f64 must fuse away intermediate i64 builder:\n{fm_body}"
     );
     let _ = emit_test_ir(filter_map_source, true, llvm::Allocator::Host, false);
@@ -5439,4 +5441,364 @@ test "PS08 non-Copy string fusion has zero leaks" =
     }
     run_native_modes(source);
     run_all_modes(counting_leak_source);
+}
+
+#[test]
+fn ps09_horizontal_reduction_partition_pairwise_filter_and_inplace_reuse() {
+    let source = r#"
+record Pt { x: i64, y: i64 }
+
+@inline(never)
+def fused_map_max_i64 :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.max
+
+@inline(never)
+def fused_map_min_i64 :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.min
+
+@inline(never)
+def fused_map_max_u64 :: ref [i64u] -> i64u = \xs ->
+    xs |> Array.map (\v -> v + 1ul) |> Array.max
+
+@inline(never)
+def fused_map_reduce_i64 :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 2) |> Array.reduce (\a b -> a + b)
+
+@inline(never)
+def fused_filter_max_i64 :: ref [i64] -> i64 = \xs ->
+    xs |> Array.filter (\v -> (v & 1) == 0) |> Array.max
+
+@inline(never)
+def horiz_three_passes :: ref [i64] -> i64 = \xs ->
+    (Array.min xs) ^ (Array.max xs) ^ (Array.sum xs)
+
+@inline(never)
+def fused_partition_sums :: ref [Pt] -> i64 = \ps ->
+    let (evens, odds) = Array.partition (\p -> (p.y & 1) == 0) ps
+    Array.sum_by (\p -> p.x) (ref evens) - Array.sum_by (\p -> p.x) (ref odds)
+
+@inline(never)
+def fused_pairwise_fold :: ref [Pt] -> i64 = \ps ->
+    Array.pairwise ps |> Array.fold (\acc (a, b) -> acc + Int.abs (b.x - a.x)) 0
+
+@inline(never)
+def two_pass_filter_map :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.filter (\v -> (v & 1) == 0) |> Array.map (\v -> v * 3 + 1)
+
+@inline(never)
+def inplace_map_i64 :: own [i64] -> [i64] = \xs ->
+    Array.map (\v -> v * 3 + 1) (ref xs)
+
+@inline(never)
+def inplace_map_two_i64 :: own [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v * 2) |> Array.map (\v -> v + 5)
+
+@inline(never)
+def inplace_mapr_string :: own [string] -> [string] = \xs ->
+    Array.mapr (\s -> if s.length == 0 then "empty" else String.upper s) (ref xs)
+
+@inline(never)
+def non_last_use_map_i64 :: own [i64] -> i64 = \xs ->
+    let ys = Array.map (\v -> v + 10) (ref xs)
+    xs[0] * 100 + ys[0]
+
+@inline(never)
+def float_order_sum :: ref [f64] -> f64 = \fs ->
+    fs |> Array.map (\x -> x) |> Array.sum
+
+@inline(never)
+def float_min_val :: ref [f64] -> f64 = \fs ->
+    Array.min fs
+
+@inline(never)
+def float_max_val :: ref [f64] -> f64 = \fs ->
+    Array.max fs
+
+@inline(never)
+def sort_owned_i64 :: own [i64] -> [i64] = \xs ->
+    Array.sort (ref xs)
+
+test "PS09 fused min/max/reduce, horizontal stats3, partition, pairwise, 2-pass filter, inplace map, and numeric boundaries" =
+    let xs = [-5il, 3il, -9il, 12il, 4il]
+    Test.equal (ref 37il) (ref (fused_map_max_i64 (ref xs)))
+    Test.equal (ref -26il) (ref (fused_map_min_i64 (ref xs)))
+    Test.equal (ref 10il) (ref (fused_map_reduce_i64 (ref xs)))
+    Test.equal (ref 12il) (ref (fused_filter_max_i64 (ref xs)))
+    Test.equal (ref ((-9il) ^ 12il ^ 5il)) (ref (horiz_three_passes (ref xs)))
+    let single = [42il]
+    Test.equal (ref (42il ^ 42il ^ 42il)) (ref (horiz_three_passes (ref single)))
+
+    // Signed/unsigned integer extrema.
+    let min_i64 = -9223372036854775807il - 1il
+    let max_i64 = 9223372036854775807il
+    let extrema_i = [min_i64, 0il, max_i64]
+    Test.equal (ref min_i64) (ref (Array.min (ref extrema_i)))
+    Test.equal (ref max_i64) (ref (Array.max (ref extrema_i)))
+    let extrema_u = [0ul, 10ul, 18446744073709551614ul]
+    Test.equal (ref 18446744073709551615ul) (ref (fused_map_max_u64 (ref extrema_u)))
+
+    // Float rounding order (must not reassociate), NaN, and -0.0 preservation.
+    let non_assoc = [1.0e16, 1.0, -1.0e16]
+    Test.equal (ref 0.0) (ref (float_order_sum (ref non_assoc)))
+    let nan_val = 0.0 / 0.0
+    let with_nan = [1.0, nan_val, -2.0]
+    Test.equal (ref -2.0) (ref (float_min_val (ref with_nan)))
+    Test.equal (ref 1.0) (ref (float_max_val (ref with_nan)))
+    let lead_nan = [nan_val, 1.0, 2.0]
+    Test.equal (ref true) (ref (Math.is_nan (float_min_val (ref lead_nan))))
+    Test.equal (ref true) (ref (Math.is_nan (float_max_val (ref lead_nan))))
+    let neg_zero = -0.0
+    let zeros = [neg_zero, 0.0]
+    Test.equal (ref true) (ref (1.0 / float_min_val (ref zeros) < 0.0))
+
+    // Partition & pairwise.
+    let pts = [Pt { x: 10, y: 2 }, Pt { x: 3, y: 1 }, Pt { x: 7, y: 4 }, Pt { x: 5, y: 3 }]
+    Test.equal (ref 9il) (ref (fused_partition_sums (ref pts)))
+    Test.equal (ref 13il) (ref (fused_pairwise_fold (ref pts)))
+    let empty_pts: [Pt] = []
+    let one_pt = [Pt { x: 5, y: 1 }]
+    Test.equal (ref 0il) (ref (fused_pairwise_fold (ref empty_pts)))
+    Test.equal (ref 0il) (ref (fused_pairwise_fold (ref one_pt)))
+
+    // Standalone 2-pass filter-map.
+    let fm = two_pass_filter_map (ref [1il, 2il, 3il, 4il, 5il, 6il])
+    Test.equal (ref 3il) (ref fm.length)
+    Test.equal (ref 7il) (ref fm[0])
+    Test.equal (ref 13il) (ref fm[1])
+    Test.equal (ref 19il) (ref fm[2])
+
+    // Owned array in-place buffer reuse (i64, fused map|>map, string, non-last-use, sort).
+    let a = inplace_map_i64 [1il, 2il, 3il]
+    Test.equal (ref 4il) (ref a[0])
+    Test.equal (ref 10il) (ref a[2])
+    let b = inplace_map_two_i64 [10il, 20il, 30il]
+    Test.equal (ref 25il) (ref b[0])
+    Test.equal (ref 65il) (ref b[2])
+    let cs = inplace_mapr_string ["", "hello", "tsuzuri"]
+    Test.equal (ref "empty") (ref cs[0])
+    Test.equal (ref "HELLO") (ref cs[1])
+    Test.equal (ref "TSUZURI") (ref cs[2])
+    Test.equal (ref 111il) (ref (non_last_use_map_i64 [1il, 2il]))
+    let sorted = sort_owned_i64 [4il, 1il, 3il, 2il]
+    Test.equal (ref 1il) (ref sorted[0])
+    Test.equal (ref 4il) (ref sorted[3])
+"#;
+
+    let native_ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    // FP-D19 + FP-D08 + FP-D20 checks.
+    for (name, intrinsic) in [
+        ("fused_map_max_i64", "@llvm.smax.i64"),
+        ("fused_map_min_i64", "@llvm.smin.i64"),
+        ("fused_map_max_u64", "@llvm.umax.i64"),
+        ("fused_filter_max_i64", "@llvm.smax.i64"),
+    ] {
+        let body = fn_body(&native_ir, name);
+        assert!(
+            body.contains(intrinsic),
+            "{name} must emit {intrinsic}:\n{body}"
+        );
+        assert_eq!(
+            body.matches("@tz.alloc(").count(),
+            0,
+            "{name} must have 0 @tz.alloc(:\n{body}"
+        );
+    }
+    let reduce_body = fn_body(&native_ir, "fused_map_reduce_i64");
+    assert_eq!(
+        reduce_body.matches("@tz.alloc(").count(),
+        0,
+        "fused_map_reduce_i64 must fuse with 0 @tz.alloc(:\n{reduce_body}"
+    );
+    assert!(
+        reduce_body.contains("add nuw nsw i64"),
+        "fused_map_reduce_i64 must emit nuw nsw induction increment:\n{reduce_body}"
+    );
+
+    // FP-D15 horizontal fusion check.
+    let horiz_body = fn_body(&native_ir, "horiz_three_passes");
+    assert!(
+        horiz_body.contains("@llvm.smin.i64")
+            && horiz_body.contains("@llvm.smax.i64")
+            && !horiz_body.contains("@tz.fn.Array.min")
+            && !horiz_body.contains("@tz.fn.Array.max")
+            && !horiz_body.contains("@tz.fn.Array.sum"),
+        "horiz_three_passes must fuse into one loop with smin/smax intrinsics:\n{horiz_body}"
+    );
+
+    // FP-D11 partition fusion & 2-pass filter checks.
+    let part_body = fn_body(&native_ir, "fused_partition_sums");
+    assert!(
+        !part_body.contains("@tz.alloc(") && !part_body.contains("Vec.with_cap"),
+        "fused_partition_sums must fuse with 0 allocations:\n{part_body}"
+    );
+    let pair_body = fn_body(&native_ir, "fused_pairwise_fold");
+    assert!(
+        !pair_body.contains("@tz.alloc("),
+        "fused_pairwise_fold must fuse with 0 allocations:\n{pair_body}"
+    );
+    let filter_body = fn_body(&native_ir, "two_pass_filter_map");
+    assert!(
+        filter_body.contains("Vec.with_cap")
+            && filter_body.contains("Vec.__push_within")
+            && filter_body.contains("Vec.__into_array")
+            && !filter_body.contains("Vec.push_mut"),
+        "two_pass_filter_map must lower to exact-size 2-pass:\n{filter_body}"
+    );
+
+    // FP-D17 in-place owned array reuse checks (0 array allocations).
+    for name in [
+        "inplace_map_i64",
+        "inplace_map_two_i64",
+        "inplace_mapr_string",
+    ] {
+        let body = fn_body(&native_ir, name);
+        assert_eq!(
+            body.matches("@tz.alloc(").count(),
+            0,
+            "{name} must reuse owned buffer with 0 @tz.alloc(:\n{body}"
+        );
+        assert!(
+            !body.contains("Vec.with_cap"),
+            "{name} must not allocate a fresh Vec:\n{body}"
+        );
+    }
+
+    // Float min/max must never emit integer intrinsics or branchless select.
+    for name in ["float_min_val", "float_max_val"] {
+        let body = fn_body(&native_ir, name);
+        assert!(
+            !body.contains("@llvm.smin")
+                && !body.contains("@llvm.smax")
+                && !body.contains("select i1"),
+            "{name} must preserve IEEE-754 float branch semantics:\n{body}"
+        );
+    }
+
+    // Verify semantics at -O0 and -O3 across both Native and Wasm32 (with Counting allocator).
+    run_all_modes(source);
+
+    // Drop safety on FP-D17 owned array `Src -> Dst` in-place conversion (same layout, user `Drop`
+    // on both `Src` and `Dst`): every `Src` element drops once as `Src`, every `Dst` element drops
+    // once as `Dst`, 0 array allocations, 0 leaks, 0 double-drops.
+    let split_drop_source = r#"
+record Src { id: i64, counter: Arc<Atomic<i64>> }
+record Dst { id: i64, counter: Arc<Atomic<i64>> }
+
+instance Drop<Src> {
+    fn drop s =
+        let _ = Atomic.fetch_add (Arc.get (ref s.counter)) 1il
+        ()
+}
+
+instance Drop<Dst> {
+    fn drop d =
+        let _ = Atomic.fetch_add (Arc.get (ref d.counter)) 1il
+        ()
+}
+
+@inline(never)
+def convert_inplace :: own [Src] -> own Arc<Atomic<i64>> -> [Dst] = \xs dst_cnt ->
+    Array.mapr (\s -> Dst { id: s.id + 100, counter: Arc.share (ref dst_cnt) }) (ref xs)
+
+test "PS09 FP-D17 Src->Dst inplace map drops every Src and Dst once with 0 array allocs" =
+    let src_drops = Arc.new (Atomic.create 0il)
+    let dst_drops = Arc.new (Atomic.create 0il)
+    let xs = [
+        Src { id: 0, counter: Arc.share (ref src_drops) },
+        Src { id: 1, counter: Arc.share (ref src_drops) },
+        Src { id: 2, counter: Arc.share (ref src_drops) },
+        Src { id: 3, counter: Arc.share (ref src_drops) },
+        Src { id: 4, counter: Arc.share (ref src_drops) },
+    ]
+    let ys = convert_inplace xs (Arc.share (ref dst_drops))
+    Test.equal (ref 5il) (ref ys.length)
+    Test.equal (ref 100il) (ref ys[0].id)
+    Test.equal (ref 104il) (ref ys[4].id)
+    Test.equal (ref 5il) (ref (Atomic.load (Arc.get (ref src_drops))))
+    Test.equal (ref 0il) (ref (Atomic.load (Arc.get (ref dst_drops))))
+"#;
+    let split_ir = emit_test_ir(split_drop_source, false, llvm::Allocator::Counting, false);
+    let split_body = fn_body(&split_ir, "convert_inplace");
+    assert_eq!(
+        split_body.matches("@tz.alloc(").count(),
+        0,
+        "convert_inplace must reuse xs buffer in place with 0 @tz.alloc(:\n{split_body}"
+    );
+    run_all_modes(split_drop_source);
+
+    // Mid-loop trap during FP-D17 `Src -> Dst` in-place conversion must trap identically at -O0/-O3
+    // across Native and Wasm32.
+    let split_trap_source = r#"
+record Src { id: i64, tag: i64 }
+record Dst { id: i64, tag: i64 }
+
+@inline(never)
+def convert_or_trap :: own [Src] -> [Dst] = \xs ->
+    Array.mapr (\s ->
+        assert (s.id != 2)
+        Dst { id: s.id + 100, tag: s.tag }
+    ) (ref xs)
+
+test "PS09 FP-D17 mid-loop trap preserves trap behavior" =
+    let xs = [Src { id: 0, tag: 1 }, Src { id: 1, tag: 2 }, Src { id: 2, tag: 3 }]
+    let ys = convert_or_trap xs
+    Test.equal (ref 3il) (ref ys.length)
+"#;
+    let trap_split_ir = emit_test_ir(split_trap_source, false, llvm::Allocator::Counting, false);
+    assert_eq!(
+        fn_body(&trap_split_ir, "convert_or_trap")
+            .matches("@tz.alloc(")
+            .count(),
+        0,
+        "convert_or_trap must reuse xs buffer in place"
+    );
+    let trap_split_mod = tsuzuri::analyze_current(split_trap_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &trap_split_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_some(),
+                "convert_or_trap must trap on {target:?} -O{optimization}"
+            );
+        }
+    }
+
+    // Empty-array traps for fused `map |> max` and `filter |> max` must still trap on empty input.
+    let empty_trap_source = r#"
+@inline(never)
+def empty_map_max :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v + 1) |> Array.max
+
+test "PS09 empty fused map max traps" =
+    let empty: [i64] = []
+    Test.equal (ref 0il) (ref (empty_map_max (ref empty)))
+"#;
+    let trap_module = tsuzuri::analyze_current(empty_trap_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &trap_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_some(),
+                "empty fused map |> max must trap on {target:?} -O{optimization}"
+            );
+        }
+    }
 }

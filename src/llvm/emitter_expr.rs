@@ -1430,6 +1430,239 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         ))
     }
 
+    /// PS09 (FP-D19): normalizes integer `min`/`max` `if`-expressions and `if v > m then m = v`
+    /// updates to `@llvm.smax`/`@llvm.smin`/`@llvm.umax`/`@llvm.umin`, and simple pure
+    /// non-trapping integer/bool `if` expressions to branchless `select` so LLVM auto-vectorizes
+    /// reduction loops cleanly. Floating-point types are excluded to preserve exact NaN and `-0.0`
+    /// semantics.
+    fn try_emit_int_minmax_or_select(
+        &mut self,
+        expression: &TypedExpr,
+        condition: &TypedExpr,
+        then_branch: &TypedExpr,
+        else_branch: &TypedExpr,
+    ) -> Option<String> {
+        fn unwrap_block(mut expr: &TypedExpr) -> &TypedExpr {
+            while let TypedExprKind::Block { bindings, result } = &expr.kind
+                && bindings.is_empty()
+            {
+                expr = result;
+            }
+            expr
+        }
+        fn is_pure_leaf(expr: &TypedExpr) -> bool {
+            matches!(
+                unwrap_block(expr).kind,
+                TypedExprKind::Local(_) | TypedExprKind::Int(_) | TypedExprKind::Bool(_)
+            )
+        }
+        fn same_int_leaf(a: &TypedExpr, b: &TypedExpr) -> bool {
+            match (&unwrap_block(a).kind, &unwrap_block(b).kind) {
+                (TypedExprKind::Local(x), TypedExprKind::Local(y)) => x == y,
+                (TypedExprKind::Int(x), TypedExprKind::Int(y)) => x == y && a.ty == b.ty,
+                _ => false,
+            }
+        }
+        fn is_pure_non_trapping_scalar(expr: &TypedExpr, budget: &mut usize) -> bool {
+            if *budget == 0 {
+                return false;
+            }
+            *budget -= 1;
+            let expr = unwrap_block(expr);
+            if !matches!(expr.ty, Type::Integer(..) | Type::Bool) {
+                return false;
+            }
+            match &expr.kind {
+                TypedExprKind::Local(_) | TypedExprKind::Int(_) | TypedExprKind::Bool(_) => true,
+                TypedExprKind::Unary(UnaryOp::Negate | UnaryOp::Not | UnaryOp::BitNot, inner) => {
+                    is_pure_non_trapping_scalar(inner, budget)
+                }
+                TypedExprKind::Binary(
+                    BinaryOp::Add
+                    | BinaryOp::Subtract
+                    | BinaryOp::Multiply
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Equal
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual,
+                    lhs,
+                    rhs,
+                ) => {
+                    is_pure_non_trapping_scalar(lhs, budget)
+                        && is_pure_non_trapping_scalar(rhs, budget)
+                }
+                _ => false,
+            }
+        }
+
+        let then_inner = unwrap_block(then_branch);
+        let else_inner = unwrap_block(else_branch);
+
+        // 1. Value-producing integer min/max: `if a < b then a else b`, etc.
+        if let Type::Integer(bits, signed) = expression.ty
+            && let TypedExprKind::Binary(
+                op @ (BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual),
+                lhs,
+                rhs,
+            ) = &unwrap_block(condition).kind
+            && lhs.ty == expression.ty
+            && rhs.ty == expression.ty
+            && is_pure_leaf(lhs)
+            && is_pure_leaf(rhs)
+        {
+            let kind = if same_int_leaf(lhs, then_inner) && same_int_leaf(rhs, else_inner) {
+                match op {
+                    BinaryOp::Less | BinaryOp::LessEqual => Some("min"),
+                    BinaryOp::Greater | BinaryOp::GreaterEqual => Some("max"),
+                    _ => None,
+                }
+            } else if same_int_leaf(rhs, then_inner) && same_int_leaf(lhs, else_inner) {
+                match op {
+                    BinaryOp::Less | BinaryOp::LessEqual => Some("max"),
+                    BinaryOp::Greater | BinaryOp::GreaterEqual => Some("min"),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let va = self.expression(lhs);
+                let vb = self.expression(rhs);
+                let prefix = if signed { "s" } else { "u" };
+                let ty = format!("i{bits}");
+                let name = format!("@llvm.{prefix}{kind}.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {name}({ty}, {ty})"));
+                return Some(self.value(format!("call {ty} {name}({ty} {va}, {ty} {vb})")));
+            }
+        }
+
+        // 2. Statement-form integer min/max update: `if v > m then m = v` / `if v < m then m = v`.
+        if expression.ty == Type::Unit
+            && matches!(else_inner.kind, TypedExprKind::Unit)
+            && let TypedExprKind::Assign(place, value) = &then_inner.kind
+            && let TypedExprKind::Local(m_id) = place.kind
+            && let Type::Integer(bits, signed) = place.ty
+            && value.ty == place.ty
+            && is_pure_leaf(value)
+            && !matches!(unwrap_block(value).kind, TypedExprKind::Local(v_id) if v_id == m_id)
+            && self.locals.contains_key(&m_id)
+            && !self.ssa_locals.contains_key(&m_id)
+            && !self.borrowed_locals.contains(&m_id)
+            && let TypedExprKind::Binary(
+                op @ (BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual),
+                lhs,
+                rhs,
+            ) = &unwrap_block(condition).kind
+            && lhs.ty == place.ty
+            && rhs.ty == place.ty
+        {
+            let kind = if same_int_leaf(lhs, value)
+                && matches!(unwrap_block(rhs).kind, TypedExprKind::Local(id) if id == m_id)
+            {
+                match op {
+                    BinaryOp::Less | BinaryOp::LessEqual => Some("min"),
+                    BinaryOp::Greater | BinaryOp::GreaterEqual => Some("max"),
+                    _ => None,
+                }
+            } else if matches!(unwrap_block(lhs).kind, TypedExprKind::Local(id) if id == m_id)
+                && same_int_leaf(rhs, value)
+            {
+                match op {
+                    BinaryOp::Less | BinaryOp::LessEqual => Some("max"),
+                    BinaryOp::Greater | BinaryOp::GreaterEqual => Some("min"),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                let slot = self.locals[&m_id].clone();
+                let ty = format!("i{bits}");
+                let cur = self.value(format!("load {ty}, ptr {slot}"));
+                let val = self.expression(value);
+                let prefix = if signed { "s" } else { "u" };
+                let name = format!("@llvm.{prefix}{kind}.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {name}({ty}, {ty})"));
+                let next = self.value(format!("call {ty} {name}({ty} {cur}, {ty} {val})"));
+                self.instruction(format!("store {ty} {next}, ptr {slot}"));
+                return Some("0".into());
+            }
+        }
+
+        // 3. Branchless `select` for small pure non-trapping integer/bool `if` expressions.
+        if matches!(expression.ty, Type::Integer(..) | Type::Bool) {
+            let mut then_budget = 8usize;
+            let mut else_budget = 8usize;
+            if is_pure_non_trapping_scalar(then_inner, &mut then_budget)
+                && is_pure_non_trapping_scalar(else_inner, &mut else_budget)
+            {
+                let test = self.with_temp_scope(|this| this.expression(condition));
+                let then_val = self.expression(then_inner);
+                let else_val = self.expression(else_inner);
+                let ty = self.ty(&expression.ty);
+                return Some(self.value(format!(
+                    "select i1 {test}, {ty} {then_val}, {ty} {else_val}"
+                )));
+            }
+        }
+
+        None
+    }
+
+    fn is_int_minmax_or_select_candidate(
+        &self,
+        expression: &TypedExpr,
+        condition: &TypedExpr,
+        then_branch: &TypedExpr,
+        else_branch: &TypedExpr,
+    ) -> bool {
+        fn unwrap_block(mut expr: &TypedExpr) -> &TypedExpr {
+            while let TypedExprKind::Block { bindings, result } = &expr.kind
+                && bindings.is_empty()
+            {
+                expr = result;
+            }
+            expr
+        }
+        fn is_pure_leaf(expr: &TypedExpr) -> bool {
+            matches!(
+                unwrap_block(expr).kind,
+                TypedExprKind::Local(_) | TypedExprKind::Int(_) | TypedExprKind::Bool(_)
+            )
+        }
+        if !matches!(expression.ty, Type::Integer(..) | Type::Bool) {
+            return false;
+        }
+        let cond_ok = matches!(
+            unwrap_block(condition).kind,
+            TypedExprKind::Binary(
+                BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual
+                    | BinaryOp::Equal
+                    | BinaryOp::NotEqual,
+                _,
+                _
+            ) | TypedExprKind::Local(_)
+                | TypedExprKind::Bool(_)
+        );
+        cond_ok && is_pure_leaf(then_branch) && is_pure_leaf(else_branch)
+    }
+
     /// PM39 (FP-F03 / FP-M01): leaf `(extract/insert index path, llvm type)` descriptors for a
     /// small non-packed aggregate (`<= 32 B`, `<= 4` leaves, no live flag) whose `If` join should
     /// emit per-field scalar `phi` instructions rather than a whole-aggregate `phi`.
@@ -2087,7 +2320,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             );
             let prev_preserve_borrowed =
                 std::mem::replace(&mut self.preserve_borrowed_fields, preserve_borrowed);
-            let value_and_frames = direct_slot.is_none().then(|| self.frame_value(expression));
+            let value_and_frames = direct_slot.is_none().then(|| {
+                if self.globals.coverage.is_none()
+                    && let Some(vec_val) =
+                        self.try_emit_inplace_vec_builder(bindings, block_result, bind_index)
+                {
+                    (vec_val, Vec::new())
+                } else if self.globals.coverage.is_none()
+                    && matches!(expression.kind, TypedExprKind::If { .. })
+                    && matches!(expression.ty, Type::Unit | Type::Integer(..) | Type::Bool)
+                {
+                    (self.expression(expression), Vec::new())
+                } else {
+                    self.frame_value(expression)
+                }
+            });
             self.preserve_borrowed_fields = prev_preserve_borrowed;
             let temp_scope = self.scopes.pop().unwrap();
             self.unmarked_frames -= unmarked;
@@ -3521,7 +3768,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 condition,
                 then_branch,
                 else_branch,
-            } => {
+            } if !(self.globals.coverage.is_none()
+                && self.self_tail.is_none()
+                && !self.has_guaranteed_tail_in(expression)
+                && self.is_int_minmax_or_select_candidate(
+                    expression,
+                    condition,
+                    then_branch,
+                    else_branch,
+                )) =>
+            {
                 let test = self.with_temp_scope(|this| this.expression(condition));
                 let yes = self.label();
                 let no = self.label();
@@ -5063,6 +5319,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 then_branch,
                 else_branch,
             } => {
+                if self.globals.coverage.is_none()
+                    && let Some(value) = self.try_emit_int_minmax_or_select(
+                        expression,
+                        condition,
+                        then_branch,
+                        else_branch,
+                    )
+                {
+                    return value;
+                }
                 if let Some(leaves) = self.scalar_phi_paths(&expression.ty) {
                     let ty = &expression.ty;
                     let [(then_leaves, then_end), (else_leaves, else_end)] =
@@ -5178,10 +5444,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Array(_) | TypedExprKind::List(_) => self.heap_collection(expression),
             TypedExprKind::NewLiteral(literal) => self.heap_collection(literal),
             TypedExprKind::NewArray(length, initializer) => {
-                let length = self.expression(length);
                 let Type::Array(element) = &expression.ty else {
                     unreachable!()
                 };
+                if self.globals.coverage.is_none()
+                    && let Some(array) =
+                        self.try_emit_inplace_new_array(expression, element, length, initializer)
+                {
+                    return array;
+                }
+                let length = self.expression(length);
                 if self.globals.coverage.is_none()
                     && let Some(fill) = self.constant_array_fill(element, initializer)
                 {
@@ -6794,6 +7066,707 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         Some(array)
     }
 
+    /// Builds the map of immutable `let alias = ref xs` shared-borrow aliases visible in `self`.
+    fn collect_inplace_borrow_aliases(&self) -> BTreeMap<usize, (usize, Type, usize)> {
+        let mut out = BTreeMap::new();
+        for (&alias_id, init) in &self.immutable_inits {
+            if let TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) =
+                &init.kind
+                && let TypedExprKind::Local(root_id) = inner.kind
+                && let Type::Array(elem) = &inner.ty
+            {
+                out.insert(alias_id, (root_id, elem.as_ref().clone(), 0));
+            }
+        }
+        out
+    }
+
+    /// PS09 (FP-D17): steals the buffer of a last-used owned array `xs` when a fused exact-size
+    /// `Vec.with_cap` builder (`xs |> Array.map f |> Array.map g`) overwrites `xs` in place with
+    /// matching element size & alignment (non-drop elements), producing 0 heap allocations.
+    fn try_emit_inplace_vec_builder(
+        &mut self,
+        bindings: &[(Local, TypedExpr)],
+        block_result: Option<&TypedExpr>,
+        bind_index: usize,
+    ) -> Option<String> {
+        let result = block_result?;
+        let aliases = self.collect_inplace_borrow_aliases();
+        let (src_id, src_elem, dst_elem, _) = last_use::match_inplace_vec_builder_in_block(
+            bindings,
+            result,
+            bind_index,
+            self.module,
+            &aliases,
+        )?;
+        let init_span = bindings[bind_index].1.span;
+        if self.borrowed_locals.contains(&src_id)
+            || self.readonly_byval_locals.contains(&src_id)
+            || self.borrowed_field_paths.contains_key(&src_id)
+            || self.ssa_locals.contains_key(&src_id)
+            || !self.last_uses.borrows_last_at(init_span, src_id)
+        {
+            return None;
+        }
+        let src_slot = self.locals.get(&src_id)?.clone();
+        if self.unowned_slots.contains(&src_slot) || self.frame_slots.contains_key(&src_slot) {
+            return None;
+        }
+        let types = self.module.types();
+        if src_elem.needs_drop(&types) || dst_elem.needs_drop(&types) {
+            return None;
+        }
+        let wasm32 = self.globals.wasm && !self.globals.memory64;
+        let (src_size, src_align) = target_storage_layout(&src_elem, self.module, wasm32);
+        let (dst_size, dst_align) = target_storage_layout(&dst_elem, self.module, wasm32);
+        if src_size == 0 || src_size != dst_size || src_align != dst_align {
+            return None;
+        }
+        // Steal `%arr` from `src_slot`, zero `src_slot` so outer scope drop is a no-op, and
+        // redirect `self.locals[&src_id]` to a non-owning view slot so `xs[i]` reads inside the
+        // following `ForRange` loop still read from the stolen buffer.
+        let arr = self.value(format!("load %tz.array, ptr {src_slot}"));
+        self.instruction(format!("store %tz.array zeroinitializer, ptr {src_slot}"));
+        self.make_dynamic(src_id);
+        if self.try_targets.is_empty() {
+            self.moved_slots.insert(src_slot);
+        }
+        let view_slot = self.slot(&Type::Array(Box::new(src_elem)));
+        self.instruction(format!("store %tz.array {arr}, ptr {view_slot}"));
+        self.locals.insert(src_id, view_slot.clone());
+        self.unowned_slots.insert(view_slot);
+
+        let data = self.value(format!("extractvalue %tz.array {arr}, 0"));
+        let len = self.value(format!("extractvalue %tz.array {arr}, 1"));
+        self.assume_length(&len);
+        let vec = self.value(format!(
+            "insertvalue %tz.vec zeroinitializer, ptr {data}, 0"
+        ));
+        let vec = self.value(format!("insertvalue %tz.vec {vec}, i64 0, 1"));
+        Some(self.value(format!("insertvalue %tz.vec {vec}, i64 {len}, 2")))
+    }
+
+    /// PS09 (FP-D17 / FP-F12): reuses the buffer of a last-used owned array `xs: [A]` in place
+    /// when `new [B](xs.length, \i -> ... xs[i] ...)` has identical element size & alignment
+    /// (`size > 0`), eliminating heap allocation and element clones on `own [i64]` / `own [string]`
+    /// / `own [A] -> [B]` maps. Inside a `try` block, a split-range unwind handler drops `[0..i)`
+    /// as `B`, drops `(i..len)` as `A`, frees the stolen buffer once, and re-raises.
+    fn try_emit_inplace_new_array(
+        &mut self,
+        expression: &TypedExpr,
+        dst_elem: &Type,
+        length: &TypedExpr,
+        initializer: &TypedExpr,
+    ) -> Option<String> {
+        let aliases = self.collect_inplace_borrow_aliases();
+        let (info, _) = last_use::new_array_inplace_source_with_aliases(
+            length,
+            initializer,
+            self.module,
+            &aliases,
+        )?;
+        if self.borrowed_locals.contains(&info.src_id)
+            || self.readonly_byval_locals.contains(&info.src_id)
+            || self.borrowed_field_paths.contains_key(&info.src_id)
+            || self.ssa_locals.contains_key(&info.src_id)
+            || !self.last_uses.borrows_last_at(expression.span, info.src_id)
+        {
+            return None;
+        }
+        let src_slot = self.locals.get(&info.src_id)?.clone();
+        if self.unowned_slots.contains(&src_slot) || self.frame_slots.contains_key(&src_slot) {
+            return None;
+        }
+        let wasm32 = self.globals.wasm && !self.globals.memory64;
+        let (src_size, src_align) = target_storage_layout(&info.src_elem, self.module, wasm32);
+        let (dst_size, dst_align) = target_storage_layout(dst_elem, self.module, wasm32);
+        if src_size == 0 || src_size != dst_size || src_align != dst_align {
+            return None;
+        }
+        let types = self.module.types();
+        let src_needs_drop = info.src_elem.needs_drop(&types);
+        let dst_needs_drop = dst_elem.needs_drop(&types);
+
+        // Fast path A: identity map `new [A](xs.length, \i -> xs[i])` on the exact same type
+        // steals `xs`'s buffer directly in O(1) with 0 allocations and 0 element copies.
+        let TypedExprKind::Closure(_, caps) = &initializer.kind else {
+            return None;
+        };
+        if info.is_identity && info.src_elem == *dst_elem && caps.len() == 1 {
+            let arr = self.value(format!("load %tz.array, ptr {src_slot}"));
+            self.instruction(format!("store %tz.array zeroinitializer, ptr {src_slot}"));
+            self.make_dynamic(info.src_id);
+            if self.try_targets.is_empty() {
+                self.moved_slots.insert(src_slot);
+            }
+            return Some(arr);
+        }
+
+        // Fast path B: single by-value read of a drop-bearing source element (e.g. `own [string]`,
+        // `own [A] -> [B]` with `Drop`): inline `func.body` so `old = load A, ptr data[i]` moves
+        // out of slot `i` into a lexical local with 0 clones and exact split-range unwind cleanup.
+        let func = &self.module.functions[info.fn_id];
+        if info.single_by_value_read
+            && src_needs_drop
+            && !func.owned_captures
+            && !Self::expr_contains_return(&func.body)
+        {
+            return self.emit_inplace_new_array_inline_move(
+                &info,
+                dst_elem,
+                &src_slot,
+                caps,
+                src_needs_drop,
+                dst_needs_drop,
+            );
+        }
+
+        // General path: call the specialized initializer directly while overwriting `data[i]`
+        // in place (dropping `old_a` when `src_needs_drop`, with split-range unwind inside `try`).
+        let direct = self.prepare_known_call(initializer, 1)?;
+        let arr = direct.captures[info.src_cap_idx].clone();
+        self.instruction(format!("store %tz.array zeroinitializer, ptr {src_slot}"));
+        self.make_dynamic(info.src_id);
+        let len = self.value(format!("extractvalue %tz.array {arr}, 1"));
+        self.assume_length(&len);
+        let data = self.value(format!("extractvalue %tz.array {arr}, 0"));
+
+        let unwind = (!self.try_targets.is_empty()).then(|| {
+            let written_slot = self.slot(&Type::I64);
+            let consumed_slot = self.slot(&Type::I64);
+            let exc_slot = self.slot(&Type::Integer(32, true));
+            let cleanup_label = self.label();
+            let done_label = self.label();
+            self.instruction(format!("store i64 0, ptr {written_slot}"));
+            self.instruction(format!("store i64 0, ptr {consumed_slot}"));
+            self.try_targets.push(TryTarget {
+                handler: cleanup_label.clone(),
+                slot: exc_slot.clone(),
+                scope_base: self.scopes.len(),
+                temporary_base: self.temporaries.len(),
+            });
+            (
+                written_slot,
+                consumed_slot,
+                exc_slot,
+                cleanup_label,
+                done_label,
+            )
+        });
+
+        let src_elem = info.src_elem.clone();
+        self.array_loop(&len, |emitter, index| {
+            let val = emitter.emit_borrowed_call(&direct, &[index.to_owned()]);
+            if src_needs_drop {
+                if let Some((_, consumed_slot, _, _, _)) = &unwind {
+                    let next_i = emitter.value(format!("add nuw i64 {index}, 1"));
+                    emitter.instruction(format!("store i64 {next_i}, ptr {consumed_slot}"));
+                }
+                let src_ptr = emitter.element_pointer(&src_elem, &data, index);
+                let old_a = emitter.value(format!("load {}, ptr {src_ptr}", emitter.ty(&src_elem)));
+                emitter.drop_value(&src_elem, &old_a);
+            }
+            let dst_ptr = emitter.element_pointer(dst_elem, &data, index);
+            emitter.instruction(format!(
+                "store {} {val}, ptr {dst_ptr}",
+                emitter.ty(dst_elem)
+            ));
+            if let Some((written_slot, consumed_slot, _, _, _)) = &unwind {
+                let next_i = emitter.value(format!("add nuw i64 {index}, 1"));
+                emitter.instruction(format!("store i64 {next_i}, ptr {written_slot}"));
+                if !src_needs_drop {
+                    emitter.instruction(format!("store i64 {next_i}, ptr {consumed_slot}"));
+                }
+            }
+        });
+
+        if let Some((written_slot, consumed_slot, exc_slot, cleanup_label, done_label)) = unwind {
+            self.try_targets.pop();
+            self.jump(&done_label);
+            self.begin(&cleanup_label);
+            self.emit_inplace_split_cleanup(
+                &data,
+                &len,
+                &src_elem,
+                dst_elem,
+                src_needs_drop,
+                dst_needs_drop,
+                &written_slot,
+                &consumed_slot,
+            );
+            self.finish_borrowed_call(&direct);
+            let code = self.value(format!("load i32, ptr {exc_slot}"));
+            self.raise(&code);
+            self.begin(&done_label);
+        }
+        if self.try_targets.is_empty() {
+            self.moved_slots.insert(src_slot);
+        }
+        self.finish_borrowed_call(&direct);
+        Some(arr)
+    }
+
+    fn emit_inplace_new_array_inline_move(
+        &mut self,
+        info: &last_use::InplaceNewArrayInfo,
+        dst_elem: &Type,
+        src_slot: &str,
+        caps: &[TypedExpr],
+        src_needs_drop: bool,
+        dst_needs_drop: bool,
+    ) -> Option<String> {
+        let func = &self.module.functions[info.fn_id];
+        // Evaluate non-source captures BEFORE stealing `src_slot` so any pre-loop trap drops
+        // `src_slot` intact.
+        let mut other_caps: Vec<(usize, Type, String)> = Vec::new();
+        let mut other_cleanup: Vec<(Type, String, Vec<Frame>)> = Vec::new();
+        for (idx, cap) in caps.iter().enumerate() {
+            if idx == info.src_cap_idx {
+                continue;
+            }
+            let (val, frames) = self.take_operand(cap);
+            if cap.ty.needs_drop(&self.module.types()) {
+                other_cleanup.push((cap.ty.clone(), val.clone(), frames));
+            }
+            other_caps.push((idx, cap.ty.clone(), val));
+        }
+
+        // Steal `src_slot` into `%arr` and zero `src_slot`.
+        let arr = self.value(format!("load %tz.array, ptr {src_slot}"));
+        self.instruction(format!("store %tz.array zeroinitializer, ptr {src_slot}"));
+        self.make_dynamic(info.src_id);
+        if self.try_targets.is_empty() {
+            self.moved_slots.insert(src_slot.to_owned());
+        }
+        let len = self.value(format!("extractvalue %tz.array {arr}, 1"));
+        self.assume_length(&len);
+        let data = self.value(format!("extractvalue %tz.array {arr}, 0"));
+
+        // Freshen `func`'s local IDs above all IDs currently in `self` so zero collisions occur.
+        let mut next_id = self
+            .locals
+            .keys()
+            .chain(self.ssa_locals.keys())
+            .chain(self.mutated_locals.iter())
+            .copied()
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
+        let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut fresh_params = Vec::with_capacity(func.parameters.len());
+        for p in &func.parameters {
+            let nid = next_id;
+            next_id += 1;
+            remap.insert(p.id, nid);
+            let mut fp = p.clone();
+            fp.id = nid;
+            fresh_params.push(fp);
+        }
+        let src_param_id = fresh_params[info.src_cap_idx].id;
+        let idx_param = fresh_params[caps.len()].clone();
+        let elem_id = next_id;
+        next_id += 1;
+        let elem_local = crate::check::Local {
+            id: elem_id,
+            ty: info.src_elem.clone(),
+            name: "$inplace_elem".into(),
+            mutable: false,
+            span: func.body.span,
+            provenance: crate::syntax::Provenance::Generated,
+        };
+        let mut inline_body = func.body.clone();
+        Self::remap_inline_expr_locals(&mut inline_body, &mut remap, &mut next_id);
+        Self::replace_inplace_index_with_local(
+            &mut inline_body,
+            src_param_id,
+            idx_param.id,
+            elem_id,
+            &info.src_elem,
+        );
+
+        // Build a synthetic `CheckedFunction` whose `other_caps` sit in `parameters[..capture_count]`
+        // with `owned_captures = true` (so `LastUses` keeps them read-only across iterations) while
+        // `elem_local` sits after `capture_count` (moveable with 0 clones).
+        let mut synth_params = Vec::with_capacity(other_caps.len() + 2);
+        for (idx, _, _) in &other_caps {
+            synth_params.push(fresh_params[*idx].clone());
+        }
+        synth_params.push(idx_param.clone());
+        synth_params.push(elem_local.clone());
+        let mut synth_fn = func.clone();
+        synth_fn.parameters = synth_params;
+        synth_fn.capture_count = other_caps.len();
+        synth_fn.owned_captures = true;
+        synth_fn.body = inline_body.clone();
+
+        let inline_last_uses = last_use::LastUses::analyze(&synth_fn, self.module, false);
+        let inline_single_use = Self::collect_single_use_locals(&synth_fn);
+        let inline_mutated = call_specialization::mutated_locals(&synth_fn);
+
+        // Bind `other_caps` as read-only borrowed locals for the duration of the loop.
+        let mut bound_other_ids = Vec::with_capacity(other_caps.len());
+        for (idx, ty, val) in &other_caps {
+            let p_id = fresh_params[*idx].id;
+            let slot = self.slot(ty);
+            self.instruction(format!("store {} {val}, ptr {slot}", self.ty(ty)));
+            self.locals.insert(p_id, slot);
+            self.borrowed_locals.insert(p_id);
+            bound_other_ids.push(p_id);
+        }
+
+        let unwind = (!self.try_targets.is_empty()).then(|| {
+            let written_slot = self.slot(&Type::I64);
+            let consumed_slot = self.slot(&Type::I64);
+            let exc_slot = self.slot(&Type::Integer(32, true));
+            let cleanup_label = self.label();
+            let done_label = self.label();
+            self.instruction(format!("store i64 0, ptr {written_slot}"));
+            self.instruction(format!("store i64 0, ptr {consumed_slot}"));
+            self.try_targets.push(TryTarget {
+                handler: cleanup_label.clone(),
+                slot: exc_slot.clone(),
+                scope_base: self.scopes.len(),
+                temporary_base: self.temporaries.len(),
+            });
+            (
+                written_slot,
+                consumed_slot,
+                exc_slot,
+                cleanup_label,
+                done_label,
+            )
+        });
+
+        let src_elem = info.src_elem.clone();
+        let saved_last_uses = std::mem::replace(&mut self.last_uses, inline_last_uses);
+        let saved_single_use = std::mem::replace(&mut self.single_use, inline_single_use);
+        let mut added_mutated = Vec::new();
+        for id in inline_mutated {
+            if self.mutated_locals.insert(id) {
+                added_mutated.push(id);
+            }
+        }
+
+        self.array_loop(&len, |emitter, index| {
+            let elem_ptr = emitter.element_pointer(&src_elem, &data, index);
+            let old_a = emitter.value(format!("load {}, ptr {elem_ptr}", emitter.ty(&src_elem)));
+            if let Some((_, consumed_slot, _, _, _)) = &unwind {
+                let next_i = emitter.value(format!("add nuw i64 {index}, 1"));
+                emitter.instruction(format!("store i64 {next_i}, ptr {consumed_slot}"));
+            }
+            emitter.scopes.push(Vec::new());
+            let elem_slot = emitter.slot(&src_elem);
+            emitter.instruction(format!(
+                "store {} {old_a}, ptr {elem_slot}",
+                emitter.ty(&src_elem)
+            ));
+            emitter.locals.insert(elem_id, elem_slot.clone());
+            emitter.own_slot(elem_id, elem_slot, &src_elem);
+            emitter.ssa_locals.insert(idx_param.id, index.to_owned());
+
+            let val = emitter.expression(&inline_body);
+
+            emitter.ssa_locals.remove(&idx_param.id);
+            emitter.locals.remove(&elem_id);
+            let scope = emitter.scopes.pop().unwrap();
+            emitter.drop_scope(&scope);
+
+            let dst_ptr = emitter.element_pointer(dst_elem, &data, index);
+            emitter.instruction(format!(
+                "store {} {val}, ptr {dst_ptr}",
+                emitter.ty(dst_elem)
+            ));
+            if let Some((written_slot, _, _, _, _)) = &unwind {
+                let next_i = emitter.value(format!("add nuw i64 {index}, 1"));
+                emitter.instruction(format!("store i64 {next_i}, ptr {written_slot}"));
+            }
+        });
+
+        self.last_uses = saved_last_uses;
+        self.single_use = saved_single_use;
+        for id in added_mutated {
+            self.mutated_locals.remove(&id);
+        }
+        for p_id in bound_other_ids {
+            self.locals.remove(&p_id);
+            self.borrowed_locals.remove(&p_id);
+        }
+
+        if let Some((written_slot, consumed_slot, exc_slot, cleanup_label, done_label)) = unwind {
+            self.try_targets.pop();
+            self.jump(&done_label);
+            self.begin(&cleanup_label);
+            self.emit_inplace_split_cleanup(
+                &data,
+                &len,
+                &src_elem,
+                dst_elem,
+                src_needs_drop,
+                dst_needs_drop,
+                &written_slot,
+                &consumed_slot,
+            );
+            for (ty, value, frames) in other_cleanup.iter().rev() {
+                self.drop_framed(ty, value, frames);
+            }
+            let code = self.value(format!("load i32, ptr {exc_slot}"));
+            self.raise(&code);
+            self.begin(&done_label);
+        }
+        for (ty, value, frames) in other_cleanup.into_iter().rev() {
+            self.drop_framed(&ty, &value, &frames);
+        }
+        if self.try_targets.is_empty() {
+            self.moved_slots.insert(src_slot.to_owned());
+        }
+        Some(arr)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_inplace_split_cleanup(
+        &mut self,
+        data: &str,
+        len: &str,
+        src_elem: &Type,
+        dst_elem: &Type,
+        src_needs_drop: bool,
+        dst_needs_drop: bool,
+        written_slot: &str,
+        consumed_slot: &str,
+    ) {
+        // 1. Drop transformed prefix `[0 .. written)` as `dst_elem`.
+        if dst_needs_drop {
+            let written = self.value(format!("load i64, ptr {written_slot}"));
+            self.array_loop(&written, |emitter, idx| {
+                let ptr = emitter.element_pointer(dst_elem, data, idx);
+                let val = emitter.value(format!("load {}, ptr {ptr}", emitter.ty(dst_elem)));
+                emitter.drop_value(dst_elem, &val);
+            });
+        }
+        // 2. Drop unconsumed suffix `[consumed .. len)` as `src_elem`.
+        if src_needs_drop {
+            let consumed = self.value(format!("load i64, ptr {consumed_slot}"));
+            let remaining = self.value(format!("sub i64 {len}, {consumed}"));
+            let has_rem = self.value(format!("icmp sgt i64 {remaining}, 0"));
+            let rem_blk = self.label();
+            let after_rem = self.label();
+            self.branch(&has_rem, &rem_blk, &after_rem);
+            self.begin(&rem_blk);
+            self.array_loop(&remaining, |emitter, offset| {
+                let idx = emitter.value(format!("add nuw i64 {consumed}, {offset}"));
+                let ptr = emitter.element_pointer(src_elem, data, &idx);
+                let val = emitter.value(format!("load {}, ptr {ptr}", emitter.ty(src_elem)));
+                emitter.drop_value(src_elem, &val);
+            });
+            self.jump(&after_rem);
+            self.begin(&after_rem);
+        }
+        // 3. Free the stolen buffer once.
+        self.instruction(format!("call void @tz.free(ptr {data})"));
+    }
+
+    fn expr_contains_return(expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Return(_) => true,
+            TypedExprKind::Lambda(_) => false,
+            _ => expr.children().into_iter().any(Self::expr_contains_return),
+        }
+    }
+
+    fn remap_inline_expr_locals(
+        expr: &mut TypedExpr,
+        remap: &mut BTreeMap<usize, usize>,
+        next_id: &mut usize,
+    ) {
+        match &mut expr.kind {
+            TypedExprKind::Local(id) => {
+                if let Some(&mapped) = remap.get(id) {
+                    *id = mapped;
+                }
+            }
+            TypedExprKind::Block { bindings, result } => {
+                let mut saved = Vec::new();
+                for (l, init) in bindings {
+                    Self::remap_inline_expr_locals(init, remap, next_id);
+                    let nid = *next_id;
+                    *next_id += 1;
+                    saved.push((l.id, remap.insert(l.id, nid)));
+                    l.id = nid;
+                }
+                Self::remap_inline_expr_locals(result, remap, next_id);
+                for (orig, prev) in saved.into_iter().rev() {
+                    if let Some(p) = prev {
+                        remap.insert(orig, p);
+                    } else {
+                        remap.remove(&orig);
+                    }
+                }
+            }
+            TypedExprKind::ForEach(fe) => {
+                Self::remap_inline_expr_locals(&mut fe.source, remap, next_id);
+                let oid = *next_id;
+                *next_id += 1;
+                let lid = *next_id;
+                *next_id += 1;
+                let prev_o = remap.insert(fe.owner.id, oid);
+                let prev_l = remap.insert(fe.local.id, lid);
+                let orig_o = fe.owner.id;
+                let orig_l = fe.local.id;
+                fe.owner.id = oid;
+                fe.local.id = lid;
+                Self::remap_inline_expr_locals(&mut fe.body, remap, next_id);
+                if let Some(p) = prev_l {
+                    remap.insert(orig_l, p);
+                } else {
+                    remap.remove(&orig_l);
+                }
+                if let Some(p) = prev_o {
+                    remap.insert(orig_o, p);
+                } else {
+                    remap.remove(&orig_o);
+                }
+            }
+            TypedExprKind::ForRange(fr) => {
+                Self::remap_inline_expr_locals(&mut fr.start, remap, next_id);
+                Self::remap_inline_expr_locals(&mut fr.step, remap, next_id);
+                Self::remap_inline_expr_locals(&mut fr.finish, remap, next_id);
+                let lid = *next_id;
+                *next_id += 1;
+                let orig_l = fr.local.id;
+                let prev_l = remap.insert(orig_l, lid);
+                fr.local.id = lid;
+                Self::remap_inline_expr_locals(&mut fr.body, remap, next_id);
+                if let Some(p) = prev_l {
+                    remap.insert(orig_l, p);
+                } else {
+                    remap.remove(&orig_l);
+                }
+            }
+            TypedExprKind::Match(m) => {
+                Self::remap_inline_expr_locals(&mut m.value, remap, next_id);
+                let mid = *next_id;
+                *next_id += 1;
+                let orig_m = m.local.id;
+                let prev_m = remap.insert(orig_m, mid);
+                m.local.id = mid;
+                for arm in &mut m.arms {
+                    let mut saved = Vec::new();
+                    let mut arm_bound: BTreeMap<usize, usize> = BTreeMap::new();
+                    for alt in &mut arm.alternatives {
+                        for step in &mut alt.steps {
+                            match step {
+                                crate::check::PatternStep::Test(e) => {
+                                    Self::remap_inline_expr_locals(e, remap, next_id);
+                                }
+                                crate::check::PatternStep::Bind(l, e) => {
+                                    Self::remap_inline_expr_locals(e, remap, next_id);
+                                    let nid = *arm_bound.entry(l.id).or_insert_with(|| {
+                                        let id = *next_id;
+                                        *next_id += 1;
+                                        saved.push((l.id, remap.insert(l.id, id)));
+                                        id
+                                    });
+                                    l.id = nid;
+                                }
+                            }
+                        }
+                        for (l, e) in &mut alt.bindings {
+                            Self::remap_inline_expr_locals(e, remap, next_id);
+                            let nid = *arm_bound.entry(l.id).or_insert_with(|| {
+                                let id = *next_id;
+                                *next_id += 1;
+                                saved.push((l.id, remap.insert(l.id, id)));
+                                id
+                            });
+                            l.id = nid;
+                        }
+                    }
+                    arm.borrowed = arm
+                        .borrowed
+                        .iter()
+                        .map(|id| remap.get(id).copied().unwrap_or(*id))
+                        .collect();
+                    if let Some(g) = &mut arm.guard {
+                        Self::remap_inline_expr_locals(g, remap, next_id);
+                    }
+                    Self::remap_inline_expr_locals(&mut arm.body, remap, next_id);
+                    for (orig, prev) in saved.into_iter().rev() {
+                        if let Some(p) = prev {
+                            remap.insert(orig, p);
+                        } else {
+                            remap.remove(&orig);
+                        }
+                    }
+                }
+                if let Some(p) = prev_m {
+                    remap.insert(orig_m, p);
+                } else {
+                    remap.remove(&orig_m);
+                }
+            }
+            _ => {
+                let _ = expr.try_for_each_child_mut(&mut |child| {
+                    Self::remap_inline_expr_locals(child, remap, next_id);
+                    Ok(())
+                });
+            }
+        }
+    }
+
+    fn replace_inplace_index_with_local(
+        expr: &mut TypedExpr,
+        src_param_id: usize,
+        idx_param_id: usize,
+        elem_id: usize,
+        elem_ty: &Type,
+    ) {
+        if let TypedExprKind::Index(base, idx) = &expr.kind {
+            let mut b = base.as_ref();
+            while let TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner) = &b.kind
+            {
+                b = inner;
+            }
+            if matches!(b.kind, TypedExprKind::Local(id) if id == src_param_id)
+                && matches!(idx.kind, TypedExprKind::Local(id) if id == idx_param_id)
+            {
+                expr.kind = TypedExprKind::Local(elem_id);
+                expr.ty = elem_ty.clone();
+                return;
+            }
+        }
+        let _ = expr.try_for_each_child_mut(&mut |child| {
+            Self::replace_inplace_index_with_local(
+                child,
+                src_param_id,
+                idx_param_id,
+                elem_id,
+                elem_ty,
+            );
+            Ok(())
+        });
+    }
+
+    fn collect_single_use_locals(function: &CheckedFunction) -> BTreeSet<usize> {
+        let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut stack = vec![&function.body];
+        while let Some(node) = stack.pop() {
+            if let TypedExprKind::Local(id) = node.kind {
+                *counts.entry(id).or_default() += 1;
+            }
+            let _ = node.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        counts
+            .into_iter()
+            .filter_map(|(id, n)| (n == 1).then_some(id))
+            .collect()
+    }
+
     /// Returns `Some(None)` for an all-bits-zero initializer (including tuples/records/fixed arrays
     /// and `Default.default()`), `Some(Some(byte))` for a uniform non-zero byte fill on integer or
     /// `bool` elements, or `None` when the general initialization loop is required.
@@ -7497,6 +8470,58 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         (value, bulk::SortBufferMode::CloneInput)
     }
 
+    /// PS09 (FP-D17): resolves a 1-arg pure sort wrapper (`Array.sort`, `Array.rsort`) whose body
+    /// forwards its array parameter directly to `Array.__sort_with` / `Array.__sort_with_value`
+    /// with a self-contained comparator.
+    fn resolve_unary_sort_builtin<'m>(
+        module: &'m CheckedModule,
+        callee: &'m TypedExpr,
+    ) -> Option<(&'m BuiltinInstance, &'m TypedExpr, usize)> {
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        let function = module.functions.get(id)?;
+        if function.capture_count != 0
+            || function.parameters.len() != 1
+            || !matches!(function.parameters[0].ty, Type::Reference(..))
+        {
+            return None;
+        }
+        let TypedExprKind::Call(inner, args) = &function.body.kind else {
+            return None;
+        };
+        let [comparator, array_arg] = args.as_slice() else {
+            return None;
+        };
+        let (instance, _) = Self::resolve_sort_builtin(module, inner)?;
+        // Preserve PS14's specialized LSD radix sort / introsort for primitive integer/char/bool
+        // `Array.sort` / `Array.rsort`; only steal owned buffers via `stable_array_sort` for
+        // non-primitive element types (e.g. records, strings, floats).
+        if instance.builtin == Builtin::ArraySortWithMut
+            || matches!(
+                instance.types.first(),
+                Some(Type::Integer(..) | Type::Char | Type::Utf8Char | Type::Bool)
+            )
+            || call_specialization::mentions_local(comparator, function.parameters[0].id)
+            || Self::expr_contains_jump(comparator)
+        {
+            return None;
+        }
+        let mut expr = array_arg;
+        loop {
+            match &expr.kind {
+                TypedExprKind::Local(pid) if *pid == function.parameters[0].id => {
+                    return Some((instance, comparator, id));
+                }
+                TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+                _ => return None,
+            }
+        }
+    }
+
     fn try_emit_array_sort_call(
         &mut self,
         callee: &TypedExpr,
@@ -7508,14 +8533,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 (instance, wrapper_id, comparator, array)
             }
             [array] => {
-                let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+                if let TypedExprKind::Call(inner_callee, partial) = &callee.kind
+                    && let [comparator] = partial.as_slice()
+                    && let Some((instance, wrapper_id)) =
+                        Self::resolve_sort_builtin(self.module, inner_callee)
+                {
+                    (instance, wrapper_id, comparator, array)
+                } else if let Some((instance, comparator, wrapper_id)) =
+                    Self::resolve_unary_sort_builtin(self.module, callee)
+                {
+                    (instance, Some(wrapper_id), comparator, array)
+                } else {
                     return None;
-                };
-                let [comparator] = partial.as_slice() else {
-                    return None;
-                };
-                let (instance, wrapper_id) = Self::resolve_sort_builtin(self.module, inner_callee)?;
-                (instance, wrapper_id, comparator, array)
+                }
             }
             _ => return None,
         };
@@ -7583,13 +8613,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         argument: &TypedExpr,
         callee: &TypedExpr,
     ) -> Option<String> {
-        let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+        let (instance, wrapper_id, comparator) = if let TypedExprKind::Call(inner_callee, partial) =
+            &callee.kind
+            && let [comparator] = partial.as_slice()
+            && let Some((instance, wrapper_id)) =
+                Self::resolve_sort_builtin(self.module, inner_callee)
+        {
+            (instance, wrapper_id, comparator)
+        } else if let Some((instance, comparator, wrapper_id)) =
+            Self::resolve_unary_sort_builtin(self.module, callee)
+        {
+            (instance, Some(wrapper_id), comparator)
+        } else {
             return None;
         };
-        let [comparator] = partial.as_slice() else {
-            return None;
-        };
-        let (instance, wrapper_id) = Self::resolve_sort_builtin(self.module, inner_callee)?;
         if Self::expr_contains_jump(comparator)
             || matches!(comparator.kind, TypedExprKind::BorrowOperand(_))
         {

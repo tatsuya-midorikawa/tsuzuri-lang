@@ -1242,3 +1242,79 @@ fn ashr_i8x16 x c = x >>> c
         assert!(!simd_body.contains("@llvm.wasm.swizzle("), "{unchanged}");
     }
 }
+
+#[test]
+fn ps09_fused_integer_minmax_emits_deduplicated_intrinsics_for_native_and_wasm_simd() {
+    let source = r#"
+@inline(never)
+def map_max_i64 :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.max
+
+@inline(never)
+def map_min_i32 :: ref [i32] -> i32 = \xs ->
+    xs |> Array.map (\v -> v * 3i + 1i) |> Array.min
+
+@inline(never)
+def map_max_u64 :: ref [i64u] -> i64u = \xs ->
+    xs |> Array.map (\v -> v + 1ul) |> Array.max
+
+@inline(never)
+def float_max_f64 :: ref [f64] -> f64 = \xs ->
+    xs |> Array.map (\v -> v * 2.0) |> Array.max
+
+def main :: unit -> i32 = \() ->
+    let a = [1, 5, 3]
+    let b = [10i, -2i, 7i]
+    let c = [4ul, 9ul, 2ul]
+    let d = [1.0, 2.5, -0.0]
+    if map_max_i64 (ref a) == 16 && map_min_i32 (ref b) == -5i && map_max_u64 (ref c) == 10ul && float_max_f64 (ref d) == 5.0 then 0 else 1
+"#;
+    let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let options = |wasm, wasm_simd128| llvm::EmitOptions {
+        entry: llvm::Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: llvm::Allocator::System,
+        f16: llvm::F16Path::Soft,
+    };
+    let native = llvm::emit_simplified(&module, options(false, false)).unwrap();
+    let wasm_simd = llvm::emit_simplified(&module, options(true, true)).unwrap();
+    for (label, ir) in [("native", &native), ("wasm_simd", &wasm_simd)] {
+        assert!(
+            function_body(ir, "@tz.fn.Main.map_max_i64").contains("@llvm.smax.i64("),
+            "{label} map_max_i64 must use @llvm.smax.i64"
+        );
+        assert!(
+            function_body(ir, "@tz.fn.Main.map_min_i32").contains("@llvm.smin.i32("),
+            "{label} map_min_i32 must use @llvm.smin.i32"
+        );
+        assert!(
+            function_body(ir, "@tz.fn.Main.map_max_u64").contains("@llvm.umax.i64("),
+            "{label} map_max_u64 must use @llvm.umax.i64"
+        );
+        assert_eq!(
+            ir.matches("declare i64 @llvm.smax.i64(i64, i64)").count(),
+            1,
+            "{label} must deduplicate @llvm.smax.i64 declaration"
+        );
+        assert_eq!(
+            ir.matches("declare i32 @llvm.smin.i32(i32, i32)").count(),
+            1,
+            "{label} must deduplicate @llvm.smin.i32 declaration"
+        );
+        assert_eq!(
+            ir.matches("declare i64 @llvm.umax.i64(i64, i64)").count(),
+            1,
+            "{label} must deduplicate @llvm.umax.i64 declaration"
+        );
+        let fbody = function_body(ir, "@tz.fn.Main.float_max_f64");
+        assert!(
+            !fbody.contains("@llvm.smax")
+                && !fbody.contains("@llvm.maxnum")
+                && !fbody.contains("select i1"),
+            "{label} float_max_f64 must preserve IEEE-754 float branch semantics:\n{fbody}"
+        );
+    }
+}

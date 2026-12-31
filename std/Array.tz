@@ -694,10 +694,8 @@ def fold_back2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'state -> 'state) -> 
 def reduce :: Copy<'a> => own ('a -> 'a -> 'a) -> ref ['a] -> 'a = \folder values ->
     assert (values.length > 0)
     let mut state = values[0]
-    let mut index = 1
-    while index < values.length do
+    for index in 1 ..< values.length do
         state = folder state values[index]
-        index = index + 1
     state
 
 /// Folds the elements from right to left, starting from the last one; traps when `values` is empty.
@@ -1190,17 +1188,12 @@ private def max_index :: Ord<'a> => ref ['a] -> i64 = \values ->
 /// Array.min [3, 1, 2]
 /// ```
 def min :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
-    let mut best: Maybe<'a> = Maybe.None
-    for value in values do
-        match best with
-        | Maybe.None -> best = Maybe.Some value
-        | Maybe.Some current ->
-            if value < current then best = Maybe.Some value
-    match best with
-    | Maybe.Some value -> value
-    | Maybe.None ->
-        assert false
-        unreachable ()
+    assert (values.length > 0)
+    let mut best = values[0]
+    for index in 1 ..< values.length do
+        let value = values[index]
+        if value < best then best = value
+    best
 
 /// The largest element (the first of equal ones); traps when `values` is empty.
 ///
@@ -1211,17 +1204,12 @@ def min :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
 /// Array.max [3, 1, 2]
 /// ```
 def max :: (Ord<'a>, Copy<'a>) => ref ['a] -> 'a = \values ->
-    let mut best: Maybe<'a> = Maybe.None
-    for value in values do
-        match best with
-        | Maybe.None -> best = Maybe.Some value
-        | Maybe.Some current ->
-            if value > current then best = Maybe.Some value
-    match best with
-    | Maybe.Some value -> value
-    | Maybe.None ->
-        assert false
-        unreachable ()
+    assert (values.length > 0)
+    let mut best = values[0]
+    for index in 1 ..< values.length do
+        let value = values[index]
+        if value > best then best = value
+    best
 
 /// Like `min`, but returns a reference to the element, so the elements need not be `Copy`.
 ///
@@ -1513,7 +1501,8 @@ def indexed :: Copy<'a> => ref ['a] -> [(i64 * 'a)] = \values -> new [(i64 * 'a)
 /// Array.pairwise [1, 2, 3]
 /// ```
 def pairwise :: Copy<'a> => ref ['a] -> [('a * 'a)] = \values ->
-    if values.length < 2 then [] else new [('a * 'a)](values.length - 1, \index -> (values[index], values[index + 1]))
+    let n = if values.length < 2 then 0 else values.length - 1
+    new [('a * 'a)](n, \index -> (values[index], values[index + 1]))
 
 /// Copies of every run of `size` adjacent elements, in order; traps when `size` is not positive.
 ///
