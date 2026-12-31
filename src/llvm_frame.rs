@@ -466,6 +466,29 @@ impl FunctionEmitter<'_, '_> {
                 then_branch,
                 else_branch,
             } => {
+                if let Some(leaves) = self.scalar_phi_paths(&expression.ty) {
+                    let ty = &expression.ty;
+                    let [
+                        ((then_leaves, mut frames), then_end),
+                        ((else_leaves, else_frames), else_end),
+                    ] = self.meet_branches(condition, then_branch, else_branch, |this, branch| {
+                        this.unmarked_frames += 1;
+                        let (value, branch_frames) = this.frame_inner(branch);
+                        this.unmarked_frames -= 1;
+                        let extracted = this.extract_phi_leaves(ty, &value, &leaves);
+                        (extracted, branch_frames)
+                    });
+                    frames.extend(else_frames);
+                    let value = self.join_phi_leaves(
+                        ty,
+                        &leaves,
+                        &then_leaves,
+                        &then_end,
+                        &else_leaves,
+                        &else_end,
+                    );
+                    return (value, frames);
+                }
                 let [
                     ((then_value, mut frames), then_end),
                     ((else_value, else_frames), else_end),

@@ -2605,7 +2605,16 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// Zeroes the storage of `ty` at `pointer`, which belongs to `local`, after its drop.
+    /// PM39 (FP-F11): in `DropPlanMode::Static` without debug info, expression temporary slots
+    /// (`local.is_none()`) are dropped once at scope/jump exit and never observed again, so the
+    /// trailing zero store is omitted directly.
     pub(super) fn zero_dropped(&mut self, local: Option<usize>, ty: &Type, pointer: &str) {
+        if local.is_none()
+            && self.globals.drop_plan == DropPlanMode::Static
+            && self.debug_scope.is_none()
+        {
+            return;
+        }
         let start = self.lines.len();
         self.store_preserving_padding(ty, "zeroinitializer", pointer);
         if let Some(id) = local
