@@ -2798,3 +2798,389 @@ test "gb91 rule1 capture order and forwarded early return" =
         }
     }
 }
+
+fn assert_no_indirect_or_alloc(ir: &str, roots: &[&str]) {
+    let mut visited = std::collections::BTreeSet::new();
+    let mut pending: Vec<String> = roots.iter().map(|r| (*r).to_owned()).collect();
+    while let Some(name) = pending.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        let fn_body = body(ir, &name);
+        for line in fn_body.lines().filter(|line| line.contains("call ")) {
+            if line.contains("@llvm.") {
+                continue;
+            }
+            let (_, call) = line.split_once("call ").unwrap();
+            let (_, target) = call
+                .split_once('@')
+                .unwrap_or_else(|| panic!("indirect call in {name}: {line}"));
+            let target = target.split('(').next().unwrap();
+            assert_ne!(
+                target, "tz.alloc",
+                "heap alloc in {name}: {line}\n{fn_body}"
+            );
+            assert_ne!(
+                target, "tz.closure.clone",
+                "closure clone in {name}: {line}\n{fn_body}"
+            );
+            if target.starts_with("tz.specialized.") || target.starts_with("tz.fn.$lambda.") {
+                pending.push(target.to_owned());
+            }
+        }
+    }
+}
+
+#[test]
+fn ps06_compose5_local_bindings_and_transitive_spec_zero_alloc_zero_indirect() {
+    let source = r#"
+def fp_compose5 :: ref [i64] -> i64 = \xs ->
+    let f = (\v -> v * 3) >> (\v -> v + 1) >> (\v -> v ^ 5) >> (\v -> v + 3) >> (\v -> v + 4)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def fp_compose_back :: ref [i64] -> i64 = \xs ->
+    let f = (\v -> v + 4) << (\v -> v * 3)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def fp_compose_map_sum :: ref [i64] -> i64 = \xs ->
+    let f = (\v -> v * 2) >> (\v -> v + 1)
+    xs |> Array.map f |> Array.sum
+
+def fp_local_fold :: ref [i64] -> i64 = \xs ->
+    let step = \acc x -> acc + x * 2 + 1
+    Array.fold step 0 xs
+
+def fp_let_capture :: ref [i64] -> i64 = \xs ->
+    let table = new [i64](4, \i -> i * 10 + 1)
+    let f = \v -> table[v & 3]
+    Array.fold (\acc v -> acc + f v) 0 xs + table.length
+
+@inline(never)
+def param_direct :: own (i64 -> i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold f 0 xs
+
+@inline(never)
+def param_wrapped :: own (i64 -> i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold (\acc v -> f acc v) 0 xs
+
+def fp_param_direct :: own i64 -> ref [i64] -> i64 = \k xs ->
+    param_direct (\acc v -> acc + v * k + 1) xs
+
+def fp_param_wrapped :: own i64 -> ref [i64] -> i64 = \k xs ->
+    param_wrapped (\acc v -> acc + v * k + 1) xs
+
+@inline(never)
+def lvl3 :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold (\acc v -> acc + f v) 0 xs
+
+@inline(never)
+def lvl2 :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> lvl3 f xs
+
+@inline(never)
+def lvl1 :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> lvl2 f xs
+
+def fp_levels_noinline :: own i64 -> ref [i64] -> i64 = \k xs ->
+    lvl1 (\v -> v * k + 7) xs
+
+test "ps06 compose5 local bindings and transitive spec" =
+    let xs = [1, 2, 3, 4]
+    let start = Alloc.snapshot ()
+    assert (fp_compose5 (ref xs) == 54)
+    assert (fp_compose_back (ref xs) == 46)
+    assert (fp_compose_map_sum (ref xs) == 24)
+    assert (fp_local_fold (ref xs) == 24)
+    assert (fp_param_direct 3 (ref xs) == 34)
+    assert (fp_param_wrapped 3 (ref xs) == 34)
+    assert (fp_levels_noinline 3 (ref xs) == 58)
+    let used = Alloc.since start
+    assert (used.allocs == used.frees)
+    let cap_start = Alloc.snapshot ()
+    assert (fp_let_capture (ref xs) == 68)
+    let cap_used = Alloc.since cap_start
+    assert (cap_used.allocs == cap_used.frees)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_no_indirect_or_alloc(
+            &ir,
+            &[
+                "tz.fn.Main.fp_compose5",
+                "tz.fn.Main.fp_compose_back",
+                "tz.fn.Main.fp_compose_map_sum",
+                "tz.fn.Main.fp_local_fold",
+                "tz.fn.Main.fp_let_capture",
+                "tz.fn.Main.fp_param_direct",
+                "tz.fn.Main.fp_param_wrapped",
+                "tz.fn.Main.fp_levels_noinline",
+            ],
+        );
+        assert_eq!(ir, llvm::emit_simplified(&module, emit_opts).unwrap());
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn ps06_wrapped_union_record_tuple_and_branch_chosen_closures() {
+    let source = r#"
+union Transform = Apply of (i64 -> i64)
+
+def apply_maybe :: Maybe<i64 -> i64> -> ref [i64] -> i64 = \mf xs ->
+    match mf with
+    | Some f -> Array.fold (\acc v -> acc + f v) 0 xs
+    | None -> 0
+
+def apply_result :: Result<i64 -> i64, i64> -> ref [i64] -> i64 = \rf xs ->
+    match rf with
+    | Ok f -> Array.fold (\acc v -> acc + f v) 0 xs
+    | Error fallback -> fallback
+
+def apply_newtype :: Transform -> ref [i64] -> i64 = \t xs ->
+    match t with
+    | Apply f -> Array.fold (\acc v -> acc + f v) 0 xs
+
+def fp_wrapped_unions :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let m: Maybe<i64 -> i64> = Some (\v -> v * k + 1)
+    let r: Result<i64 -> i64, i64> = Ok (\v -> v + k)
+    let t = Apply (\v -> v * 2)
+    apply_maybe m xs + apply_result r xs + apply_newtype t xs
+
+record Strategy { scale: i64 -> i64, shift: i64 -> i64 }
+
+def run_strategy_inline :: ref Strategy -> ref [i64] -> i64 = \s xs ->
+    Array.fold (\acc v -> acc + s.shift (s.scale v)) 0 xs
+
+@inline(never)
+def run_strategy_noinline :: ref Strategy -> ref [i64] -> i64 = \s xs ->
+    Array.fold (\acc v -> acc + s.shift (s.scale v)) 0 xs
+
+def fp_strategy_inline :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let s = Strategy { scale: \v -> v * k + 1, shift: \v -> v + 7 }
+    run_strategy_inline (ref s) xs
+
+def fp_strategy_noinline :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let s = Strategy { scale: \v -> v * k + 1, shift: \v -> v + 7 }
+    run_strategy_noinline (ref s) xs
+
+def run_tuple_strategy :: own ((i64 -> i64) * (i64 -> i64)) -> ref [i64] -> i64 = \pair xs ->
+    match pair with
+    | (scale, shift) -> Array.fold (\acc v -> acc + shift (scale v)) 0 xs
+
+def fp_tuple_strategy :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let pair = (\v -> v * k + 1, \v -> v + 7)
+    run_tuple_strategy pair xs
+
+def fp_chosen_if :: own bool -> own i64 -> ref [i64] -> i64 = \c k xs ->
+    let f: i64 -> i64 = if c then (\v -> v * k + 1) else (\v -> v * k)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def fp_chosen_match :: own i64 -> own i64 -> ref [i64] -> i64 = \tag k xs ->
+    let f: i64 -> i64 = match tag with
+        | 0 -> (\v -> v + k)
+        | 1 -> (\v -> v * k)
+        | _ -> (\v -> v - k)
+    Array.fold (\acc v -> acc + f v) 0 xs
+
+def fp_chosen_direct :: own bool -> own i64 -> own i64 -> i64 = \c k x ->
+    (if c then (\v -> v * k + 1) else (\v -> v + k)) x
+
+def fp_chosen_effect_order :: unit -> i64 = \() ->
+    let mut trace = 0
+    let f: i64 -> i64 =
+        if ({ trace = trace * 10 + 1; true }) then (\v -> v + 10) else (\v -> v + 20)
+    let r1 = f ({ trace = trace * 10 + 2; 5 })
+    let r2 = f ({ trace = trace * 10 + 3; 6 })
+    trace * 100 + r1 + r2
+
+test "ps06 wrapped union record tuple and branch chosen closures" =
+    let xs = [1, 2, 3, 4]
+    let start = Alloc.snapshot ()
+    assert (fp_wrapped_unions 3 (ref xs) == 34 + 22 + 20)
+    assert (fp_strategy_inline 3 (ref xs) == 62)
+    assert (fp_strategy_noinline 3 (ref xs) == 62)
+    assert (fp_tuple_strategy 3 (ref xs) == 62)
+    assert (fp_chosen_if true 3 (ref xs) == 34)
+    assert (fp_chosen_if false 3 (ref xs) == 30)
+    assert (fp_chosen_match 0 3 (ref xs) == 22)
+    assert (fp_chosen_match 1 3 (ref xs) == 30)
+    assert (fp_chosen_match 2 3 (ref xs) == -2)
+    assert (fp_chosen_direct true 3 5 == 16)
+    assert (fp_chosen_direct false 3 5 == 8)
+    assert (fp_chosen_effect_order () == 12331)
+    let used = Alloc.since start
+    assert (used.allocs == used.frees)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_no_indirect_or_alloc(
+            &ir,
+            &[
+                "tz.fn.Main.fp_wrapped_unions",
+                "tz.fn.Main.fp_strategy_inline",
+                "tz.fn.Main.fp_strategy_noinline",
+                "tz.fn.Main.fp_tuple_strategy",
+                "tz.fn.Main.fp_chosen_if",
+                "tz.fn.Main.fp_chosen_match",
+                "tz.fn.Main.fp_chosen_direct",
+                "tz.fn.Main.fp_chosen_effect_order",
+            ],
+        );
+        assert_eq!(ir, llvm::emit_simplified(&module, emit_opts).unwrap());
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn ps06_higher_order_io_combinators_zero_thunk_alloc() {
+    let source = r#"
+def repeat_io :: own i64 -> own (i64 -> IO<i64>) -> IO<i64> = \n f -> IO {
+    let mut i = 0
+    let mut total = 0
+    while i < n do
+        let! v = f i
+        total = total + v
+        i = i + 1
+    return total
+}
+
+def for_each_io :: own (i64 -> IO<i64>) -> ref [i64] -> IO<i64> = \f xs -> IO {
+    let mut total = 0
+    for x in xs do
+        let! v = f x
+        total = total + v
+    return total
+}
+
+def rec retry_io :: own i64 -> own (i64 -> IO<i64>) -> IO<i64> = \n f -> IO {
+    if n <= 0 then return 0
+    else
+        let! v = f n
+        let! rest = retry_io (n - 1) f
+        return v + rest
+}
+
+io def run_repeat :: own i64 -> own i64 -> i64 = \n k ->
+    let! total = repeat_io n (\i -> IO { return i * k + 1 })
+    total
+
+io def run_for_each :: own i64 -> ref [i64] -> i64 = \k xs ->
+    let! total = for_each_io (\x -> IO { return x * k + 2 }) xs
+    total
+
+io def run_retry :: own i64 -> own i64 -> i64 = \n k ->
+    let! total = retry_io n (\i -> IO { return i * k + 1 })
+    total
+
+test "ps06 higher order io combinators allocate zero thunks" =
+    let xs = [1, 2, 3, 4]
+    let start = Alloc.snapshot ()
+    assert (run_repeat 10 3 == 145)
+    assert (run_for_each 3 (ref xs) == 38)
+    assert (run_retry 10 3 == 175)
+    let used = Alloc.since start
+    assert (used.allocs == 0)
+    assert (used.frees == 0)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_no_indirect_or_alloc(
+            &ir,
+            &[
+                "tz.fn.Main.run_repeat",
+                "tz.fn.Main.run_for_each",
+                "tz.fn.Main.run_retry",
+            ],
+        );
+        assert_eq!(ir, llvm::emit_simplified(&module, emit_opts).unwrap());
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

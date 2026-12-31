@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-C04〜FP-C09、FP-C11、FP-C22、FP-C23）・[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) |
 | 親 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 担当提案 ID | FP-C04, FP-C05, FP-C06, FP-C07, FP-C08, FP-C09, FP-C11, FP-C22, FP-C23 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（言語仕様を変えない内部簡約・特殊化・コード生成改善） |
 | 主な影響ファイル | `src/call_specialization.rs`, `src/llvm_simplify.rs`, `src/llvm_io_direct.rs`, `src/llvm/emitter_expr.rs`, `tests/suite_codegen.rs`, `tests/computations.mjs` |
@@ -62,5 +62,18 @@
 
 ## 受け入れ条件
 
-- [ ] ローカル変数束縛・`>>` 5 段合成・レコード格納関数フィールド・分岐選択クロージャのプローブすべてで間接呼び出しとクロージャヒープ確保が **0 回**になる。
-- [ ] 高階 `io` コンビネータ（`repeat_io`／`for_each_io` 等）のループ内で `IO` サンク確保が 0 回になり、`computations.mjs` が通過する。
+- [x] ローカル変数束縛・`>>` 5 段合成・レコード格納関数フィールド・分岐選択クロージャのプローブすべてで間接呼び出しとクロージャヒープ確保が **0 回**になる。
+- [x] 高階 `io` コンビネータ（`repeat_io`／`for_each_io` 等）のループ内で `IO` サンク確保が 0 回になり、`computations.mjs` が通過する。
+
+## 完了の記録
+
+- `src/llvm_simplify.rs`:
+  - `Maybe<A -> B>`・`Result<A -> B, E>`・単一関数ペイロードの新タイプ共用体（`ref` 借用経由を含む）に格納された既知クロージャを `env_ctor_known` で追跡し、`match` 分岐を直接呼び出しへ簡約した（FP-C04）。
+  - `if`／`match` で 2〜4 種の既知クロージャから選択されるローカル束縛および直接呼び出し（`(if c then f else g) x`）を、`KnownChoice` によるタグ分岐と直接呼び出しへ展開し、クロージャ構築を除去した（FP-C05、FP-C22）。
+  - レコードおよびタプルの関数フィールド（`ref` 借用・分解 `match`・`env_pure_agg` による不要コピー除去を含む）の伝播・インライン展開を拡張した（FP-C06）。
+  - ローカル関数束縛の読み取り専用キャプチャ（`KnownArg::ReadOnlyLocal`）と HOF 引数スコープキャプチャ（`KnownArg::ScopedLocal`）を追加し、`>>`／`<<` 多段合成やローカル関数変数経由の標準ライブラリ・融合対象ビルトイン呼び出しが正規化されるようにした（FP-C07、FP-C08、FP-C11）。
+  - インライン展開後に現れる `IO.run (IO.thunk work)` および `IO.run (direct_fn args)` を、`watches`／`drops_unseen` のドロップ順序条件を保ちつつ直接呼び出しへ変換した（FP-C23）。
+- `src/call_specialization.rs`・`src/llvm/emitter_expr.rs`・`src/llvm_io_direct.rs`:
+  - タプル内コールバック・ブロック内ローカル別名・`IO` 戻り値クロージャ借用への特殊化対応、レコード／タプル束縛時の `known_field_closures` 登録、無キャプチャ関数値の静的記述子 `{ ptr @tz.desc..., ptr null }` 出力（FP-C09）、および到達不能だった `BorrowOperand` 検査の削除を反映した。
+  - `llvm_io_direct.rs` の `IO.run (IO.thunk work)` 直接化と、特殊化済み高階 `IO` コンビネータ内の `IO.run (f args...)` 直接呼び出し（`try_emit_direct_io_call`、FP-C23）を追加した。
+- `tests/call_specialization.rs`: `ps06_compose5_local_bindings_and_transitive_spec_zero_alloc_zero_indirect`、`ps06_wrapped_union_record_tuple_and_branch_chosen_closures`、`ps06_higher_order_io_combinators_zero_thunk_alloc` の 3 件の回帰・境界テスト（Native / Wasm32、`-O0` / `-O3`）を追加した。
