@@ -3372,3 +3372,40 @@ bad:
         }
     }
 }
+
+/// GE34: `tsuzuri_main` prints nothing, so the entry of a library drops its value without the
+/// `Display` conversion of an executable.
+#[test]
+fn a_library_entry_does_not_convert_the_value_that_it_drops() {
+    let module = crate::analyze(
+        "record Ratio { count: i64 }\n\
+         instance Display<Ratio> {\n    fn display x = if 1 / x.count > 0 then \"a\" else \"b\"\n}\n\
+         io def quiet :: i64 -> i64 = \\n -> n + 1\n\
+         Ratio { count: quiet 1 }\n",
+    )
+    .unwrap();
+    let drops_value = |ir: &str| {
+        let start = ir
+            .match_indices("\ndefine ")
+            .map(|(start, _)| start + 1)
+            .find(|&start| ir[start..].lines().next().unwrap().contains("$entry"))
+            .unwrap_or_else(|| panic!("no entry:\n{ir}"));
+        let body = &ir[start..start + ir[start..].find("\n}").unwrap()];
+        body.contains("@tz.builtin.ignore.")
+    };
+    for wasm in [false, true] {
+        let options = |entry| EmitOptions {
+            entry,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: true,
+            allocator: Allocator::default(),
+            f16: F16Path::Soft,
+        };
+        let library = emit_with_options(&module, options(Entry::Library)).unwrap();
+        assert!(drops_value(&library), "{library}");
+        let console = emit_with_options(&module, options(Entry::Console)).unwrap();
+        assert!(!drops_value(&console), "{console}");
+    }
+}

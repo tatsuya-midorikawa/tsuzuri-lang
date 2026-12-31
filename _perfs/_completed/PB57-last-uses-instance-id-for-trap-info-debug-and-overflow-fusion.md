@@ -62,7 +62,7 @@
 - [x] `--trap-info` での `reduce/pipeline-fold`・`weighted/filter-map-sum`・`find/map-exists` の命令数比が既定 `-O3` と同水準になり、トラップ位置テストが全件一致する。
 - [x] `--overflow-report` でオーバーフロー報告位置と報告の順序を変えずに融合が有効になる。
 - [ ] `--coverage` でカバレッジ結果を変えずに融合が有効になる。カバレッジが実行回数を数えない関数（依存パッケージと標準ライブラリの関数）では簡約と融合が有効になった。実行回数を数える関数（ルートパッケージの関数とラムダ）は書き換えていないので、未達とする（決定事項 D2）。
-- [ ] `-g -O3` で `hof/compose5`・`state-builder/state-ce`・`state/rec` の命令数比が既定 `-O3` と同水準になり、`debug_info.mjs` が通過する。命令数比は達成した。`debug_info.mjs` は、ベースにある失敗（「検証結果」を参照）より後の手順が未確認である。
+- [x] `-g -O3` で `hof/compose5`・`state-builder/state-ce`・`state/rec` の命令数比が既定 `-O3` と同水準になり、`debug_info.mjs` が通過する。命令数比は達成した。`debug_info.mjs` は、実装の時点ではベースにある失敗（「検証結果」を参照）で停止したが、GE34 の修正後に最後まで通過した（2026-12-31）。
 
 ## 決定事項
 
@@ -113,7 +113,7 @@
 | `node tests/allocator.mjs target/debug/tsuzuri` | このレーンのベースにある既知の失敗（`zero-counting-O3`）で停止。この手順を除いた残りの手順は未確認 |
 | `node tests/debug_info.mjs target/debug/tsuzuri`（`TSUZURI_CLANG`・`TSUZURI_LLVM_LINK`・`TSUZURI_DWARFDUMP` に Homebrew の LLVM 23 を指定） | ベースにある失敗で停止（下記）。この手順を除いた残りの手順は未確認 |
 
-`tests/debug_info.mjs` は、このレーンのベースと `main` のどちらでも、GD59 の wasm32 の手順で失敗する。`IO.puts (str (half 84))` だけをトップレベルに持つ `Main.tz` を `--target wasm32` でビルドすると `E2004`（WebAssembly のモジュールにエントリポイントがない）になる。E40（2026-12-29）で `IO.puts` が `unit` を返す `io def` になり、`llvm::io_entry`（結果の型が `IO.IO` のエントリ）に当たらなくなったためで、PB57 の変更とは関係がない。[GE34](../../_features/GE34-wasm-entry-point-for-top-level-direct-io-code.md) で扱う。
+`tests/debug_info.mjs` は、このレーンのベースと `main` のどちらでも、GD59 の wasm32 の手順で失敗する。`IO.puts (str (half 84))` だけをトップレベルに持つ `Main.tz` を `--target wasm32` でビルドすると `E2004`（WebAssembly のモジュールにエントリポイントがない）になる。E40（2026-12-29）で `IO.puts` が `unit` を返す `io def` になり、`llvm::io_entry`（結果の型が `IO.IO` のエントリ）に当たらなくなったためで、PB57 の変更とは関係がない。[GE34](../../_features/_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md) で扱う。
 
 ### 計測（命令数比。`benchmarks/run-styles.mjs --samples 3 --opt O3 --profiles trapinfo,debug --no-frees`、開発ビルドのコンパイラ、Apple clang 21、macOS arm64、並走負荷あり）
 

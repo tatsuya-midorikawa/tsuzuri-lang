@@ -275,6 +275,26 @@ try {
     assert.ok(rExports.includes("tsuzuri_alloc") && rExports.includes("tsuzuri_free"), `wasm64 read O${optimization}: ${rExports}`);
   }
   console.log("WASM64: PM26 write-only allocator export omission passed");
+
+  // GE34: top-level code that calls an `io def` is an entry, as a `def main` is.
+  const topLevel = join(directory, "top-level-io");
+  mkdirSync(topLevel);
+  writeFileSync(join(topLevel, "Main.tz"), 'IO.puts "42"\n');
+  for (const optimization of [0, 3]) {
+    const output = join(directory, `top-level-io-${optimization}.wasm`);
+    cli(["build", topLevel, "--target", "wasm64", `-O${optimization}`, "-o", output]);
+    let written = "";
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(output)), { tsuzuri_io: {
+      write(destination, pointer, length) {
+        assert.equal(destination, 1);
+        written += Buffer.from(exports.memory.buffer, Number(pointer), Number(length)).toString();
+        return 0;
+      },
+    } });
+    assert.equal(exports.tsuzuri_main(), 0);
+    assert.equal(written, "42\n", `wasm64 top-level IO O${optimization}`);
+  }
+  console.log("WASM64: GE34 top-level IO entry passed");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

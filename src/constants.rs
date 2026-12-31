@@ -649,6 +649,7 @@ fn check_constant_lambdas_ownership(
         unions: types.unions.to_vec(),
         functions: subset_functions,
         entry: None,
+        entry_calls_io: false,
         tests: Vec::new(),
         benches: Vec::new(),
         warnings: Vec::new(),

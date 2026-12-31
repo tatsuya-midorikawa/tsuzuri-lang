@@ -1,23 +1,30 @@
 use super::*;
 
+/// The `tsuzuri_main` of top-level code. It runs the code, then the `IO<T>` action that the code
+/// may end with, and drops the result: `tsuzuri_main` never prints one.
 pub(super) fn entry(mut emitter: FunctionEmitter<'_, '_>) -> String {
-    let main = emitter.function;
-    let Type::Record(_, arguments) = &main.signature.result else {
-        unreachable!()
-    };
-    let payload = &arguments[0];
-    let result_type = emitter.ty(&main.signature.result);
-    let action = emitter.value(format!(
+    let returned = &emitter.function.signature.result;
+    let result_type = emitter.ty(returned);
+    let value = emitter.value(format!(
         "call fastcc {result_type} @tz.fn.{}()",
         emitter.globals.function_name(emitter.function_id)
     ));
-    let work = emitter.value(format!("extractvalue {result_type} {action}, 0"));
-    let (code, environment) = emitter.closure_parts(&work);
-    let result = emitter.value(format!(
-        "call {} {code}(i8 0, ptr {environment}, i1 false)",
-        emitter.ty(payload)
-    ));
-    if *payload == Type::Integer(32, true) {
+    let action = match returned {
+        Type::Record(_, arguments) if io_entry(emitter.module) => Some(&arguments[0]),
+        _ => None,
+    };
+    let (payload, result) = if let Some(payload) = action {
+        let work = emitter.value(format!("extractvalue {result_type} {value}, 0"));
+        let (code, environment) = emitter.closure_parts(&work);
+        let result = emitter.value(format!(
+            "call {} {code}(i8 0, ptr {environment}, i1 false)",
+            emitter.ty(payload)
+        ));
+        (payload, result)
+    } else {
+        (returned, value)
+    };
+    if action == Some(&Type::Integer(32, true)) {
         // An `IO<i32>` entry returns its value as the process exit code.
         emitter.instruction(format!("ret i32 {result}"));
     } else {

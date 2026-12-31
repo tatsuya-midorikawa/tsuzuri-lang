@@ -3313,6 +3313,9 @@ pub struct FunctionOrigin {
     pub(crate) computation_builder: bool,
     /// A49: whether this function declared `const` parameters or referenced one as a value.
     pub(crate) const_generic: bool,
+    /// GE34: whether this is an `$entry` whose body `entry_result` ended with the `Display`
+    /// conversion of its value. Only an executable prints the text.
+    pub(crate) displays_result: bool,
 }
 
 /// A set of effect attributes (`crate::syntax::EffectKind`), one bit each (A20).
@@ -3364,6 +3367,7 @@ impl FunctionOrigin {
             user_written_body: true,
             computation_builder: false,
             const_generic: false,
+            displays_result: false,
         }
     }
 
@@ -3382,6 +3386,7 @@ impl FunctionOrigin {
             trusted: None,
             index_method: None,
             arithmetic_method: false,
+            displays_result: false,
             ..self
         }
     }
@@ -3440,6 +3445,9 @@ pub struct CheckedModule {
     pub unions: Vec<CheckedUnion>,
     pub functions: Vec<CheckedFunction>,
     pub entry: Option<usize>,
+    /// GE34: the entry calls an `io def` (`pure_rules::entry_calls_io`), in its abstract body or in
+    /// its specialized one. Set before any later pass that may inline such a call away.
+    pub(crate) entry_calls_io: bool,
     pub tests: Vec<CheckedTest>,
     /// The `bench` declarations, whose functions take an iteration count and return nanoseconds.
     pub benches: Vec<CheckedBench>,
@@ -10835,6 +10843,7 @@ fn check_modules_collect(
         unions,
         functions,
         entry,
+        entry_calls_io: false,
         tests,
         benches,
         warnings,
@@ -11174,6 +11183,7 @@ fn check_modules_collect(
         .is_none()
         .then(|| crate::timings::Phase::start("specialize"));
     classes.analyze_reflexive_eq(&module.functions);
+    let entry_writes_io = pure_rules::entry_calls_io(&module);
     let module = polymorph::specialize_saving(
         module,
         &classes,
@@ -11207,6 +11217,7 @@ fn check_modules_collect(
     let module = closures::lower_saving(module, can_save_snapshot.then_some(&mut saved_closures));
     drop(closures_time);
     let mut module = module?;
+    module.entry_calls_io = entry_writes_io || pure_rules::entry_calls_io(&module);
     if module.functions.iter().any(|function| {
         function.module == "$builtin"
             && function
@@ -11559,6 +11570,7 @@ fn check_modules_collect(
                     asserts_by_decl,
                     trusted_by_id,
                     abstract_fns: snap_abstract_fns,
+                    entry_writes_io,
                     semantic_user_fns: snap_semantic_user_fns,
                     name_uses,
                     fn_warnings: snap_fn_warnings,
@@ -11854,7 +11866,8 @@ impl<'a> BodyCheckContext<'a> {
                 }
             }
             if function.name == "$entry" {
-                entry_result(&mut function.body, self.names, self.classes, &self.types);
+                function.origin.displays_result =
+                    entry_result(&mut function.body, self.names, self.classes, &self.types);
                 function.signature.result = function.body.ty.clone();
             }
             function.constraints.extend(checker.constraints.clone());
@@ -12302,8 +12315,8 @@ fn validate_objc_builtins(
 /// M23: the first `T` of an `ObjC.Weak<T>` in `ty` that is not an Objective-C object type: in
 #[path = "check/ffi_objc_com.rs"]
 mod ffi_objc_com;
-pub(crate) use ffi_objc_com::constant_string;
 use ffi_objc_com::*;
+pub(crate) use ffi_objc_com::{constant_string, finish_entry};
 pub(crate) fn is_builtin_class(name: &str) -> bool {
     polymorph::BUILTIN_CLASSES.contains(&name)
 }

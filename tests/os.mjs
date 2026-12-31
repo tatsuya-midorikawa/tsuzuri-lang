@@ -3122,6 +3122,79 @@ process.exitCode = result.status ?? 1;
     assert.deepEqual(lines(runWasi("arguments", optimization, scratch("wasi-arguments", optimization))), ["[]", "ok:0:"]);
   }
 
+  // GE34: top-level code that calls an `io def` has the `tsuzuri_main` of a `def main` or of `IO<T>` code. Its
+  // result is dropped, also when it is an `i32`.
+  const topLevel = {
+    puts: { source: 'IO.puts "42"\n', output: "42\n" },
+    gets: { source: "let line = IO.gets ()\nline\n", output: "" },
+    code: { source: 'IO.puts "7"\n7i32\n', output: "7\n" },
+    // The conversion that an executable prints the value with would trap here.
+    display: { source: `record Ratio { name: string, count: i64 }
+instance Display<Ratio> {
+    fn display ratio = str (1 / ratio.count)
+}
+IO.puts "42"
+Ratio { name: String.upper "a name that needs a heap buffer", count: 0 }
+`, output: "42\n" },
+    exported: { source: "export def twice :: i64 -> i64 = \\n -> n * 2\nIO.puts (twice 21)\n", output: "42\n" },
+  };
+  for (const [name, { source, output }] of Object.entries(topLevel)) {
+    const directory = join(root, `project-top-level-${name}`);
+    mkdirSync(directory);
+    writeFileSync(join(directory, "Main.tz"), source);
+    writeFileSync(join(directory, "host.c"), `#undef NDEBUG
+#include <assert.h>
+#include "program.h"
+int main(void) {
+    for (int index = 0; index < 8; index++) assert(tsuzuri_main() == 0);
+    tsuzuri_allocation_stats stats;
+    tsuzuri_alloc_stats(&stats);
+    assert(stats.allocations == stats.frees && stats.live_bytes == 0);
+    return 0;
+}
+`);
+    execute(compiler, ["build", directory, "--emit", "header", "--allocator", "counting", "-o", join(directory, "program.h")]);
+    assert.match(readFileSync(join(directory, "program.h"), "utf8"), /^int32_t tsuzuri_main\(void\);$/m);
+    for (const optimization of optimizations) {
+      const module = join(directory, `program${optimization}.wasm`);
+      execute(compiler, ["build", directory, "--target", "wasm32", optimization, "-o", module]);
+      let written = "";
+      const { exports } = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(module)), { tsuzuri_io: {
+        read_line(out) {
+          new Uint8Array(exports.memory.buffer, out, 16).fill(0);
+          return 1; // the end of the input
+        },
+        write(destination, pointer, length) {
+          assert.equal(destination, 1);
+          written += Buffer.from(exports.memory.buffer, pointer, Number(length)).toString();
+          return 0;
+        },
+      } });
+      assert.equal(written, "", "the host decides when the entry runs");
+      assert.equal(exports.tsuzuri_main(), 0, `${name}${optimization}`);
+      assert.equal(written, output, `${name}${optimization}`);
+      if (name === "exported") assert.equal(exports.tz_twice(4n), 8n);
+
+      assert.equal(runWasi(`top-level-${name}`, optimization, scratch(`top-level-${name}`, optimization), { input: "a line\n" }).stdout, output);
+      assert.ok(wasiExports(`top-level-${name}`, optimization).includes("_start"));
+
+      const object = join(directory, `program${optimization}.o`);
+      const host = join(directory, `host${optimization}`);
+      execute(compiler, ["build", directory, "--emit", "object", "--allocator", "counting", optimization, "-o", object]);
+      execute(clang, [optimization, join(directory, "host.c"), object, "-lm", "-o", host]);
+      assert.equal(execute(host, [], { input: "a line that needs a heap buffer\n".repeat(8) }).stdout, output.repeat(8));
+    }
+  }
+  // Other top-level code runs only in an executable, so the module still needs an export.
+  for (const [name, source] of [["value", "1 + 41\n"], ["debug", "Debug.print 42\n"]]) {
+    const directory = join(root, `project-top-level-${name}`);
+    mkdirSync(directory);
+    writeFileSync(join(directory, "Main.tz"), source);
+    const rejected = execute(compiler, ["build", directory, "--target", "wasm32", "-o", join(directory, "program.wasm")], {}, false);
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.ok(rejected.stderr.includes("error[E2004]: a WebAssembly module needs 'def main', top-level code that calls an 'io def' or ends with IO<T>, or at least one 'export def' entry point"), rejected.stderr);
+  }
+
   // Standard input and output use the same host, with the contract of the native runtime.
   const wasiIo = program("wasi-io", `
 def main :: unit -> i32 = \\() ->

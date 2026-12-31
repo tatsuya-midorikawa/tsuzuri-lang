@@ -908,7 +908,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE31 | [`W1016`（`--warn perf`）の見逃し（ループにならない自己呼び出しの残りの複写、終端を含む `..` と `^k` のスライス）と、1 chunk のリストへの報告を減らす](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | P3 | M | GE20 | todo |
 | GE32 | [MCP の `tz_check` に `perf`・`stack_escape` の引数を追加し、`guide/workflow.md` で `--warn perf` を案内する](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | P3 | S | GE20 | todo |
 | GE33 | [`TSUZURI_BIN` を指定しない文書検査スクリプト（`gen-docs.mjs` など 5 本）が、古い `target/release/tsuzuri` を使って原因の分かりにくい失敗になる](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | P3 | S | – | todo |
-| GE34 | [`IO.puts …` をトップレベルに書いたプログラムが WebAssembly で `E2004` になり、ライブラリ出力から `tsuzuri_main` が消えるデグレの修正](GE34-wasm-entry-point-for-top-level-direct-io-code.md) | P1 | S | – | todo |
+| GE34 | [`IO.puts …` をトップレベルに書いたプログラムが WebAssembly で `E2004` になり、ライブラリ出力から `tsuzuri_main` が消えるデグレの修正](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md) | P1 | S | – | done（2026-12-31。`io def` を呼び出すトップレベルのコードにも `tsuzuri_main` を作る） |
 | GE35 | [`-g -O1`〜`-g -O3` で展開されたフレームの引数をデバッガに表示し、`tsuzuri test -g -O1` 以上のランナーで簡約を実行するかどうかを決める](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | P3 | M | PB57 | todo |
 | GE36 | [`tests/ai_cost.mjs` が Node.js 26 で失敗し、`integer_format.mjs`・`display_parse.mjs` が Python 3.9 で失敗する](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | P3 | S | – | todo |
 
@@ -2760,6 +2760,6 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 | [GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | 診断の精度 | `W1016` が報告しない 2 乗時間の形と、2 乗時間にならない 1 chunk のリストへの報告がある | 不要 |
 | [GE32](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | ツール（MCP・ガイド） | MCP の `tz_check` が `W1016`・`W1015` を返せず、`guide/workflow.md` が `--warn perf` を案内しない | 不要 |
 | [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | 開発ツール | `TSUZURI_BIN` を指定しない検査スクリプトが、古い release バイナリを使って失敗する | 不要 |
-| [GE34](GE34-wasm-entry-point-for-top-level-direct-io-code.md) | 不具合（デグレ） | トップレベルの `IO.puts …` が WebAssembly で `E2004` になり、`export def` との併用とライブラリ出力では `tsuzuri_main` がエラーなしで消える | 要承認（D1） |
+| [GE34](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md) | 不具合（デグレ） | トップレベルの `IO.puts …` が WebAssembly で `E2004` になり、`export def` との併用とライブラリ出力では `tsuzuri_main` がエラーなしで消える | 承認済み（D1 は案 A） |
 | [GE35](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | ツール（デバッグ情報） | `-g -O1`〜`-O3` で展開されたフレームに引数が表示されず、`tsuzuri test -g` のランナーは最適化レベルによらず簡約を実行しない | 不要（Phase 2 で動作を変える場合は確認） |
 | [GE36](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | 開発ツール（テスト） | `ai_cost.mjs` が Node.js 26 で、`integer_format.mjs` と `display_parse.mjs` が Python 3.9 で失敗する（CI の Node.js 24 と Python では成功する） | 不要 |

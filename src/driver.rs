@@ -5224,13 +5224,12 @@ fn build_complete_keyed_inner(
         ));
     }
     if options.emit == Emit::Wasm
-        && !llvm::io_entry(module)
-        && !llvm::main_entry(module)
+        && !llvm::host_entry(module)
         && !module.functions.iter().any(|function| function.exported)
     {
         return Err(driver_error_of(
             DiagnosticKind::EntryPointMissing,
-            "a WebAssembly module needs 'def main', top-level IO<T> entry-point code, or at least one 'export def' entry point",
+            "a WebAssembly module needs 'def main', top-level code that calls an 'io def' or ends with IO<T>, or at least one 'export def' entry point",
         ));
     }
     if options.emit == Emit::Shared && !module.functions.iter().any(|function| function.exported) {
@@ -5888,9 +5887,8 @@ fn build_complete_keyed_inner(
         }
     }
     drop(emit_time);
-    // Only a WASM module of a `def main` or an IO entry is a WASI command; objects leave `_start` to the embedder.
-    let wasi_command =
-        options.emit == Emit::Wasm && (llvm::io_entry(module) || llvm::main_entry(module));
+    // Only a WASM module with a `tsuzuri_main` is a WASI command; objects leave `_start` to the embedder.
+    let wasi_command = options.emit == Emit::Wasm && llvm::host_entry(module);
     // With `--wasm-host wasi` the standard IO, the OS APIs, and a command's `_start` come from
     // src/runtime/os-wasi.c.
     let wasi_runtime = options.wasm_host == Some(WasmHost::Wasi)
@@ -7803,7 +7801,7 @@ fn build_complete_keyed_inner(
             if wasi_runtime {
                 base_args.push(wasi_object.as_os_str().to_owned());
             }
-            if llvm::io_entry(module) || llvm::main_entry(module) {
+            if llvm::host_entry(module) {
                 base_args.push("--export=tsuzuri_main".into());
             }
             if options.trap_info {

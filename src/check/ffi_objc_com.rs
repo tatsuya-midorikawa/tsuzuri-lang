@@ -715,12 +715,13 @@ pub(in crate::check) fn validate_callbacks(module: &CheckedModule) -> Result<(),
 /// Top-level code prints a number, bool, character, or string and runs an
 /// `IO` action. Any other value prints through its `Display` instance, or is
 /// dropped when it has none, as `safe_add 2147483647 1` drops its `Result`.
+/// Returns whether `body` now ends with the `Display` conversion.
 pub(in crate::check) fn entry_result(
     body: &mut TypedExpr,
     names: &Names,
     classes: &polymorph::Classes,
     types: &TypeContext<'_>,
-) {
+) -> bool {
     let ty = body.ty.clone();
     let io = names.records.get("IO.IO").map(|info| info.id);
     if ty.is_scalar()
@@ -730,14 +731,22 @@ pub(in crate::check) fn entry_result(
         )
         || matches!(ty, Type::Record(id, _) if Some(id) == io)
     {
-        return;
+        return false;
     }
-    let (builtin, result) = if classes.holds("Display", &ty, types) {
-        (Builtin::ToString, Type::String)
+    let displays = classes.holds("Display", &ty, types);
+    let value = std::mem::replace(body, TypedExpr::error(body.span));
+    *body = if displays {
+        finish_entry(value, Builtin::ToString, Type::String)
     } else {
-        (Builtin::Ignore, Type::Unit)
+        finish_entry(value, Builtin::Ignore, Type::Unit)
     };
-    let span = body.span;
+    displays
+}
+
+/// The end of an `$entry`: a call of `builtin`, which takes the value of the entry.
+pub(crate) fn finish_entry(value: TypedExpr, builtin: Builtin, result: Type) -> TypedExpr {
+    let ty = value.ty.clone();
+    let span = value.span;
     let callee = TypedExpr {
         kind: TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
             builtin,
@@ -746,12 +755,11 @@ pub(in crate::check) fn entry_result(
         ty: Type::function(vec![ty], result.clone()),
         span,
     };
-    let value = std::mem::replace(body, TypedExpr::error(span));
-    *body = TypedExpr {
+    TypedExpr {
         kind: TypedExprKind::Call(Box::new(callee), vec![value]),
         ty: result,
         span,
-    };
+    }
 }
 
 /// The error type that a `try ... with` function leaves open. In a result
@@ -853,6 +861,7 @@ pub(in crate::check) fn recovery_module(
         unions,
         functions,
         entry: None,
+        entry_calls_io: false,
         tests: Vec::new(),
         benches: Vec::new(),
         warnings: Vec::new(),

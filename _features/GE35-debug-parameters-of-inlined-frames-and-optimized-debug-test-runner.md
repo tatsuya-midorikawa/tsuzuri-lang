@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PB57](../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
 | 後続 | – |
-| 関連 | [G08](_completed/G08-debug-info.md)・[GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)・[GE34](GE34-wasm-entry-point-for-top-level-direct-io-code.md)（`tests/debug_info.mjs` を最後まで実行できるようにする）・[PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) |
+| 関連 | [G08](_completed/G08-debug-info.md)・[GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)・[GE34](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md)（`tests/debug_info.mjs` を最後まで実行できるようにする）・[PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の決定事項 D4・D7 と、PB57 の統合時のレビューの指摘） |
 | 承認 | 不要（デバッグ情報の追加。生成コードの動作は変えない）。Phase 2 で `tsuzuri test -g` のランナーの簡約を有効にする場合は、PB57 の決定事項 D4 を変更するので、結果を添えて確認する |

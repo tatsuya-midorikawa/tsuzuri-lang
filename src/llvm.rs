@@ -583,7 +583,7 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
                 .filter(|function| function.exported)
                 .map(|function| format!("tz_{}", function.name)),
         );
-        if io_entry(module) || main_entry(module) {
+        if host_entry(module) {
             exports.insert("tsuzuri_main".into());
         }
     }
@@ -3269,6 +3269,27 @@ fn apply_derived_ord_fast<'a>(module: &'a CheckedModule) -> std::borrow::Cow<'a,
     std::borrow::Cow::Owned(owned)
 }
 
+/// `module` as `entry` runs it. `tsuzuri_main` gives its host no text, so the `$entry` of a library
+/// drops its value where an executable converts it with `Display` to print it (GE34).
+fn drop_undisplayed_result(
+    module: &CheckedModule,
+    entry: Entry,
+) -> std::borrow::Cow<'_, CheckedModule> {
+    let Some(id) = module.entry.filter(|&id| {
+        entry == Entry::Library && host_entry(module) && module.functions[id].origin.displays_result
+    }) else {
+        return std::borrow::Cow::Borrowed(module);
+    };
+    let TypedExprKind::Call(_, arguments) = &module.functions[id].body.kind else {
+        unreachable!("`entry_result` ends the entry with a call")
+    };
+    let body = crate::check::finish_entry(arguments[0].clone(), Builtin::Ignore, Type::Unit);
+    let mut owned = module.clone();
+    owned.functions[id].signature.result = Type::Unit;
+    owned.replace_body(id, body);
+    std::borrow::Cow::Owned(owned)
+}
+
 /// The rounds of simplification and fusion that `lower_std_builders` runs over a module.
 const FUSION_ROUNDS: usize = 12;
 
@@ -3471,8 +3492,9 @@ fn emit_program_tracked_with_reachability_stats(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<(EmittedWithReachability, SpecializationStats), Diagnostic> {
+    let hosted = drop_undisplayed_result(module, entry);
     let (inlined_module, tail_groups) =
-        lower_std_builders(module, instrumentation, wasm, FUSION_ROUNDS);
+        lower_std_builders(&hosted, instrumentation, wasm, FUSION_ROUNDS);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
@@ -4826,7 +4848,7 @@ entry:\n\
         .entry
         .is_some_and(|id| globals.main_thread.contains(&id))
         && entry == Entry::Library
-        && (main_entry(module) || io_entry(module));
+        && host_entry(module);
     let main_thread_runs: BTreeSet<usize> = match (entry, tests) {
         (Entry::BenchRunner, Some(selected)) => selected
             .iter()
@@ -4882,7 +4904,12 @@ entry:\n\
             &mut specializations,
         ));
     }
-    let io_wrapper = if matches!(entry, Entry::Library | Entry::Console) && io_entry(module) {
+    let wraps_entry = match entry {
+        Entry::Library => host_entry(module) && !main_entry(module),
+        Entry::Console => io_entry(module),
+        Entry::TestRunner | Entry::BenchRunner => false,
+    };
+    let io_wrapper = if wraps_entry {
         Some(io::entry(FunctionEmitter::new(
             module,
             &module.functions[module.entry.unwrap()],
@@ -6290,7 +6317,7 @@ fn header_full(module: &CheckedModule, trap_return: bool, allocator: Allocator) 
     }
     output.push_str(&host_abi::handle_typedefs(module));
     output.push_str(&host_abi::header_types(module));
-    if io_entry(module) || main_entry(module) {
+    if host_entry(module) {
         output.push_str("int32_t tsuzuri_main(void);\n");
     }
     output.push_str(&imports::header(module));
@@ -6339,8 +6366,9 @@ fn emit_program_sections_direct(
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     // Apply the same builder lowering to structured-section codegen-unit emission as
     // `emit_program_tracked_with_reachability`.
+    let hosted = drop_undisplayed_result(module, entry);
     let (inlined_module, tail_groups) =
-        lower_std_builders(module, instrumentation, wasm, FUSION_ROUNDS);
+        lower_std_builders(&hosted, instrumentation, wasm, FUSION_ROUNDS);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(
@@ -10110,6 +10138,7 @@ fn abi_type(ty: &Type) -> String {
     }
 }
 
+/// Whether the entry's result is an `IO<T>` action, which `tsuzuri_main` runs.
 pub fn io_entry(module: &CheckedModule) -> bool {
     let Some(main) = module.entry.map(|id| &module.functions[id]) else {
         return false;
@@ -10493,6 +10522,13 @@ pub fn main_entry(module: &CheckedModule) -> bool {
     module
         .entry
         .is_some_and(|id| module.functions[id].name == "main")
+}
+
+/// Whether a library or a WASM module defines `tsuzuri_main`, which its host calls to run the
+/// entry: a `def main`, top-level code that ends with an `IO<T>` action, or top-level code that
+/// calls an `io def` (GE34). Other top-level code runs only in an executable.
+pub fn host_entry(module: &CheckedModule) -> bool {
+    main_entry(module) || io_entry(module) || module.entry_calls_io
 }
 
 /// Whether `main` takes the command-line arguments.
