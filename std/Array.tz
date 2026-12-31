@@ -540,12 +540,11 @@ def map_fold_back :: Copy<'a> => own ('a -> 'state -> ('b * 'state)) -> own 'sta
 /// Array.collect (\x -> [x, x * 10]) [1, 2]
 /// ```
 def collect :: (Copy<'a>, Copy<'b>) => own ('a -> ['b]) -> ref ['a] -> ['b] = \mapping values ->
-    let mut parts = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        parts = Vec.push_owned (mapping values[index]) parts
-        index = index + 1
-    Array.concat (Vec.to_array parts)
+    let mut result = Vec.empty()
+    for value in values do
+        let chunk = mapping value
+        for item in chunk do Vec.push_mut item result
+    Vec.to_array result
 
 /// The values in the `Some` results of `chooser`, in the order of the elements.
 ///
@@ -1045,11 +1044,9 @@ def pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> 'b = \chooser value
 def partition :: Copy<'a> => own ('a -> bool) -> ref ['a] -> (['a] * ['a]) = \predicate values ->
     let mut accepted = Vec.empty()
     let mut rejected = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        if predicate values[index] then accepted = Vec.push_owned values[index] accepted
-        else rejected = Vec.push_owned values[index] rejected
-        index = index + 1
+    for value in values do
+        if predicate value then Vec.push_mut value accepted
+        else Vec.push_mut value rejected
     (Vec.to_array accepted, Vec.to_array rejected)
 
 /// The values of the `Ok` results of `partitioner` and those of its `Error` results, each in the order of the
@@ -1063,12 +1060,10 @@ def partition :: Copy<'a> => own ('a -> bool) -> ref ['a] -> (['a] * ['a]) = \pr
 def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref ['a] -> (['b] * ['c]) = \partitioner values ->
     let mut left = Vec.empty()
     let mut right = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        match partitioner values[index] with
-        | Result.Ok item -> left = Vec.push_owned item left
-        | Result.Error item -> right = Vec.push_owned item right
-        index = index + 1
+    for value in values do
+        match partitioner value with
+        | Result.Ok item -> Vec.push_mut item left
+        | Result.Error item -> Vec.push_mut item right
     (Vec.to_array left, Vec.to_array right)
 
 // ---- Aggregates ----
@@ -1419,9 +1414,14 @@ def zip3 :: ref ['a] -> ref ['b] -> ref ['c] -> [('a * 'b * 'c)] = \first second
 /// Array.unzip [(1, 'a'), (2, 'b')]
 /// ```
 def unzip :: ref [('a * 'b)] -> (['a] * ['b]) = \pairs ->
-    let left = new ['a](pairs.length, \index -> match pairs[index] with | (item, _) -> item)
-    let right = new ['b](pairs.length, \index -> match pairs[index] with | (_, item) -> item)
-    (left, right)
+    let mut left = Vec.with_cap pairs.length
+    let mut right = Vec.with_cap pairs.length
+    for pair in pairs do
+        match pair with
+        | (a, b) ->
+            Vec.__push_within a left
+            Vec.__push_within b right
+    (Vec.__into_array left, Vec.__into_array right)
 
 /// The first, second and third items of `triples`, as three arrays.
 ///
@@ -1431,10 +1431,16 @@ def unzip :: ref [('a * 'b)] -> (['a] * ['b]) = \pairs ->
 /// Array.unzip3 [(1, 'a', true), (2, 'b', false)]
 /// ```
 def unzip3 :: ref [('a * 'b * 'c)] -> (['a] * ['b] * ['c]) = \triples ->
-    let first = new ['a](triples.length, \index -> match triples[index] with | (item, _, _) -> item)
-    let second = new ['b](triples.length, \index -> match triples[index] with | (_, item, _) -> item)
-    let third = new ['c](triples.length, \index -> match triples[index] with | (_, _, item) -> item)
-    (first, second, third)
+    let mut first = Vec.with_cap triples.length
+    let mut second = Vec.with_cap triples.length
+    let mut third = Vec.with_cap triples.length
+    for triple in triples do
+        match triple with
+        | (a, b, c) ->
+            Vec.__push_within a first
+            Vec.__push_within b second
+            Vec.__push_within c third
+    (Vec.__into_array first, Vec.__into_array second, Vec.__into_array third)
 
 /// Every pair of an element of `left` and an element of `right`, in the order of `left` and then of `right`.
 ///

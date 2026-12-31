@@ -5740,6 +5740,19 @@ pub(crate) const FUSION_FORBIDDEN_FOLD: EffectSet =
 pub(crate) const FUSION_FORBIDDEN_RESIDUAL: EffectSet =
     EffectSet::PURE_FORBIDDEN.union(EffectSet::of(&[Effect::Alloc, Effect::Diverge]));
 
+/// Effects forbidden in the terminal consumer of a silent producer whose length is exact or bounded
+/// before the loop (PS08, FP-D01 / FP-D03): allows `Trap` and short-lived pure `Alloc` (including
+/// consumer-owned builder `Vec` allocation/growth), while still forbidding observable side effects
+/// (`PURE_FORBIDDEN`) and `Diverge`.
+pub(crate) const FUSION_FORBIDDEN_SILENT_CONSUMER: EffectSet =
+    EffectSet::PURE_FORBIDDEN.union(EffectSet::of(&[Effect::Diverge]));
+
+/// Effects forbidden in a trap-free pure producer that may perform pure heap allocations (PS08,
+/// FP-D07 / FP-D10, e.g. `Array.map (\v -> str v)`): forbids observable side effects
+/// (`PURE_FORBIDDEN`), `Trap`, and `Diverge`, allowing only pure `Alloc`.
+pub(crate) const FUSION_FORBIDDEN_NO_TRAP_PURE: EffectSet =
+    EffectSet::PURE_FORBIDDEN.union(EffectSet::of(&[Effect::Trap, Effect::Diverge]));
+
 #[derive(Clone, Debug)]
 pub(crate) struct FusionEffects {
     summaries: Vec<Summary>,
@@ -6146,6 +6159,9 @@ impl FusionEffects {
                     {
                         return false;
                     }
+                    if bf.alloc && forbidden.contains(Effect::Alloc) {
+                        return false;
+                    }
                     if bf.trap && bf.exempt_trap.is_none() && forbidden.contains(Effect::Trap) {
                         return false;
                     }
@@ -6228,9 +6244,12 @@ impl FusionEffects {
                     stack.push(left);
                 }
                 K::Call(callee, args) => {
-                    if let K::Function(FunctionRef::Builtin(inst)) = &callee.kind {
-                        if inst.builtin == Builtin::WasmHeapFits
+                    if let Some(builtin) =
+                        crate::check::pure_rules::resolved_builtin(module, callee)
+                    {
+                        if builtin == Builtin::WasmHeapFits
                             && args.len() == 1
+                            && let K::Function(FunctionRef::Builtin(inst)) = &callee.kind
                             && is_safe_heap_fits_count(
                                 module,
                                 &args[0],
@@ -6250,7 +6269,7 @@ impl FusionEffects {
                             stack.push(&args[0]);
                             continue;
                         }
-                        let bf = builtin_facts(inst.builtin);
+                        let bf = builtin_facts(builtin);
                         if bf.dynamic || bf.callbacks {
                             return false;
                         }
@@ -6259,20 +6278,26 @@ impl FusionEffects {
                         {
                             return false;
                         }
+                        if bf.alloc && forbidden.contains(Effect::Alloc) {
+                            return false;
+                        }
                         if bf.trap && bf.exempt_trap.is_none() && forbidden.contains(Effect::Trap) {
                             return false;
                         }
                         if bf.diverge && forbidden.contains(Effect::Diverge) {
                             return false;
                         }
+                        // Callee was validated via `builtin_facts` (including `$builtin.*` thunks
+                        // whose `ref mut` parameter is checked via `args` against `local_decls`).
+                        stack.extend(args.iter());
                     } else {
                         let arg_refs: Vec<&TypedExpr> = args.iter().collect();
                         if !check_resolved_call(callee, &arg_refs, &inner_aliases, active_fns) {
                             return false;
                         }
+                        stack.extend(args.iter());
+                        stack.push(callee);
                     }
-                    stack.extend(args.iter());
-                    stack.push(callee);
                 }
                 K::Block { bindings, result } => {
                     for (local, init) in bindings {
