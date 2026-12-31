@@ -13,7 +13,16 @@ directory = Path(__file__).resolve().parent
 clang = os.environ.get("TSUZURI_CLANG", "clang")
 
 # Defined in the module, so that LLVM can inline them and drop what a program does not use.
-internal = ["tsuzuri_small_alloc", "tsuzuri_small_free", "tsuzuri_small_realloc"]
+internal = [
+    "tsuzuri_small_alloc",
+    "tsuzuri_small_free",
+    "tsuzuri_small_realloc",
+    "tsuzuri_small_flush_sized",
+    "tsuzuri_small_free_batch",
+    "tsuzuri_small_alloc_med",
+    "tsuzuri_small_free_med",
+    "tsuzuri_small_realloc_med",
+]
 # Shared between the objects of one program; the linker keeps one definition of each.
 shared_functions = ["tsuzuri_small_stats"]
 shared_globals = ["tsuzuri_small_shared"]
@@ -79,9 +88,13 @@ text = re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
 # allocation site carries the fast path (+5.2 KiB of code in a program that allocates, against +2.5 KiB). realloc is opaque.
 allocator_attributes = [
     ("define internal ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind {",
-     'define internal noalias ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tsuzuri_small" {'),
+     'define internal noalias ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_heap" {'),
     ("define internal void @tsuzuri_small_free(ptr noundef %0) local_unnamed_addr nounwind {",
-     'define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tsuzuri_small" {'),
+     'define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tz_heap" {'),
+    ("define internal ptr @tsuzuri_small_alloc_med(i64 noundef %0) local_unnamed_addr noinline nounwind {",
+     'define internal noalias ptr @tsuzuri_small_alloc_med(i64 noundef %0) local_unnamed_addr noinline nounwind allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_heap" {'),
+    ("define internal void @tsuzuri_small_free_med(ptr noundef %0) local_unnamed_addr noinline nounwind {",
+     'define internal void @tsuzuri_small_free_med(ptr noundef allocptr %0) local_unnamed_addr noinline nounwind allockind("free") "alloc-family"="tz_heap" {'),
 ]
 for old, new in allocator_attributes:
     if text.count(old) != 1:

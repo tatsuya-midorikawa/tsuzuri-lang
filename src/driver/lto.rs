@@ -362,7 +362,154 @@ fn has_attribute_word(text: &str, word: &str) -> bool {
 /// a subsequent `stamp_target_attributes` pass keeps each function's `"target-features"` intact.
 /// `declare` lines and existing attribute groups are left untouched, and already-present
 /// `optsize`/`minsize` attributes are not duplicated.
+/// PM42 (FP-L09): unifies LLVM allocator attributes (`allockind`, `allocsize`,
+/// `"alloc-family"="tz_heap"`, `noalias`, `allocptr`, without `willreturn` per PM29 D4) across
+/// single-module definitions, split-CGU `declare` headers, and ThinLTO bitcode.
+pub fn unify_allocator_attributes(ir: &str) -> String {
+    let mut output = String::with_capacity(ir.len() + 256);
+    let mut changed = false;
+    for line in ir.split_inclusive('\n') {
+        let (body, ending) = match line.strip_suffix('\n') {
+            Some(rest) => (rest, "\n"),
+            None => (line, ""),
+        };
+        if let Some(rewritten) = unify_allocator_line(body) {
+            changed = true;
+            output.push_str(&rewritten);
+            output.push_str(ending);
+        } else {
+            output.push_str(line);
+        }
+    }
+    if changed { output } else { ir.to_owned() }
+}
+
+fn unify_allocator_line(line: &str) -> Option<String> {
+    let (is_def, start) = if let Some(s) = definition_start(line) {
+        (true, s)
+    } else if line.starts_with("declare ") {
+        (false, 0)
+    } else {
+        return None;
+    };
+    let head = &line[start..];
+    let name = function_name(head)?;
+    enum AllocRole {
+        Alloc,
+        Free,
+        Realloc,
+    }
+    let role = match name {
+        "tz.alloc"
+        | "tz.alloc.fast"
+        | "tz.alloc.slow"
+        | "tz.alloc.try"
+        | "tz.alloc.fast.try"
+        | "tz.alloc.slow.try"
+        | "tsuzuri_small_alloc"
+        | "tsuzuri_small_alloc_med" => AllocRole::Alloc,
+        "tz.free" | "tz.free.sized" | "tsuzuri_small_free" | "tsuzuri_small_free_med" => {
+            AllocRole::Free
+        }
+        "tz.realloc" => AllocRole::Realloc,
+        _ => return None,
+    };
+    let end = start + parameters_end(head)?;
+    let at_pos = start + head.find('@')?;
+    let mut prefix = line[..at_pos].to_owned();
+    let mut params = line[at_pos..end].to_owned();
+    let tail = &line[end..];
+
+    match role {
+        AllocRole::Alloc => {
+            if !has_attribute_word(&prefix, "noalias")
+                && let Some(ptr_pos) = prefix.rfind(" ptr")
+            {
+                prefix.insert_str(ptr_pos, " noalias");
+            }
+        }
+        AllocRole::Free | AllocRole::Realloc => {
+            if let Some(open) = params.find('(') {
+                let after_open = &params[open + 1..];
+                if let Some(rest) = after_open.strip_prefix("ptr")
+                    && !after_open
+                        .split(',')
+                        .next()
+                        .unwrap_or("")
+                        .contains("allocptr")
+                {
+                    let insert_at = open + 1 + "ptr".len();
+                    if rest.starts_with(' ') || rest.starts_with(',') || rest.starts_with(')') {
+                        params.insert_str(insert_at, " allocptr");
+                    }
+                }
+            }
+        }
+    }
+
+    let mut additions = String::new();
+    if !has_attribute_word(tail, "nounwind") {
+        additions.push_str(" nounwind");
+    }
+    match role {
+        AllocRole::Alloc => {
+            if !tail.contains("allockind(") {
+                additions.push_str(" allockind(\"alloc,uninitialized\")");
+            }
+            if !tail.contains("allocsize(") {
+                additions.push_str(" allocsize(0)");
+            }
+        }
+        AllocRole::Free => {
+            if !tail.contains("allockind(") {
+                additions.push_str(" allockind(\"free\")");
+            }
+        }
+        AllocRole::Realloc => {
+            if !tail.contains("allockind(") {
+                additions.push_str(" allockind(\"realloc\")");
+            }
+            if !tail.contains("allocsize(") {
+                additions.push_str(" allocsize(2)");
+            }
+        }
+    }
+    let clean_tail =
+        if tail.contains("\"alloc-family\"=") && !tail.contains("\"alloc-family\"=\"tz_heap\"") {
+            without_attribute(tail, "alloc-family")
+        } else {
+            tail.to_owned()
+        };
+    if !clean_tail.contains("\"alloc-family\"=\"tz_heap\"") {
+        additions.push_str(" \"alloc-family\"=\"tz_heap\"");
+    }
+
+    let new_tail = if additions.is_empty() {
+        clean_tail
+    } else if is_def {
+        let insert_at = group_insertion(&clean_tail);
+        format!(
+            "{}{additions}{}",
+            &clean_tail[..insert_at],
+            &clean_tail[insert_at..]
+        )
+    } else if let Some(hash_pos) = clean_tail.find(" #") {
+        format!(
+            "{}{additions}{}",
+            &clean_tail[..hash_pos],
+            &clean_tail[hash_pos..]
+        )
+    } else {
+        format!("{clean_tail}{additions}")
+    };
+
+    let rebuilt = format!("{prefix}{params}{new_tail}");
+    (rebuilt != line).then_some(rebuilt)
+}
+
 pub fn stamp_size_attributes(ir: &str, minsize: bool) -> Result<String, Diagnostic> {
+    let ir = unify_allocator_attributes(ir);
+    let ir = ir.as_str();
     let mut optnone_groups = BTreeSet::new();
     let mut optsize_groups = BTreeSet::new();
     let mut minsize_groups = BTreeSet::new();
@@ -436,6 +583,8 @@ pub fn stamp_target_attributes(
     ir: &str,
     attributes: &TargetAttributes,
 ) -> Result<String, Diagnostic> {
+    let ir = unify_allocator_attributes(ir);
+    let ir = ir.as_str();
     let mut highest = None;
     // The groups that definitions name, and whether one of those definitions has features of its own.
     let mut used: BTreeMap<u32, bool> = BTreeMap::new();

@@ -3430,3 +3430,71 @@ fn gc04_macos_thin_lto_debug_info_preserved() {
 
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn pm42_unifies_allocator_attributes_across_split_cgus_and_thinlto() {
+    use tsuzuri::driver::lto::unify_allocator_attributes;
+
+    let split_ir = "\
+declare hidden noalias ptr @tz.alloc(i64)\n\
+declare hidden ptr @tz.alloc.fast(i64)\n\
+declare hidden void @tz.free(ptr allocptr)\n\
+declare hidden void @tz.free.sized(ptr, i64)\n\
+declare hidden ptr @tz.realloc(ptr, i64, i64)\n\
+define internal noalias ptr @tz.alloc.try(i64 %size) nounwind {\n\
+entry:\n\
+  ret ptr null\n\
+}\n";
+
+    let unified = unify_allocator_attributes(split_ir);
+    // Idempotent.
+    assert_eq!(unify_allocator_attributes(&unified), unified);
+
+    assert!(
+        unified.contains(
+            "declare hidden noalias ptr @tz.alloc(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_heap\"\n"
+        ),
+        "{unified}"
+    );
+    assert!(
+        unified.contains(
+            "declare hidden noalias ptr @tz.alloc.fast(i64) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_heap\"\n"
+        ),
+        "{unified}"
+    );
+    assert!(
+        unified.contains(
+            "declare hidden void @tz.free(ptr allocptr) nounwind allockind(\"free\") \"alloc-family\"=\"tz_heap\"\n"
+        ),
+        "{unified}"
+    );
+    assert!(
+        unified.contains(
+            "declare hidden void @tz.free.sized(ptr allocptr, i64) nounwind allockind(\"free\") \"alloc-family\"=\"tz_heap\"\n"
+        ),
+        "{unified}"
+    );
+    assert!(
+        unified.contains(
+            "declare hidden ptr @tz.realloc(ptr allocptr, i64, i64) nounwind allockind(\"realloc\") allocsize(2) \"alloc-family\"=\"tz_heap\"\n"
+        ),
+        "{unified}"
+    );
+    assert!(
+        unified.contains(
+            "define internal noalias ptr @tz.alloc.try(i64 %size) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_heap\" {\n"
+        ),
+        "{unified}"
+    );
+    // PM29 D4: never attach `willreturn` to allocation/reallocation functions.
+    assert!(!unified.contains("willreturn"), "{unified}");
+
+    // Composing with `stamp_target_attributes` stays idempotent and keeps both target and alloc attrs.
+    let cpu = TargetAttributes::new("x86-64", None, None);
+    let stamped = stamp_target_attributes(split_ir, &cpu).unwrap();
+    assert_eq!(stamp_target_attributes(&stamped, &cpu).unwrap(), stamped);
+    assert!(
+        stamped.contains("declare hidden void @tz.free(ptr allocptr) nounwind allockind(\"free\") \"alloc-family\"=\"tz_heap\"\n"),
+        "{stamped}"
+    );
+}
