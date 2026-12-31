@@ -273,6 +273,17 @@ impl KnownArg {
             KnownArg::Atom(_) | KnownArg::ReadOnlyLocal(..) => false,
         }
     }
+
+    fn has_needs_drop_read_only_local(&self, types: &TypeContext<'_>) -> bool {
+        match self {
+            KnownArg::ReadOnlyLocal(_, ty, _) => ty.needs_drop(types),
+            KnownArg::Known(k) => k
+                .bound
+                .iter()
+                .any(|arg| arg.has_needs_drop_read_only_local(types)),
+            KnownArg::Atom(_) | KnownArg::ScopedLocal(..) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -912,10 +923,13 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             && !state.mutated.contains(&id)
             && local_only_read(func_body, param.id)
         {
-            if arg.ty.is_copy(&types) && !arg.ty.drop_runs_code(&types) {
+            if (!allow_scoped_local || !arg.ty.needs_drop(&types))
+                && arg.ty.is_copy(&types)
+                && !arg.ty.drop_runs_code(&types)
+            {
                 return Some(KnownArg::ReadOnlyLocal(id, arg.ty.clone(), arg.span));
             }
-            if allow_scoped_local {
+            if allow_scoped_local && matches!(arg.ty, Type::Function(..)) {
                 return Some(KnownArg::ScopedLocal(id, arg.ty.clone(), arg.span));
             }
         }
@@ -1360,21 +1374,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     span: expr.span,
                 }
             }
-            TypedExprKind::ReferenceOperand(inner) => {
-                let rewritten_inner = self.rewrite(*inner, state);
-                if let TypedExprKind::Borrow(ref place, _) = rewritten_inner.kind
-                    && place.ty == expr.ty
-                    && place.is_place()
-                {
-                    state.changed = true;
-                    return (**place).clone();
-                }
-                TypedExpr {
-                    kind: TypedExprKind::ReferenceOperand(Box::new(rewritten_inner)),
-                    ty: expr.ty,
-                    span: expr.span,
-                }
-            }
+            TypedExprKind::ReferenceOperand(inner) => TypedExpr {
+                kind: TypedExprKind::ReferenceOperand(Box::new(self.rewrite(*inner, state))),
+                ty: expr.ty,
+                span: expr.span,
+            },
             TypedExprKind::Assign(place, value) => {
                 let rewritten_place = self.rewrite_place(*place, state);
                 let rewritten_value = self.rewrite(*value, state);
@@ -5454,6 +5458,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             saved_subst.push((id, state.env_subst.insert(id, expr)));
         }
 
+        let prev_changed = state.changed;
         state.depth += 1;
         let mut rewritten_body = self.rewrite(body, state);
         state.depth -= 1;
@@ -5510,6 +5515,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 pre_slots[slot_idx] = Some((local, rebuilt));
             }
         }
+        let mut abort_inline = false;
         // Process from highest `slot_idx` to lowest so inserting a staged temporary for a
         // borrowed callback never shifts the saved index of an unprocessed entry.
         for (slot_idx, local, known, orig_arg) in kind1_entries.into_iter().rev() {
@@ -5569,6 +5575,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         &mut rewritten_body,
                         state,
                     ) {
+                        // Do not turn an un-eliminated closure with `needs_drop` `ReadOnlyLocal`
+                        // captures into a `let`-bound closure (which breaks call-arg borrow/stack
+                        // capture and adds an extra clone/allocation when the wrapper only forwards
+                        // the callback to a builtin such as `Array.sort_with`).
+                        let types = self.types();
+                        if known
+                            .bound
+                            .iter()
+                            .any(|arg| arg.has_needs_drop_read_only_local(&types))
+                        {
+                            abort_inline = true;
+                        }
                         pre_slots[slot_idx] = Some((local, mat));
                     }
                 }
@@ -5638,6 +5656,10 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     state.env_known.remove(&id);
                 }
             }
+        }
+        if abort_inline {
+            state.changed = prev_changed;
+            return None;
         }
 
         let bindings: Vec<(Local, TypedExpr)> = pre_slots.into_iter().flatten().collect();
