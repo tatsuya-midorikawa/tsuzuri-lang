@@ -2231,7 +2231,7 @@ impl FunctionEmitter<'_, '_> {
             && self.clone_pending.is_none()
             && (self.symbol.starts_with("@tz.fn.") || self.symbol.starts_with("@tz.specialized."))
             && self.try_targets.is_empty()
-            && crate::check::domain_calls(self.module).is_empty()
+            && !self.globals.has_domain_calls
     }
 
     fn has_scope_candidate(&self, target_ty: &Type, allow_cross_union: bool) -> bool {
@@ -4139,7 +4139,7 @@ pub(super) fn defer_moved_field_null_clears(
     const MAX_DEFER_LINES: usize = 20_000;
     if globals.drop_plan == DropPlanMode::Audit
         || globals.debug.is_some()
-        || !crate::check::domain_calls(module).is_empty()
+        || globals.has_domain_calls
         || lines.len() > MAX_DEFER_LINES
         || lines.iter().any(|l| l.contains('\n'))
         || !lines.iter().any(|l| l.contains("%\"tz.rec.node."))

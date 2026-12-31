@@ -2573,3 +2573,179 @@ test "C27 Phase 2: Iter.sum, Iter.min, Iter.max, and Iter.reduce" =
         );
     }
 }
+
+#[test]
+fn ps10_o1_skip_and_prereserve_soundness_regressions() {
+    let source = r#"
+@inline(never)
+def inc_skip_residual :: own i64 -> own i64 -> (i64 * i64) = \rem0 lim ->
+    let mut rem = rem0
+    let mut i = 0
+    while rem > 0 do
+        if i < lim then
+            i = i + 1
+            rem = rem - 1
+        else break
+    (i, rem)
+
+@inline(never)
+def dec_skip_residual :: own i64 -> own i64 -> (i64 * i64) = \rem0 cur0 ->
+    let mut rem = rem0
+    let mut cur = cur0
+    while rem > 0 do
+        if cur <= 0 then break
+        else
+            cur = cur - 1
+            rem = rem - 1
+    (cur, rem)
+
+@inline(never)
+def dec_skip_negative_zero_rem :: own i64 -> own i64 -> (i64 * i64) = \rem0 cur0 ->
+    let mut rem = rem0
+    let mut cur = cur0
+    while rem > 0 do
+        if cur <= 0 then
+            rem = 0
+            break
+        else
+            cur = cur - 1
+            rem = rem - 1
+    (cur, rem)
+
+@inline(never)
+def post_inc_oob_must_trap :: ref [i64] -> i64 = \xs ->
+    let mut rem = 1
+    let mut i = 0
+    while rem > 0 do
+        if i >= 0 && i < xs.length then
+            i = i + 1
+            let _unused = xs[i]
+            rem = rem - 1
+        else break
+    i
+
+@inline(never)
+def conditional_cursor_collect :: own i64 -> [i64] = \lim ->
+    let mut out: Vec<i64> = Vec.empty()
+    let mut i = 0
+    let mut step = 0
+    while true do
+        if i < lim then
+            Vec.push_mut step out
+            if (step & 1) == 1 then i = i + 1
+            step = step + 1
+        else break
+    Vec.to_array out
+
+@inline(never)
+def mutated_limit_collect :: unit -> [i64] = \() ->
+    let mut out: Vec<i64> = Vec.empty()
+    let mut i = 0
+    let mut limit = 1
+    while true do
+        if i < limit then
+            Vec.push_mut i out
+            i = i + 1
+            if limit < 3 then limit = limit + 1
+        else break
+    Vec.to_array out
+
+@inline(never)
+def effectful_outer_guard_split :: ref Atomic<i64> -> i64 = \counter ->
+    let mut rem = 5
+    let mut hits = 0
+    while true do
+        if Atomic.fetch_add counter 1 >= 2 then break
+        elif rem > 0 then
+            rem = rem - 1
+            hits = hits + 1
+        else break
+    hits
+
+@inline(never)
+def effectful_prereserve_guard :: ref Atomic<i64> -> [i64] = \counter ->
+    let mut out: Vec<i64> = Vec.empty()
+    let mut i = 0
+    if Atomic.fetch_add counter 1 == 0 then
+        while true do
+            if i < 3 then
+                Vec.push_mut i out
+                i = i + 1
+            else break
+    Vec.to_array out
+
+test "PS10 O(1) skip residual counts, negative cursor, conditional step, mutated limit, and effectful guards" =
+    let (i1, r1) = inc_skip_residual 5 3
+    Test.equal (ref 3i64) (ref i1)
+    Test.equal (ref 2i64) (ref r1)
+
+    let (c1, r2) = dec_skip_residual 5 3
+    Test.equal (ref 0i64) (ref c1)
+    Test.equal (ref 2i64) (ref r2)
+
+    let (c_neg, r_neg) = dec_skip_residual 5 (-2)
+    Test.equal (ref (-2i64)) (ref c_neg)
+    Test.equal (ref 5i64) (ref r_neg)
+
+    let (c_neg2, r_neg2) = dec_skip_negative_zero_rem 5 (-2)
+    Test.equal (ref (-2i64)) (ref c_neg2)
+    Test.equal (ref 0i64) (ref r_neg2)
+
+    let cond_arr = conditional_cursor_collect 4
+    Test.equal (ref 8i64) (ref cond_arr.length)
+
+    let mut_lim = mutated_limit_collect ()
+    Test.equal (ref [0i64, 1, 2]) (ref mut_lim)
+
+    let c_outer = Atomic.create 0
+    let hits = effectful_outer_guard_split (ref c_outer)
+    Test.equal (ref 2i64) (ref hits)
+    Test.equal (ref 3i64) (ref (Atomic.load (ref c_outer)))
+
+    let c_guard = Atomic.create 0
+    let res = effectful_prereserve_guard (ref c_guard)
+    Test.equal (ref [0i64, 1, 2]) (ref res)
+    Test.equal (ref 1i64) (ref (Atomic.load (ref c_guard)))
+"#;
+    run_native_and_wasm(source, 1);
+
+    let trap_source = r#"
+@inline(never)
+def post_inc_oob_must_trap :: ref [i64] -> i64 = \xs ->
+    let mut rem = 1
+    let mut i = 0
+    while rem > 0 do
+        if i >= 0 && i < xs.length then
+            i = i + 1
+            let _unused = xs[i]
+            rem = rem - 1
+        else break
+    i
+
+test "post-increment out-of-bounds read traps even at -O3" =
+    let xs = [42i64]
+    Test.is_true (post_inc_oob_must_trap (ref xs) == 1)
+"#;
+    let trap_mod =
+        tsuzuri::analyze_with_edition(trap_source, tsuzuri::syntax::Edition::LATEST).unwrap();
+    for (target, optimization) in [
+        (tsuzuri::driver::Target::Native, 0),
+        (tsuzuri::driver::Target::Native, 3),
+        (tsuzuri::driver::Target::Wasm32, 0),
+        (tsuzuri::driver::Target::Wasm32, 3),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &trap_mod,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.results[0].failure.is_some(),
+            "expected post-increment OOB trap on {target:?} -O{optimization}"
+        );
+    }
+}

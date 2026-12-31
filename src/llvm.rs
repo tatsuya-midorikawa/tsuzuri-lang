@@ -4616,6 +4616,7 @@ fn emit_program_in_sections(
     let mut globals = Globals {
         wasm,
         wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
+        has_domain_calls: module_has_domain_calls(module),
         counting_allocator: instrumentation.allocator == Allocator::Counting
             || reach.reads_counters,
         inline_small_allocator: !wasm
@@ -6943,6 +6944,7 @@ struct WorkerGlobalsTemplate {
     blocking_externs: bool,
     wasm: bool,
     wasm_limited_heap: bool,
+    has_domain_calls: bool,
     counting_allocator: bool,
     inline_small_allocator: bool,
     wasm_simd128: bool,
@@ -6987,6 +6989,7 @@ impl WorkerGlobalsTemplate {
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
             wasm_limited_heap: self.wasm_limited_heap,
+            has_domain_calls: self.has_domain_calls,
             counting_allocator: self.counting_allocator,
             inline_small_allocator: self.inline_small_allocator,
             wasm_simd128: self.wasm_simd128,
@@ -7399,6 +7402,7 @@ struct Globals {
     facts: facts::Metadata,
     wasm: bool,
     wasm_limited_heap: bool,
+    has_domain_calls: bool,
     counting_allocator: bool,
     inline_small_allocator: bool,
     /// A WebAssembly build with `--wasm-feature simd128`: `Simd.to_bitmask` of 32 lanes uses `i8x16.bitmask` (F19).
@@ -7539,6 +7543,7 @@ impl Globals {
             blocking_externs: self.blocking_externs,
             wasm: self.wasm,
             wasm_limited_heap: self.wasm_limited_heap,
+            has_domain_calls: self.has_domain_calls,
             counting_allocator: self.counting_allocator,
             inline_small_allocator: self.inline_small_allocator,
             wasm_simd128: self.wasm_simd128,
@@ -7672,6 +7677,7 @@ impl Default for Globals {
             facts: facts::Metadata::default(),
             wasm: false,
             wasm_limited_heap: false,
+            has_domain_calls: false,
             counting_allocator: false,
             inline_small_allocator: false,
             wasm_simd128: false,
@@ -11829,6 +11835,7 @@ fn emit_typed_builtin(
             facts: std::mem::take(&mut shared_globals.facts),
             wasm: shared_globals.wasm,
             wasm_limited_heap: shared_globals.wasm_limited_heap,
+            has_domain_calls: shared_globals.has_domain_calls,
             counting_allocator: shared_globals.counting_allocator,
             inline_small_allocator: shared_globals.inline_small_allocator,
             wasm_simd128: shared_globals.wasm_simd128,
