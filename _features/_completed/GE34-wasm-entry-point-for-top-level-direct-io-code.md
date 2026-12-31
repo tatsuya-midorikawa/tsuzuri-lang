@@ -72,7 +72,7 @@ E40 の前（`2026.12.22+stable.1`）と、現在（`2026.12.30+stable.2`、`ori
   - **案 B**: すべてのトップレベルのコードに作る。条件は単純になるが、`1 + 41` のように結果が表示されないプログラムも、エラーなしでビルドされる。
 - **D2（`export def` との併用）**: D1 の条件に当てはまらないトップレベルのコードが `export def` と併用された場合の扱い（現在はエラーなしで無視される）は変えない。変える場合は、別のチケットにする。
 - **D3（`io def` の呼び出しの判定は、`Effect::Io` ではなく関数の `io` の宣言から求める）**: Phase 2 の案は、エフェクト解析の `Effect::Io` を使うことだった。`Effect::Io` は標準入出力だけの効果で、`File`・`Env`・`Time` などの `io def` は `Effect::Os`、`Net` は `Effect::Net` になる。`Effect::Io` だけでは、E40 の前にビルドできた `File.rm "a"` などが `E2004` のまま残り、D1 を満たさない。そこで、`E1029` の検査と同じ情報（関数の型と `FunctionOrigin::purity`）から求める。
-- **D4（ラムダ式・ビルダーブロック・tzroutine の本体も「含む」に数える）**: 本体が実行されるかどうかは調べない。使われないラムダ式だけが `io def` を呼び出すプログラムにも `tsuzuri_main` を作るが、動作への影響はない。逆に、通常の `def` の中で起動した tzroutine だけが `io def` を呼び出す場合は対象にならない（トップレベルのコードが呼び出していないため）。`Debug.print` と、`io` でない `extern def` だけを呼び出すコードも、E40 の前と同じく対象にならない。
+- **D4（ラムダ式・ビルダーブロック・tzroutine の本体も「含む」に数える）**: 本体が実行されるかどうかは調べない。使われないラムダ式だけが `io def` を呼び出すプログラムにも `tsuzuri_main` を作るが、動作への影響はない。逆に、通常の `def` の中で起動した tzroutine だけが `io def` を呼び出す場合は対象にならない（トップレベルのコードが呼び出していないため）。`Debug.print` と、`io` でない `extern def` だけを呼び出すコードも、E40 の前と同じく対象にならない。数えるのは呼び出しだけで、`io def` への参照（値として束縛しただけの `quiet` や、引数が足りない部分適用）は数えない。例外は、`io fn` のインスタンスに解決されたクラスメソッドへの参照である。この参照は型に `io` が現れず、後の呼び出しの型からも判定できないので、参照を呼び出しとみなす。特殊化は `if x != x` のような自己比較で実行されない分岐を削除するため、特殊化の前と後の本体を両方調べる。ただし、クラスメソッドの呼び出し先は特殊化の後に決まるので、削除された分岐だけに `io fn` のクラスメソッドの呼び出しがあるコードは対象にならない。
 
 ## 変えてはいけない意味
 
@@ -117,13 +117,13 @@ E40 の前（`2026.12.22+stable.1`）と、現在（`2026.12.30+stable.2`、`ori
 ## 実装と検証（2026-12-31）
 
 - **変更内容**:
-  - `src/pure_rules.rs`: `entry_calls_io` を追加した。特殊化とクロージャの変換の後の `$entry` を走査し、`io` の関数型を持つ式か、`io` と宣言された関数への参照があれば真を返す。クラスメソッドがインスタンスの `io fn` に解決される場合と、それを呼び出すジェネリック関数（`effect_polymorphic`）も対象になる。
+  - `src/pure_rules.rs`: `entry_calls_io` を追加した。`$entry` を特殊化の前と後に走査し、`io` の呼び出し（`E1029` の検査と共通の `io_callee`）か、型に `io` が現れない `io fn` への参照があれば真を返す（D4）。クラスメソッドがインスタンスの `io fn` に解決される場合と、それを呼び出すジェネリック関数（`effect_polymorphic`）も対象になる。
   - `src/check.rs`: 結果を `CheckedModule::entry_calls_io` に記録する。`$entry` の `FunctionOrigin::purity` を `io` にする方法は、利用者のモジュールに `io` の関数があるとみなされ、増分検査のディスクスナップショットが使われなくなるので採用しなかった。常駐プロセスの経路（`src/check_incremental.rs`）でも、本体の差し替えの後に求め直す。
   - `src/llvm.rs`: `host_entry`（`tsuzuri_main` を定義するかどうか）を追加し、`src/llvm.rs` の 4 か所と `src/driver.rs` の 3 か所をこの関数に置き換えた。`io_entry`（結果が `IO` のアクションかどうか）は、アクションの実行・終了コード・ネイティブの自動表示・`src/llvm_concurrency.rs`・`src/capabilities.rs` に残した。`src/capabilities.rs` は、ネイティブ実行ファイルの自動表示を報告する箇所なので、変更すると `tsuzuri audit` の報告が減る。
   - `src/llvm_io.rs`: `entry` が、`IO` のアクションで終わらないコードでは、結果を解放して 0 を返す。
   - `E2004` の文と、`tsuzuri explain` の `E2004`・`entry_point_missing` のページを変更した。
 - **テスト**:
-  - `tests/effects_io.rs` の `top_level_code_that_calls_an_io_def_has_a_host_entry`: `tsuzuri_main` を作る 11 の形と作らない 5 の形について、native と WebAssembly の IR、C ヘッダー、実行ファイルの IR を検査する。
+  - `tests/effects_io.rs` の `top_level_code_that_calls_an_io_def_has_a_host_entry`: `tsuzuri_main` を作る 14 の形と作らない 8 の形について、native と WebAssembly の IR、C ヘッダー、実行ファイルの IR を検査する。
   - `tests/os.mjs`: `IO.puts` だけ、`IO.gets` の結果で終わるコード、`i32` で終わるコード、`export def` との併用を、`wasm32`・`--wasm-host wasi`・`--emit object`（`--allocator counting`）の `-O0`・`-O3` で実行する。
   - `tests/wasm64.mjs`: `IO.puts "42"` を `-O0`・`-O3` で実行する。
   - どの追加ケースも、修正前のコンパイラでは失敗する。

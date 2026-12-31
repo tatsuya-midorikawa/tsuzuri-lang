@@ -1732,10 +1732,25 @@ pub(super) fn call_executes_io_stage(mut ty: &Type, mut remaining_args: usize) -
     }
 }
 
+/// The callee of `expr` when `expr` is a call or a pipe that executes an `io` call stage.
+fn io_callee(expr: &TypedExpr) -> Option<&TypedExpr> {
+    let (callee, arguments) = match &expr.kind {
+        TypedExprKind::Call(callee, args) => (callee, args.len()),
+        TypedExprKind::Binary(BinaryOp::Pipe, _, rhs) => match &rhs.kind {
+            TypedExprKind::Call(callee, partial) if under_applied(&callee.ty, partial.len()) => {
+                (callee, partial.len() + 1)
+            }
+            _ => (rhs, 1),
+        },
+        _ => return None,
+    };
+    call_executes_io_stage(&callee.ty, arguments).then_some(&**callee)
+}
+
 /// Whether the entry calls an `io def` (GE34), in its own statements or in the lambdas, builder
-/// blocks and tzroutines that it writes. It runs on specialized and lifted bodies, where the
-/// instance method that a class method resolves to is known; an effect-polymorphic generic
-/// function (`BufIo`) counts as `io` when it reaches one.
+/// blocks and tzroutines that it writes. The check runs before and after specialization:
+/// specialization removes the dead branch of a reflexive comparison (`if x != x`) with the calls
+/// in it, and only a specialized body names the instance method of a class method.
 pub(super) fn entry_calls_io(module: &CheckedModule) -> bool {
     let Some(entry) = module.entry else {
         return false;
@@ -1743,18 +1758,22 @@ pub(super) fn entry_calls_io(module: &CheckedModule) -> bool {
     let mut seen = BTreeSet::from([entry]);
     let mut pending = vec![&module.functions[entry].body];
     while let Some(node) = pending.pop() {
-        if has_io_stage(&node.ty) {
+        if io_callee(node).is_some() {
             return true;
         }
         if let TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::Closure(id, _) =
             node.kind
-            && seen.insert(id)
         {
             let function = &module.functions[id];
-            if function.origin.purity.is_io() {
+            // The type of a class method does not show that its instance is an `io fn`, so no
+            // later call does either: the reference counts as the call.
+            if function.origin.purity.is_io() && !call_executes_io_stage(&node.ty, usize::MAX) {
                 return true;
             }
-            if matches!(node.kind, TypedExprKind::Closure(..)) || function.origin.effect_polymorphic
+            // An effect-polymorphic generic function (`BufIo`) is `io` when it reaches such a call.
+            if (matches!(node.kind, TypedExprKind::Closure(..))
+                || function.origin.effect_polymorphic)
+                && seen.insert(id)
             {
                 pending.push(&function.body);
             }
@@ -1762,18 +1781,6 @@ pub(super) fn entry_calls_io(module: &CheckedModule) -> bool {
         pending.extend(node.children());
     }
     false
-}
-
-/// Whether some call stage of a value of type `ty` is `io`.
-fn has_io_stage(mut ty: &Type) -> bool {
-    loop {
-        match ty {
-            Type::Reference(inner, false) => ty = inner,
-            Type::Function(parameters, _) if parameters.purity.is_io() => return true,
-            Type::Function(_, result) => ty = result,
-            _ => return false,
-        }
-    }
 }
 
 fn is_std_sync_ce_op_name(module: &str, name: &str) -> bool {
@@ -1945,26 +1952,23 @@ pub(super) fn expr_directly_calls_io(body: &TypedExpr, names: &Names) -> bool {
                         continue;
                     }
                 }
-                if call_executes_io_stage(&callee.ty, args.len()) {
+                if io_callee(expr).is_some() {
                     return true;
                 }
                 stack.push(callee);
                 stack.extend(args.iter());
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if io_callee(expr).is_some() {
+                    return true;
+                }
                 if let TypedExprKind::Call(callee, partial) = &rhs.kind
                     && under_applied(&callee.ty, partial.len())
                 {
-                    if call_executes_io_stage(&callee.ty, partial.len() + 1) {
-                        return true;
-                    }
                     stack.push(callee);
                     stack.extend(partial.iter());
                     stack.push(lhs);
                 } else {
-                    if call_executes_io_stage(&rhs.ty, 1) {
-                        return true;
-                    }
                     stack.push(lhs);
                     stack.push(rhs);
                 }
@@ -2163,7 +2167,7 @@ fn check_template_io_expr<'a>(
                     }
                     continue;
                 }
-                if !allowed && call_executes_io_stage(&callee.ty, args.len()) {
+                if !allowed && io_callee(node).is_some() {
                     let name = io_callee_display_name(module, callee, local_names);
                     diagnostics.push(io_boundary_error(&name, node.span));
                 }
@@ -2173,23 +2177,19 @@ fn check_template_io_expr<'a>(
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if !allowed && let Some(callee) = io_callee(node) {
+                    let name = io_callee_display_name(module, callee, local_names);
+                    diagnostics.push(io_boundary_error(&name, node.span));
+                }
                 if let TypedExprKind::Call(callee, partial) = &rhs.kind
                     && under_applied(&callee.ty, partial.len())
                 {
-                    if !allowed && call_executes_io_stage(&callee.ty, partial.len() + 1) {
-                        let name = io_callee_display_name(module, callee, local_names);
-                        diagnostics.push(io_boundary_error(&name, node.span));
-                    }
                     stack.push((callee, allowed));
                     for arg in partial.iter().rev() {
                         stack.push((arg, allowed));
                     }
                     stack.push((lhs, allowed));
                 } else {
-                    if !allowed && call_executes_io_stage(&rhs.ty, 1) {
-                        let name = io_callee_display_name(module, rhs, local_names);
-                        diagnostics.push(io_boundary_error(&name, node.span));
-                    }
                     stack.push((rhs, allowed));
                     stack.push((lhs, allowed));
                 }
@@ -2500,7 +2500,7 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
                         .and_then(|(tid, _)| requires_io[tid].as_deref());
                     if let Some(witness) = direct_io {
                         diagnostics.push(io_boundary_error(witness, node.span));
-                    } else if call_executes_io_stage(&callee.ty, args.len()) {
+                    } else if io_callee(node).is_some() {
                         let name = io_callee_display_name(module, callee, &local_names);
                         diagnostics.push(io_boundary_error(&name, node.span));
                     }
@@ -2518,7 +2518,7 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
                                 .and_then(|(tid, _)| requires_io[tid].as_deref());
                         if let Some(witness) = direct_io {
                             diagnostics.push(io_boundary_error(witness, node.span));
-                        } else if call_executes_io_stage(&callee.ty, partial.len() + 1) {
+                        } else if io_callee(node).is_some() {
                             let name = io_callee_display_name(module, callee, &local_names);
                             diagnostics.push(io_boundary_error(&name, node.span));
                         }
@@ -2532,7 +2532,7 @@ pub(super) fn validate_io(module: &CheckedModule) -> Vec<Diagnostic> {
                             .and_then(|(tid, _)| requires_io[tid].as_deref());
                         if let Some(witness) = direct_io {
                             diagnostics.push(io_boundary_error(witness, node.span));
-                        } else if call_executes_io_stage(&rhs.ty, 1) {
+                        } else if io_callee(node).is_some() {
                             let name = io_callee_display_name(module, rhs, &local_names);
                             diagnostics.push(io_boundary_error(&name, node.span));
                         }

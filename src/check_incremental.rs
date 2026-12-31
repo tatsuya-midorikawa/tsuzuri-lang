@@ -83,6 +83,8 @@ pub(super) struct ResidentSnapshot {
     pub(super) asserts_by_decl: BTreeMap<usize, Asserts>,
     pub(super) trusted_by_id: BTreeMap<usize, u8>,
     pub(super) abstract_fns: Vec<CheckedFunction>,
+    /// `pure_rules::entry_calls_io` of the abstract entry, which an in-place update never changes.
+    pub(super) entry_writes_io: bool,
     /// Pre-`constants::fold` copies of `ModuleOrigin::User` functions so incremental
     /// `semantic::collect` preserves `const` and `const def` references (PB40).
     pub(super) semantic_user_fns: Vec<Option<CheckedFunction>>,
@@ -1648,7 +1650,8 @@ fn update_in_place(
         snap.final_module.compound_assigns = compound_assigns;
     }
     snap.final_module.generic_recursive_children.take();
-    snap.final_module.entry_calls_io = pure_rules::entry_calls_io(&snap.final_module);
+    snap.final_module.entry_calls_io =
+        snap.entry_writes_io || pure_rules::entry_calls_io(&snap.final_module);
 
     // Update SemanticIndex if requested (`lsp`); otherwise clear stale index so a subsequent
     // semantic request rebuilds it lazily from the updated snapshot.

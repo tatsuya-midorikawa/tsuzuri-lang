@@ -3440,8 +3440,8 @@ pub struct CheckedModule {
     pub unions: Vec<CheckedUnion>,
     pub functions: Vec<CheckedFunction>,
     pub entry: Option<usize>,
-    /// GE34: the entry calls an `io def` (`pure_rules::entry_calls_io`). Set once the specialized
-    /// bodies are known, before any pass that may inline such a call away.
+    /// GE34: the entry calls an `io def` (`pure_rules::entry_calls_io`), in its abstract body or in
+    /// its specialized one. Set before any later pass that may inline such a call away.
     pub(crate) entry_calls_io: bool,
     pub tests: Vec<CheckedTest>,
     /// The `bench` declarations, whose functions take an iteration count and return nanoseconds.
@@ -11178,6 +11178,7 @@ fn check_modules_collect(
         .is_none()
         .then(|| crate::timings::Phase::start("specialize"));
     classes.analyze_reflexive_eq(&module.functions);
+    let entry_writes_io = pure_rules::entry_calls_io(&module);
     let module = polymorph::specialize_saving(
         module,
         &classes,
@@ -11211,7 +11212,7 @@ fn check_modules_collect(
     let module = closures::lower_saving(module, can_save_snapshot.then_some(&mut saved_closures));
     drop(closures_time);
     let mut module = module?;
-    module.entry_calls_io = pure_rules::entry_calls_io(&module);
+    module.entry_calls_io = entry_writes_io || pure_rules::entry_calls_io(&module);
     if module.functions.iter().any(|function| {
         function.module == "$builtin"
             && function
@@ -11564,6 +11565,7 @@ fn check_modules_collect(
                     asserts_by_decl,
                     trusted_by_id,
                     abstract_fns: snap_abstract_fns,
+                    entry_writes_io,
                     semantic_user_fns: snap_semantic_user_fns,
                     name_uses,
                     fn_warnings: snap_fn_warnings,
