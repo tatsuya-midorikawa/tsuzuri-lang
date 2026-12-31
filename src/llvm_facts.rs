@@ -555,6 +555,7 @@ fn hidden(ty: &Type, module: &CheckedModule) -> bool {
 fn parameter_facts(
     function: &CheckedFunction,
     module: &CheckedModule,
+    is_specialized: bool,
     reusable: &dyn Fn(usize) -> bool,
     in_tail_scratch: bool,
 ) -> Vec<String> {
@@ -591,6 +592,17 @@ fn parameter_facts(
                     return format!(" noundef nonnull align {align} dereferenceable({size})");
                 }
                 return format!(" noalias noundef nonnull align {align} dereferenceable({size})");
+            }
+            // PM41 (FP-E04): an owned recursive-union value parameter that is neither a closure
+            // capture nor borrowed by a borrow-conversion worker uniquely owns its heap node (or
+            // is null for a nullary case, so `nonnull` is never added here).
+            if matches!(ty, Type::Union(..))
+                && types.recursive(ty)
+                && !is_capture
+                && !ty.carries_loans(&types)
+                && (!is_specialized || function.body.consuming_use(parameter.id, &types).is_some())
+            {
+                return " noalias noundef".into();
             }
             let Type::Reference(target, mutable) = ty else {
                 return String::new();
@@ -2154,7 +2166,8 @@ pub(super) fn apply(
         in_tail_scratch || (!is_specialized && tail_reusable.contains(&(function_id, index)))
     };
     let single_entry = back_edge_unchanged.is_none();
-    facts.parameters = parameter_facts(function, module, &reusable, in_tail_scratch);
+    facts.parameters =
+        parameter_facts(function, module, is_specialized, &reusable, in_tail_scratch);
     // A larger or unfamiliar body simply has fewer optimization facts, not different semantics.
     if lines
         .iter()
@@ -2165,6 +2178,7 @@ pub(super) fn apply(
         || function.parameters.len() > 64
         || lines.iter().any(|line| line.contains('\n'))
     {
+        recursive::defer_moved_field_null_clears(module, function, allocas, lines, globals);
         return facts;
     }
     let instructions: Vec<_> = lines.iter().map(|line| instruction(line)).collect();
@@ -2215,6 +2229,7 @@ pub(super) fn apply(
     // Without a loan root, static constant, or allocation there is no access metadata to emit.
     // A body already excluded from memory summaries needs no pointer/spill analysis either.
     if !metadata_needed && !summarize_memory {
+        recursive::defer_moved_field_null_clears(module, function, allocas, lines, globals);
         return facts;
     }
     let frozen_views = std::sync::Arc::clone(
@@ -2236,6 +2251,7 @@ pub(super) fn apply(
         facts.memory = memory_effects(&instructions, &values);
     }
     if !metadata_needed {
+        recursive::defer_moved_field_null_clears(module, function, allocas, lines, globals);
         return facts;
     }
     let callbacks = !roots.is_empty()
@@ -2365,6 +2381,7 @@ pub(super) fn apply(
                 format!("call void @llvm.experimental.noalias.scope.decl(metadata !{own})")
             }));
     }
+    recursive::defer_moved_field_null_clears(module, function, allocas, lines, globals);
     facts
 }
 
