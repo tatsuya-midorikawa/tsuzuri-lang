@@ -2,7 +2,7 @@ name: Tsuzuri IDE
 
 # The extension and its toolchain bundle on the five supported hosts. They run after every merge to main that changes what the bundle
 # or the extension is made of (vsc/scripts/toolchain.mjs copies docs/, _features/, std/, examples/ and README.md into the
-# offline handbook, and the Rust tests that Clippy checks embed benchmarks/), on a `vsc-v*` or `v*+stable.*` release tag (paths do
+# offline handbook, and the Rust tests that Clippy checks embed benchmarks/), on a `vsc-v*` or `v[1-9]*` release tag (paths do
 # not filter tags) and, on a pull request, with the label `ci:vscode` or `ci:full` (ci.yml is the gate of every pull request).
 
 on:
@@ -23,7 +23,7 @@ on:
       - main
     tags:
       - vsc-v*
-      - v[1-9]*+stable.*
+      - v[1-9]*
     paths:
       - vsc/**
       - src/**
@@ -162,7 +162,7 @@ jobs:
       # benchmarks/lsp/client.mjs, examples/, tests/fixtures/), and this file. Only the exact key restores them: there are no
       # restore-keys, so a binary of other inputs is never used. On a hit `npm run toolchain` copies the two binaries instead
       # of running `scripts/build-pgo.mjs` and the launcher's `rustc`; the handbook, the licenses, the prebuilt runtime, the
-      # bundle and its verification are made on every run. A `vsc-v*` or `v*+stable.*` release tag builds both from source with PGO.
+      # bundle and its verification are made on every run. A `vsc-v*` or `v[1-9]*` release tag builds both from source with PGO.
       # GE13: a pull request without a hit takes the plain release compiler of .github/actions/release-compiler, which it shares with
       # targets.yml, instead of the instrumented build, the training and the second build of PGO (about 30 minutes on Windows and
       # macOS). Its bundle is only tested, never published: PGO changes the speed of the compiler, not what it accepts or writes.
