@@ -2407,12 +2407,57 @@ fn counted_base(heap: &str) -> String {
         .replace("@tz.realloc(", "@tz.realloc.base(")
 }
 
-/// PM11: for `-O1`..`-O3` `--allocator small` builds, rewrites `@tz.alloc(` calls in non-closure
-/// functions to the inlineable free-list fast path `@tz.alloc.fast(`. Closure adapters (`@tz.env.*`,
-/// `@tz.apply.*`), allocator helpers, and host ABI wrappers stay on `@tz.alloc(` so LLVM's
-/// `allockind("alloc,uninitialized")` dead-allocation elimination keeps removing unused temporary
-/// closure environments.
+/// PM40: upper bound on compile-time constant allocation sizes eligible for inline
+/// `@tz.alloc.fast` expansion under `--allocator small`. Dynamic-size and larger buffer
+/// allocations stay on `@tz.alloc` (which calls `noinline noalias @tsuzuri_small_alloc`) so LLVM
+/// preserves `noalias` provenance across array/Vec builder loops and enables SIMD vectorization.
+const SMALL_ALLOC_FAST_MAX_BYTES: u64 = 256;
+
+/// Returns whether a call line to `@{callee}(i64 <arg>)` allocates a compile-time small cell
+/// eligible for inline `@tz.alloc.fast` / `@tz.alloc.fast.try` expansion.
+fn small_alloc_fast_eligible(line: &str, call_prefix: &str) -> bool {
+    let Some(start) = line.find(call_prefix) else {
+        return false;
+    };
+    let rest = &line[start + call_prefix.len()..];
+    let mut depth = 1usize;
+    let mut end = None;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else {
+        return false;
+    };
+    let arg = rest[..end].trim();
+    if let Ok(bytes) = arg.parse::<u64>() {
+        return bytes <= SMALL_ALLOC_FAST_MAX_BYTES;
+    }
+    // Recursive union nodes (`%"tz.rec.node.*"`) are single heap cells whose `ptrtoint` size folds
+    // to a small compile-time constant; closure environments (`{ ... }`) stay on `@tz.alloc` so
+    // LLVM's `allockind("alloc,uninitialized")` dead-allocation elimination removes temporary envs.
+    arg.starts_with("ptrtoint (ptr getelementptr (%\"tz.rec.node.")
+}
+
+/// PM11 / PM40: for `-O1`..`-O3` `--allocator small` builds, rewrites compile-time small-cell
+/// `@tz.alloc(` calls (`<= 256` B constants and recursive union nodes) in non-closure functions to
+/// the inlineable free-list fast path `@tz.alloc.fast(`. Dynamic-size and `> 256` B buffer
+/// allocations, closure adapters (`@tz.env.*`, `@tz.apply.*`), allocator helpers, and host ABI
+/// wrappers stay on `@tz.alloc(` so LLVM preserves `noalias` provenance through `noinline noalias
+/// @tsuzuri_small_alloc` (enabling SIMD vectorization of array builders) and keeps removing unused
+/// temporary closure environments via `allockind("alloc,uninitialized")`.
 fn inline_small_alloc_fast_paths(ir: &mut String) {
+    const ALLOC_PREFIX: &str = " ptr @tz.alloc(i64 ";
+    const TRY_PREFIX: &str = " ptr @tz.alloc.try(i64 ";
     let mut out = String::with_capacity(ir.len() + 256);
     let mut eligible = false;
     let mut changed = false;
@@ -2430,16 +2475,10 @@ fn inline_small_alloc_fast_paths(ir: &mut String) {
                 && !line.contains("@tsuzuri_alloc(")
                 && !line.contains("@tz.abi.alloc(");
             out.push_str(line);
-        } else if eligible
-            && line.contains(" ptr @tz.alloc(")
-            && !line.contains("call ptr @tz.alloc(i64 ptrtoint ")
-        {
+        } else if eligible && small_alloc_fast_eligible(line, ALLOC_PREFIX) {
             changed = true;
             out.push_str(&line.replace(" ptr @tz.alloc(", " ptr @tz.alloc.fast("));
-        } else if eligible
-            && line.contains(" ptr @tz.alloc.try(")
-            && !line.contains("call ptr @tz.alloc.try(i64 ptrtoint ")
-        {
+        } else if eligible && small_alloc_fast_eligible(line, TRY_PREFIX) {
             changed = true;
             out.push_str(&line.replace(" ptr @tz.alloc.try(", " ptr @tz.alloc.fast.try("));
         } else {
