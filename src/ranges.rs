@@ -2305,10 +2305,32 @@ fn is_collection_length_callee(module: &CheckedModule, callee: &TypedExpr) -> bo
         return false;
     };
     let function = &module.functions[id];
-    function.origin.module == ModuleOrigin::Std
-        && matches!(function.module.as_str(), "Array" | "String" | "Utf8String")
-        && function.parameters.len() == 1
-        && function.name.split(".$mono.").next() == Some("len")
+    let [param] = function.parameters.as_slice() else {
+        return false;
+    };
+    if function.signature.result != Type::I64 {
+        return false;
+    }
+    let mut body = &function.body;
+    while let TypedExprKind::Block { bindings, result } = &body.kind
+        && bindings.is_empty()
+    {
+        body = result;
+    }
+    let collection = match &body.kind {
+        TypedExprKind::Length(collection) | TypedExprKind::StringLength(collection) => {
+            collection.as_ref()
+        }
+        _ => return false,
+    };
+    let mut target = collection;
+    while let TypedExprKind::Dereference(next)
+    | TypedExprKind::Borrow(next, _)
+    | TypedExprKind::BorrowOperand(next) = &target.kind
+    {
+        target = next;
+    }
+    matches!(target.kind, TypedExprKind::Local(local) if local == param.id)
 }
 
 /// `.length` or `Array.len` / `String.len` / `Utf8String.len` / `Vec.len`, returning

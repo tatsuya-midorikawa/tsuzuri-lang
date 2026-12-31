@@ -56,17 +56,105 @@ enum DirectOutputArg<'a> {
     Bool(&'a TypedExpr),
 }
 
-fn std_io_name(function: &CheckedFunction) -> Option<&str> {
-    if function.origin.module != ModuleOrigin::Std || function.module != "IO" {
-        return None;
+fn unwrap_trivial_block(mut expr: &TypedExpr) -> &TypedExpr {
+    while let TypedExprKind::Block { bindings, result } = &expr.kind
+        && bindings.is_empty()
+    {
+        expr = result;
     }
-    Some(
-        function
-            .name
-            .split(".$mono.")
-            .next()
-            .unwrap_or(&function.name),
-    )
+    expr
+}
+
+fn unwrap_param(mut expr: &TypedExpr) -> &TypedExpr {
+    loop {
+        expr = unwrap_trivial_block(expr);
+        match &expr.kind {
+            TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner) => {
+                expr = inner.as_ref();
+            }
+            _ => return expr,
+        }
+    }
+}
+
+fn is_param_local(expr: &TypedExpr, param_id: usize) -> bool {
+    matches!(unwrap_param(expr).kind, TypedExprKind::Local(id) if id == param_id)
+}
+
+/// Structural check for a single-argument thunk runner (`\action -> action.work ()`).
+fn is_thunk_runner(function: &CheckedFunction) -> bool {
+    if function.origin.inline == Some(crate::syntax::InlineHint::Never) {
+        return false;
+    }
+    let [action] = function.parameters.as_slice() else {
+        return false;
+    };
+    let TypedExprKind::Call(callee, args) = &unwrap_trivial_block(&function.body).kind else {
+        return false;
+    };
+    let [arg] = args.as_slice() else {
+        return false;
+    };
+    if !matches!(unwrap_trivial_block(arg).kind, TypedExprKind::Unit) {
+        return false;
+    }
+    let TypedExprKind::Field(base, 0) = &unwrap_trivial_block(callee).kind else {
+        return false;
+    };
+    is_param_local(base, action.id)
+}
+
+fn contains_io_write(module: &CheckedModule, expr: &TypedExpr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(node) = stack.pop() {
+        if let TypedExprKind::Call(callee, _) = &node.kind
+            && crate::kg::sites::called_builtin(module, callee) == Some(Builtin::IOWrite)
+        {
+            return true;
+        }
+        stack.extend(node.children());
+    }
+    false
+}
+
+fn match_arm_tests_case(
+    arm: &crate::check::TypedMatchArm,
+    scrutinee_id: usize,
+    case_id: usize,
+) -> bool {
+    let [alt] = arm.alternatives.as_slice() else {
+        return false;
+    };
+    if arm.guard.is_some() {
+        return false;
+    }
+    alt.steps.iter().any(|step| {
+        let crate::check::PatternStep::Test(test) = step else {
+            return false;
+        };
+        let TypedExprKind::Binary(BinaryOp::Equal, left, right) = &unwrap_trivial_block(test).kind
+        else {
+            return false;
+        };
+        let tag_matches = |a: &TypedExpr, b: &TypedExpr| {
+            matches!(
+                (&unwrap_trivial_block(a).kind, &unwrap_trivial_block(b).kind),
+                (TypedExprKind::UnionTag(inner), TypedExprKind::Int(tag))
+                    if is_param_local(inner, scrutinee_id) && *tag == case_id as u128
+            )
+        };
+        tag_matches(left, right) || tag_matches(right, left)
+    })
+}
+
+fn arm_calls_unreachable(module: &CheckedModule, expr: &TypedExpr) -> bool {
+    let TypedExprKind::Call(callee, _) = &unwrap_trivial_block(expr).kind else {
+        return false;
+    };
+    crate::kg::sites::called_builtin(module, callee) == Some(Builtin::Unreachable)
 }
 
 impl FunctionEmitter<'_, '_> {
@@ -100,48 +188,43 @@ impl FunctionEmitter<'_, '_> {
         if callee_fn.parameters.len() != 1 {
             return None;
         }
-        let (run_id, output_id, output_fn, raw_value, call_result_ty) = if std_io_name(callee_fn)
-            == Some("run")
-        {
-            let (inner_callee, value) = match &arguments[0].kind {
-                TypedExprKind::Call(inner, args) if args.len() == 1 => (inner.as_ref(), &args[0]),
-                TypedExprKind::Binary(BinaryOp::Pipe, arg, inner) => (inner.as_ref(), arg.as_ref()),
-                _ => return None,
+        let (run_id, output_id, output_fn, raw_value, call_result_ty) =
+            if is_thunk_runner(callee_fn) {
+                let (inner_callee, value) = match &arguments[0].kind {
+                    TypedExprKind::Call(inner, args) if args.len() == 1 => {
+                        (inner.as_ref(), &args[0])
+                    }
+                    TypedExprKind::Binary(BinaryOp::Pipe, arg, inner) => {
+                        (inner.as_ref(), arg.as_ref())
+                    }
+                    _ => return None,
+                };
+                let TypedExprKind::Function(FunctionRef::User(output_id)) = inner_callee.kind
+                else {
+                    return None;
+                };
+                let output_fn = self.module.functions.get(output_id)?;
+                if output_fn.parameters.len() != 1 {
+                    return None;
+                }
+                (
+                    Some(callee_id),
+                    output_id,
+                    output_fn,
+                    value,
+                    &callee_fn.signature.result,
+                )
+            } else {
+                (
+                    None,
+                    callee_id,
+                    callee_fn,
+                    &arguments[0],
+                    &callee_fn.signature.result,
+                )
             };
-            let TypedExprKind::Function(FunctionRef::User(output_id)) = inner_callee.kind else {
-                return None;
-            };
-            let output_fn = self.module.functions.get(output_id)?;
-            if output_fn.parameters.len() != 1 {
-                return None;
-            }
-            (
-                Some(callee_id),
-                output_id,
-                output_fn,
-                value,
-                &callee_fn.signature.result,
-            )
-        } else {
-            (
-                None,
-                callee_id,
-                callee_fn,
-                &arguments[0],
-                &callee_fn.signature.result,
-            )
-        };
-        let (destination, newline, tries) = match std_io_name(output_fn)? {
-            "print" => (1, false, false),
-            "puts" => (1, true, false),
-            "eprint" => (2, false, false),
-            "eputs" => (2, true, false),
-            "try_print" => (1, false, true),
-            "try_puts" => (1, true, true),
-            "try_eprint" => (2, false, true),
-            "try_eputs" => (2, true, true),
-            _ => return None,
-        };
+        let (destination, newline, tries, result_get, covered_wrappers) =
+            self.classify_direct_output(output_fn, 4)?;
         let output = DirectOutput {
             output_id,
             destination,
@@ -182,11 +265,6 @@ impl FunctionEmitter<'_, '_> {
                 return None;
             }
             None
-        };
-        let result_get = if output.tries {
-            None
-        } else {
-            self.find_result_get(&output_fn.body)
         };
 
         let temporary_base = self.temporaries.len();
@@ -252,6 +330,9 @@ impl FunctionEmitter<'_, '_> {
         };
         self.temporaries.truncate(temporary_base);
         self.cover_call(output.output_id);
+        for wrapper_id in covered_wrappers {
+            self.cover_call(wrapper_id);
+        }
         if let Some(run_id) = run_id {
             self.cover_call(run_id);
         }
@@ -291,31 +372,178 @@ impl FunctionEmitter<'_, '_> {
         Some((ok_case, err_case, error_ty.clone()))
     }
 
-    fn find_result_get(&self, expr: &TypedExpr) -> Option<(usize, Type, (usize, usize, Type))> {
-        if let TypedExprKind::Function(FunctionRef::User(id)) = expr.kind {
-            let function = self.module.functions.get(id)?;
-            if function.origin.module == ModuleOrigin::Std
-                && function.module == "Result"
-                && function
-                    .name
-                    .split(".$mono.")
-                    .next()
-                    .unwrap_or(&function.name)
-                    == "get"
-                && function.signature.parameters.len() == 1
-                && function.signature.result == Type::Unit
-                && facts::promoted_param(&function.signature.parameters[0], self.module).is_none()
-            {
-                let result_ty = function.signature.parameters[0].clone();
-                if let Some(layout) = self.io_output_result_layout(&result_ty) {
-                    return Some((id, result_ty, layout));
-                }
-            }
+    /// Structural recognizer for `Result<unit, IO.Error> -> unit` unwrap (`Ok v -> v | Error _ -> unreachable ()`).
+    fn match_result_unwrap_unit(&self, id: usize) -> Option<(Type, (usize, usize, Type))> {
+        let function = self.module.functions.get(id)?;
+        let [param] = function.parameters.as_slice() else {
+            return None;
+        };
+        if function.signature.parameters.len() != 1
+            || function.signature.result != Type::Unit
+            || facts::promoted_param(&function.signature.parameters[0], self.module).is_some()
+        {
+            return None;
         }
-        for child in expr.children() {
-            if let Some(found) = self.find_result_get(child) {
-                return Some(found);
+        let result_ty = function.signature.parameters[0].clone();
+        let layout = self.io_output_result_layout(&result_ty)?;
+        let (ok_case, err_case, _) = layout;
+        let TypedExprKind::Match(matched) = &unwrap_trivial_block(&function.body).kind else {
+            return None;
+        };
+        if !is_param_local(&matched.value, param.id) || matched.arms.len() != 2 {
+            return None;
+        }
+        let scrutinee_id = matched.local.id;
+        let (ok_arm, err_arm) = if match_arm_tests_case(&matched.arms[0], scrutinee_id, ok_case) {
+            (&matched.arms[0], &matched.arms[1])
+        } else if match_arm_tests_case(&matched.arms[1], scrutinee_id, ok_case) {
+            (&matched.arms[1], &matched.arms[0])
+        } else {
+            return None;
+        };
+        let err_matches = match_arm_tests_case(err_arm, scrutinee_id, err_case)
+            || (err_arm.guard.is_none()
+                && err_arm.alternatives.len() == 1
+                && err_arm.alternatives[0].steps.is_empty());
+        if !err_matches || !arm_calls_unreachable(self.module, &err_arm.body) {
+            return None;
+        }
+        let ok_body = unwrap_trivial_block(&ok_arm.body);
+        let ok_returns_unit = matches!(ok_body.kind, TypedExprKind::Unit | TypedExprKind::Local(_));
+        ok_returns_unit.then_some((result_ty, layout))
+    }
+
+    fn classify_try_output(
+        &self,
+        function: &CheckedFunction,
+        depth: usize,
+        covered: &mut Vec<usize>,
+    ) -> Option<(i32, bool)> {
+        if depth == 0 || function.origin.inline == Some(crate::syntax::InlineHint::Never) {
+            return None;
+        }
+        let [value_param] = function.parameters.as_slice() else {
+            return None;
+        };
+        let body = unwrap_trivial_block(&function.body);
+        let (callee, args) = match &body.kind {
+            TypedExprKind::Call(callee, args) => (callee.as_ref(), args.as_slice()),
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => {
+                let TypedExprKind::Function(FunctionRef::User(inner_id)) = callee.kind else {
+                    return None;
+                };
+                if !is_param_local(arg, value_param.id) {
+                    return None;
+                }
+                covered.push(inner_id);
+                return self.classify_try_output(
+                    self.module.functions.get(inner_id)?,
+                    depth - 1,
+                    covered,
+                );
             }
+            _ => return None,
+        };
+        let TypedExprKind::Function(FunctionRef::User(inner_id)) = callee.kind else {
+            return None;
+        };
+        let inner_fn = self.module.functions.get(inner_id)?;
+        match args {
+            [dest_expr, nl_expr, val_expr] => {
+                let TypedExprKind::Int(dest) = unwrap_trivial_block(dest_expr).kind else {
+                    return None;
+                };
+                let TypedExprKind::Bool(newline) = unwrap_trivial_block(nl_expr).kind else {
+                    return None;
+                };
+                if !(dest == 1 || dest == 2)
+                    || !is_param_local(val_expr, value_param.id)
+                    || inner_fn.parameters.len() != 3
+                    || self
+                        .io_output_result_layout(&inner_fn.signature.result)
+                        .is_none()
+                    || !contains_io_write(self.module, &inner_fn.body)
+                {
+                    return None;
+                }
+                Some((dest as i32, newline))
+            }
+            [val_expr] => {
+                if !is_param_local(val_expr, value_param.id) {
+                    return None;
+                }
+                covered.push(inner_id);
+                self.classify_try_output(inner_fn, depth - 1, covered)
+            }
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn classify_direct_output(
+        &self,
+        function: &CheckedFunction,
+        depth: usize,
+    ) -> Option<(
+        i32,
+        bool,
+        bool,
+        Option<(usize, Type, (usize, usize, Type))>,
+        Vec<usize>,
+    )> {
+        if depth == 0 || function.origin.inline == Some(crate::syntax::InlineHint::Never) {
+            return None;
+        }
+        let mut covered = Vec::new();
+        if let Some((destination, newline)) =
+            self.classify_try_output(function, depth, &mut covered)
+        {
+            return Some((destination, newline, true, None, covered));
+        }
+        let [value_param] = function.parameters.as_slice() else {
+            return None;
+        };
+        let body = unwrap_trivial_block(&function.body);
+        let (outer_callee, outer_arg) = match &body.kind {
+            TypedExprKind::Call(callee, args) if args.len() == 1 => (callee.as_ref(), &args[0]),
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => (callee.as_ref(), arg.as_ref()),
+            _ => return None,
+        };
+        let TypedExprKind::Function(FunctionRef::User(outer_id)) = outer_callee.kind else {
+            return None;
+        };
+        if let Some((result_ty, layout)) = self.match_result_unwrap_unit(outer_id) {
+            let (inner_callee, inner_arg) = match &unwrap_trivial_block(outer_arg).kind {
+                TypedExprKind::Call(callee, args) if args.len() == 1 => (callee.as_ref(), &args[0]),
+                TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => {
+                    (callee.as_ref(), arg.as_ref())
+                }
+                _ => return None,
+            };
+            let TypedExprKind::Function(FunctionRef::User(inner_id)) = inner_callee.kind else {
+                return None;
+            };
+            if !is_param_local(inner_arg, value_param.id) {
+                return None;
+            }
+            let inner_fn = self.module.functions.get(inner_id)?;
+            covered.push(inner_id);
+            let (destination, newline) =
+                self.classify_try_output(inner_fn, depth - 1, &mut covered)?;
+            return Some((
+                destination,
+                newline,
+                false,
+                Some((outer_id, result_ty, layout)),
+                covered,
+            ));
+        }
+        if is_param_local(outer_arg, value_param.id) {
+            let outer_fn = self.module.functions.get(outer_id)?;
+            let (destination, newline, tries, result_get, mut nested) =
+                self.classify_direct_output(outer_fn, depth - 1)?;
+            nested.push(outer_id);
+            return Some((destination, newline, tries, result_get, nested));
         }
         None
     }

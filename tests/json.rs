@@ -1634,3 +1634,75 @@ test "Json.put_raw rejects values whose combined nesting exceeds 128" =
 "#;
     runs_everywhere(source, 1);
 }
+
+#[test]
+fn ps18_json_forward_builders_and_in_place_reverse() {
+    let source = r#"
+test "PS18 Map HashMap Set HashSet List round-trip, non-textual keys, duplicates, and error short-circuit" =
+    let smap = Map.empty() |> Map.insert "alpha" 1 |> Map.insert "beta" 2 |> Map.insert "gamma" 3
+    let smap_json = Json.encode (ref smap) |> Result.get
+    let smap_back: Map<string, i64> = Json.decode (ref smap_json) |> Result.get
+    Test.equal (ref (Map.len (ref smap_back))) (ref 3)
+    Test.equal (ref (Map.get "alpha" (ref smap_back))) (ref (Maybe.Some 1))
+    Test.equal (ref (Map.get "gamma" (ref smap_back))) (ref (Maybe.Some 3))
+
+    let imap = Map.empty() |> Map.insert 10 "ten" |> Map.insert 20 "twenty"
+    let imap_json = Json.encode (ref imap) |> Result.get
+    let imap_back: Map<i64, string> = Json.decode (ref imap_json) |> Result.get
+    Test.equal (ref (Map.len (ref imap_back))) (ref 2)
+    Test.equal (Map.at 20 (ref imap_back)) (ref "twenty")
+
+    let hmap = HashMap.empty() |> HashMap.insert "x" 7 |> HashMap.insert "y" 8
+    let hmap_json = Json.encode (ref hmap) |> Result.get
+    let hmap_back: HashMap<string, i64> = Json.decode (ref hmap_json) |> Result.get
+    Test.equal (ref (HashMap.len (ref hmap_back))) (ref 2)
+    Test.equal (ref (HashMap.get "x" (ref hmap_back))) (ref (Maybe.Some 7))
+    Test.equal (ref (HashMap.get "y" (ref hmap_back))) (ref (Maybe.Some 8))
+
+    let bad_f = 0.0 / 0.0
+    let bad_map = Map.empty() |> Map.insert "a" bad_f |> Map.insert "b" 1.0
+    let bad_res = Json.encode (ref bad_map)
+    Test.is_true (Result.is_err (ref bad_res))
+
+    let sset = Set.empty() |> Set.insert "one" |> Set.insert "two" |> Set.insert "three"
+    let sset_json = Json.encode (ref sset) |> Result.get
+    let sset_back: Set<string> = Json.decode (ref sset_json) |> Result.get
+    Test.equal (ref (Set.len (ref sset_back))) (ref 3)
+    Test.is_true (Set.contains "two" (ref sset_back))
+
+    let hset = HashSet.empty() |> HashSet.insert 11 |> HashSet.insert 22 |> HashSet.insert 33
+    let hset_json = Json.encode (ref hset) |> Result.get
+    let hset_back: HashSet<i64> = Json.decode (ref hset_json) |> Result.get
+    Test.equal (ref (HashSet.len (ref hset_back))) (ref 3)
+    Test.is_true (HashSet.contains 22 (ref hset_back))
+
+    let list_in: [|i64|] = [|10, 20, 30, 40|]
+    let list_json = Json.encode (ref list_in) |> Result.get
+    let list_back: [|i64|] = Json.decode (ref list_json) |> Result.get
+    Test.equal (ref list_back) (ref list_in)
+
+    // Duplicate key detection in HashMap and HashSet reports first duplicate in document order.
+    let dup_hm: Result<HashMap<string, i64>, Json.Error> = Json.decode_utf8 (ref u8"[[\"a\",1],[\"b\",2],[\"a\",3],[\"b\",4]]")
+    match dup_hm with
+    | Error err -> Test.equal (ref err) (ref (Json.Error { kind: Json.DuplicateKey "\"a\"", offset: -1 }))
+    | Ok _ -> assert false
+    let dup_hs: Result<HashSet<i64>, Json.Error> = Json.decode_utf8 (ref u8"[1,2,1,2]")
+    match dup_hs with
+    | Error err -> Test.equal (ref err) (ref (Json.Error { kind: Json.DuplicateKey "1", offset: -1 }))
+    | Ok _ -> assert false
+"#;
+    runs_everywhere(source, 1);
+
+    // Verify `Json.reversed` no longer exists and `Vec.reverse` is used instead.
+    let check_ir = ir(
+        "def dec :: ref Json.Value -> Result<HashMap<string, i64>, Json.Error> = \\v -> Json.decode v\n",
+    );
+    assert!(
+        !check_ir.contains("Json.reversed"),
+        "hand-rolled Json.reversed should be removed"
+    );
+    assert!(
+        check_ir.contains("Vec.reverse"),
+        "expected Vec.reverse in Json HashMap decode IR"
+    );
+}

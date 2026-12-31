@@ -765,3 +765,149 @@ fn run =
         "sift_down_hole_nan leaked into i64/string IR"
     );
 }
+
+#[test]
+fn ps18_four_ary_floyd_replace_sift_500_push_2000_pop_push_and_drain() {
+    let source = r#"
+record TrackedItem { id: i64, label: string, drops: Arc<Atomic<i64>> }
+instance Drop<TrackedItem> {
+    fn drop value =
+        let _prev = Atomic.fetch_add (Arc.get (ref value.drops)) 1
+        ()
+}
+
+private def make_item :: own i64 -> ref Arc<Atomic<i64>> -> TrackedItem = \id counter ->
+    TrackedItem { id: id, label: $"item-{id}", drops: Arc.share counter }
+
+@no_alloc
+def inspect_no_alloc :: ref PriorityQueue<i64, i64> -> i64 = \q ->
+    if PriorityQueue.is_empty q then PriorityQueue.cap q
+    else
+        let top = match PriorityQueue.peek q with
+            | Maybe.Some (_, p) -> deref p
+            | Maybe.None -> 0
+        PriorityQueue.len q + top
+
+test "PS18 i64 500 pushes + 2000 pop_push + full drain preserves heap order" =
+    let mut q: PriorityQueue<i64, i64> = PriorityQueue.empty()
+    let mut state = 1234567
+    for i in 0 ..< 500 do
+        state = (state * 1103515245 + 12345) &&& 2147483647
+        q = PriorityQueue.push i (state % 10000) q
+    Test.equal (ref (PriorityQueue.len (ref q))) (ref 500)
+    Test.is_true (inspect_no_alloc (ref q) >= 500)
+
+    let mut replaced = 0
+    for step in 0 ..< 2000 do
+        state = (state * 1103515245 + 12345) &&& 2147483647
+        let next_prio = state % 10000
+        let (q1, popped) = PriorityQueue.pop_push (500 + step) next_prio q
+        q = q1
+        match popped with
+        | Maybe.Some (_, popped_prio) ->
+            replaced = replaced + 1
+            match PriorityQueue.peek (ref q) with
+            | Maybe.Some (_, root_p) ->
+                let expected_min = if next_prio < popped_prio then next_prio else popped_prio
+                Test.is_true (deref root_p >= expected_min)
+            | Maybe.None -> assert false
+        | Maybe.None -> assert false
+    Test.equal (ref replaced) (ref 2000)
+
+    let mut prev = -1
+    let mut drained = 0
+    while !(PriorityQueue.is_empty (ref q)) do
+        match PriorityQueue.pop q with
+        | (rest, Maybe.Some (_, p)) ->
+            q = rest
+            Test.is_true (p >= prev)
+            prev = p
+            drained = drained + 1
+        | (rest, Maybe.None) -> q = rest
+    Test.equal (ref drained) (ref 500)
+
+test "PS18 string + Drop 500 pushes + 2000 pop_push + full drain has exact drops" =
+    let drops = Arc.new (Atomic.create 0)
+    let mut q: PriorityQueue<TrackedItem, string> = PriorityQueue.empty()
+    let mut state = 7654321
+    for i in 0 ..< 500 do
+        state = (state * 1103515245 + 12345) &&& 2147483647
+        let key = $"k{(state % 1000) + 1000}"
+        q = PriorityQueue.push (make_item i (ref drops)) key q
+    Test.equal (ref (Atomic.load (Arc.get (ref drops)))) (ref 0)
+
+    for step in 0 ..< 2000 do
+        state = (state * 1103515245 + 12345) &&& 2147483647
+        let key = $"k{(state % 1000) + 1000}"
+        let (q1, popped) = PriorityQueue.pop_push (make_item (500 + step) (ref drops)) key q
+        q = q1
+        Test.is_true (Maybe.is_some (ref popped))
+    Test.equal (ref (Atomic.load (Arc.get (ref drops)))) (ref 2000)
+
+    let mut prev = ""
+    let mut drained = 0
+    while !(PriorityQueue.is_empty (ref q)) do
+        match PriorityQueue.pop q with
+        | (rest, Maybe.Some (_item, p)) ->
+            q = rest
+            Test.is_true (Ord.le (ref prev) (ref p))
+            prev = p
+            drained = drained + 1
+        | (rest, Maybe.None) -> q = rest
+    Test.equal (ref drained) (ref 500)
+    Test.equal (ref (Atomic.load (Arc.get (ref drops)))) (ref 2500)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 2);
+        for result in &outcome.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Verify IR uses `Array.replace_in` (not `Array.swap_in`) for owned push/pop/pop_push
+    // and prunes both `sift_up_nan` and `sift_down_nan` for reflexive priorities.
+    let ir_source = r#"
+export def run :: i64 =
+    let mut q: PriorityQueue<string, i64> = PriorityQueue.empty()
+    q = PriorityQueue.push "b" 20 q
+    q = PriorityQueue.push "a" 10 q
+    let (q, _) = PriorityQueue.pop_push "c" 30 q
+    let (q, _) = PriorityQueue.pop q
+    PriorityQueue.len (ref q)
+"#;
+    let ir_mod = analyze(ir_source).unwrap();
+    let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        ir.contains("Array.replace_in"),
+        "expected Array.replace_in in PriorityQueue push/pop/pop_push IR"
+    );
+    assert!(
+        !ir.contains("Array.swap_in"),
+        "Array.swap_in should not appear in PriorityQueue push/pop/pop_push IR"
+    );
+    assert!(
+        !ir.contains("sift_up_nan") && !ir.contains("sift_down_nan"),
+        "NaN sift paths leaked into i64 priority IR"
+    );
+}

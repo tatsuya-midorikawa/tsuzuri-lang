@@ -10,23 +10,32 @@ union ErrorKind = Syntax | UnexpectedEnd | InvalidEscape | ControlCharacter | Du
 /// A failure and the byte offset in the input where it was found; -1 outside parsing.
 record Error { kind: ErrorKind, offset: i64 } deriving (Eq)
 
+@no_alloc
+@inline
 private def failure :: own ErrorKind -> own i64 -> Error = \kind offset -> Error { kind: kind, offset: offset }
 
+@no_alloc
+@inline
 private def is_space :: own ubyte -> bool = \byte -> byte == 32 || byte == 10 || byte == 13 || byte == 9
 
+@no_alloc
+@inline
 private def is_digit :: own ubyte -> bool = \byte -> byte >= 48 && byte <= 57
 
+@no_alloc
 private def skip_space :: ref [ubyte] -> own i64 -> i64 = \input start ->
     let mut index = start
     while index < input.length && is_space input[index] do index = index + 1
     index
 
+@no_alloc
 private def digits_end :: ref [ubyte] -> own i64 -> i64 = \input start ->
     let mut index = start
     while index < input.length && is_digit input[index] do index = index + 1
     index
 
 /// The end of the number that starts at `start`, or the first byte that breaks the number grammar.
+@no_alloc
 private def scan_number :: ref [ubyte] -> own i64 -> Result<i64, Error> = \input start ->
     let length = input.length
     let mut index = start
@@ -48,12 +57,14 @@ private def scan_number :: ref [ubyte] -> own i64 -> Result<i64, Error> = \input
     elif bad >= length then Result.Error (failure UnexpectedEnd length)
     else Result.Error (failure Syntax bad)
 
+@no_alloc
 private def hex_value :: own ubyte -> i64 = \byte ->
     if byte >= 48 && byte <= 57 then (byte as i64) - 48
     elif byte >= 97 && byte <= 102 then (byte as i64) - 87
     elif byte >= 65 && byte <= 70 then (byte as i64) - 55
     else -1
 
+@no_alloc
 private def escape_unit :: own ubyte -> i64 = \byte ->
     if byte == 34 || byte == 92 || byte == 47 then byte as i64
     elif byte == 98 then 8
@@ -131,6 +142,7 @@ private def parse_string :: ref [ubyte] -> own i64 -> Result<(string * i64), Err
     | Maybe.None -> Result.Ok (String.of_u16 (Vec.to_array units), index)
 
 /// The end of `word` when the input spells it at `start`; it ends at the first byte that differs.
+@no_alloc
 private def keyword :: ref [ubyte] -> own i64 -> ref utf8string -> Result<i64, Error> = \input start word ->
     let mut index = 0
     while index < word.length && start + index < input.length && input[start + index] == word[index] do index = index + 1
@@ -379,6 +391,7 @@ def parse_within :: own i64 -> ref utf8string -> Result<Value, Error> = \limit t
 /// ```
 def parse :: ref utf8string -> Result<Value, Error> = \text -> parse_within 67108864 text
 
+@no_alloc
 private def is_numeral :: ref utf8string -> bool = \text ->
     if text.length == 0 then false else
         match scan_number (Utf8String.as_bytes text) 0 with
@@ -392,6 +405,7 @@ private def is_numeral :: ref utf8string -> bool = \text ->
 /// ```
 def numeral :: ref utf8string -> Maybe<Numeral> = \text -> if is_numeral text then Maybe.Some (Numeral { text: Utf8String.clone text }) else Maybe.None
 
+@no_alloc
 private def has_fraction :: ref utf8string -> bool = \text ->
     let mut index = 0
     let mut found = false
@@ -445,6 +459,8 @@ private def push_bytes :: own Vec<ubyte> -> ref utf8string -> Vec<ubyte> = \outp
     for byte in text do bytes = Vec.push_owned byte bytes
     bytes
 
+@no_alloc
+@inline
 private def hex_digit :: own i64 -> ubyte = \value -> if value < 10 then (48 + value) as ubyte else (87 + value) as ubyte
 
 private def emit_escape :: own Vec<ubyte> -> own i64 -> Vec<ubyte> = \output unit ->
@@ -763,8 +779,11 @@ private def write_i128_ascii :: own i128 -> ref mut Vec<ubyte> -> unit = \value 
         write_u128_ascii (0 - (value as i128u)) output
     else write_u128_ascii (value as i128u) output
 
+@no_alloc
+@inline
 private def is_digit_u16 :: own i16u -> bool = \unit -> unit >= 48 && unit <= 57
 
+@no_alloc
 private def is_numeral_string :: ref string -> bool = \text ->
     let len = text.length
     if len == 0 then false else
@@ -2145,11 +2164,9 @@ private def list_of :: own Vec<'a> -> [|'a|] = \items ->
     let mut rest = items
     let mut list: [|'a|] = [||]
     while Vec.len rest > 0 do
-        match Vec.pop rest with
-        | (remaining, Maybe.Some item) ->
-            rest = remaining
-            list = List.cons item list
-        | (remaining, Maybe.None) -> rest = remaining
+        match Vec.pop_mut rest with
+        | Maybe.Some item -> list = List.cons item list
+        | Maybe.None -> ()
     list
 
 instance Decode<'a> => Decode<[|'a|]> {
@@ -2315,60 +2332,40 @@ instance (Decode<'a>, Decode<'b>, Decode<'c>, Decode<'d>) => Decode<('a * 'b * '
         | Result.Ok _ -> Result.Error (expected "array of 4")
 }
 
-/// The elements of `items` in reverse order, moved without copying.
-private def reversed :: own Vec<'a> -> Vec<'a> = \items ->
-    let mut rest = items
-    let mut output = Vec.with_cap (Vec.len rest)
-    while Vec.len rest > 0 do
-        match Vec.pop rest with
-        | (remaining, Maybe.Some item) ->
-            rest = remaining
-            output = Vec.push_owned item output
-        | (remaining, Maybe.None) -> rest = remaining
-    output
+@no_alloc
+@inline
+private def is_text_value :: ref Value -> bool = \value ->
+    match value with
+    | Text _ -> true
+    | _ -> false
 
-/// Adds the encoded `key` and `value`; after an error it encodes nothing.
-private def rec push_entry :: (Encode<'k>, Encode<'v>) => own Result<Vec<(Value * Value)>, Error> -> ref 'k -> ref 'v -> Result<Vec<(Value * Value)>, Error> = \entries key value ->
-    match entries with
-    | Result.Ok pairs ->
-        match Encode.encode key with
-        | Result.Ok encoded ->
-            match Encode.encode value with
-            | Result.Ok item -> Result.Ok (Vec.push_owned (encoded, item) pairs)
-            | Result.Error error -> Result.Error error
+/// Encodes one map entry `(key, item)` as a JSON value pair.
+private def rec encode_pair :: (Encode<'k>, Encode<'v>) => ref 'k -> ref 'v -> Result<(Value * Value), Error> = \key item ->
+    match Encode.encode key with
+    | Result.Error error -> Result.Error error
+    | Result.Ok encoded ->
+        match Encode.encode item with
         | Result.Error error -> Result.Error error
-    | Result.Error error -> Result.Error error
+        | Result.Ok value -> Result.Ok (encoded, value)
 
-/// A map as JSON: an object when every key encodes to a JSON string (so always for `string`
-/// keys, and `{}` for an empty map), otherwise an array of `[key, value]` arrays.
-private def end_entries :: own Result<Vec<(Value * Value)>, Error> -> Result<Value, Error> = \entries ->
-    match entries with
-    | Result.Error error -> Result.Error error
-    | Result.Ok pairs ->
-        let mut textual = true
-        for index in 0 ..= (Vec.len pairs - 1) do
-            match pairs[index] with
-            | (Text _, _) -> ()
-            | _ -> textual = false
-        let mut rest = reversed pairs
-        if textual then
-            let mut members = Vec.with_cap (Vec.len rest)
-            while Vec.len rest > 0 do
-                match Vec.pop rest with
-                | (remaining, Maybe.Some (Text key, item)) ->
-                    rest = remaining
-                    members = Vec.push_owned (key, item) members
-                | (remaining, _) -> rest = remaining
-            Result.Ok (Object (Vec.to_array members))
-        else
-            let mut items = Vec.with_cap (Vec.len rest)
-            while Vec.len rest > 0 do
-                match Vec.pop rest with
-                | (remaining, Maybe.Some (key, item)) ->
-                    rest = remaining
-                    items = Vec.push_owned (Items (new [key, item])) items
-                | (remaining, Maybe.None) -> rest = remaining
-            Result.Ok (Items (Vec.to_array items))
+/// Converts encoded `(key, value)` pairs into a JSON object when every key is a string,
+/// or an array of `[key, value]` arrays otherwise, reversing in place with `Vec.reverse`.
+private def finish_entries :: own bool -> own Vec<(Value * Value)> -> Result<Value, Error> = \textual pairs ->
+    let mut rest = Vec.reverse pairs
+    if textual then
+        let mut members = Vec.with_cap (Vec.len rest)
+        while Vec.len rest > 0 do
+            match Vec.pop_mut rest with
+            | Maybe.Some (Text key, item) -> Vec.push_mut (key, item) members
+            | _ -> ()
+        Result.Ok (Object (Vec.to_array members))
+    else
+        let mut items = Vec.with_cap (Vec.len rest)
+        while Vec.len rest > 0 do
+            match Vec.pop_mut rest with
+            | Maybe.Some (key, item) -> Vec.push_mut (Items (new [key, item])) items
+            | Maybe.None -> ()
+        Result.Ok (Items (Vec.to_array items))
 
 /// A decoded map entry or set element with its index in the document, compared by key alone.
 private record Keyed<'k, 'v> { key: 'k, index: i64, value: 'v }
@@ -2435,13 +2432,7 @@ private def by_key :: Ord<'k> => own Vec<Keyed<'k, 'v>> -> (Vec<Keyed<'k, 'v>> *
     let mut found = -1
     for index in 1 ..= (sorted.length - 1) do
         if !(Ord.lt sorted[index - 1].key sorted[index].key) && (found < 0 || sorted[index].index < found) then found = sorted[index].index
-    let mut low = 0
-    let mut high = sorted.length - 1
-    while low < high do
-        Array.swap_in low high sorted
-        low = low + 1
-        high = high - 1
-    (Vec.of_array sorted, found)
+    (Vec.reverse (Vec.of_array sorted), found)
 
 private def rec decode_entry :: (Decode<'k>, Decode<'v>) => ref Value -> own i64 -> Result<('k * 'v), Error> = \value index ->
     match value with
@@ -2481,7 +2472,21 @@ private def entry_name :: ref Value -> own i64 -> string = \value index ->
 private def duplicate_entry :: ref Value -> own i64 -> Error = \value index -> failure (DuplicateKey (entry_name value index)) (-1)
 
 instance (Encode<'k>, Encode<'v>) => Encode<Map<'k, 'v>> {
-    fn rec encode map = end_entries (Map.fold (\entries key item -> push_entry entries key item) (Result.Ok (Vec.with_cap (Map.len map))) map)
+    fn rec encode map =
+        let mut pairs: Vec<(Value * Value)> = Vec.with_cap (Map.len map)
+        let mut textual = true
+        let mut problem = Maybe.None
+        for (key, item) in Map.iter map do
+            match encode_pair key item with
+            | Result.Error error ->
+                problem = Maybe.Some error
+                break
+            | Result.Ok (encoded, value) ->
+                if !(is_text_value encoded) then textual = false
+                Vec.push_mut (encoded, value) pairs
+        match problem with
+        | Maybe.Some error -> Result.Error error
+        | Maybe.None -> finish_entries textual pairs
     fn rec encode_into map output =
         if Map.len map == 0 then
             push_utf8_into u8"{}" output
@@ -2553,11 +2558,9 @@ instance (Decode<'k>, Decode<'v>, Ord<'k>) => Decode<Map<'k, 'v>> {
                 let mut rest = sorted
                 let mut map = Map.empty()
                 while duplicate < 0 && Vec.len rest > 0 do
-                    match Vec.pop rest with
-                    | (remaining, Maybe.Some entry) ->
-                        rest = remaining
-                        map = Map.insert entry.key entry.value map
-                    | (remaining, Maybe.None) -> rest = remaining
+                    match Vec.pop_mut rest with
+                    | Maybe.Some entry -> map = Map.insert entry.key entry.value map
+                    | Maybe.None -> ()
                 if duplicate >= 0 then Result.Error (duplicate_entry value duplicate) else Result.Ok map
     fn rec decode_from input reader =
         match decode_entries_from input reader with
@@ -2568,11 +2571,9 @@ instance (Decode<'k>, Decode<'v>, Ord<'k>) => Decode<Map<'k, 'v>> {
                 let mut rest = sorted
                 let mut map = Map.empty()
                 while duplicate < 0 && Vec.len rest > 0 do
-                    match Vec.pop rest with
-                    | (remaining, Maybe.Some entry) ->
-                        rest = remaining
-                        map = Map.insert entry.key entry.value map
-                    | (remaining, Maybe.None) -> rest = remaining
+                    match Vec.pop_mut rest with
+                    | Maybe.Some entry -> map = Map.insert entry.key entry.value map
+                    | Maybe.None -> ()
                 if duplicate >= 0 then
                     let name = if is_object then key_text_at input offsets[duplicate] else value_text_at input offsets[duplicate]
                     Result.Error (failure (DuplicateKey name) (-1))
@@ -2580,7 +2581,21 @@ instance (Decode<'k>, Decode<'v>, Ord<'k>) => Decode<Map<'k, 'v>> {
 }
 
 instance (Encode<'k>, Encode<'v>) => Encode<HashMap<'k, 'v>> {
-    fn rec encode map = end_entries (HashMap.fold (\entries key item -> push_entry entries key item) (Result.Ok (Vec.with_cap (HashMap.len map))) map)
+    fn rec encode map =
+        let mut pairs: Vec<(Value * Value)> = Vec.with_cap (HashMap.len map)
+        let mut textual = true
+        let mut problem = Maybe.None
+        for (key, item) in HashMap.iter map do
+            match encode_pair key item with
+            | Result.Error error ->
+                problem = Maybe.Some error
+                break
+            | Result.Ok (encoded, value) ->
+                if !(is_text_value encoded) then textual = false
+                Vec.push_mut (encoded, value) pairs
+        match problem with
+        | Maybe.Some error -> Result.Error error
+        | Maybe.None -> finish_entries textual pairs
     fn rec encode_into map output =
         if HashMap.len map == 0 then
             push_utf8_into u8"{}" output
@@ -2647,18 +2662,17 @@ instance (Decode<'k>, Decode<'v>, Hash<'k>, Eq<'k>) => Decode<HashMap<'k, 'v>> {
         match decode_entries value with
         | Result.Error error -> Result.Error error
         | Result.Ok entries ->
-            let mut rest = reversed entries
+            let mut rest = Vec.reverse entries
             let mut map = HashMap.with_cap (Vec.len rest)
             let mut problem = Maybe.None
             while Maybe.is_none problem && Vec.len rest > 0 do
-                match Vec.pop rest with
-                | (remaining, Maybe.Some entry) ->
-                    rest = remaining
+                match Vec.pop_mut rest with
+                | Maybe.Some entry ->
                     let before = HashMap.len map
                     let index = entry.index
                     map = HashMap.insert entry.key entry.value map
                     if HashMap.len map == before then problem = Maybe.Some (duplicate_entry value index)
-                | (remaining, Maybe.None) -> rest = remaining
+                | Maybe.None -> ()
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None -> Result.Ok map
@@ -2666,27 +2680,37 @@ instance (Decode<'k>, Decode<'v>, Hash<'k>, Eq<'k>) => Decode<HashMap<'k, 'v>> {
         match decode_entries_from input reader with
         | Result.Error error -> Result.Error error
         | Result.Ok (entries, offsets, is_object) ->
-            let mut rest = reversed entries
+            let mut rest = Vec.reverse entries
             let mut map = HashMap.with_cap (Vec.len rest)
             let mut problem = Maybe.None
             while Maybe.is_none problem && Vec.len rest > 0 do
-                match Vec.pop rest with
-                | (remaining, Maybe.Some entry) ->
-                    rest = remaining
+                match Vec.pop_mut rest with
+                | Maybe.Some entry ->
                     let before = HashMap.len map
                     let index = entry.index
                     map = HashMap.insert entry.key entry.value map
                     if HashMap.len map == before then
                         let name = if is_object then key_text_at input offsets[index] else value_text_at input offsets[index]
                         problem = Maybe.Some (failure (DuplicateKey name) (-1))
-                | (remaining, Maybe.None) -> rest = remaining
+                | Maybe.None -> ()
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None -> Result.Ok map
 }
 
 instance Encode<'k> => Encode<Set<'k>> {
-    fn rec encode set = end_items (Set.fold (\items key -> push_encoded items key) (Result.Ok (Vec.with_cap (Set.len set))) set)
+    fn rec encode set =
+        let mut items: Vec<Value> = Vec.with_cap (Set.len set)
+        let mut problem = Maybe.None
+        for key in Set.iter set do
+            match Encode.encode key with
+            | Result.Error error ->
+                problem = Maybe.Some error
+                break
+            | Result.Ok value -> Vec.push_mut value items
+        match problem with
+        | Maybe.Some error -> Result.Error error
+        | Maybe.None -> Result.Ok (Items (Vec.to_array items))
     fn rec encode_into set output =
         Vec.push_mut 91 output
         let mut problem = Maybe.None
@@ -2716,11 +2740,9 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
                 let mut rest = sorted
                 let mut set = Set.empty()
                 while duplicate < 0 && Vec.len rest > 0 do
-                    match Vec.pop rest with
-                    | (remaining, Maybe.Some element) ->
-                        rest = remaining
-                        set = Set.insert element.key set
-                    | (remaining, Maybe.None) -> rest = remaining
+                    match Vec.pop_mut rest with
+                    | Maybe.Some element -> set = Set.insert element.key set
+                    | Maybe.None -> ()
                 if duplicate >= 0 then Result.Error (failure (DuplicateKey (element_name value duplicate)) (-1)) else Result.Ok set
     fn rec decode_from input reader =
         match decode_elements_from input reader with
@@ -2731,16 +2753,25 @@ instance (Decode<'k>, Ord<'k>) => Decode<Set<'k>> {
                 let mut rest = sorted
                 let mut set = Set.empty()
                 while duplicate < 0 && Vec.len rest > 0 do
-                    match Vec.pop rest with
-                    | (remaining, Maybe.Some element) ->
-                        rest = remaining
-                        set = Set.insert element.key set
-                    | (remaining, Maybe.None) -> rest = remaining
+                    match Vec.pop_mut rest with
+                    | Maybe.Some element -> set = Set.insert element.key set
+                    | Maybe.None -> ()
                 if duplicate >= 0 then Result.Error (failure (DuplicateKey (value_text_at input starts[duplicate])) (-1)) else Result.Ok set
 }
 
 instance Encode<'k> => Encode<HashSet<'k>> {
-    fn rec encode set = end_items (HashSet.fold (\items key -> push_encoded items key) (Result.Ok (Vec.with_cap (HashSet.len set))) set)
+    fn rec encode set =
+        let mut items: Vec<Value> = Vec.with_cap (HashSet.len set)
+        let mut problem = Maybe.None
+        for key in HashSet.iter set do
+            match Encode.encode key with
+            | Result.Error error ->
+                problem = Maybe.Some error
+                break
+            | Result.Ok value -> Vec.push_mut value items
+        match problem with
+        | Maybe.Some error -> Result.Error error
+        | Maybe.None -> Result.Ok (Items (Vec.to_array items))
     fn rec encode_into set output =
         Vec.push_mut 91 output
         let mut problem = Maybe.None
@@ -2765,18 +2796,17 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
         match decode_items value with
         | Result.Error error -> Result.Error error
         | Result.Ok keys ->
-            let mut rest = reversed keys
+            let mut rest = Vec.reverse keys
             let mut set = HashSet.with_cap (Vec.len rest)
             let mut problem = Maybe.None
             let mut index = 0
             while Maybe.is_none problem && Vec.len rest > 0 do
-                match Vec.pop rest with
-                | (remaining, Maybe.Some key) ->
-                    rest = remaining
+                match Vec.pop_mut rest with
+                | Maybe.Some key ->
                     let before = HashSet.len set
                     set = HashSet.insert key set
                     if HashSet.len set == before then problem = Maybe.Some (failure (DuplicateKey (element_name value index)) (-1))
-                | (remaining, Maybe.None) -> rest = remaining
+                | Maybe.None -> ()
                 index = index + 1
             match problem with
             | Maybe.Some error -> Result.Error error
@@ -2785,18 +2815,17 @@ instance (Decode<'k>, Hash<'k>, Eq<'k>) => Decode<HashSet<'k>> {
         match decode_elements_from input reader with
         | Result.Error error -> Result.Error error
         | Result.Ok (elements, starts) ->
-            let mut rest = reversed elements
+            let mut rest = Vec.reverse elements
             let mut set = HashSet.with_cap (Vec.len rest)
             let mut problem = Maybe.None
             while Maybe.is_none problem && Vec.len rest > 0 do
-                match Vec.pop rest with
-                | (remaining, Maybe.Some element) ->
-                    rest = remaining
+                match Vec.pop_mut rest with
+                | Maybe.Some element ->
                     let before = HashSet.len set
                     let index = element.index
                     set = HashSet.insert element.key set
                     if HashSet.len set == before then problem = Maybe.Some (failure (DuplicateKey (value_text_at input starts[index])) (-1))
-                | (remaining, Maybe.None) -> rest = remaining
+                | Maybe.None -> ()
             match problem with
             | Maybe.Some error -> Result.Error error
             | Maybe.None -> Result.Ok set

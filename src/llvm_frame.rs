@@ -591,56 +591,192 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
-    fn promoted_array<'e>(&self, expression: &'e TypedExpr) -> Option<PromotedArray<'e>> {
-        if !matches!(expression.ty, Type::Array(_)) {
+    fn unwrap_trivial_block(mut expr: &TypedExpr) -> &TypedExpr {
+        while let TypedExprKind::Block { bindings, result } = &expr.kind
+            && bindings.is_empty()
+        {
+            expr = result;
+        }
+        expr
+    }
+
+    fn is_param_local(expr: &TypedExpr, param_id: usize) -> bool {
+        let mut current = Self::unwrap_trivial_block(expr);
+        loop {
+            match &current.kind {
+                TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Dereference(inner) => current = Self::unwrap_trivial_block(inner),
+                TypedExprKind::Local(id) => return *id == param_id,
+                _ => return false,
+            }
+        }
+    }
+
+    fn is_zero_default_expr(&self, expr: &TypedExpr, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let expr = Self::unwrap_trivial_block(expr);
+        match &expr.kind {
+            TypedExprKind::Int(0) | TypedExprKind::Bool(false) | TypedExprKind::Unit => true,
+            TypedExprKind::Float(text) => match expr.ty {
+                Type::Binary(32 | 64) => text == "0x0000000000000000",
+                Type::Binary(16 | 128) | Type::Decimal(_) => text == "0",
+                _ => false,
+            },
+            TypedExprKind::String(literal) => literal.is_empty(),
+            TypedExprKind::ByteString(bytes) => bytes.is_empty(),
+            TypedExprKind::Array(elements) if matches!(expr.ty, Type::Array(_)) => {
+                elements.is_empty()
+            }
+            TypedExprKind::List(elements) => elements.is_empty(),
+            TypedExprKind::Call(callee, args)
+                if args
+                    .iter()
+                    .all(|arg| matches!(arg.kind, TypedExprKind::Unit)) =>
+            {
+                match &callee.kind {
+                    TypedExprKind::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == Builtin::Default =>
+                    {
+                        !matches!(expr.ty, Type::Rational(_))
+                    }
+                    TypedExprKind::Function(FunctionRef::User(id)) => {
+                        let callee_fn = &self.module.functions[*id];
+                        callee_fn.capture_count == 0
+                            && callee_fn.parameters.len() == args.len()
+                            && self.is_zero_default_expr(&callee_fn.body, depth - 1)
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// Classifies any wrapper function whose body directly constructs an array via
+    /// `new ['a](count, init)`:
+    /// - 1 param `[count]` with captureless lambda (`Array.zero_create` or user helper)
+    /// - 2 params `[count, value]` with constant-capture lambda (`Array.create`, `Array.replicate`, or user helper)
+    /// - 2 params `[count, initializer]` forwarding `initializer` (`Array.init` or user helper)
+    fn classify_array_constructor(
+        &self,
+        id: usize,
+        element: &Type,
+    ) -> Option<ArrayConstructorKind> {
+        let function = self.module.functions.get(id)?;
+        if function.origin.inline == Some(crate::syntax::InlineHint::Never) {
             return None;
         }
-        let std_array = |id: usize| -> Option<&str> {
-            let function = self.module.functions.get(id)?;
-            if function.module != "Array" || function.origin.module != ModuleOrigin::Std {
-                return None;
+        let TypedExprKind::NewArray(length, initializer) =
+            &Self::unwrap_trivial_block(&function.body).kind
+        else {
+            return None;
+        };
+        let count_param = function.parameters.first()?;
+        if !Self::is_param_local(length, count_param.id) {
+            return None;
+        }
+        match function.parameters.as_slice() {
+            [_count] => {
+                let lambda_id = match &Self::unwrap_trivial_block(initializer).kind {
+                    TypedExprKind::Closure(lambda_id, captures) if captures.is_empty() => {
+                        *lambda_id
+                    }
+                    TypedExprKind::Function(FunctionRef::User(lambda_id)) => *lambda_id,
+                    _ => return None,
+                };
+                let lambda_fn = self.module.functions.get(lambda_id)?;
+                if lambda_fn.capture_count != 0 || lambda_fn.parameters.len() != 1 {
+                    return None;
+                }
+                let use_memset =
+                    is_zero_bit_default(element) && self.is_zero_default_expr(&lambda_fn.body, 4);
+                Some(ArrayConstructorKind::ZeroCreate {
+                    lambda_id,
+                    use_memset,
+                })
             }
-            Some(
-                function
-                    .name
-                    .split(".$mono.")
-                    .next()
-                    .unwrap_or(&function.name),
-            )
+            [_count, second] => {
+                let init_expr = Self::unwrap_trivial_block(initializer);
+                if Self::is_param_local(init_expr, second.id) {
+                    return Some(ArrayConstructorKind::Init);
+                }
+                let TypedExprKind::Closure(lambda_id, captures) = &init_expr.kind else {
+                    return None;
+                };
+                let [capture] = captures.as_slice() else {
+                    return None;
+                };
+                if !Self::is_param_local(capture, second.id) {
+                    return None;
+                }
+                let lambda_fn = self.module.functions.get(*lambda_id)?;
+                if lambda_fn.capture_count != 1 || lambda_fn.parameters.len() != 2 {
+                    return None;
+                }
+                Self::is_param_local(&lambda_fn.body, lambda_fn.parameters[0].id)
+                    .then_some(ArrayConstructorKind::Fill)
+            }
+            _ => None,
+        }
+    }
+
+    fn promoted_array<'e>(&self, expression: &'e TypedExpr) -> Option<PromotedArray<'e>> {
+        let Type::Array(element) = &expression.ty else {
+            return None;
+        };
+        let from_constructor = |id: usize,
+                                count_expr: &'e TypedExpr,
+                                second_arg: Option<&'e TypedExpr>|
+         -> Option<PromotedArray<'e>> {
+            let count = self.constant_array_length(count_expr)?;
+            match (self.classify_array_constructor(id, element)?, second_arg) {
+                (
+                    ArrayConstructorKind::ZeroCreate {
+                        lambda_id,
+                        use_memset,
+                    },
+                    None,
+                ) => Some(PromotedArray::ZeroCreate {
+                    count,
+                    lambda_id,
+                    use_memset,
+                    wrapper_id: Some(id),
+                }),
+                (ArrayConstructorKind::Fill, Some(value)) => Some(PromotedArray::Fill {
+                    count,
+                    value,
+                    wrapper_id: Some(id),
+                }),
+                (ArrayConstructorKind::Init, Some(initializer)) => Some(PromotedArray::Init {
+                    count,
+                    initializer,
+                    wrapper_id: Some(id),
+                }),
+                _ => None,
+            }
         };
         match &expression.kind {
             TypedExprKind::NewArray(length, initializer) => Some(PromotedArray::Init {
                 count: self.constant_array_length(length)?,
                 initializer,
+                wrapper_id: None,
             }),
             TypedExprKind::Call(callee, arguments) => {
                 let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
                     return None;
                 };
-                match (std_array(id)?, arguments.as_slice()) {
-                    ("zero_create", [count]) => Some(PromotedArray::ZeroCreate {
-                        count: self.constant_array_length(count)?,
-                        wrapper_id: id,
-                    }),
-                    ("create" | "replicate", [count, value]) => Some(PromotedArray::Fill {
-                        count: self.constant_array_length(count)?,
-                        value,
-                    }),
-                    ("init", [count, initializer]) => Some(PromotedArray::Init {
-                        count: self.constant_array_length(count)?,
-                        initializer,
-                    }),
+                match arguments.as_slice() {
+                    [count] => from_constructor(id, count, None),
+                    [count, second] => from_constructor(id, count, Some(second)),
                     _ => None,
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => match &callee.kind {
-                TypedExprKind::Function(FunctionRef::User(id))
-                    if std_array(*id) == Some("zero_create") =>
-                {
-                    Some(PromotedArray::ZeroCreate {
-                        count: self.constant_array_length(argument)?,
-                        wrapper_id: *id,
-                    })
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    from_constructor(*id, argument, None)
                 }
                 TypedExprKind::Call(inner, partial)
                     if matches!(inner.kind, TypedExprKind::Function(FunctionRef::User(_)))
@@ -649,18 +785,7 @@ impl FunctionEmitter<'_, '_> {
                     let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
                         unreachable!()
                     };
-                    let count = self.constant_array_length(&partial[0])?;
-                    match std_array(id)? {
-                        "create" | "replicate" => Some(PromotedArray::Fill {
-                            count,
-                            value: argument,
-                        }),
-                        "init" => Some(PromotedArray::Init {
-                            count,
-                            initializer: argument,
-                        }),
-                        _ => None,
-                    }
+                    from_constructor(id, &partial[0], Some(argument))
                 }
                 _ => None,
             },
@@ -746,21 +871,19 @@ impl FunctionEmitter<'_, '_> {
             return None;
         }
         let zero_init_lambda = match promoted {
-            PromotedVec::OfArray(PromotedArray::ZeroCreate { wrapper_id, .. })
-                if !is_zero_bit_default(element) =>
-            {
-                let TypedExprKind::NewArray(_, init) = &self.module.functions[wrapper_id].body.kind
-                else {
-                    return None;
-                };
-                let TypedExprKind::Closure(lambda_id, captures) = &init.kind else {
-                    return None;
-                };
-                if !captures.is_empty() {
-                    return None;
-                }
-                Some(*lambda_id)
-            }
+            PromotedVec::OfArray(PromotedArray::ZeroCreate {
+                lambda_id,
+                use_memset: false,
+                ..
+            }) => Some(lambda_id),
+            _ => None,
+        };
+        let wrapper_id = match promoted {
+            PromotedVec::OfArray(
+                PromotedArray::Init { wrapper_id, .. }
+                | PromotedArray::ZeroCreate { wrapper_id, .. }
+                | PromotedArray::Fill { wrapper_id, .. },
+            ) => wrapper_id,
             _ => None,
         };
         if !self.reserve_vec_buffer(payload_bytes.saturating_add(16)) {
@@ -848,6 +971,9 @@ impl FunctionEmitter<'_, '_> {
                 count
             }
         };
+        if let Some(id) = wrapper_id {
+            self.cover_call(id);
+        }
         let vector = self.make_vector(&buffer, &initial_len.to_string(), &count_text);
         if !element.needs_drop(&self.module.types()) {
             self.mark_unowned_ssa(&vector);
@@ -881,10 +1007,16 @@ impl FunctionEmitter<'_, '_> {
         let Type::Array(element) = &expression.ty else {
             unreachable!()
         };
-        let count = match promoted {
-            PromotedArray::Init { count, .. }
-            | PromotedArray::ZeroCreate { count, .. }
-            | PromotedArray::Fill { count, .. } => count,
+        let (count, wrapper_id) = match promoted {
+            PromotedArray::Init {
+                count, wrapper_id, ..
+            }
+            | PromotedArray::ZeroCreate {
+                count, wrapper_id, ..
+            }
+            | PromotedArray::Fill {
+                count, wrapper_id, ..
+            } => (count, wrapper_id),
         };
         if count == 0 {
             match promoted {
@@ -902,6 +1034,9 @@ impl FunctionEmitter<'_, '_> {
                     }
                 }
             }
+            if let Some(id) = wrapper_id {
+                self.cover_call(id);
+            }
             return Some(("zeroinitializer".to_owned(), Vec::new()));
         }
         let (elem_size, elem_align) = storage_layout(element, self.module);
@@ -912,22 +1047,12 @@ impl FunctionEmitter<'_, '_> {
         if total_bytes > MAX_PROMOTED_ARRAY_BYTES {
             return None;
         }
-        // For non-zero-bit `Default` types in `Array.zero_create`, verify the wrapper carries a
-        // zero-capture initializer lambda before consuming buffer budget.
         let zero_init_lambda = match promoted {
-            PromotedArray::ZeroCreate { wrapper_id, .. } if !is_zero_bit_default(element) => {
-                let TypedExprKind::NewArray(_, init) = &self.module.functions[wrapper_id].body.kind
-                else {
-                    return None;
-                };
-                let TypedExprKind::Closure(lambda_id, captures) = &init.kind else {
-                    return None;
-                };
-                if !captures.is_empty() {
-                    return None;
-                }
-                Some(*lambda_id)
-            }
+            PromotedArray::ZeroCreate {
+                lambda_id,
+                use_memset: false,
+                ..
+            } => Some(lambda_id),
             _ => None,
         };
         if !self.reserve_array_buffer(total_bytes) {
@@ -998,6 +1123,9 @@ impl FunctionEmitter<'_, '_> {
                     self.drop_framed(&initializer.ty, callee, frames);
                 }
             }
+        }
+        if let Some(id) = wrapper_id {
+            self.cover_call(id);
         }
         let array = self.value(format!(
             "insertvalue %tz.array zeroinitializer, ptr {buffer}, 0"
@@ -1998,18 +2126,28 @@ impl FunctionEmitter<'_, '_> {
     }
 }
 
+enum ArrayConstructorKind {
+    Init,
+    ZeroCreate { lambda_id: usize, use_memset: bool },
+    Fill,
+}
+
 enum PromotedArray<'a> {
     Init {
         count: usize,
         initializer: &'a TypedExpr,
+        wrapper_id: Option<usize>,
     },
     ZeroCreate {
         count: usize,
-        wrapper_id: usize,
+        lambda_id: usize,
+        use_memset: bool,
+        wrapper_id: Option<usize>,
     },
     Fill {
         count: usize,
         value: &'a TypedExpr,
+        wrapper_id: Option<usize>,
     },
 }
 
