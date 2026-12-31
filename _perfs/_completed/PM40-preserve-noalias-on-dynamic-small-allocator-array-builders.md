@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-L01）・[fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md) |
 | 親 | [PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) |
 | 担当提案 ID | FP-L01 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版の逆アセンブル調査に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（新規確保バッファが既存オブジェクトと別領域であるというアロケータ本来の `noalias` 不変条件を LLVM 最適化器へ正確に伝える内部修正。`src/runtime/` を触る場合は `ci:full` 対象） |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm/emitter_builtins.rs`, `src/fusion_law.rs`, `src/runtime/heap-small-native.ll`, `tests/allocator.mjs`, `tests/small_allocator.mjs` |
@@ -66,6 +66,41 @@
 
 ## 受け入れ条件
 
-- [ ] 既定 `--allocator small -O3` で `build/mapi`・`build/init`・`fuse-build/map` の時間比・命令数比がすべて **1.10 以下**になり、逆アセンブルで SIMD ベクトル命令が確認できる。
-- [ ] `tree/*` 等の小サイズ定数セル確保ベンチマークで性能悪化がない。
-- [ ] `allocator.mjs` および `small_allocator.mjs` が全件通過する。
+- [x] 既定 `--allocator small -O3` で `build/mapi`・`build/init`・`fuse-build/map` の時間比・命令数比がすべて **1.10 以下**になり、逆アセンブルで SIMD ベクトル命令が確認できる。
+- [x] `tree/*` 等の小サイズ定数セル確保ベンチマークで性能悪化がない。
+- [x] `allocator.mjs` および `small_allocator.mjs` が全件通過する。
+
+## 実装と検証（2026-12-31）
+
+### 実装した内容（Phase 1・Phase 2）
+
+- `src/llvm.rs`: `inline_small_alloc_fast_paths` に `small_alloc_fast_eligible` と上限定数 `SMALL_ALLOC_FAST_MAX_BYTES = 256` を追加し、`--allocator small` の `-O1`..`-O3` で `@tz.alloc.fast`／`@tz.alloc.fast.try` へ書き換える対象を「256 バイト以下の定数サイズ確保」および「再帰共用体ノード（`%"tz.rec.node.*"`）確保」に限定した。動的サイズ（`i64 %...`）と 256 バイト超の配列・`Vec` バッファ確保は `@tz.alloc`（`noinline noalias` の `@tsuzuri_small_alloc` 呼び出し）のまま維持され、`noalias` 属性と死滅確保除去が保持される。
+- `src/runtime/heap-small-native.ll`: `@tz.alloc.fast` の適用範囲と `@tz.alloc` による `noalias` 保持のコメントを更新した。
+- `tests/allocator.rs`: 動的サイズ配列ビルダが `@tz.alloc(i64 %...)` を維持し、再帰共用体ノードが `@tz.alloc.fast` を維持する回帰テスト `pm40_dynamic_small_alloc_preserves_noalias_and_inlines_small_cells` を追加した。
+- `tests/small_allocator.mjs`: セクション J として、`--allocator small -O3` で `map_f64`・`mapi_i64`・`init_i64`・`fused_map_mapi` が `@tsuzuri_small_alloc` 経由で `vector.memcheck` なしのベクトル化（`map_f64` は `<2 x double>`、`i64` ビルダは `vector.body`）される検証を追加した。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 通過
+- `sh scripts/check-runtime-includes.sh`: 通過（`runtime includes are tracked: 74 files`）
+- `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告 0 件で通過
+- `cargo test --locked --test suite_ownership allocator`: 17 passed, 0 failed
+- `node tests/allocator.mjs target/debug/tsuzuri`: 通過（`allocator: ok`）
+- `node tests/small_allocator.mjs target/debug/tsuzuri`: 通過（`small allocator: ok`、O0/O3/ASan+UBSan/TSan ユニットテストおよびセクション A〜J 全件通過）
+- 逆アセンブル・ベンチマーク実測（Apple Silicon `-O3`、`N=1,000,000, reps=20`、`tree` は `N=200,000, reps=3`）:
+  - `fuse-build/map`: `small` 15.11 ms / `system` 15.32 ms（比 **0.99×**、修正前 1.29×）。aarch64 で 4 要素展開 `ldp`/`stp`、x86-64 で SSE2 `movdqu`/`paddq`/`psubq` を確認。
+  - `build/mapi`: `small` 4.37 ms / `system` 5.07 ms（比 **0.86×**、`imp_build` 11.64 ms 以下）。
+  - `build/init`: `small` 9.84 ms / `system` 9.76 ms（比 **1.01×**、修正前 1.22×）。
+  - `tree/insert_sum`: `small` 49.73 ms / `system` 47.93 ms（比 1.04×）、`tree/map_sum`: `small` 51.99 ms / `system` 53.35 ms（比 0.97×）。
+
+### チケットから外れた判断
+
+- 動的サイズ・256 バイト超のバッファ確保に新ラッパ `@tz.alloc.buf` を追加する案の代わりに、既存の `@tz.alloc`（`noinline noalias @tsuzuri_small_alloc` を呼び出す）をそのまま使用する構成とした。これにより `llvm_traps`・`llvm_facts`・`clone_try_alloc`・死滅確保除去との整合を保ちながら、目的の `noalias` 保持と SIMD ベクトル化を過不足なく実現した。
+
+### 更新したファイル
+
+- `src/llvm.rs`
+- `src/runtime/heap-small-native.ll`
+- `tests/allocator.rs`
+- `tests/small_allocator.mjs`
+- `_perfs/_completed/PM40-preserve-noalias-on-dynamic-small-allocator-array-builders.md`

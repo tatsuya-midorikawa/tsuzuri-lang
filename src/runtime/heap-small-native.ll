@@ -48,10 +48,13 @@ done:
   ret ptr %pointer
 }
 
-; PM11: cold slow path and inlineable thread-local free-list fast path for non-closure small
-; allocations at -O1..-O3. Constant sizes <= 512 fold the size check and class index to a
-; constant-offset slot load from @tsuzuri_small_tc (slot[32] starts at offset 0 of tsuzuri_small_cache),
-; and LLVM CSEs @llvm.threadlocal.address across consecutive allocations in one function.
+; PM11 / PM40: cold slow path and inlineable thread-local free-list fast path for compile-time
+; small-cell allocations (<= 256 B constants and recursive union nodes) at -O1..-O3. Dynamic-size
+; and > 256 B buffer allocations stay on @tz.alloc (which calls noinline noalias
+; @tsuzuri_small_alloc) so LLVM preserves noalias provenance across array/Vec builder loops.
+; Constant sizes <= 512 fold the size check and class index to a constant-offset slot load from
+; @tsuzuri_small_tc (slot[32] starts at offset 0 of tsuzuri_small_cache), and LLVM CSEs
+; @llvm.threadlocal.address across consecutive allocations in one function.
 ; In programs with tzroutine preemption or waiting Parallel.* helpers, llvm_preempt::thread_bound
 ; automatically marks @tz.alloc.fast noinline (TZ10/TZ14).
 define internal noalias ptr @tz.alloc.slow(i64 %size) cold noinline nounwind {

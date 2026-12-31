@@ -581,6 +581,51 @@ int main(int argc, char **argv) { (void)argc; printf("%lld\\n", (long long)tz_mo
     }
     console.log("small allocator: the drops of moved values do not call the C library's free");
   }
+
+  // J. PM40: dynamic-size array builders under --allocator small -O3 stay on @tz.alloc
+  // (noinline noalias @tsuzuri_small_alloc) so LLVM preserves noalias provenance and vectorizes
+  // Array.map / Array.mapi / Array.init loops, while compile-time small cells keep @tz.alloc.fast.
+  const simdProbeDir = join(work, "pm40_simd_probe");
+  mkdirSync(simdProbeDir);
+  writeFileSync(join(simdProbeDir, "Main.tz"), `
+@inline(never)
+export def map_f64 :: ref [f64] -> [f64] = \\xs -> Array.map (\\x -> x * 3.0 + 1.0) xs
+
+@inline(never)
+export def mapi_i64 :: ref [i64] -> [i64] = \\xs -> Array.mapi (\\i x -> x * 3 + i) xs
+
+@inline(never)
+export def init_i64 :: ref [i64] -> [i64] = \\xs -> Array.init xs.length (\\i -> xs[i] * 3 + i)
+
+@inline(never)
+export def fused_map_mapi :: ref [i64] -> [i64] = \\xs ->
+    xs |> Array.map (\\x -> x * 3) |> Array.mapi (\\i x -> x + i)
+`);
+  const simdIrPath = join(work, "pm40-simd.ll");
+  build(simdProbeDir, ["--emit", "llvm", "--allocator", "small", "-O3"], simdIrPath);
+  const simdIr = readFileSync(simdIrPath, "utf8");
+  assert.ok(
+    !simdIr.includes("call ptr @tz.alloc.fast(i64 %") && !simdIr.includes("call nonnull ptr @tz.alloc.fast(i64 %"),
+    "no dynamic allocation call may use @tz.alloc.fast",
+  );
+  for (const name of ["map_f64", "mapi_i64"]) {
+    const body = simdIr.match(new RegExp(`^define [^\\n]*@tz\\.fn\\.Main\\.${name}\\(.*?^}`, "ms"))?.[0] ?? assert.fail(`${name} is missing`);
+    assert.ok(body.includes("ptr @tz.alloc(i64 %"), `${name} keeps dynamic @tz.alloc:\n${body}`);
+    assert.ok(!body.includes("@tz.alloc.fast("), `${name} must not rewrite dynamic buffer to @tz.alloc.fast:\n${body}`);
+  }
+  const simdOptIr = execute(clang, ["-O3", "-Wno-override-module", "-S", "-emit-llvm", "-x", "ir", simdIrPath, "-o", "-"]).stdout;
+  for (const [name, vecPattern] of [
+    ["map_f64", /<\d+ x double>/],
+    ["mapi_i64", /vector\.body:/],
+    ["init_i64", /vector\.body:/],
+    ["fused_map_mapi", /vector\.body:/],
+  ]) {
+    const body = simdOptIr.match(new RegExp(`^define [^\\n]*@tz\\.fn\\.Main\\.${name}\\(.*?^}`, "ms"))?.[0] ?? assert.fail(`optimized ${name} is missing`);
+    assert.ok(body.includes("@tsuzuri_small_alloc("), `${name} calls noinline noalias @tsuzuri_small_alloc:\n${body}`);
+    assert.match(body, vecPattern, `${name} must vectorize under --allocator small -O3:\n${body}`);
+    assert.ok(!body.includes("vector.memcheck:"), `${name} must preserve noalias without runtime alias memcheck:\n${body}`);
+  }
+  console.log("small allocator: PM40 dynamic builders preserve noalias and SIMD-vectorize");
   console.log("small allocator: ok");
 } finally {
   rmSync(work, { recursive: true, force: true });
