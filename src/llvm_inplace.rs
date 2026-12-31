@@ -29,9 +29,11 @@
 //!   value (`free_slot`) and no other argument can reach into it ([`FunctionEmitter::lent_slot`]),
 //!   which is what `noalias` at the parameter promises. Any other value goes to a new slot first.
 //!
-//! The convention belongs to the `static` mode of the drop plan without debug information, the one
-//! that keeps owned aggregates in their slots. Every function of a program is written in one mode, and
-//! `Globals::conventions` is empty in the others.
+//! The convention belongs to the `static` mode of the drop plan, the one that keeps owned aggregates
+//! in their slots, and not to an unoptimized build with debug information, where every binding has
+//! a slot of its own. Every function of a program is written in one mode, and `Globals::conventions`
+//! is empty in the others. With debug information a parameter that comes back in the storage of the
+//! caller is declared at that storage (PB57).
 
 use std::sync::Arc;
 
@@ -309,6 +311,7 @@ impl FunctionEmitter<'_, '_> {
         }
         self.bind_storage(parameter.id, home.clone());
         self.own_slot(parameter.id, home.clone(), &parameter.ty);
+        self.declare_debug_pointer(parameter, index, &home);
         self.homes.insert(index, home);
     }
 

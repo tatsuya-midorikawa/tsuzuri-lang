@@ -149,7 +149,7 @@ impl FunctionEmitter<'_, '_> {
             self.globals,
             self.specializations,
         );
-        clone_em.current_span = self.current_span;
+        clone_em.current_span = self.module.inlined.written(self.current_span);
         let allocation = clone_em.value(format!(
             "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({box_llvm}, ptr null, i32 1) to i64))"
         ));
@@ -193,7 +193,7 @@ impl FunctionEmitter<'_, '_> {
             self.globals,
             self.specializations,
         );
-        drop_em.current_span = self.current_span;
+        drop_em.current_span = self.module.inlined.written(self.current_span);
         let d_step_ptr = drop_em.value(format!(
             "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 0"
         ));
@@ -225,7 +225,7 @@ impl FunctionEmitter<'_, '_> {
             self.globals,
             self.specializations,
         );
-        apply_em.current_span = self.current_span;
+        apply_em.current_span = self.module.inlined.written(self.current_span);
         let result_slot = apply_em.slot(&next_result_ty);
         let a_step_ptr = apply_em.value(format!(
             "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 0"

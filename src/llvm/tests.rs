@@ -3099,6 +3099,58 @@ def unused :: i64 -> i64 = \\x ->\n\
         assert!(round_limits(FUSION_ROUNDS).is_empty());
     }
 
+    /// PB57: trap information and debug information leave the passes on. The pipeline of
+    /// `total` becomes a loop that calls no function, as in a build without them.
+    #[test]
+    fn pb57_instrumented_builds_fuse_what_a_plain_build_fuses() {
+        let source = "def total :: ref [i64] -> i64\n\
+             fn total xs = Array.map (\\x -> x * 2) xs |> Array.sum\n";
+        let module = analyze(source).unwrap();
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        let calls = |instrumentation: Instrumentation<'_>| {
+            let (lowered, _) = lower_std_builders(&module, instrumentation, false, FUSION_ROUNDS);
+            let total = lowered
+                .functions
+                .iter()
+                .find(|function| function.name == "total")
+                .unwrap();
+            let mut pending = vec![&total.body];
+            let mut calls = 0;
+            while let Some(expression) = pending.pop() {
+                calls += usize::from(matches!(
+                    &expression.kind,
+                    TypedExprKind::Call(callee, _) | TypedExprKind::Binary(BinaryOp::Pipe, _, callee)
+                        if matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(_)))
+                ));
+                pending.extend(expression.children());
+            }
+            calls
+        };
+        let plain = Instrumentation {
+            simplify: true,
+            ..Instrumentation::default()
+        };
+        assert_eq!(calls(Instrumentation::default()), 2);
+        assert_eq!(calls(plain), 0);
+        assert_eq!(
+            calls(Instrumentation {
+                traps: true,
+                ..plain
+            }),
+            0
+        );
+        assert_eq!(
+            calls(Instrumentation {
+                debug: Some((&sources, true)),
+                ..plain
+            }),
+            0
+        );
+    }
+
     #[test]
     fn gd66_all_parse_buffers_match_to_ascii_limit() {
         let source = r#"

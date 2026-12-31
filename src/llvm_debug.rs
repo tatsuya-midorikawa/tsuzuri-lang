@@ -23,7 +23,34 @@ pub(super) struct DebugContext {
     descriptor: Option<usize>,
     /// The pointer to the vtable header that a `dyn` value's `vtable` member has (PM19).
     vtable: Option<usize>,
-    locations: BTreeMap<(usize, usize, usize), usize>,
+    /// By scope, line, column and `inlinedAt`.
+    locations: BTreeMap<(usize, usize, usize, Option<usize>), usize>,
+    /// PB57: by function, the subprogram that is the scope of the code of its copies.
+    inlined: BTreeMap<usize, Option<usize>>,
+    /// PB57: by the subprogram of a body and an instance of `crate::inlined` in it, the frame
+    /// of the code of that instance.
+    frames: BTreeMap<(usize, usize), Frame>,
+    /// PB57: by the frame around a copy (its scope and its `inlinedAt`) and the copy, the
+    /// location of the call that the copy replaced.
+    calls: BTreeMap<(usize, Option<usize>, usize), Option<usize>>,
+}
+
+/// Where the code of a copy is for a debugger (PB57).
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The subprogram that the code was written in.
+    scope: usize,
+    /// The location of the call that the copy replaced (`DILocation::inlinedAt`); `None` for
+    /// code of the body itself.
+    inlined_at: Option<usize>,
+    /// The call that a copy of a function without a subprogram replaced: the code of the copy
+    /// has the position of that call, as its instructions have none in the function itself.
+    call: Option<Span>,
+}
+
+fn location_text(scope: usize, line: usize, column: u16, inlined_at: Option<usize>) -> String {
+    let inlined_at = inlined_at.map_or_else(String::new, |at| format!(", inlinedAt: !{at}"));
+    format!("!DILocation(line: {line}, column: {column}, scope: !{scope}{inlined_at})")
 }
 
 /// A member of a structure: its name, type, and size and alignment in bytes.
@@ -145,7 +172,7 @@ pub(super) fn wrapper(
     let Some(scope) = globals.debug_subprogram(module, function, function_id, symbol, true) else {
         return ir;
     };
-    let Some(location) = globals.debug_location(scope, function.span) else {
+    let Some(location) = globals.debug_location(module, scope, function.span) else {
         return ir;
     };
     let mut output = String::with_capacity(ir.len());
@@ -256,6 +283,9 @@ impl DebugContext {
             descriptor: None,
             vtable: None,
             locations: BTreeMap::new(),
+            inlined: BTreeMap::new(),
+            frames: BTreeMap::new(),
+            calls: BTreeMap::new(),
         }
     }
 
@@ -272,24 +302,115 @@ impl DebugContext {
         ))
     }
 
+    /// The location of `span`, a span of a source file, in `scope`; `inlined_at` is the call
+    /// that a copy of the function of `scope` replaced.
     fn location(
         &mut self,
         scope: usize,
         span: Span,
+        inlined_at: Option<usize>,
         next: &mut usize,
         definitions: &mut Vec<String>,
     ) -> Option<usize> {
-        let (_, line, column) = self.source(span)?;
-        // LLVM IR and DWARF readers hold the column in 16 bits; 0 means that the column is unknown.
-        let column = u16::try_from(column).unwrap_or(0);
-        let key = (scope, line, usize::from(column));
+        let (line, column) = self.position(span)?;
+        let key = (scope, line, usize::from(column), inlined_at);
         Some(*self.locations.entry(key).or_insert_with(|| {
             metadata(
                 next,
                 definitions,
-                format!("!DILocation(line: {line}, column: {column}, scope: !{scope})"),
+                location_text(scope, line, column, inlined_at),
             )
         }))
+    }
+
+    /// The line and the column of `span`, a span of a source file, for a `DILocation`.
+    fn position(&self, span: Span) -> Option<(usize, u16)> {
+        let (_, line, column) = self.source(span)?;
+        // LLVM IR and DWARF readers hold the column in 16 bits; 0 means that the column is unknown.
+        Some((line, u16::try_from(column).unwrap_or(0)))
+    }
+
+    /// PB57: the frame of the node at `span` in the body whose subprogram is `scope`. The code of
+    /// a copy keeps the subprogram of the function that it was written in, inlined at the call
+    /// that the copy replaced, so a debugger shows the lines, the frames and the variables that
+    /// the call had.
+    fn frame(
+        &mut self,
+        module: &CheckedModule,
+        function_names: &[String],
+        scope: usize,
+        span: Span,
+        next: &mut usize,
+        definitions: &mut Vec<String>,
+    ) -> Frame {
+        let body = Frame {
+            scope,
+            inlined_at: None,
+            call: None,
+        };
+        let Some(instance) = span.source.filter(|_| module.inlined.is_instance(span)) else {
+            return body;
+        };
+        if let Some(known) = self.frames.get(&(scope, instance)) {
+            return *known;
+        }
+        let mut frame = body;
+        // From the copy in the body inwards.
+        for copy in module.inlined.frames(span).into_iter().rev() {
+            let call = module.inlined.written(copy.site);
+            let entered = self
+                .inlined_subprogram(module, copy.callee, function_names, next, definitions)
+                .and_then(|callee| {
+                    // A location of its own for each copy, as for a call that LLVM inlines:
+                    // the variables of two copies at one call stay apart.
+                    let key = (frame.scope, frame.inlined_at, copy.copy);
+                    if let Some(known) = self.calls.get(&key) {
+                        return Some((callee, (*known)?));
+                    }
+                    let at = self.position(call).map(|(line, column)| {
+                        let text = location_text(frame.scope, line, column, frame.inlined_at);
+                        metadata(next, definitions, format!("distinct {text}"))
+                    });
+                    self.calls.insert(key, at);
+                    Some((callee, at?))
+                });
+            let Some((callee, at)) = entered else {
+                frame.call = Some(call);
+                break;
+            };
+            frame.scope = callee;
+            frame.inlined_at = Some(at);
+        }
+        self.frames.insert((scope, instance), frame);
+        frame
+    }
+
+    /// The subprogram of function `id` as the scope of its copies. No function has it: the
+    /// function itself, where it is emitted, has a subprogram of its own, like each of its
+    /// specialized workers.
+    fn inlined_subprogram(
+        &mut self,
+        module: &CheckedModule,
+        id: usize,
+        function_names: &[String],
+        next: &mut usize,
+        definitions: &mut Vec<String>,
+    ) -> Option<usize> {
+        if let Some(known) = self.inlined.get(&id) {
+            return *known;
+        }
+        let subprogram = self.subprogram(
+            module,
+            &module.functions[id],
+            id,
+            function_names,
+            "",
+            false,
+            next,
+            definitions,
+        );
+        self.inlined.insert(id, subprogram);
+        subprogram
     }
 
     /// The name that debuggers show for `function` (G16 D3). A monomorphized instance drops its
@@ -1405,10 +1526,29 @@ impl Globals {
         )
     }
 
-    pub(super) fn debug_location(&mut self, scope: usize, span: Span) -> Option<usize> {
-        self.debug
-            .as_mut()?
-            .location(scope, span, &mut self.next_metadata, &mut self.definitions)
+    /// The location of the node at `span` in the body whose subprogram is `scope`.
+    pub(super) fn debug_location(
+        &mut self,
+        module: &CheckedModule,
+        scope: usize,
+        span: Span,
+    ) -> Option<usize> {
+        let context = self.debug.as_mut()?;
+        let frame = context.frame(
+            module,
+            &self.function_names,
+            scope,
+            span,
+            &mut self.next_metadata,
+            &mut self.definitions,
+        );
+        context.location(
+            frame.scope,
+            frame.call.unwrap_or_else(|| module.inlined.written(span)),
+            frame.inlined_at,
+            &mut self.next_metadata,
+            &mut self.definitions,
+        )
     }
 
     pub(super) fn debug_variable(
@@ -1419,7 +1559,21 @@ impl Globals {
         parameter: Option<usize>,
     ) -> Option<(usize, usize)> {
         let context = self.debug.as_mut()?;
-        let (file, line, _) = context.source(local.span)?;
+        // The local of a copy is a variable of the function that it was written in (PB57).
+        let frame = context.frame(
+            module,
+            &self.function_names,
+            scope,
+            local.span,
+            &mut self.next_metadata,
+            &mut self.definitions,
+        );
+        if frame.call.is_some() {
+            return None;
+        }
+        let scope = frame.scope;
+        let span = module.inlined.written(local.span);
+        let (file, line, _) = context.source(span)?;
         let ty = context.ty(
             &local.ty,
             module,
@@ -1437,7 +1591,8 @@ impl Globals {
         );
         let location = context.location(
             scope,
-            local.span,
+            span,
+            frame.inlined_at,
             &mut self.next_metadata,
             &mut self.definitions,
         )?;

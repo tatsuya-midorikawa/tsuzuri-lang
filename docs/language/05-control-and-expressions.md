@@ -1622,7 +1622,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 - 1 つの更新が複数のオペランドを追記し、2 番目以降のオペランドが `break` または `continue` で反復を抜ける場合（`out = $"{out}{i}" + { if done then break; "," }`）。反復を抜けると代入は実行されないので、先行するオペランドだけを追記した値を残さないためです。`return` で関数を抜ける形は対象のままです。
 - 更新のブロックがその変数の値を `let old = out` で別の名前へムーブした後、同じ変数へ別の値を代入する場合。
 - ループが `try` の中にある場合。
-- `-O0`・`-Os`・`-Oz`・`-g`・`--coverage`・`--overflow-report`・`TSUZURI_SIMPLIFY=off` のビルドと `tsuzuri test`、ヒープに上限のある WebAssembly（`--allocator host` 以外）。WebAssembly を対象外にするのは、倍に増やしたバッファだけがヒープの上限を超えてトラップする変化を避けるためです。
+- `-O0`・`-Os`・`-Oz`・`TSUZURI_SIMPLIFY=off` のビルド（`tsuzuri test` の既定は `-O0`）、`--coverage` のビルドでカバレッジが実行回数を数える関数、`tsuzuri test -g` のランナー、ヒープに上限のある WebAssembly（`--allocator host` 以外）。`--trap-info`・`-g`・`--overflow-report` を指定した `-O1`〜`-O3` のビルドでは置き換えます（PB57）。WebAssembly を対象外にするのは、倍に増やしたバッファだけがヒープの上限を超えてトラップする変化を避けるためです。
 
 `utf8string`、レコードのフィールドや `ref mut` の引数へ追記する形、再帰関数の引数として運ぶアキュムレータも対象外です。これらの形と、要素数が事前にわかる場合は、`Vec`（`Vec.with_cap`・`Vec.push_mut`）を明示的に使います。
 排他スライス `ref mut [T..]` を受け取るその場の更新として、`Array.write`（F# 互換の名前は `Array.set`）、`Array.fill`、`Array.blit`、`Array.copy_within`、`Array.swap_in`、`Array.split_at_mut`、および `Array.sort_mut`（`Ord` による安定整列。作業領域を確保せず、NaN を含まない配列では結果が `Array.sort` と一致します）が提供されます。
@@ -2351,7 +2351,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 - 固定個でない要素を除くスライスを渡す自己呼び出し（`ref xs[..<middle]` で半分に分ける分割統治）。
 - 1 ずつ進めるカウンタ以外の値によるリストの添字アクセス（二分探索の中央の添字、`for x in xs` の要素）、カウンタとともに増減するとは限らない添字によるアクセス（`xs[i % 2]`、`xs[table[i]]`）と、ループの中で作るリスト・変更するリストの添字アクセス。
 
-`-O0`・`-Os`・`-Oz`・`-g` のビルドとヒープに上限のある WebAssembly では、追記の置き換えが行われないので、`W1016` が報告しないループの追記も 2 乗時間になります。名前付きの関数を渡した畳み込みの中の追記、先頭への追加（`Array.append (ref [x]) (ref acc)`）、コールバックの引数を添字にするリストの読み取り（`Array.init n (\i -> List.item i xs)`）、終端を含む `..` または末尾からの位置 `^k` で残りを指定するスライスを渡す自己呼び出し（`ref xs[..xs.length - 2]`）は検出されません。
+`-O0`・`-Os`・`-Oz` のビルドとヒープに上限のある WebAssembly では、追記の置き換えが行われないので、`W1016` が報告しないループの追記も 2 乗時間になります。名前付きの関数を渡した畳み込みの中の追記、先頭への追加（`Array.append (ref [x]) (ref acc)`）、コールバックの引数を添字にするリストの読み取り（`Array.init n (\i -> List.item i xs)`）、終端を含む `..` または末尾からの位置 `^k` で残りを指定するスライスを渡す自己呼び出し（`ref xs[..xs.length - 2]`）は検出されません。
 
 置き換えの前後の命令数は次のとおりです（PS01 と PS03 の計測。macOS arm64、`-O3`、`/usr/bin/time -l` の `instructions retired` で、プログラム全体の値）。
 
@@ -2377,7 +2377,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 
 #### 速度を測るビルド条件
 
-速度と計算量は、`tsuzuri build -O3` で作った実行ファイルで測ります。`tsuzuri run` は `-O3` に `--trap-info` を付けてビルドし、`-g`・`-O0`・`-Os`・`-Oz` は簡約と追記の置き換えを行わないので、同じプログラムでも命令数が増えます。Wave 33 の変更前のコンパイラで測った[`PW33-after` の記録](benchmarks.md#基準に対する比の分布pw33-after)では、関数型の書き方 174 個の、手続き型の基準に対する命令数比の幾何平均は、`-O3` が 1.66、`--trap-info` が 1.99、`-g` が 2.03、`-O0` が 4.26 でした。実行ファイルと同じ条件の LLVM IR を調べる手順は、[`docs/benchmarks.md`](benchmarks.md#実行ファイルと同じ条件の-llvm-ir-を調べる手順ge20) にあります。
+速度と計算量は、`tsuzuri build -O3` で作った実行ファイルで測ります。`tsuzuri run` は `-O3` に `--trap-info` を付けてビルドするのでトラップの位置を報告するコードが加わり、`-O0`・`-Os`・`-Oz` は簡約と追記の置き換えを行わないので、同じプログラムでも命令数が増えます。Wave 33 の変更前のコンパイラで測った[`PW33-after` の記録](benchmarks.md#基準に対する比の分布pw33-after)では、関数型の書き方 174 個の、手続き型の基準に対する命令数比の幾何平均は、`-O3` が 1.66、`--trap-info` が 1.99、`-g` が 2.03、`-O0` が 4.26 でした。実行ファイルと同じ条件の LLVM IR を調べる手順は、[`docs/benchmarks.md`](benchmarks.md#実行ファイルと同じ条件の-llvm-ir-を調べる手順ge20) にあります。
 
 ### 演算子
 

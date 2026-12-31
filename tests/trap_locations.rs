@@ -299,6 +299,197 @@ fn cli_reports_json_locations_and_preserves_failed_build_artifacts() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// PB57: the simplifier and loop fusion also run with trap information. A trap in the copy of a
+/// function reports what it reports without the copy: its own position for code of the program,
+/// the call for a function of the standard library. Natively the program reports the trap; on
+/// wasm32 the side table names the site that the module recorded.
+#[test]
+fn inlined_and_fused_code_reports_the_traps_of_an_unoptimized_build() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let source = r#"def half :: own i64 -> own i64 -> i64 = \a b -> a / b
+
+def my_fold :: own ('s -> i64 -> 's) -> own 's -> ref [i64] -> 's = \f init xs ->
+    let mut acc = init
+    for v in xs do acc = f acc v
+    acc
+
+def fused :: ref [i64] -> own i64 -> i64 = \xs d ->
+    xs |> Array.filter (\v -> (v & 1) == 0) |> Array.map (\v -> v / d) |> Array.fold (\acc v -> acc + v) 0
+
+def twice :: own i64 -> own i64 -> i64 = \d e -> half 10 d + half 20 e
+
+def callback :: ref [i64] -> i64 = \xs -> Array.fold (\acc v -> acc + 100 / v) 0 xs
+
+def indexed :: ref [i64] -> ref [i64] -> i64 = \xs ys -> my_fold (\acc v -> acc + ys[v]) 0 xs
+
+def number :: ref string -> i64 = \text ->
+    let m: Maybe<i64> = Parse.parse text
+    Maybe.get m
+
+def parsed :: ref [string] -> i64 = \texts ->
+    texts |> Array.map (\(t: ref string) -> number t) |> Array.sum
+
+def both :: ref string -> ref string -> i64 = \first second -> number first - number second
+
+def run :: own i64 -> i64 = \mode ->
+    let xs = [2, 4, 6]
+    let zs = [2, 0, 6]
+    match mode with
+    | 1 -> fused (ref xs) 0
+    | 2 -> twice 5 0
+    | 3 -> twice 0 5
+    | 4 -> callback (ref zs)
+    | 5 -> indexed (ref xs) (ref zs)
+    | 6 -> parsed (ref ["1", "x"])
+    | 7 -> both (ref "1") (ref "x")
+    | 8 -> both (ref "x") (ref "1")
+    | _ -> fused (ref xs) 2 + twice 5 4 + callback (ref xs) + indexed (ref [0, 1, 2]) (ref xs) + parsed (ref ["1", "2"]) + both (ref "3") (ref "1")
+"#;
+    let console = r#"
+def main :: unit -> i32 = \() ->
+    match Env.args () with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        IO.puts (run (Maybe.get m))
+        0
+"#;
+    let library = "\nexport def trap :: i64 -> i64 = \\mode -> run mode\n";
+    let place = |marker: &str| {
+        assert_eq!(source.matches(marker).count(), 1, "{marker}");
+        let offset = source.find(marker).unwrap();
+        let line_start = source[..offset].rfind('\n').map_or(0, |at| at + 1);
+        (
+            source[..offset].matches('\n').count() + 1,
+            offset - line_start + 1,
+        )
+    };
+    let position = |marker: &str| {
+        let (line, column) = place(marker);
+        format!("Main.tz:{line}:{column}")
+    };
+    let division = "integer division by zero";
+    let cases = [
+        ("1", division, position("v / d")),
+        ("2", division, position("a / b")),
+        ("3", division, position("a / b")),
+        ("4", division, position("100 / v")),
+        ("5", "index out of bounds", position("ys[v]")),
+        ("6", "non-exhaustive match", position("Maybe.get m")),
+        ("7", "non-exhaustive match", position("Maybe.get m")),
+        ("8", "non-exhaustive match", position("Maybe.get m")),
+    ];
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-trap-inlined-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&root).unwrap();
+    let file = root.join("Main.tz");
+    fs::write(&file, format!("{source}{console}")).unwrap();
+    let build = |optimization: &str, simplify: &str| {
+        let program = root.join(format!("program{optimization}-{simplify}"));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&file)
+            .args([optimization, "--trap-info", "-o"])
+            .arg(&program)
+            .env(tsuzuri::llvm::SIMPLIFY_VARIABLE, simplify)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{optimization} {simplify}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        program
+    };
+    let reference = build("-O0", "on");
+    // `off` is the build that PB57 replaced: no pass copies a body.
+    let programs = [build("-O3", "on"), build("-O3", "off"), build("-O1", "on")];
+    let run = |program: &std::path::Path, mode: &str| {
+        let output = Command::new(program).arg(mode).output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let passing = run(&reference, "0");
+    assert_eq!(passing, (Some(0), "121\n".to_owned(), String::new()));
+    for program in &programs {
+        assert_eq!(run(program, "0"), passing, "{program:?}");
+    }
+    for (mode, kind, position) in &cases {
+        let expected = run(&reference, mode);
+        assert_ne!(expected.0, Some(0), "mode {mode}");
+        assert!(
+            expected.2.starts_with(&format!("trap: {kind} at "))
+                && expected.2.trim_end().ends_with(position.as_str()),
+            "mode {mode}: {}",
+            expected.2
+        );
+        for program in &programs {
+            assert_eq!(run(program, mode), expected, "mode {mode} of {program:?}");
+        }
+    }
+    let markers = [
+        "v / d",
+        "a / b",
+        "a / b",
+        "100 / v",
+        "ys[v]",
+        "Maybe.get m",
+        "Maybe.get m",
+        "Maybe.get m",
+    ];
+    let expected: Vec<String> = cases
+        .iter()
+        .zip(markers)
+        .map(|((mode, kind, _), marker)| {
+            let (line, column) = place(marker);
+            format!("[{mode}, \"{kind}\", {line}, {column}]")
+        })
+        .collect();
+    fs::write(&file, format!("{source}{library}")).unwrap();
+    let script = root.join("check.mjs");
+    fs::write(&script, "import assert from 'node:assert/strict'; import {readFileSync} from 'node:fs';\nconst module = new WebAssembly.Module(readFileSync(process.argv[2])); const sites = JSON.parse(readFileSync(process.argv[2] + '.trap.json')).sites; const fresh = () => new WebAssembly.Instance(module).exports; assert.equal(fresh().tz_trap(0n), 121n); for (const [mode, kind, line, column] of JSON.parse(process.argv[3])) { const api = fresh(); assert.throws(() => api.tz_trap(BigInt(mode)), WebAssembly.RuntimeError, `mode ${mode}`); const site = sites.find(site => site.id === api.tsuzuri_trap_site()); assert.ok(site, `mode ${mode}`); assert.deepEqual([site.kind, site.span.line, site.span.column], [kind, line, column], `mode ${mode}`); }\n").unwrap();
+    for optimization in ["-O0", "-O1", "-O3"] {
+        let module = root.join(format!("module{optimization}.wasm"));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&file)
+            .args(["--target", "wasm32", optimization, "--trap-info", "-o"])
+            .arg(&module)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{optimization}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let checked = Command::new("node")
+            .arg(&script)
+            .arg(&module)
+            .arg(format!("[{}]", expected.join(", ")))
+            .output()
+            .unwrap();
+        assert!(
+            checked.status.success(),
+            "{optimization}: {}",
+            String::from_utf8_lossy(&checked.stderr)
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn trap_context_preserves_collections_closures_and_parallel_abis() {
     use std::{

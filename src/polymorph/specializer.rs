@@ -821,6 +821,7 @@ pub(in crate::check) fn specialize_saving(
         refinement_entries,
         derived_ord_fast,
         must_consume_handles: module.must_consume_handles,
+        inlined: module.inlined,
     })
 }
 

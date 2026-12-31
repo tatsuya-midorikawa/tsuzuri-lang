@@ -17,8 +17,9 @@
 //! - Rule G: eliminates or narrows `match` over a known union constructor or constructor local.
 //! - Rule H: pushes a union-tag `match` into the tails of an `if`/`match` scrutinee when safe.
 //!
-//! Skipped for `-g`, `--coverage`, and `--overflow-report`. With `--trap-info`, functions that
-//! inherit the caller's trap span are not inlined.
+//! PB57: every copy of a function body is an instance of `crate::inlined::Inlined`, which keeps
+//! the positions that traps, debug locations, coverage counters and overflow sites report, and
+//! keeps the last uses of two copies of one body apart.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +32,8 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::optimization_report::{self, Budget};
 use crate::syntax::{BinaryOp, InlineHint, Provenance, Visibility};
 
-use super::{FunctionEmitter, call_specialization, ce_inline, cpu_kernel, escape};
+use super::{FunctionEmitter, call_specialization, ce_inline, cpu_kernel, escape, traps};
+use crate::inlined::Inlined;
 
 fn expr_may_jump(expr: &TypedExpr, caught: bool) -> bool {
     FunctionEmitter::expr_contains_jump(expr) || (caught && ce_inline::raises(expr))
@@ -85,10 +87,22 @@ impl SimplifyMode {
 /// Target and instrumentation flags supplied to [`run`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Options {
-    pub traps: bool,
     pub wasm: bool,
     pub wasm_limited_heap: bool,
     pub memory64: bool,
+    /// `tsuzuri test --coverage` (PB57): the bodies that coverage counts keep the shape that
+    /// their counters were planned for. No pass rewrites them, and none copies them.
+    pub coverage: bool,
+    /// The integer overflow report is on (PB57): fusion keeps the arithmetic that the report
+    /// covers in the order that it runs without fusion.
+    pub overflow: bool,
+}
+
+impl Options {
+    /// Whether the passes leave `function` as it is: a coverage build counts its regions.
+    pub(super) fn keeps(self, function: &CheckedFunction) -> bool {
+        self.coverage && crate::coverage::counted(function)
+    }
 }
 
 const INLINE_BODY_NODES: usize = 256;
@@ -238,9 +252,10 @@ pub(super) fn run<'a>(
         return Cow::Borrowed(module);
     }
     let mut cloned = module.clone();
+    cloned.inlined = simplifier.inlined;
     for (id, body) in new_bodies.into_iter().enumerate() {
         if let Some(body) = body {
-            cloned.functions[id].body = body;
+            cloned.replace_body(id, body);
         }
     }
     cloned.functions.extend(simplifier.new_lambdas);
@@ -323,6 +338,8 @@ pub(super) struct Simplifier<'a, 'g> {
     body_nodes: Vec<usize>,
     options: Options,
     next_local: usize,
+    /// The copies of the module and the ones that this run makes.
+    inlined: Inlined,
     changed: bool,
 }
 
@@ -346,6 +363,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             body_nodes,
             options,
             next_local,
+            inlined: module.inlined.clone(),
             changed: false,
         }
     }
@@ -389,6 +407,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
     fn simplify_function(&mut self, id: usize) -> Option<TypedExpr> {
         self.current_fn = id;
         let func = &self.module.functions[id];
+        if self.options.keeps(func) {
+            return None;
+        }
         let base_nodes = self.body_nodes[id];
         let saved_lambdas = self.new_lambdas.len();
         let base_mutated = call_specialization::mutated_locals(func);
@@ -447,10 +468,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         {
             return false;
         }
-        if f.is_once || f.owned_captures {
-            return false;
-        }
-        if self.options.traps && inherits_trap_span(f) {
+        if f.is_once || f.owned_captures || self.options.keeps(f) {
             return false;
         }
         if f.origin.module == ModuleOrigin::Std && is_emitter_recognised(f) {
@@ -3278,7 +3296,13 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         call_span: Span,
         state: &mut FnState,
     ) -> Option<TypedExpr> {
+        if self.options.keeps(func) {
+            return None;
+        }
         let bound_len = known.bound.len();
+        let copy = self
+            .inlined
+            .copy(func_id, traps::inherits_position(func), call_span);
         let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
         let mut pre_slots: Vec<Option<(Local, TypedExpr)>> = Vec::new();
         let mut kind1_entries: Vec<(usize, Local, Known, Option<TypedExpr>)> = Vec::new();
@@ -3300,7 +3324,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         ty: param.ty.clone(),
                         name: param.name.clone(),
                         mutable: false,
-                        span: param.span,
+                        span: self.inlined.placed(copy, param.span),
                         provenance: Provenance::Generated,
                     };
                     kind1_entries.push((pre_slots.len(), local, k, None));
@@ -3319,7 +3343,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         ty: param.ty.clone(),
                         name: param.name.clone(),
                         mutable: param.mutable,
-                        span: param.span,
+                        span: self.inlined.placed(copy, param.span),
                         provenance: Provenance::Generated,
                     };
                     if param.mutable {
@@ -3334,7 +3358,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         ty: param.ty.clone(),
                         name: param.name.clone(),
                         mutable: param.mutable,
-                        span: param.span,
+                        span: self.inlined.placed(copy, param.span),
                         provenance: Provenance::Generated,
                     };
                     if param.mutable {
@@ -3412,7 +3436,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     ty: param.ty.clone(),
                     name: param.name.clone(),
                     mutable: false,
-                    span: param.span,
+                    span: self.inlined.placed(copy, param.span),
                     provenance: Provenance::Generated,
                 };
                 kind1_entries.push((pre_slots.len(), local, k, orig_arg));
@@ -3532,7 +3556,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 ty: param.ty.clone(),
                 name: param.name.clone(),
                 mutable: param.mutable,
-                span: param.span,
+                span: self.inlined.placed(copy, param.span),
                 provenance: Provenance::Generated,
             };
             pre_slots.push(Some((local, arg)));
@@ -3558,6 +3582,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             &mut self.next_local,
             &mut state.mutated,
         );
+        self.inlined.place(copy, &mut body);
         add_mutated_roots(&body, &mut state.mutated);
 
         // Save/restore outer env entries that collide (fresh IDs never collide, but restore cleanly).
@@ -3837,14 +3862,6 @@ fn param_is_directly_borrowed(expr: &TypedExpr, param_id: usize) -> bool {
             .into_iter()
             .any(|c| param_is_directly_borrowed(c, param_id)),
     }
-}
-
-fn inherits_trap_span(function: &CheckedFunction) -> bool {
-    function.origin.module == ModuleOrigin::Std
-        || matches!(
-            function.module.as_str(),
-            "$builtin" | "$intrinsic" | "$to_string" | "$case"
-        )
 }
 
 /// Std functions recognised directly by codegen (mirrors `Performance` entries in
@@ -4442,34 +4459,92 @@ def run :: i64 -> i64 = \\x -> apply_ret (\\a -> a + 1) x
         );
     }
 
+    fn spans(expr: &TypedExpr, out: &mut Vec<Span>) {
+        out.push(expr.span);
+        for child in expr.children() {
+            spans(child, out);
+        }
+    }
+
+    /// PB57: the copy of a standard function reports its traps at the call that it replaced, and
+    /// the callback that the copy calls reports the place that it was written at.
     #[test]
-    fn skips_std_inline_when_traps_enabled() {
+    fn a_copy_of_a_standard_function_traps_at_its_call() {
         let source = "\
 def run :: i64 -> i64 = \\x ->
     match Some x with
     | Some v -> Maybe.bind (\\a -> Some (a + 1)) (Some v) |> Maybe.or 0
     | None -> 0
 ";
-        let (_orig, sim_traps) = simplify_source(
-            source,
-            Options {
-                traps: true,
-                ..Options::default()
-            },
+        let (orig, sim) = simplify_source(source, Options::default());
+        let run = sim.functions.iter().find(|f| f.name == "run").unwrap();
+        let calls_maybe_bind = has_kind(
+            &run.body,
+            &|k| matches!(k, TypedExprKind::Call(callee, _) if matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if sim.functions[id].module == "Maybe" && sim.functions[id].name.starts_with("bind"))),
         );
-        let f = sim_traps
+        assert!(!calls_maybe_bind, "Maybe.bind stays a call: {:?}", run.body);
+        let written = orig.functions.iter().find(|f| f.name == "run").unwrap();
+        let mut all = Vec::new();
+        spans(&run.body, &mut all);
+        let mut standard = 0;
+        for span in all {
+            let (position, _) = sim.inlined.trap_position(span);
+            assert_eq!(position.source, written.body.span.source, "{span:?}");
+            assert!(
+                written.body.span.start <= position.start && position.end <= written.body.span.end,
+                "{span:?} traps at {position:?}"
+            );
+            if let crate::inlined::Origin::Function(id) = sim.inlined.origin(span)
+                && sim.functions[id].origin.module == ModuleOrigin::Std
+            {
+                standard += 1;
+                let call = &source[position.start..position.end];
+                assert!(call.contains("Maybe."), "{span:?} traps at `{call}`");
+            }
+        }
+        assert!(
+            standard > 0,
+            "no node of a standard function: {:?}",
+            run.body
+        );
+    }
+
+    /// PB57 (FP-C25): two copies of one body are two instances, so an analysis that keys its
+    /// results by span keeps them apart.
+    #[test]
+    fn two_copies_of_a_body_have_spans_of_their_own() {
+        let source = "\
+def apply_fn :: (i64 -> i64) -> i64 -> i64 = \\f x -> f (x * 2)
+
+def run :: i64 -> i64 = \\x -> apply_fn (\\a -> a + 1) x + apply_fn (\\a -> a - 1) x
+";
+        let (orig, sim) = simplify_source(source, Options::default());
+        let apply_fn = orig
             .functions
             .iter()
-            .find(|f| f.name == "run")
+            .position(|f| f.name == "apply_fn")
             .unwrap();
-        let calls_maybe_bind = has_kind(
-            &f.body,
-            &|k| matches!(k, TypedExprKind::Call(callee, _) if matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if sim_traps.functions[id].module == "Maybe" && sim_traps.functions[id].name.starts_with("bind"))),
+        let run = sim.functions.iter().find(|f| f.name == "run").unwrap();
+        let mut all = Vec::new();
+        spans(&run.body, &mut all);
+        // By the place in `apply_fn`: the sources of the nodes that are copies of it.
+        let mut copies: BTreeMap<(usize, usize), BTreeSet<Option<usize>>> = BTreeMap::new();
+        for span in all {
+            if sim.inlined.origin(span) == crate::inlined::Origin::Function(apply_fn) {
+                let written = sim.inlined.written(span);
+                copies
+                    .entry((written.start, written.end))
+                    .or_default()
+                    .insert(span.source);
+            }
+        }
+        assert!(
+            copies.values().any(|sources| sources.len() == 2),
+            "{copies:?}"
         );
         assert!(
-            calls_maybe_bind,
-            "std function must not inline under --trap-info: {:?}",
-            f.body
+            copies.values().all(|sources| sources.len() <= 2),
+            "{copies:?}"
         );
     }
 

@@ -881,6 +881,7 @@ pub(in crate::check) fn recovery_module(
         refinement_entries: BTreeMap::new(),
         derived_ord_fast: BTreeMap::new(),
         must_consume_handles: BTreeSet::new(),
+        inlined: Default::default(),
     }
 }
 

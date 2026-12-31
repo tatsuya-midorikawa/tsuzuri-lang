@@ -280,11 +280,12 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
-    /// Whether this body keeps owned aggregates in their slots.
+    /// Whether this body keeps owned aggregates in their slots. A body that a debugger steps
+    /// through in an unoptimized build gives every binding a slot of its own instead.
     pub(super) fn keeps_slots(&self) -> bool {
         self.hands_over
             && self.globals.drop_plan == DropPlanMode::Static
-            && self.debug_scope.is_none()
+            && (self.debug_scope.is_none() || !self.globals.debug_unoptimized())
     }
 
     pub(super) fn stays_in_slot(&self, ty: &Type) -> bool {
@@ -930,6 +931,7 @@ impl FunctionEmitter<'_, '_> {
         match storage {
             Storage::Whole(Slot { name, .. }) => {
                 self.meeting_slots.remove(&name);
+                self.declare_debug_slot(local, &name);
                 self.bind_storage(local.id, name.clone());
                 self.own_slot_staged(
                     local.id,
@@ -1072,6 +1074,7 @@ impl FunctionEmitter<'_, '_> {
         if parameter.mutable {
             self.mutable_locals.insert(parameter.id);
         }
+        self.declare_debug_slot(parameter, &home);
         self.bind_storage(parameter.id, home.clone());
         self.own_slot(parameter.id, home.clone(), &parameter.ty);
         self.homes.insert(index, home);

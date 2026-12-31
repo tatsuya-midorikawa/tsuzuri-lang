@@ -39,10 +39,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> Self {
         let saved_body = specializations.begin_body(function_id);
         let counted = globals.coverage.is_some() && crate::coverage::counted(function);
-        let overflow_counted = globals
+        let overflow_body = globals
             .overflow
             .as_ref()
             .is_some_and(|report| report.covers(function));
+        // PB57: the copy of a function that the report covers keeps its sites in a body that the
+        // report does not cover.
+        let overflow_counted = overflow_body
+            || globals.overflow.as_ref().is_some_and(|report| {
+                module
+                    .inlined
+                    .has_copy_of(&function.body, |id| report.covers(&module.functions[id]))
+            });
         let native_windows = !globals.wasm && crate::target::current_platform().windows();
         let symbol = format!(
             "@tz.fn.{}",
@@ -105,7 +113,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             builtins,
             intrinsics,
             globals,
-            current_span: function.body.span,
+            current_span: module.inlined.body_span(function_id, function.body.span),
             debug_span: None,
             trap_kind: None,
             drop_pending: None,
@@ -162,6 +170,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             frame_locals: BTreeMap::new(),
             counted,
             overflow_counted,
+            overflow_body,
             #[cfg(debug_assertions)]
             note_copies: false,
         }
@@ -1005,14 +1014,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         if let Some(scope) = self.debug_scope
             && !self.debug_switch
-            && let Some(location) = self
-                .globals
-                .debug_location(scope, self.debug_span.unwrap_or(self.current_span))
+            && let Some(location) = self.globals.debug_location(
+                self.module,
+                scope,
+                self.debug_span.unwrap_or(self.current_span),
+            )
         {
             let _ = write!(text, ", !dbg !{location}");
         }
-        if text.contains("call ") {
-            if let Some(id) = self.globals.trap_site(self.current_span, self.trap_kind) {
+        if text.contains("call ") && self.globals.traps.is_some() {
+            let (span, own) = self.module.inlined.trap_position(self.current_span);
+            let mark = traps::Mark {
+                span,
+                kind: self.trap_kind,
+                own,
+            };
+            if let Some(id) = self.globals.trap_site(mark) {
                 let _ = write!(text, ", !tz.site !{id}");
             }
         }
@@ -1526,24 +1543,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         self.readonly_byval_locals.insert(parameter.id);
         self.bind_storage(parameter.id, pname.clone());
-        if let Some(scope) = self.debug_scope
-            && parameter.provenance == crate::syntax::Provenance::User
-            && parameter.name != "_"
-            && let Some((variable, location)) =
-                self.globals
-                    .debug_variable(self.module, scope, parameter, Some(index + 1))
-        {
-            let dbg_slot = self.fresh();
-            self.allocas
-                .push(format!("{dbg_slot} = alloca ptr, align 8"));
-            self.lines
-                .push(format!("  store ptr {pname}, ptr {dbg_slot}"));
-            self.intrinsics
-                .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
-            self.debug_declarations.push(format!(
-                "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
-            ));
-        }
+        self.declare_debug_pointer(parameter, index, &pname);
     }
 
     /// Binds a PR57 promoted large `own` parameter (`%p{index}` is `ptr noalias` to caller's
@@ -1574,6 +1574,17 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.bind_frames(parameter, extra);
             }
         }
+        self.declare_debug_pointer(parameter, index, &pname);
+    }
+
+    /// Declares parameter `index`, whose value is in the memory that `pointer` names, for a
+    /// debugger: a slot holds the pointer, and the variable is what the pointer leads to.
+    pub(in crate::llvm) fn declare_debug_pointer(
+        &mut self,
+        parameter: &Local,
+        index: usize,
+        pointer: &str,
+    ) {
         if let Some(scope) = self.debug_scope
             && parameter.provenance == crate::syntax::Provenance::User
             && parameter.name != "_"
@@ -1585,7 +1596,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.allocas
                 .push(format!("{dbg_slot} = alloca ptr, align 8"));
             self.lines
-                .push(format!("  store ptr {pname}, ptr {dbg_slot}"));
+                .push(format!("  store ptr {pointer}, ptr {dbg_slot}"));
             self.intrinsics
                 .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
             self.debug_declarations.push(format!(
@@ -1594,7 +1605,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    fn declare_debug_slot(&mut self, local: &Local, slot: &str) {
+    /// Declares `local`, whose value is in `slot`, for a debugger.
+    pub(in crate::llvm) fn declare_debug_slot(&mut self, local: &Local, slot: &str) {
         if let Some(scope) = self.debug_scope
             && local.provenance == crate::syntax::Provenance::User
             && local.name != "_"
@@ -1637,7 +1649,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             // As in Clang, the parameters' stores have no location: they belong to the prologue,
             // so a breakpoint on the function stops where the parameters have their values (G16 D7).
             self.lines.push(format!("  {store}"));
-        } else if local.span == Span::default() {
+        } else if self.module.inlined.written(local.span) == Span::default() {
             self.instruction(store);
         } else {
             // A binding's store is located at its declaration, so stepping does not go back to

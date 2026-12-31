@@ -28,7 +28,7 @@ impl FunctionEmitter<'_, '_> {
             self.globals,
             self.specializations,
         );
-        runner.current_span = self.current_span;
+        runner.current_span = self.module.inlined.written(self.current_span);
         let output = runner.emit_domain_run_body(instance, ty);
         runner.instruction(format!("ret {result_llvm} {output}"));
         let definition = runner.auxiliary(&format!(
@@ -92,11 +92,10 @@ impl FunctionEmitter<'_, '_> {
             "@tz.domain.thunk.{}",
             mangled_type(&value_type, self.module)
         );
+        // The thunk reports its own positions: the one that the call was written at.
+        let span = self.module.inlined.written(self.current_span);
         if let Some(marks) = &mut self.globals.traps {
-            marks
-                .sources
-                .entry(thunk.clone())
-                .or_insert((self.current_span, false));
+            marks.sources.entry(thunk.clone()).or_insert((span, false));
         }
         // The thunk that the runtime calls: it runs the closure and stores the value in the context.
         let mut emitter = FunctionEmitter::new(
@@ -108,7 +107,7 @@ impl FunctionEmitter<'_, '_> {
             self.globals,
             self.specializations,
         );
-        emitter.current_span = self.current_span;
+        emitter.current_span = span;
         let closure_slot = emitter.value(format!(
             "getelementptr {context_type}, ptr %context, i32 0, i32 0"
         ));
