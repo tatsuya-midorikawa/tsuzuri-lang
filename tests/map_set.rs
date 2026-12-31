@@ -513,3 +513,221 @@ test "Set drops in ascending key order at SINGLE_LIMIT and across multiple chunk
         }
     }
 }
+
+/// PS16: `Map.values`/`Map.keys`/`Set.to_array` fuse as `P1` builders with zero intermediate array
+/// allocations, `Map`/`Set` iterators and folds traverse multi-chunk containers accurately, and
+/// `Set.union`/`intersect`/`difference` handle empty, skewed, disjoint, overlapping, non-`Copy`
+/// left-representative, and singleton-`NaN` cases across native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn ps16_map_set_fusion_iterators_and_set_algebra_edges() {
+    let source = r#"record LabeledKey { id: i64, label: string }
+instance Eq<LabeledKey> {
+    fn eq a b = a.id == b.id
+    fn ne a b = a.id != b.id
+}
+instance Ord<LabeledKey> {
+    fn lt a b = a.id < b.id
+    fn le a b = a.id <= b.id
+    fn gt a b = a.id > b.id
+    fn ge a b = a.id >= b.id
+}
+
+test "PS16 Map.values Map.keys and Set.to_array match iter and fold with zero leaks" =
+    let mut map: Map<i64, i64> = Map.empty()
+    let mut set: Set<i64> = Set.empty()
+    for i in 1i64 ..= 1200 do
+        map = Map.insert i (i * 2) map
+        set = Set.insert i set
+    let expected_keys = 1200 * 1201 / 2
+    let expected_vals = expected_keys * 2
+    let snap = Alloc.snapshot ()
+    let ksum = Map.keys (ref map) |> Array.sum
+    let vsum = Map.values (ref map) |> Array.sum
+    let ssum = Set.to_array (ref set) |> Array.sum
+    let used = Alloc.since snap
+    // Verify multi-chunk iter and fold match the exact same sums.
+    let mut iter_ksum = 0i64
+    let mut iter_vsum = 0i64
+    for (k, v) in Map.iter (ref map) do
+        iter_ksum = iter_ksum + deref k
+        iter_vsum = iter_vsum + deref v
+    let mut iter_ssum = 0i64
+    for k in Set.iter (ref set) do
+        iter_ssum = iter_ssum + deref k
+    let fold_vsum = Map.fold (\acc _k v -> acc + deref v) 0i64 (ref map)
+    let fold_ssum = Set.fold (\acc k -> acc + deref k) 0i64 (ref set)
+    Test.is_true (
+        ksum == expected_keys && vsum == expected_vals && ssum == expected_keys &&
+        iter_ksum == expected_keys && iter_vsum == expected_vals && iter_ssum == expected_keys &&
+        fold_vsum == expected_vals && fold_ssum == expected_keys &&
+        used.allocs == used.frees
+    )
+
+test "PS16 Set.union intersect difference handle empty skewed disjoint and left-representative" =
+    // Skewed union (left >> right and right >> left) preserves left representative for non-Copy keys.
+    let mut big_l: Set<LabeledKey> = Set.empty()
+    for i in 0i64 ..< 200 do
+        big_l = Set.insert (LabeledKey { id: i, label: $"left_{i}" }) big_l
+    let small_r = Set.empty()
+        |> Set.insert (LabeledKey { id: 5, label: "right_5" })
+        |> Set.insert (LabeledKey { id: 999, label: "right_999" })
+    let u1 = Set.union big_l small_r
+    let mut u1_ok = Set.len (ref u1) == 201 && Set.invariants_hold (ref u1)
+    for k in Set.iter (ref u1) do
+        if k.id == 5 && k.label != "left_5" then u1_ok = false
+        if k.id == 999 && k.label != "right_999" then u1_ok = false
+
+    let small_l = Set.empty()
+        |> Set.insert (LabeledKey { id: 7, label: "left_7" })
+        |> Set.insert (LabeledKey { id: (-1), label: "left_neg" })
+    let mut big_r: Set<LabeledKey> = Set.empty()
+    for i in 0i64 ..< 200 do
+        big_r = Set.insert (LabeledKey { id: i, label: $"right_{i}" }) big_r
+    let u2 = Set.union small_l big_r
+    let mut u2_ok = Set.len (ref u2) == 201 && Set.invariants_hold (ref u2)
+    for k in Set.iter (ref u2) do
+        if k.id == 7 && k.label != "left_7" then u2_ok = false
+        if k.id == (-1) && k.label != "left_neg" then u2_ok = false
+
+    // Disjoint multi-chunk union, intersect, and difference.
+    let mut lo: Set<i64> = Set.empty()
+    let mut hi: Set<i64> = Set.empty()
+    for i in 0i64 ..< 1400 do
+        lo = Set.insert i lo
+        hi = Set.insert (5000 + i) hi
+    let inter_disjoint = Set.intersect (ref lo) (ref hi)
+    let diff_disjoint = Set.difference (ref lo) (ref hi)
+    let union_disjoint = Set.union lo hi
+    let disjoint_ok =
+        Set.is_empty (ref inter_disjoint) &&
+        Set.len (ref diff_disjoint) == 1400 && Set.invariants_hold (ref diff_disjoint) &&
+        Set.len (ref union_disjoint) == 2800 && Set.invariants_hold (ref union_disjoint)
+
+    // Skewed intersect and difference (both directions).
+    let mut big: Set<i64> = Set.empty()
+    for i in 0i64 ..< 1500 do big = Set.insert i big
+    let tiny = Set.empty() |> Set.insert 10 |> Set.insert 1499 |> Set.insert 9999
+    let i_lr = Set.intersect (ref big) (ref tiny)
+    let i_rl = Set.intersect (ref tiny) (ref big)
+    let d_rl = Set.difference (ref tiny) (ref big)
+    let d_lr = Set.difference (ref big) (ref tiny)
+    let skewed_ok =
+        Set.to_array (ref i_lr) == [10, 1499] &&
+        Set.to_array (ref i_rl) == [10, 1499] &&
+        Set.to_array (ref d_rl) == [9999] &&
+        Set.len (ref d_lr) == 1498 && Set.invariants_hold (ref d_lr)
+
+    // Empty fast paths.
+    let empty_s: Set<i64> = Set.empty()
+    let one = Set.singleton 42
+    let empty_ok =
+        Set.to_array (ref (Set.intersect (ref empty_s) (ref one))) == [] &&
+        Set.to_array (ref (Set.difference (ref one) (ref empty_s))) == [42] &&
+        Set.to_array (ref (Set.union (Set.empty()) (Set.singleton 42))) == [42] &&
+        Set.to_array (ref (Set.union (Set.singleton 42) (Set.empty()))) == [42]
+
+    Test.is_true (u1_ok && u2_ok && disjoint_ok && skewed_ok && empty_ok)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // At -O3, Map.values / Map.keys / Set.to_array fuse with Array.sum for zero intermediate allocations.
+    let fusion_source = r#"test "PS16 O3 fusion eliminates intermediate arrays for Map.keys Map.values Set.to_array" =
+    let mut map: Map<i64, i64> = Map.empty()
+    let mut set: Set<i64> = Set.empty()
+    for i in 1i64 ..= 1200 do
+        map = Map.insert i (i * 2) map
+        set = Set.insert i set
+    let expected_keys = 1200 * 1201 / 2
+    let snap = Alloc.snapshot ()
+    let ksum = Map.keys (ref map) |> Array.sum
+    let vsum = Map.values (ref map) |> Array.sum
+    let ssum = Set.to_array (ref set) |> Array.sum
+    let used = Alloc.since snap
+    Test.is_true (ksum == expected_keys && vsum == expected_keys * 2 && ssum == expected_keys && used.allocs == 0 && used.frees == 0)
+"#;
+    let fusion_module =
+        analyze(fusion_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        let report = run_tests(
+            &fusion_module,
+            &TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O3 fusion: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    // Singleton NaN must still trap in Set.union/intersect/difference even with an empty peer.
+    let nan_source = r#"test "Set.union singleton NaN with empty traps" =
+    let nan = 0.0 / 0.0
+    let _ = Set.union (Set.singleton nan) (Set.empty())
+
+test "Set.intersect singleton NaN with empty traps" =
+    let nan = 0.0 / 0.0
+    let s = Set.singleton nan
+    let e: Set<f64> = Set.empty()
+    let _ = Set.intersect (ref s) (ref e)
+
+test "Set.difference singleton NaN with empty traps" =
+    let nan = 0.0 / 0.0
+    let s = Set.singleton nan
+    let e: Set<f64> = Set.empty()
+    let _ = Set.difference (ref s) (ref e)
+"#;
+    let nan_module =
+        analyze(nan_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &nan_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "{target:?} -O{optimization} {} should have trapped on NaN",
+                    result.case.name
+                );
+            }
+        }
+    }
+}
