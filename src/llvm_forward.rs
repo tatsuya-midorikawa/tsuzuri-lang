@@ -454,6 +454,7 @@ impl FunctionEmitter<'_, '_> {
 
     /// Evaluates `expression`, in whose value branches meet, through a slot for the local `taker`, if
     /// one gets the value. `framed` values may have parts in this frame.
+    #[inline(never)]
     pub(super) fn meet_in_slot(
         &mut self,
         expression: &TypedExpr,

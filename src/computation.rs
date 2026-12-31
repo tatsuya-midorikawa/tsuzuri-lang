@@ -2862,6 +2862,16 @@ pub(super) fn try_implicit_control_expr(
     if !expr_has_control_bind(expression) || expr_has_return_before_statement(expression) {
         return None;
     }
+    run_implicit_control_trial(checker, expression, expected, resolved)
+}
+
+#[inline(never)]
+fn run_implicit_control_trial(
+    checker: &mut Checker<'_>,
+    expression: &Expr,
+    expected: &Type,
+    resolved: Type,
+) -> Option<Result<TypedExpr, Diagnostic>> {
     let candidates = checker.implicit_candidates(&resolved, true);
     let [builder] = candidates.as_slice() else {
         return None;

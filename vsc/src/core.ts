@@ -1129,3 +1129,82 @@ export function jsonLines(text: string): Record<string, unknown>[] {
 		return value as Record<string, unknown>;
 	});
 }
+
+interface JsonDiagnosticSpan {
+	line: number;
+	column: number;
+}
+
+interface JsonDiagnosticRecord {
+	severity: string;
+	message: string;
+	code?: string;
+	path?: string;
+	span?: JsonDiagnosticSpan;
+	help?: string;
+}
+
+function isJsonDiagnosticRecord(value: unknown): value is Record<string, unknown> & { severity: string; message: string } {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) { return false; }
+	const record = value as Record<string, unknown>;
+	return typeof record.severity === 'string' && record.severity.length > 0 && typeof record.message === 'string';
+}
+
+function readDiagnosticSpan(value: unknown): JsonDiagnosticSpan | undefined {
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) { return undefined; }
+	const span = value as Record<string, unknown>;
+	if (typeof span.line === 'number' && Number.isInteger(span.line) && span.line > 0
+		&& typeof span.column === 'number' && Number.isInteger(span.column) && span.column > 0) {
+		return { line: span.line, column: span.column };
+	}
+	return undefined;
+}
+
+function parseJsonDiagnosticRecord(value: unknown): JsonDiagnosticRecord | undefined {
+	if (!isJsonDiagnosticRecord(value)) { return undefined; }
+	return {
+		severity: value.severity,
+		message: value.message,
+		code: typeof value.code === 'string' && value.code.length > 0 ? value.code : undefined,
+		path: typeof value.path === 'string' && value.path.length > 0 ? value.path : undefined,
+		span: readDiagnosticSpan(value.span),
+		help: typeof value.help === 'string' && value.help.length > 0 ? value.help : undefined,
+	};
+}
+
+function formatJsonDiagnosticLine(record: JsonDiagnosticRecord): string {
+	const file = record.path ? plainPath(record.path) : undefined;
+	const head = record.code ? `${record.severity}[${record.code}]` : record.severity;
+	const prefix = file ? (record.span ? `${file}:${record.span.line}:${record.span.column}: ` : `${file}: `) : '';
+	return `${prefix}${head}: ${record.message}${record.help ? `\n  help: ${record.help}` : ''}`;
+}
+
+/**
+ * Formats compiler `--json` stderr for human-facing error messages: JSON Lines diagnostic records become
+ * `<path>:<line>:<column>: <severity>[<code>]: <message>` with Windows verbatim `\\?\` prefixes removed,
+ * while non-JSON lines (plain-text diagnostics, stack-overflow messages, or OS errors) stay verbatim.
+ * `diagnosticOnly` is true only when every non-empty line is a valid JSON diagnostic record.
+ */
+export function formatCompilerStderr(stderr: string): { message: string; diagnosticOnly: boolean } {
+	const lines = stderr.split(/\r?\n/).filter(line => line.trim().length > 0);
+	if (lines.length === 0) { return { message: '', diagnosticOnly: false }; }
+	let allDiagnostics = true;
+	const formatted: string[] = [];
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith('{')) {
+			try {
+				const parsed = parseJsonDiagnosticRecord(JSON.parse(trimmed));
+				if (parsed) {
+					formatted.push(formatJsonDiagnosticLine(parsed));
+					continue;
+				}
+			} catch {
+				// Non-JSON text that happens to start with '{' is kept verbatim below.
+			}
+		}
+		allDiagnostics = false;
+		formatted.push(line);
+	}
+	return { message: formatted.join('\n'), diagnosticOnly: allDiagnostics };
+}

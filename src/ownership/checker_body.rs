@@ -9085,6 +9085,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.approved_exclusive_callback = approved_callback;
                 self.eval_value(expression, usage, live)
             }
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => self.eval_if(condition, then_branch, else_branch, live),
+            E::Binary(operator, left, right) => {
+                self.eval_binary(expression, *operator, left, right, live)
+            }
             _ => self.eval_value(expression, usage, live),
         }?;
         self.bound_next = false;
@@ -9796,6 +9804,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    #[inline(never)]
     pub(in crate::ownership) fn eval_block(
         &mut self,
         expression: &TypedExpr,
@@ -11796,6 +11805,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    #[inline(never)]
     pub(in crate::ownership) fn eval_call(
         &mut self,
         expression: &TypedExpr,
@@ -12796,6 +12806,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(result)
     }
 
+    #[inline(never)]
     pub(in crate::ownership) fn eval_lambda(
         &mut self,
         expression: &TypedExpr,
@@ -12963,6 +12974,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(in crate::ownership) fn eval_value(
         &mut self,
         expression: &TypedExpr,
@@ -12974,7 +12986,6 @@ impl<'a, 'run> Checker<'a, 'run> {
         {
             return self.read_place(expression, usage, live);
         }
-        let usage = Use::Consume;
         let mut during = live.clone();
         uses(expression, &mut during);
         let mut result = Value::default();
@@ -13169,415 +13180,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             E::Assign(place, value) => {
-                self.shared_exclusive(place, expression.span)?;
-                let assigned = &**value;
-                let whole_local = matches!(place.kind, E::Local(_));
-                let mut after_value = live.clone();
-                if whole_local {
-                    if let E::Local(id) = place.kind
-                        && self.loop_flows.is_empty()
-                        && self.try_flows.is_empty()
-                    {
-                        after_value.remove(&id);
-                        let mut before = after_value.clone();
-                        live_before(self.module, value, &mut before);
-                        self.retain_after_part(&before);
-                    }
-                } else {
-                    live_before(self.module, place, &mut after_value);
-                }
-                let value = if let Some((op, target_span, target_name)) = self
-                    .module
-                    .compound_assigns
-                    .assigns
-                    .get(&(
-                        expression.span.source,
-                        expression.span.start,
-                        expression.span.end,
-                    ))
-                    .cloned()
-                {
-                    let inner_val = match &value.kind {
-                        E::Checked(inner) => inner.as_ref(),
-                        _ => value,
-                    };
-                    if let E::Binary(_, read_place, rhs) = &inner_val.kind {
-                        let help_text = format!(
-                            "the right side of '{}' cannot change {}; compute it into a 'let' first",
-                            op.compound_symbol(),
-                            target_name
-                                .as_deref()
-                                .map_or_else(|| "the target".to_owned(), |n| format!("'{n}'"))
-                        );
-                        let mut guard = Value::default();
-                        let guard_places = self.exclusive_places(place, &during)?;
-                        for (gplace, via) in &guard_places {
-                            self.access(gplace, via, Use::Borrow, target_span)?;
-                            let lid =
-                                self.loan(gplace.clone(), false, via.clone(), target_span);
-                            self.compound_guard_help.insert(lid, help_text.clone());
-                            guard.loans.insert(lid);
-                        }
-                        let mut mut_ref_roots = BTreeSet::new();
-                        self.place_ref_roots(place, &mut mut_ref_roots);
-                        for root in mut_ref_roots {
-                            let rplace = Place {
-                                root,
-                                fields: Vec::new(),
-                                through_drop: false,
-                                non_record_step: false,
-                                element_step: false,
-                            };
-                            let via = BTreeSet::new();
-                            self.access(&rplace, &via, Use::Borrow, target_span)?;
-                            let lid = self.loan(rplace, false, via, target_span);
-                            self.compound_guard_help.insert(lid, help_text.clone());
-                            guard.loans.insert(lid);
-                        }
-                        let right_usage = if rhs.ty.is_string()
-                            && matches!(rhs.kind, E::ReferenceOperand(_))
-                        {
-                            Use::Read
-                        } else {
-                            Use::Consume
-                        };
-                        let left_usage = if read_place.ty.is_string()
-                            && matches!(read_place.kind, E::ReferenceOperand(_))
-                        {
-                            Use::Read
-                        } else {
-                            Use::Consume
-                        };
-                        self.held.push(guard);
-                        let rhs_res = self.eval(rhs, right_usage, &during);
-                        self.held.pop();
-                        let rhs_val = rhs_res?;
-                        self.held.push(rhs_val);
-                        let read_res = self.eval(read_place, left_usage, &during);
-                        self.held.pop();
-                        let _ = read_res?;
-                        Value::default()
-                    } else {
-                        self.eval(value, Use::Consume, &after_value)?
-                    }
-                } else {
-                    self.eval(value, Use::Consume, &after_value)?
-                };
-                self.held.push(value.clone());
-                let mut write_live = if whole_local {
-                    after_value.clone()
-                } else {
-                    live.clone()
-                };
-                if !value.loans.is_empty() {
-                    uses(assigned, &mut write_live);
-                }
-                let mut place_live = write_live.clone();
-                if !whole_local {
-                    live_before(self.module, place, &mut place_live);
-                }
-                self.retain_after_part(&place_live);
-                let target_span = place.span;
-                let assign_key = (
-                    expression.span.source,
-                    expression.span.start,
-                    expression.span.end,
-                );
-                let is_array_at_mut = {
-                    let mut cur = place;
-                    loop {
-                        match &cur.kind {
-                            E::Field(inner, _)
-                            | E::Dereference(inner)
-                            | E::ReferenceOperand(inner)
-                            | E::Borrow(inner, true)
-                            | E::Block { result: inner, .. } => cur = inner,
-                            E::Call(callee, _) => {
-                                if builtin_called(self.module, callee)
-                                    == Some(crate::check::Builtin::ArrayAtMut)
-                                {
-                                    break true;
-                                }
-                                break match &callee.kind {
-                                    E::Function(crate::check::FunctionRef::User(id))
-                                    | E::GenericFunction(id, _) => {
-                                        let func = &self.module.functions[*id];
-                                        func.origin.module == crate::ModuleOrigin::Std
-                                            && func.module == "Arena"
-                                            && (func.name == "at_mut"
-                                                || func.name.starts_with("at_mut.$mono."))
-                                    }
-                                    _ => false,
-                                };
-                            }
-                            _ => break false,
-                        }
-                    }
-                };
-                let target_places = self.exclusive_places(place, &place_live)?;
-                if !whole_local {
-                    if let Some(root) = place_root(place) {
-                        write_live.insert(root);
-                    }
-                    self.retain_after_part(&write_live);
-                }
-                for (place, via) in target_places {
-                    if let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
-                        && leaves.contains(&assign_key)
-                    {
-                        let mut tracked = place.clone();
-                        if is_array_at_mut && !tracked.fields.contains(&ELEMENT) {
-                            tracked.fields.push(ELEMENT);
-                        }
-                        if let Some((_, prev_span)) = seen.iter().find(|(prev, _)| {
-                            prev.overlaps(&tracked)
-                                && (!prev.fields.contains(&ELEMENT)
-                                    || !tracked.fields.contains(&ELEMENT))
-                        }) {
-                            let diagnostic = Diagnostic::of(
-                                DiagnosticKind::BorrowConflict,
-                                "cannot assign to duplicate or overlapping places in the same tuple assignment",
-                                target_span,
-                            )
-                            .related(
-                                RelatedRole::Note,
-                                "first assigned here in the same tuple assignment",
-                                *prev_span,
-                            );
-                            self.report(&place, diagnostic)?;
-                            continue;
-                        }
-                        seen.push((tracked, target_span));
-                    }
-                    if !unmarked_fields(&place).is_empty() {
-                        self.access(&place, &via, Use::Borrow, expression.span)?;
-                    }
-                    // A31: an assignment of a whole local drops the old value, with the borrows
-                    // of its own parts that it keeps (`replaced_value`).
-                    let part = if via.is_empty() && !place.fields.is_empty() {
-                        self.replaced_part(&place)
-                    } else {
-                        None
-                    };
-                    let saved = if via.is_empty() && place.fields.is_empty() {
-                        self.replaced_value(place.root, expression.span)?
-                    } else if let Some(part) = &part {
-                        self.replaced_field(&place, part, expression.span)?
-                    } else {
-                        if place.fields.is_empty() && self.external.contains(&place.root) {
-                            self.replaced_target(place.root, expression.span)?;
-                        }
-                        None
-                    };
-                    let written = self.access(&place, &via, Use::Write, expression.span);
-                    if let Some(saved) = saved
-                        && let Some((_, stored)) = self.state.locals.get_mut(&place.root)
-                    {
-                        *stored = saved;
-                    }
-                    written?;
-                    if !self.infer && assigned.ty.is_must_consume(&self.module.types()) {
-                        let types = self.module.types();
-                        if via.is_empty() {
-                            if !self.is_place_consumed(place.root, &place.fields, &assigned.ty) {
-                                let local = self.state.locals[&place.root].0;
-                                let mut diagnostic = Diagnostic::of(
-                                    DiagnosticKind::MustConsumeValueDropped,
-                                    format!(
-                                        "cannot overwrite unconsumed '@must_consume' value '{}' of type '{}'",
-                                        local.name,
-                                        assigned.ty.display(&types)
-                                    ),
-                                    expression.span,
-                                )
-                                .related(
-                                    RelatedRole::DeclaredHere,
-                                    format!("'{}' is declared here", local.name),
-                                    local.span,
-                                );
-                                if let Some((_, move_span)) =
-                                    self.state.moved.iter().find(|(m, _)| m.overlaps(&place))
-                                {
-                                    diagnostic = diagnostic.related(
-                                        RelatedRole::Note,
-                                        "consumed on some paths here, but not on all reachable paths",
-                                        *move_span,
-                                    );
-                                }
-                                return Err(diagnostic.with_help(format!(
-                                    "consume the previous value of '{}' before assigning a new value",
-                                    local.name
-                                )));
-                            }
-                        } else {
-                            return Err(Diagnostic::of(
-                                DiagnosticKind::MustConsumeValueDropped,
-                                format!(
-                                    "cannot overwrite '@must_consume' value of type '{}' through a mutable reference",
-                                    assigned.ty.display(&types)
-                                ),
-                                expression.span,
-                            )
-                            .with_help(
-                                "consume the '@must_consume' value by value instead of overwriting it through 'ref mut'",
-                            ));
-                        }
-                    }
-                    if value.loans.iter().any(|id| {
-                        let source = &self.loans[*id].place;
-                        source.overlaps(&place)
-                            || (!unmarked_fields(&place).is_empty()
-                                && source.root == place.root)
-                    })
-                    {
-                        return Err(error(DiagnosticKind::SelfReferentialStore,
-                            "cannot store a reference inside its own owner",
-                            expression.span,
-                        ));
-                    }
-                    self.state.moved.retain(|moved, _| !moved.overlaps(&place));
-                    self.state.moved_always.remove(&place.root);
-                    self.state.moved_places_always.retain(|(root, fields)| {
-                        *root != place.root
-                            || (!fields.starts_with(&place.fields)
-                                && !place.fields.starts_with(fields))
-                    });
-                    self.state
-                        .generic_moves
-                        .retain(|moved, _| !moved.overlaps(&place));
-                    if via.is_empty() {
-                        let ty = self.state.locals[&place.root].0.ty.clone();
-                        let whole = place.fields.is_empty();
-                        let mut multi_region_old: Option<Value> = None;
-                        let old = if whole {
-                            self.state.cleared.remove(&place.root);
-                            let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
-                            Some(std::mem::replace(stored, value.clone()))
-                        } else if self.region_count(&ty) >= 2 {
-                            let need_old = part.is_some()
-                                || (self.facts.drops_write && self.tracks_stores());
-                            let saved_old = need_old
-                                .then(|| self.state.locals[&place.root].1.clone());
-                            let mut next = self.state.locals[&place.root].1.clone();
-                            let handled = self.assign_multi_region_field(
-                                &ty,
-                                &mut next,
-                                &place,
-                                &value,
-                                &assigned.ty,
-                            );
-                            debug_assert!(handled);
-                            self.state.locals.get_mut(&place.root).unwrap().1 = next;
-                            if part.is_some() {
-                                saved_old
-                            } else {
-                                multi_region_old = saved_old;
-                                None
-                            }
-                        } else if part.is_some() {
-                            // The replaced part holds all that the local holds.
-                            let mut new = value.clone();
-                            new.regions = None;
-                            new.closed_result = [false; 3];
-                            let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
-                            Some(std::mem::replace(stored, new))
-                        } else {
-                            let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
-                            join(stored, value.clone());
-                            stored.regions = None;
-                            stored.closed_result = [false; 3];
-                            None
-                        };
-                        // A31: the old value is dropped, and a value that may run code when it
-                        // is dropped now holds what was stored (A28's `dropped`), which its drop
-                        // may store where it reaches.
-                        match old {
-                            Some(old) => {
-                                let replaced = self.replaced_root.replace(place.root);
-                                self.drop_stores(&old, &ty, expression.span, None, None);
-                                self.replaced_root = replaced;
-                            }
-                            None => {
-                                let mut owner = self.state.locals[&place.root].1.clone();
-                                if let Some(prev) = multi_region_old {
-                                    owner.absorb(&prev);
-                                }
-                                self.drop_stores(&owner, &ty, expression.span, None, None);
-                            }
-                        }
-                        if whole {
-                            self.note_block_share(place.root, assigned);
-                        }
-                        self.drop_keeps_self(place.root, &ty, expression.span);
-                        if self.dropped.is_some() && !value.loans.is_empty() && self.drop_runs(&ty) {
-                            self.dropped
-                                .as_mut()
-                                .expect("checked above")
-                                .extend(&value.loans);
-                        }
-                    } else if !value.loans.is_empty() {
-                        self.store_through_slot(
-                            &place,
-                            &value,
-                            Some(&assigned.ty),
-                            None,
-                            expression.span,
-                        )?;
-                    }
-                }
-                self.held.pop();
-            }
-            E::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                let tail_bound = self.tail_bound;
-                let mut then_live = live.clone();
-                live_before(self.module, then_branch, &mut then_live);
-                let mut else_live = live.clone();
-                live_before(self.module, else_branch, &mut else_live);
-                let mut branch_live = then_live.clone();
-                branch_live.extend(else_live.iter().copied());
-                self.eval_scoped(condition, Use::Consume, &branch_live)?;
-                let before = self.state.clone();
-                let before_reachable = self.reachable;
-                self.retain_after_part(&then_live);
-                self.bound_next = tail_bound;
-                let then_value = self.eval_scoped(then_branch, usage, live)?;
-                let then_state = self.state.clone();
-                let then_reachable = self.reachable;
-                self.state = before;
-                self.reachable = before_reachable;
-                self.retain_after_part(&else_live);
-                self.bound_next = tail_bound;
-                let else_value = self.eval_scoped(else_branch, usage, live)?;
-                result.closed_result = std::array::from_fn(|index| {
-                    then_value.closed_result[index] && else_value.closed_result[index]
-                });
-                let else_reachable = self.reachable;
-                if then_reachable || else_reachable {
-                    result.non_direct_share = false;
-                }
-                if else_reachable {
-                    join(&mut result, else_value);
-                }
-                self.merge_reachable(&then_state, then_reachable);
-                if then_reachable {
-                    join(&mut result, then_value);
-                }
-            }
-            E::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
-                let mut right_live = live.clone();
-                live_before(self.module, right, &mut right_live);
-                let mut left_after = live.clone();
-                left_after.extend(right_live.iter().copied());
-                self.eval_scoped(left, Use::Consume, &left_after)?;
-                let before = self.state.clone();
-                let before_reachable = self.reachable;
-                self.retain_after_part(&right_live);
-                self.eval_scoped(right, Use::Consume, live)?;
-                self.merge_reachable(&before, before_reachable);
+                self.eval_assign(expression, place, value, live, &during)?;
             }
             E::Closure(id, captures) => {
                 result.closed_result = std::array::from_fn(|index| {
@@ -13741,549 +13344,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             E::Parallel(operation, arguments) => {
-                use crate::check::Builtin;
-                let callback = operation.parallel_callback();
-                let scope = operation.is_scope();
-                let chunk_with = *operation == Builtin::ParallelForEachChunkWith;
-                let init_with = *operation == Builtin::ParallelInitWith;
-                let init_with_worker = *operation == Builtin::ParallelInitWithWorker;
-                let shared_arg = chunk_with || init_with || init_with_worker;
-                let input = if matches!(
-                    operation,
-                    Builtin::ParallelInit
-                        | Builtin::ParallelInitWith
-                        | Builtin::ParallelInitWithWorker
-                        | Builtin::RoutineScope
-                ) {
-                    None
-                } else {
-                    Some(arguments.len() - 1)
-                };
-                // `closed_result` is indexed by `arity - 1` (0 for 1-arg, 1 for 2-arg, 2 for 3-arg).
-                let result_arity = match operation {
-                    Builtin::ParallelInitWithWorker => 2,
-                    Builtin::ParallelReduce | Builtin::ParallelInitWith | Builtin::RoutineScope => {
-                        1
-                    }
-                    _ => 0,
-                };
-                let base = self.held.len();
-                let arg_lives = part_liveness(self.module, arguments.iter(), live);
-                let mut pinned = BTreeSet::new();
-                for (index, argument) in arguments.iter().enumerate() {
-                    let (before, after) = &arg_lives[index];
-                    if index > 0 {
-                        let mut step_before = before.clone();
-                        step_before.extend(pinned.iter().copied());
-                        self.retain_after_part(&step_before);
-                    }
-                    let mut step_after = after.clone();
-                    step_after.extend(pinned.iter().copied());
-                    let value = self.eval(argument, Use::Consume, &step_after)?;
-                    if !value.loans.is_empty() {
-                        uses(argument, &mut pinned);
-                    }
-                    if scope && index == 0 {
-                        // Every child reads the shared borrow, which lasts for the call (D-75 /
-                        // GB26). Plain shared borrows (`ref [i64]`, `Tensor.View`, records/tuples
-                        // thereof) stay valid for the synchronous scope; only function/closure
-                        // environments must be proven owned.
-                        let referent = argument
-                            .ty
-                            .dereferenced()
-                            .expect("Routine.scope shares a borrow");
-                        if referent.reaches_unproven_function(&self.module.types())
-                            && self.shares_borrowed_environment(argument, &value)
-                        {
-                            return Err(error(DiagnosticKind::TaskScopeSharesBorrowedEnvironment,
-                                "Routine.scope can share only values with proven owned environments",
-                                argument.span,
-                            ));
-                        }
-                    } else if shared_arg && index == 1 {
-                        // NC15 / F22: plain shared borrows (`ref [f64]`, `Tensor.View`, tuples
-                        // thereof) live for the synchronous call; only function/closure
-                        // environments must be proven owned.
-                        let referent = argument
-                            .ty
-                            .dereferenced()
-                            .expect("parallel shared operation shares a borrow");
-                        if referent.reaches_unproven_function(&self.module.types())
-                            && self.shares_borrowed_environment(argument, &value)
-                        {
-                            return Err(error(
-                                DiagnosticKind::TaskScopeSharesBorrowedEnvironment,
-                                format!(
-                                    "{} can share only values whose function environments are proven owned",
-                                    operation.name()
-                                ),
-                                argument.span,
-                            ));
-                        }
-                    } else if Some(index) == input {
-                        let element = argument
-                            .ty
-                            .slice_element()
-                            .expect("parallel input is a slice");
-                        if element.carries_loans(&self.module.types())
-                            && self.shares_borrowed_environment(argument, &value)
-                        {
-                            return Err(error(DiagnosticKind::ParallelInputBorrowsEnvironment,
-                                "parallel input elements must have proven owned environments",
-                                argument.span,
-                            ));
-                        }
-                    } else if !value.loans.is_empty() {
-                        return Err(error(DiagnosticKind::ParallelCallbackBorrowsEnvironment,
-                            "parallel callbacks and values cannot retain borrowed environments",
-                            argument.span,
-                        ));
-                    }
-                    if init_with_worker
-                        && index == 2
-                        && let Type::Function(_, worker_ty) = &argument.ty
-                        && worker_ty.carries_loans(&self.module.types())
-                        && !value.closed_result[0]
-                    {
-                        return Err(error(DiagnosticKind::ParallelResultRetainsBorrow,
-                            "parallel callback results must be proven free of borrowed environments",
-                            argument.span,
-                        ));
-                    }
-                    if index == callback
-                        && expression.ty.carries_loans(&self.module.types())
-                        && !value.closed_result[result_arity]
-                    {
-                        return Err(error(DiagnosticKind::ParallelResultRetainsBorrow,
-                            "parallel callback results must be proven free of borrowed environments",
-                            argument.span,
-                        ));
-                    }
-                    self.held.push(value);
-                }
-                // A31: the callback runs with what the other arguments reach (the chunks of an
-                // exclusive slice, the elements of the input, and for `init_with_worker` a scoped
-                // exclusive worker borrow that ends before the call returns).
-                if self.tracks_stores() && callback < arguments.len() {
-                    if init_with_worker && arguments.len() == 4 {
-                        let make_callee =
-                            Arg::of(Some(&arguments[2]), self.held[base + 2].clone());
-                        let make_sources = vec![Arg::of(None, Value::default())];
-                        self.apply_higher(&make_callee, &make_sources, expression.span, 0);
-                    }
-                    let mut others = Value::default();
-                    for (index, value) in self.held[base..].iter().enumerate() {
-                        if !operation.is_parallel_callback(index) {
-                            others.absorb(value);
-                        }
-                    }
-                    let function = &arguments[callback];
-                    let arity = match &function.kind {
-                        E::Closure(id, captures) => self.module.functions[*id]
-                            .parameters
-                            .len()
-                            .saturating_sub(captures.len()),
-                        _ => match &function.ty {
-                            Type::Function(parameters, _) => parameters.len(),
-                            _ => 1,
-                        },
-                    };
-                    let callee = Arg::of(Some(function), self.held[base + callback].clone());
-                    let sources = if chunk_with && arity == 3 && arguments.len() == 4 {
-                        vec![
-                            Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
-                            Arg::of(None, Value::default()),
-                            Arg::of(Some(&arguments[3]), self.held[base + 3].clone()),
-                        ]
-                    } else if init_with && arity == 2 && arguments.len() == 3 {
-                        vec![
-                            Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
-                            Arg::of(None, Value::default()),
-                        ]
-                    } else if init_with_worker && arity == 3 && arguments.len() == 4 {
-                        let mut worker_arg = Arg {
-                            lent: true,
-                            locked: true,
-                            ..Arg::of(None, Value::default())
-                        };
-                        if let Type::Function(params, _) = &arguments[3].ty
-                            && let Some(ty) = params.get(1)
-                        {
-                            let (target, hides) = self.argument_type(ty);
-                            worker_arg.target = target;
-                            worker_arg.hides = hides;
-                        }
-                        vec![
-                            Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
-                            worker_arg,
-                            Arg::of(None, Value::default()),
-                        ]
-                    } else if shared_arg && arguments.len() > 1 {
-                        let shared_source = Arg::of(Some(&arguments[1]), Value::default());
-                        let mut merged = Arg {
-                            lent: true,
-                            ..Arg::of(None, others)
-                        };
-                        merged.temporary |= shared_source.temporary;
-                        merged.dying |= shared_source.dying;
-                        if init_with_worker {
-                            merged.locked = true;
-                        }
-                        vec![merged; arity]
-                    } else {
-                        vec![
-                            Arg {
-                                lent: true,
-                                ..Arg::of(None, others)
-                            };
-                            arity
-                        ]
-                    };
-                    self.apply_higher(&callee, &sources, expression.span, 0);
-                }
-                self.held.truncate(base);
-            }
-            E::Binary(operator, left, right) => {
-                let usage = if matches!(
-                    operator,
-                    BinaryOp::Equal
-                        | BinaryOp::NotEqual
-                        | BinaryOp::Less
-                        | BinaryOp::LessEqual
-                        | BinaryOp::Greater
-                        | BinaryOp::GreaterEqual
-                ) || (matches!(
-                    operator,
-                    BinaryOp::Add
-                        | BinaryOp::Subtract
-                        | BinaryOp::Multiply
-                        | BinaryOp::Divide
-                        | BinaryOp::Remainder
-                        | BinaryOp::Power
-                ) && !matches!(
-                    left.ty,
-                    Type::Integer(..)
-                        | Type::Binary(_)
-                        | Type::Decimal(_)
-                        | Type::FixedPoint(..)
-                        | Type::Rational(_)
-                        | Type::Simd(_)
-                        | Type::String
-                        | Type::Utf8String
-                )) {
-                    Use::Read
-                } else {
-                    Use::Consume
-                };
-                let left_usage = if *operator == BinaryOp::Add
-                    && left.ty.is_string()
-                    && matches!(left.kind, E::ReferenceOperand(_))
-                {
-                    Use::Read
-                } else {
-                    usage
-                };
-                let right_usage = if *operator == BinaryOp::Add
-                    && right.ty.is_string()
-                    && matches!(right.kind, E::ReferenceOperand(_))
-                {
-                    Use::Read
-                } else {
-                    usage
-                };
-                let mark = self.events.as_ref().map_or(0, |events| events.len());
-                if *operator == BinaryOp::Pipe {
-                    let (pipe_callee, pipe_args) = piped_application(right);
-                    self.approved_exclusive_callback = self.serial_callback_arity(
-                        pipe_callee,
-                        pipe_args.len(),
-                        pipe_args.len() + 1,
-                    );
-                }
-                let completed = (*operator == BinaryOp::Pipe)
-                    .then(|| self.piped_callee(expression, right))
-                    .flatten();
-                let mut right_before = live.clone();
-                live_before(self.module, right, &mut right_before);
-                let mut piped = None;
-                let mut pinned = BTreeSet::new();
-                let operand_guard_mark = self.operand_guards.len();
-                self.operand_guard_depth += 1;
-                let bin_eval_res = (|| -> Result<(Value, Value), Diagnostic> {
-                    let value = if left_usage == Use::Read
-                        && !matches!(left.kind, E::BorrowOperand(_))
-                    {
-                        let res = self.eval_read_with_holder_guard(left, &right_before, left.span);
-                        self.approved_exclusive_callback = None;
-                        res?
-                    } else {
-                        let res = self.eval(left, left_usage, &right_before);
-                        self.approved_exclusive_callback = None;
-                        res?
-                    };
-                    if !value.loans.is_empty()
-                        || (*operator == BinaryOp::Pipe
-                            && matches!(
-                                &left.kind,
-                                E::BorrowOperand(inner) if inner.ty.carries_loans(&self.module.types())
-                            ))
-                    {
-                        uses(left, &mut pinned);
-                    }
-                    if *operator == BinaryOp::Pipe {
-                        // `text |> consume` gives its argument to `consume`, as `consume text` does.
-                        self.event_targets(mark, left.span, right);
-                    }
-                    // `g |> Owned.function` is `Owned.function g`: its argument is checked here as in
-                    // `eval_call` (A30), and the builtin is not evaluated as a value.
-                    let owned_function = *operator == BinaryOp::Pipe
-                        && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
-                    if owned_function
-                        && !value.loans.is_empty()
-                        && !self.is_builtin_wrapper_parameter(left)
-                    {
-                        return Err(self.owned_function_holds_borrow(
-                            left,
-                            &value,
-                            &expression.ty,
-                        ));
-                    }
-                    let anchor_create = *operator == BinaryOp::Pipe
-                        && matches!(
-                            self.builtin_called(right),
-                            Some(
-                                crate::check::Builtin::AnchorCreate
-                                    | crate::check::Builtin::AnchorCreateShared
-                            )
-                        );
-                    if anchor_create
-                        && left.ty.carries_loans(&self.module.types())
-                        && (!value.loans.is_empty() || matches!(left.kind, E::BorrowOperand(_)))
-                        && !self.is_builtin_wrapper_parameter(left)
-                    {
-                        return Err(error(
-                            DiagnosticKind::AnchorValueRetainsBorrow,
-                            "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
-                            left.span,
-                        ));
-                    }
-                    if *operator == BinaryOp::Pipe {
-                        self.exclusive_argument(left, &value, left.span)?;
-                    }
-                    self.held.push(value.clone());
-                    let mut step_before = right_before.clone();
-                    step_before.extend(pinned.iter().copied());
-                    self.retain_after_part(&step_before);
-                    let mut right_live = live.clone();
-                    right_live.extend(pinned.iter().copied());
-                    let callee_res = if owned_function || anchor_create {
-                        Ok(Value::default())
-                    } else if let Some(id) = completed {
-                        self.eval_piped_arguments(id, right, &right_live)
-                            .map(|(callee, values)| {
-                                piped = Some(values);
-                                callee
-                            })
-                    } else {
-                        // A31: a function value read from a place is called where it is.
-                        self.bound_next = Self::is_place(right);
-                        if *operator == BinaryOp::Pipe && matches!(right.kind, E::Call(..)) {
-                            self.piped_call_arg = true;
-                        }
-                        let res = if right_usage == Use::Read
-                            && !matches!(right.kind, E::BorrowOperand(_))
-                        {
-                            self.eval_read_with_holder_guard(right, &right_live, right.span)
-                        } else {
-                            self.eval(right, right_usage, &right_live)
-                        };
-                        self.piped_call_arg = false;
-                        res
-                    };
-                    self.held.pop();
-                    Ok((value, callee_res?))
-                })();
-                self.operand_guard_depth -= 1;
-                self.operand_guards.truncate(operand_guard_mark);
-                let (value, callee) = bin_eval_res?;
-                let owned_function = *operator == BinaryOp::Pipe
-                    && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
-                if *operator == BinaryOp::Pipe && !owned_function && self.tracks_stores() {
-                    let mut pipe_live = live.clone();
-                    pipe_live.extend(pinned.iter().copied());
-                    if !callee.loans.is_empty()
-                        || piped
-                            .as_ref()
-                            .is_some_and(|vals| vals.iter().any(|v| !v.loans.is_empty()))
-                    {
-                        uses(right, &mut pipe_live);
-                    }
-                    self.drop_stores(&value, &left.ty, expression.span, Some(left), Some(left));
-                    self.pipe_stores(
-                        left,
-                        right,
-                        &value,
-                        &callee,
-                        piped,
-                        expression.span,
-                        &pipe_live,
-                    );
-                }
-                if *operator == BinaryOp::Pipe && expression.ty.carries_loans(&self.module.types())
-                {
-                    result = value;
-                    // `x |> Owned.call (ref f)` is `Owned.call (ref f) x`, whose result does not
-                    // borrow `f` (see `eval_call`).
-                    let owned_call = matches!(&right.kind, E::Call(inner, arguments)
-                        if arguments.len() == 1
-                            && self.builtin_called(inner) == Some(crate::check::Builtin::OwnedCall));
-                    if self.reads_through(right) && self.may_read_through() {
-                        // `ref shared |> Arc.share` is `Arc.share (ref shared)`.
-                        if !matches!(left.kind, E::BorrowOperand(_)) {
-                            result.loans = self.read_through(&result.loans);
-                            result.through.clear();
-                            result.stored.clear();
-                        }
-                        result.absorb(&callee);
-                    } else if self.reads_through(right) {
-                        let is_direct = matches!(
-                            self.builtin_called(right),
-                            Some(crate::check::Builtin::RcShare | crate::check::Builtin::ArcShare)
-                        ) && self.points_at_share_source(left);
-                        result.loans = self.share_loans_marked(&result.loans, is_direct);
-                        result.through.clear();
-                        result.stored.clear();
-                        result.non_direct_share =
-                            !(is_direct && !result.loans.is_empty() && callee.loans.is_empty());
-                        result.absorb(&callee);
-                    } else if let Some(id) = completed {
-                        let piped = piped_application(right).1.len();
-                        // A closed result holds no loan, as at a direct call: `joint_facts` revokes
-                        // the closed result of a function whose check returns a loan that a store
-                        // into a local cell put there (A31).
-                        if self.facts.closed[id] {
-                            result.clear_loans();
-                        } else if self.facts.temporary(id, piped) {
-                            result.loans = callee.loans;
-                            result.through = callee.through;
-                            result.stored = callee.stored;
-                            result.non_direct_share = callee.non_direct_share;
-                        } else if self.facts.returns_share(id, piped) {
-                            let is_direct = self.facts.returns_direct_share(id, piped)
-                                && self.points_at_share_source(left);
-                            result.loans = self.share_loans_marked(&result.loans, is_direct);
-                            result.through.clear();
-                            result.stored.clear();
-                            result.non_direct_share =
-                                !(is_direct && !result.loans.is_empty() && callee.loans.is_empty());
-                            result.absorb(&callee);
-                        } else if self.facts.returns_contents(id, piped)
-                            && matches!(
-                                self.module.functions[id].parameters[piped].ty,
-                                Type::Reference(_, true)
-                            )
-                        {
-                            // C23: piped calls such as `(ref mut v) |> Vec.pop_mut` and
-                            // `(ref mut m) |> HashMap.insert_mut k val` release the exclusive
-                            // container borrow just like direct calls (`pipe_stores` ran above).
-                            result = self.pop_contents_value(&result);
-                            result.absorb(&callee);
-                        } else {
-                            if self.track_loan_origins
-                                && retention_eligible(self.module, id)
-                                && retention_applies(
-                                    &self.module.functions[id].signature.result,
-                                    &self.module.types(),
-                                )
-                            {
-                                let origin = LoanOrigin::Retained {
-                                    callee: id,
-                                    param: piped,
-                                };
-                                for &loan_id in &result.loans {
-                                    self.record_loan_origin(loan_id, origin);
-                                }
-                            }
-                            result.absorb(&callee);
-                        }
-                    } else if self.is_vec_pop_mut(right) {
-                        result = self.pop_contents_value(&result);
-                        result.absorb(&callee);
-                    } else if let E::Call(inner, pre_args) = &right.kind
-                        && pre_args.len() == 2
-                        && let Some(builtin) = self.builtin_called(inner)
-                        && matches!(
-                            builtin,
-                            crate::check::Builtin::ArrayReplaceIn
-                                | crate::check::Builtin::ArrayTryReplaceIn
-                        )
-                    {
-                        result = self.pop_contents_value(&result);
-                        if builtin == crate::check::Builtin::ArrayTryReplaceIn {
-                            result.absorb(&callee);
-                        }
-                    } else if let Some((id, sources)) = {
-                        let (head, args) = piped_application(right);
-                        args.is_empty()
-                            .then(|| known_callee(self.module, head))
-                            .flatten()
-                            .and_then(|id| {
-                                let function = &self.module.functions[id];
-                                (function.parameters.len() == 1)
-                                    .then_some(function.region_sources.as_ref())
-                                    .flatten()
-                                    .map(|sources| (id, sources))
-                            })
-                    } {
-                        let slots = self.module.functions[id].region_slots.as_ref();
-                        let mut current = Value {
-                            regions: call_slots(sources),
-                            ..Value::default()
-                        };
-                        self.argument_regions(
-                            Some(id),
-                            sources,
-                            slots,
-                            0,
-                            left,
-                            &result,
-                            &mut current,
-                        );
-                        current.absorb(&callee);
-                        result = current;
-                    } else if self.pipe_returns_contents(right) {
-                        result = self.pop_contents_value(&result);
-                        result.absorb(&callee);
-                    } else if !owned_call {
-                        result.absorb(&callee);
-                    }
-                    let (pipe_head, _) = piped_application(right);
-                    self.wrap_bump_arena_slice(&mut result, pipe_head, &expression.ty, expression.span);
-                    result.regions = None;
-                    result.closed_result = std::array::from_fn(|index| {
-                        self.callback_returns_closed(expression, index + 1)
-                    });
-                } else if matches!(
-                    operator,
-                    BinaryOp::Add
-                        | BinaryOp::Subtract
-                        | BinaryOp::Multiply
-                        | BinaryOp::Divide
-                        | BinaryOp::Remainder
-                        | BinaryOp::Power
-                ) && !matches!(
-                    left.ty,
-                    Type::Integer(..)
-                        | Type::Binary(_)
-                        | Type::Decimal(_)
-                        | Type::FixedPoint(..)
-                        | Type::Rational(_)
-                        | Type::Simd(_)
-                        | Type::String
-                        | Type::Utf8String
-                ) {
-                    self.hold_static_reference(&mut result, &expression.ty, expression.span);
-                }
+                self.eval_parallel(expression, *operation, arguments, live)?;
             }
             E::Record(_) | E::RecordUpdate { .. } => {
                 if matches!(expression.kind, E::RecordUpdate { .. })
@@ -14595,11 +13656,1000 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::While { .. } | E::ForRange(..) | E::ForEach(..) | E::Match(..) => {
                 unreachable!("control expressions use their own evaluator")
             }
-            E::Block { .. } | E::Call(..) | E::Lambda(..) => {
+            E::Block { .. } | E::Call(..) | E::Lambda(..) | E::If { .. } | E::Binary(..) => {
                 unreachable!("composed expressions use their own evaluator")
             }
         }
         Ok(result)
+    }
+
+    #[inline(never)]
+    fn eval_if(
+        &mut self,
+        condition: &TypedExpr,
+        then_branch: &TypedExpr,
+        else_branch: &TypedExpr,
+        live: &BTreeSet<usize>,
+    ) -> Result<Value, Diagnostic> {
+        let mut result = Value::default();
+        let tail_bound = self.tail_bound;
+        let mut then_live = live.clone();
+        live_before(self.module, then_branch, &mut then_live);
+        let mut else_live = live.clone();
+        live_before(self.module, else_branch, &mut else_live);
+        let mut branch_live = then_live.clone();
+        branch_live.extend(else_live.iter().copied());
+        self.eval_scoped(condition, Use::Consume, &branch_live)?;
+        let before = self.state.clone();
+        let before_reachable = self.reachable;
+        self.retain_after_part(&then_live);
+        self.bound_next = tail_bound;
+        let then_value = self.eval_scoped(then_branch, Use::Consume, live)?;
+        let then_state = self.state.clone();
+        let then_reachable = self.reachable;
+        self.state = before;
+        self.reachable = before_reachable;
+        self.retain_after_part(&else_live);
+        self.bound_next = tail_bound;
+        let else_value = self.eval_scoped(else_branch, Use::Consume, live)?;
+        result.closed_result = std::array::from_fn(|index| {
+            then_value.closed_result[index] && else_value.closed_result[index]
+        });
+        let else_reachable = self.reachable;
+        if then_reachable || else_reachable {
+            result.non_direct_share = false;
+        }
+        if else_reachable {
+            join(&mut result, else_value);
+        }
+        self.merge_reachable(&then_state, then_reachable);
+        if then_reachable {
+            join(&mut result, then_value);
+        }
+        Ok(result)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_binary_operands(
+        &mut self,
+        expression: &TypedExpr,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+        left_usage: Use,
+        right_usage: Use,
+        mark: usize,
+        completed: Option<usize>,
+        right_before: &BTreeSet<usize>,
+        live: &BTreeSet<usize>,
+        piped: &mut Option<Vec<Value>>,
+        pinned: &mut BTreeSet<usize>,
+    ) -> Result<(Value, Value), Diagnostic> {
+        let value = if left_usage == Use::Read && !matches!(left.kind, E::BorrowOperand(_)) {
+            let res = self.eval_read_with_holder_guard(left, right_before, left.span);
+            self.approved_exclusive_callback = None;
+            res?
+        } else {
+            let res = self.eval(left, left_usage, right_before);
+            self.approved_exclusive_callback = None;
+            res?
+        };
+        if !value.loans.is_empty()
+            || (operator == BinaryOp::Pipe
+                && matches!(
+                    &left.kind,
+                    E::BorrowOperand(inner) if inner.ty.carries_loans(&self.module.types())
+                ))
+        {
+            uses(left, pinned);
+        }
+        if operator == BinaryOp::Pipe {
+            // `text |> consume` gives its argument to `consume`, as `consume text` does.
+            self.event_targets(mark, left.span, right);
+        }
+        // `g |> Owned.function` is `Owned.function g`: its argument is checked here as in
+        // `eval_call` (A30), and the builtin is not evaluated as a value.
+        let owned_function = operator == BinaryOp::Pipe
+            && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
+        if owned_function && !value.loans.is_empty() && !self.is_builtin_wrapper_parameter(left) {
+            return Err(self.owned_function_holds_borrow(left, &value, &expression.ty));
+        }
+        let anchor_create = operator == BinaryOp::Pipe
+            && matches!(
+                self.builtin_called(right),
+                Some(
+                    crate::check::Builtin::AnchorCreate | crate::check::Builtin::AnchorCreateShared
+                )
+            );
+        if anchor_create
+            && left.ty.carries_loans(&self.module.types())
+            && (!value.loans.is_empty() || matches!(left.kind, E::BorrowOperand(_)))
+            && !self.is_builtin_wrapper_parameter(left)
+        {
+            return Err(error(
+                DiagnosticKind::AnchorValueRetainsBorrow,
+                "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
+                left.span,
+            ));
+        }
+        if operator == BinaryOp::Pipe {
+            self.exclusive_argument(left, &value, left.span)?;
+        }
+        self.held.push(value.clone());
+        let mut step_before = right_before.clone();
+        step_before.extend(pinned.iter().copied());
+        self.retain_after_part(&step_before);
+        let mut right_live = live.clone();
+        right_live.extend(pinned.iter().copied());
+        let callee_res = if owned_function || anchor_create {
+            Ok(Value::default())
+        } else if let Some(id) = completed {
+            self.eval_piped_arguments(id, right, &right_live)
+                .map(|(callee, values)| {
+                    *piped = Some(values);
+                    callee
+                })
+        } else {
+            // A31: a function value read from a place is called where it is.
+            self.bound_next = Self::is_place(right);
+            if operator == BinaryOp::Pipe && matches!(right.kind, E::Call(..)) {
+                self.piped_call_arg = true;
+            }
+            let res = if right_usage == Use::Read && !matches!(right.kind, E::BorrowOperand(_)) {
+                self.eval_read_with_holder_guard(right, &right_live, right.span)
+            } else {
+                self.eval(right, right_usage, &right_live)
+            };
+            self.piped_call_arg = false;
+            res
+        };
+        self.held.pop();
+        Ok((value, callee_res?))
+    }
+
+    #[inline(never)]
+    fn eval_binary(
+        &mut self,
+        expression: &TypedExpr,
+        operator: BinaryOp,
+        left: &TypedExpr,
+        right: &TypedExpr,
+        live: &BTreeSet<usize>,
+    ) -> Result<Value, Diagnostic> {
+        if matches!(operator, BinaryOp::And | BinaryOp::Or) {
+            let mut right_live = live.clone();
+            live_before(self.module, right, &mut right_live);
+            let mut left_after = live.clone();
+            left_after.extend(right_live.iter().copied());
+            self.eval_scoped(left, Use::Consume, &left_after)?;
+            let before = self.state.clone();
+            let before_reachable = self.reachable;
+            self.retain_after_part(&right_live);
+            self.eval_scoped(right, Use::Consume, live)?;
+            self.merge_reachable(&before, before_reachable);
+            return Ok(Value::default());
+        }
+        let mut result = Value::default();
+        let usage = if matches!(
+            operator,
+            BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual
+        ) || (matches!(
+            operator,
+            BinaryOp::Add
+                | BinaryOp::Subtract
+                | BinaryOp::Multiply
+                | BinaryOp::Divide
+                | BinaryOp::Remainder
+                | BinaryOp::Power
+        ) && !matches!(
+            left.ty,
+            Type::Integer(..)
+                | Type::Binary(_)
+                | Type::Decimal(_)
+                | Type::FixedPoint(..)
+                | Type::Rational(_)
+                | Type::Simd(_)
+                | Type::String
+                | Type::Utf8String
+        )) {
+            Use::Read
+        } else {
+            Use::Consume
+        };
+        let left_usage = if operator == BinaryOp::Add
+            && left.ty.is_string()
+            && matches!(left.kind, E::ReferenceOperand(_))
+        {
+            Use::Read
+        } else {
+            usage
+        };
+        let right_usage = if operator == BinaryOp::Add
+            && right.ty.is_string()
+            && matches!(right.kind, E::ReferenceOperand(_))
+        {
+            Use::Read
+        } else {
+            usage
+        };
+        let mark = self.events.as_ref().map_or(0, |events| events.len());
+        if operator == BinaryOp::Pipe {
+            let (pipe_callee, pipe_args) = piped_application(right);
+            self.approved_exclusive_callback =
+                self.serial_callback_arity(pipe_callee, pipe_args.len(), pipe_args.len() + 1);
+        }
+        let completed = (operator == BinaryOp::Pipe)
+            .then(|| self.piped_callee(expression, right))
+            .flatten();
+        let mut right_before = live.clone();
+        live_before(self.module, right, &mut right_before);
+        let mut piped = None;
+        let mut pinned = BTreeSet::new();
+        let operand_guard_mark = self.operand_guards.len();
+        self.operand_guard_depth += 1;
+        let bin_eval_res = self.eval_binary_operands(
+            expression,
+            operator,
+            left,
+            right,
+            left_usage,
+            right_usage,
+            mark,
+            completed,
+            &right_before,
+            live,
+            &mut piped,
+            &mut pinned,
+        );
+        self.operand_guard_depth -= 1;
+        self.operand_guards.truncate(operand_guard_mark);
+        let (value, callee) = bin_eval_res?;
+        let owned_function = operator == BinaryOp::Pipe
+            && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
+        if operator == BinaryOp::Pipe && !owned_function && self.tracks_stores() {
+            let mut pipe_live = live.clone();
+            pipe_live.extend(pinned.iter().copied());
+            if !callee.loans.is_empty()
+                || piped
+                    .as_ref()
+                    .is_some_and(|vals| vals.iter().any(|v| !v.loans.is_empty()))
+            {
+                uses(right, &mut pipe_live);
+            }
+            self.drop_stores(&value, &left.ty, expression.span, Some(left), Some(left));
+            self.pipe_stores(
+                left,
+                right,
+                &value,
+                &callee,
+                piped,
+                expression.span,
+                &pipe_live,
+            );
+        }
+        if operator == BinaryOp::Pipe && expression.ty.carries_loans(&self.module.types()) {
+            result = value;
+            // `x |> Owned.call (ref f)` is `Owned.call (ref f) x`, whose result does not
+            // borrow `f` (see `eval_call`).
+            let owned_call = matches!(&right.kind, E::Call(inner, arguments)
+                if arguments.len() == 1
+                    && self.builtin_called(inner) == Some(crate::check::Builtin::OwnedCall));
+            if self.reads_through(right) && self.may_read_through() {
+                // `ref shared |> Arc.share` is `Arc.share (ref shared)`.
+                if !matches!(left.kind, E::BorrowOperand(_)) {
+                    result.loans = self.read_through(&result.loans);
+                    result.through.clear();
+                    result.stored.clear();
+                }
+                result.absorb(&callee);
+            } else if self.reads_through(right) {
+                let is_direct = matches!(
+                    self.builtin_called(right),
+                    Some(crate::check::Builtin::RcShare | crate::check::Builtin::ArcShare)
+                ) && self.points_at_share_source(left);
+                result.loans = self.share_loans_marked(&result.loans, is_direct);
+                result.through.clear();
+                result.stored.clear();
+                result.non_direct_share =
+                    !(is_direct && !result.loans.is_empty() && callee.loans.is_empty());
+                result.absorb(&callee);
+            } else if let Some(id) = completed {
+                let piped = piped_application(right).1.len();
+                // A closed result holds no loan, as at a direct call: `joint_facts` revokes
+                // the closed result of a function whose check returns a loan that a store
+                // into a local cell put there (A31).
+                if self.facts.closed[id] {
+                    result.clear_loans();
+                } else if self.facts.temporary(id, piped) {
+                    result.loans = callee.loans;
+                    result.through = callee.through;
+                    result.stored = callee.stored;
+                    result.non_direct_share = callee.non_direct_share;
+                } else if self.facts.returns_share(id, piped) {
+                    let is_direct = self.facts.returns_direct_share(id, piped)
+                        && self.points_at_share_source(left);
+                    result.loans = self.share_loans_marked(&result.loans, is_direct);
+                    result.through.clear();
+                    result.stored.clear();
+                    result.non_direct_share =
+                        !(is_direct && !result.loans.is_empty() && callee.loans.is_empty());
+                    result.absorb(&callee);
+                } else if self.facts.returns_contents(id, piped)
+                    && matches!(
+                        self.module.functions[id].parameters[piped].ty,
+                        Type::Reference(_, true)
+                    )
+                {
+                    // C23: piped calls such as `(ref mut v) |> Vec.pop_mut` and
+                    // `(ref mut m) |> HashMap.insert_mut k val` release the exclusive
+                    // container borrow just like direct calls (`pipe_stores` ran above).
+                    result = self.pop_contents_value(&result);
+                    result.absorb(&callee);
+                } else {
+                    if self.track_loan_origins
+                        && retention_eligible(self.module, id)
+                        && retention_applies(
+                            &self.module.functions[id].signature.result,
+                            &self.module.types(),
+                        )
+                    {
+                        let origin = LoanOrigin::Retained {
+                            callee: id,
+                            param: piped,
+                        };
+                        for &loan_id in &result.loans {
+                            self.record_loan_origin(loan_id, origin);
+                        }
+                    }
+                    result.absorb(&callee);
+                }
+            } else if self.is_vec_pop_mut(right) {
+                result = self.pop_contents_value(&result);
+                result.absorb(&callee);
+            } else if let E::Call(inner, pre_args) = &right.kind
+                && pre_args.len() == 2
+                && let Some(builtin) = self.builtin_called(inner)
+                && matches!(
+                    builtin,
+                    crate::check::Builtin::ArrayReplaceIn
+                        | crate::check::Builtin::ArrayTryReplaceIn
+                )
+            {
+                result = self.pop_contents_value(&result);
+                if builtin == crate::check::Builtin::ArrayTryReplaceIn {
+                    result.absorb(&callee);
+                }
+            } else if let Some((id, sources)) = {
+                let (head, args) = piped_application(right);
+                args.is_empty()
+                    .then(|| known_callee(self.module, head))
+                    .flatten()
+                    .and_then(|id| {
+                        let function = &self.module.functions[id];
+                        (function.parameters.len() == 1)
+                            .then_some(function.region_sources.as_ref())
+                            .flatten()
+                            .map(|sources| (id, sources))
+                    })
+            } {
+                let slots = self.module.functions[id].region_slots.as_ref();
+                let mut current = Value {
+                    regions: call_slots(sources),
+                    ..Value::default()
+                };
+                self.argument_regions(Some(id), sources, slots, 0, left, &result, &mut current);
+                current.absorb(&callee);
+                result = current;
+            } else if self.pipe_returns_contents(right) {
+                result = self.pop_contents_value(&result);
+                result.absorb(&callee);
+            } else if !owned_call {
+                result.absorb(&callee);
+            }
+            let (pipe_head, _) = piped_application(right);
+            self.wrap_bump_arena_slice(&mut result, pipe_head, &expression.ty, expression.span);
+            result.regions = None;
+            result.closed_result =
+                std::array::from_fn(|index| self.callback_returns_closed(expression, index + 1));
+        } else if matches!(
+            operator,
+            BinaryOp::Add
+                | BinaryOp::Subtract
+                | BinaryOp::Multiply
+                | BinaryOp::Divide
+                | BinaryOp::Remainder
+                | BinaryOp::Power
+        ) && !matches!(
+            left.ty,
+            Type::Integer(..)
+                | Type::Binary(_)
+                | Type::Decimal(_)
+                | Type::FixedPoint(..)
+                | Type::Rational(_)
+                | Type::Simd(_)
+                | Type::String
+                | Type::Utf8String
+        ) {
+            self.hold_static_reference(&mut result, &expression.ty, expression.span);
+        }
+        Ok(result)
+    }
+
+    #[inline(never)]
+    fn eval_assign(
+        &mut self,
+        expression: &TypedExpr,
+        place: &TypedExpr,
+        value: &TypedExpr,
+        live: &BTreeSet<usize>,
+        during: &BTreeSet<usize>,
+    ) -> Result<(), Diagnostic> {
+        self.shared_exclusive(place, expression.span)?;
+        let assigned = value;
+        let whole_local = matches!(place.kind, E::Local(_));
+        let mut after_value = live.clone();
+        if whole_local {
+            if let E::Local(id) = place.kind
+                && self.loop_flows.is_empty()
+                && self.try_flows.is_empty()
+            {
+                after_value.remove(&id);
+                let mut before = after_value.clone();
+                live_before(self.module, value, &mut before);
+                self.retain_after_part(&before);
+            }
+        } else {
+            live_before(self.module, place, &mut after_value);
+        }
+        let value = if let Some((op, target_span, target_name)) = self
+            .module
+            .compound_assigns
+            .assigns
+            .get(&(
+                expression.span.source,
+                expression.span.start,
+                expression.span.end,
+            ))
+            .cloned()
+        {
+            let inner_val = match &value.kind {
+                E::Checked(inner) => inner.as_ref(),
+                _ => value,
+            };
+            if let E::Binary(_, read_place, rhs) = &inner_val.kind {
+                let help_text = format!(
+                    "the right side of '{}' cannot change {}; compute it into a 'let' first",
+                    op.compound_symbol(),
+                    target_name
+                        .as_deref()
+                        .map_or_else(|| "the target".to_owned(), |n| format!("'{n}'"))
+                );
+                let mut guard = Value::default();
+                let guard_places = self.exclusive_places(place, during)?;
+                for (gplace, via) in &guard_places {
+                    self.access(gplace, via, Use::Borrow, target_span)?;
+                    let lid = self.loan(gplace.clone(), false, via.clone(), target_span);
+                    self.compound_guard_help.insert(lid, help_text.clone());
+                    guard.loans.insert(lid);
+                }
+                let mut mut_ref_roots = BTreeSet::new();
+                self.place_ref_roots(place, &mut mut_ref_roots);
+                for root in mut_ref_roots {
+                    let rplace = Place {
+                        root,
+                        fields: Vec::new(),
+                        through_drop: false,
+                        non_record_step: false,
+                        element_step: false,
+                    };
+                    let via = BTreeSet::new();
+                    self.access(&rplace, &via, Use::Borrow, target_span)?;
+                    let lid = self.loan(rplace, false, via, target_span);
+                    self.compound_guard_help.insert(lid, help_text.clone());
+                    guard.loans.insert(lid);
+                }
+                let right_usage =
+                    if rhs.ty.is_string() && matches!(rhs.kind, E::ReferenceOperand(_)) {
+                        Use::Read
+                    } else {
+                        Use::Consume
+                    };
+                let left_usage = if read_place.ty.is_string()
+                    && matches!(read_place.kind, E::ReferenceOperand(_))
+                {
+                    Use::Read
+                } else {
+                    Use::Consume
+                };
+                self.held.push(guard);
+                let rhs_res = self.eval(rhs, right_usage, during);
+                self.held.pop();
+                let rhs_val = rhs_res?;
+                self.held.push(rhs_val);
+                let read_res = self.eval(read_place, left_usage, during);
+                self.held.pop();
+                let _ = read_res?;
+                Value::default()
+            } else {
+                self.eval(value, Use::Consume, &after_value)?
+            }
+        } else {
+            self.eval(value, Use::Consume, &after_value)?
+        };
+        self.held.push(value.clone());
+        let mut write_live = if whole_local {
+            after_value.clone()
+        } else {
+            live.clone()
+        };
+        if !value.loans.is_empty() {
+            uses(assigned, &mut write_live);
+        }
+        let mut place_live = write_live.clone();
+        if !whole_local {
+            live_before(self.module, place, &mut place_live);
+        }
+        self.retain_after_part(&place_live);
+        let target_span = place.span;
+        let assign_key = (
+            expression.span.source,
+            expression.span.start,
+            expression.span.end,
+        );
+        let is_array_at_mut = {
+            let mut cur = place;
+            loop {
+                match &cur.kind {
+                    E::Field(inner, _)
+                    | E::Dereference(inner)
+                    | E::ReferenceOperand(inner)
+                    | E::Borrow(inner, true)
+                    | E::Block { result: inner, .. } => cur = inner,
+                    E::Call(callee, _) => {
+                        if builtin_called(self.module, callee)
+                            == Some(crate::check::Builtin::ArrayAtMut)
+                        {
+                            break true;
+                        }
+                        break match &callee.kind {
+                            E::Function(crate::check::FunctionRef::User(id))
+                            | E::GenericFunction(id, _) => {
+                                let func = &self.module.functions[*id];
+                                func.origin.module == crate::ModuleOrigin::Std
+                                    && func.module == "Arena"
+                                    && (func.name == "at_mut"
+                                        || func.name.starts_with("at_mut.$mono."))
+                            }
+                            _ => false,
+                        };
+                    }
+                    _ => break false,
+                }
+            }
+        };
+        let target_places = self.exclusive_places(place, &place_live)?;
+        if !whole_local {
+            if let Some(root) = place_root(place) {
+                write_live.insert(root);
+            }
+            self.retain_after_part(&write_live);
+        }
+        for (place, via) in target_places {
+            if let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
+                && leaves.contains(&assign_key)
+            {
+                let mut tracked = place.clone();
+                if is_array_at_mut && !tracked.fields.contains(&ELEMENT) {
+                    tracked.fields.push(ELEMENT);
+                }
+                if let Some((_, prev_span)) = seen.iter().find(|(prev, _)| {
+                    prev.overlaps(&tracked)
+                        && (!prev.fields.contains(&ELEMENT) || !tracked.fields.contains(&ELEMENT))
+                }) {
+                    let diagnostic = Diagnostic::of(
+                        DiagnosticKind::BorrowConflict,
+                        "cannot assign to duplicate or overlapping places in the same tuple assignment",
+                        target_span,
+                    )
+                    .related(
+                        RelatedRole::Note,
+                        "first assigned here in the same tuple assignment",
+                        *prev_span,
+                    );
+                    self.report(&place, diagnostic)?;
+                    continue;
+                }
+                seen.push((tracked, target_span));
+            }
+            if !unmarked_fields(&place).is_empty() {
+                self.access(&place, &via, Use::Borrow, expression.span)?;
+            }
+            // A31: an assignment of a whole local drops the old value, with the borrows
+            // of its own parts that it keeps (`replaced_value`).
+            let part = if via.is_empty() && !place.fields.is_empty() {
+                self.replaced_part(&place)
+            } else {
+                None
+            };
+            let saved = if via.is_empty() && place.fields.is_empty() {
+                self.replaced_value(place.root, expression.span)?
+            } else if let Some(part) = &part {
+                self.replaced_field(&place, part, expression.span)?
+            } else {
+                if place.fields.is_empty() && self.external.contains(&place.root) {
+                    self.replaced_target(place.root, expression.span)?;
+                }
+                None
+            };
+            let written = self.access(&place, &via, Use::Write, expression.span);
+            if let Some(saved) = saved
+                && let Some((_, stored)) = self.state.locals.get_mut(&place.root)
+            {
+                *stored = saved;
+            }
+            written?;
+            if !self.infer && assigned.ty.is_must_consume(&self.module.types()) {
+                let types = self.module.types();
+                if via.is_empty() {
+                    if !self.is_place_consumed(place.root, &place.fields, &assigned.ty) {
+                        let local = self.state.locals[&place.root].0;
+                        let mut diagnostic = Diagnostic::of(
+                            DiagnosticKind::MustConsumeValueDropped,
+                            format!(
+                                "cannot overwrite unconsumed '@must_consume' value '{}' of type '{}'",
+                                local.name,
+                                assigned.ty.display(&types)
+                            ),
+                            expression.span,
+                        )
+                        .related(
+                            RelatedRole::DeclaredHere,
+                            format!("'{}' is declared here", local.name),
+                            local.span,
+                        );
+                        if let Some((_, move_span)) =
+                            self.state.moved.iter().find(|(m, _)| m.overlaps(&place))
+                        {
+                            diagnostic = diagnostic.related(
+                                RelatedRole::Note,
+                                "consumed on some paths here, but not on all reachable paths",
+                                *move_span,
+                            );
+                        }
+                        return Err(diagnostic.with_help(format!(
+                            "consume the previous value of '{}' before assigning a new value",
+                            local.name
+                        )));
+                    }
+                } else {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MustConsumeValueDropped,
+                        format!(
+                            "cannot overwrite '@must_consume' value of type '{}' through a mutable reference",
+                            assigned.ty.display(&types)
+                        ),
+                        expression.span,
+                    )
+                    .with_help(
+                        "consume the '@must_consume' value by value instead of overwriting it through 'ref mut'",
+                    ));
+                }
+            }
+            if value.loans.iter().any(|id| {
+                let source = &self.loans[*id].place;
+                source.overlaps(&place)
+                    || (!unmarked_fields(&place).is_empty() && source.root == place.root)
+            }) {
+                return Err(error(
+                    DiagnosticKind::SelfReferentialStore,
+                    "cannot store a reference inside its own owner",
+                    expression.span,
+                ));
+            }
+            self.state.moved.retain(|moved, _| !moved.overlaps(&place));
+            self.state.moved_always.remove(&place.root);
+            self.state.moved_places_always.retain(|(root, fields)| {
+                *root != place.root
+                    || (!fields.starts_with(&place.fields) && !place.fields.starts_with(fields))
+            });
+            self.state
+                .generic_moves
+                .retain(|moved, _| !moved.overlaps(&place));
+            if via.is_empty() {
+                let ty = self.state.locals[&place.root].0.ty.clone();
+                let whole = place.fields.is_empty();
+                let mut multi_region_old: Option<Value> = None;
+                let old = if whole {
+                    self.state.cleared.remove(&place.root);
+                    let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
+                    Some(std::mem::replace(stored, value.clone()))
+                } else if self.region_count(&ty) >= 2 {
+                    let need_old =
+                        part.is_some() || (self.facts.drops_write && self.tracks_stores());
+                    let saved_old = need_old.then(|| self.state.locals[&place.root].1.clone());
+                    let mut next = self.state.locals[&place.root].1.clone();
+                    let handled = self.assign_multi_region_field(
+                        &ty,
+                        &mut next,
+                        &place,
+                        &value,
+                        &assigned.ty,
+                    );
+                    debug_assert!(handled);
+                    self.state.locals.get_mut(&place.root).unwrap().1 = next;
+                    if part.is_some() {
+                        saved_old
+                    } else {
+                        multi_region_old = saved_old;
+                        None
+                    }
+                } else if part.is_some() {
+                    // The replaced part holds all that the local holds.
+                    let mut new = value.clone();
+                    new.regions = None;
+                    new.closed_result = [false; 3];
+                    let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
+                    Some(std::mem::replace(stored, new))
+                } else {
+                    let (_, stored) = self.state.locals.get_mut(&place.root).unwrap();
+                    join(stored, value.clone());
+                    stored.regions = None;
+                    stored.closed_result = [false; 3];
+                    None
+                };
+                // A31: the old value is dropped, and a value that may run code when it
+                // is dropped now holds what was stored (A28's `dropped`), which its drop
+                // may store where it reaches.
+                match old {
+                    Some(old) => {
+                        let replaced = self.replaced_root.replace(place.root);
+                        self.drop_stores(&old, &ty, expression.span, None, None);
+                        self.replaced_root = replaced;
+                    }
+                    None => {
+                        let mut owner = self.state.locals[&place.root].1.clone();
+                        if let Some(prev) = multi_region_old {
+                            owner.absorb(&prev);
+                        }
+                        self.drop_stores(&owner, &ty, expression.span, None, None);
+                    }
+                }
+                if whole {
+                    self.note_block_share(place.root, assigned);
+                }
+                self.drop_keeps_self(place.root, &ty, expression.span);
+                if self.dropped.is_some() && !value.loans.is_empty() && self.drop_runs(&ty) {
+                    self.dropped
+                        .as_mut()
+                        .expect("checked above")
+                        .extend(&value.loans);
+                }
+            } else if !value.loans.is_empty() {
+                self.store_through_slot(&place, &value, Some(&assigned.ty), None, expression.span)?;
+            }
+        }
+        self.held.pop();
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn eval_parallel(
+        &mut self,
+        expression: &TypedExpr,
+        operation: crate::check::Builtin,
+        arguments: &[TypedExpr],
+        live: &BTreeSet<usize>,
+    ) -> Result<(), Diagnostic> {
+        use crate::check::Builtin;
+        let callback = operation.parallel_callback();
+        let scope = operation.is_scope();
+        let chunk_with = operation == Builtin::ParallelForEachChunkWith;
+        let init_with = operation == Builtin::ParallelInitWith;
+        let init_with_worker = operation == Builtin::ParallelInitWithWorker;
+        let shared_arg = chunk_with || init_with || init_with_worker;
+        let input = if matches!(
+            operation,
+            Builtin::ParallelInit
+                | Builtin::ParallelInitWith
+                | Builtin::ParallelInitWithWorker
+                | Builtin::RoutineScope
+        ) {
+            None
+        } else {
+            Some(arguments.len() - 1)
+        };
+        // `closed_result` is indexed by `arity - 1` (0 for 1-arg, 1 for 2-arg, 2 for 3-arg).
+        let result_arity = match operation {
+            Builtin::ParallelInitWithWorker => 2,
+            Builtin::ParallelReduce | Builtin::ParallelInitWith | Builtin::RoutineScope => 1,
+            _ => 0,
+        };
+        let base = self.held.len();
+        let arg_lives = part_liveness(self.module, arguments.iter(), live);
+        let mut pinned = BTreeSet::new();
+        for (index, argument) in arguments.iter().enumerate() {
+            let (before, after) = &arg_lives[index];
+            if index > 0 {
+                let mut step_before = before.clone();
+                step_before.extend(pinned.iter().copied());
+                self.retain_after_part(&step_before);
+            }
+            let mut step_after = after.clone();
+            step_after.extend(pinned.iter().copied());
+            let value = self.eval(argument, Use::Consume, &step_after)?;
+            if !value.loans.is_empty() {
+                uses(argument, &mut pinned);
+            }
+            if scope && index == 0 {
+                // Every child reads the shared borrow, which lasts for the call (D-75 /
+                // GB26). Plain shared borrows (`ref [i64]`, `Tensor.View`, records/tuples
+                // thereof) stay valid for the synchronous scope; only function/closure
+                // environments must be proven owned.
+                let referent = argument
+                    .ty
+                    .dereferenced()
+                    .expect("Routine.scope shares a borrow");
+                if referent.reaches_unproven_function(&self.module.types())
+                    && self.shares_borrowed_environment(argument, &value)
+                {
+                    return Err(error(
+                        DiagnosticKind::TaskScopeSharesBorrowedEnvironment,
+                        "Routine.scope can share only values with proven owned environments",
+                        argument.span,
+                    ));
+                }
+            } else if shared_arg && index == 1 {
+                // NC15 / F22: plain shared borrows (`ref [f64]`, `Tensor.View`, tuples
+                // thereof) live for the synchronous call; only function/closure
+                // environments must be proven owned.
+                let referent = argument
+                    .ty
+                    .dereferenced()
+                    .expect("parallel shared operation shares a borrow");
+                if referent.reaches_unproven_function(&self.module.types())
+                    && self.shares_borrowed_environment(argument, &value)
+                {
+                    return Err(error(
+                        DiagnosticKind::TaskScopeSharesBorrowedEnvironment,
+                        format!(
+                            "{} can share only values whose function environments are proven owned",
+                            operation.name()
+                        ),
+                        argument.span,
+                    ));
+                }
+            } else if Some(index) == input {
+                let element = argument
+                    .ty
+                    .slice_element()
+                    .expect("parallel input is a slice");
+                if element.carries_loans(&self.module.types())
+                    && self.shares_borrowed_environment(argument, &value)
+                {
+                    return Err(error(
+                        DiagnosticKind::ParallelInputBorrowsEnvironment,
+                        "parallel input elements must have proven owned environments",
+                        argument.span,
+                    ));
+                }
+            } else if !value.loans.is_empty() {
+                return Err(error(
+                    DiagnosticKind::ParallelCallbackBorrowsEnvironment,
+                    "parallel callbacks and values cannot retain borrowed environments",
+                    argument.span,
+                ));
+            }
+            if init_with_worker
+                && index == 2
+                && let Type::Function(_, worker_ty) = &argument.ty
+                && worker_ty.carries_loans(&self.module.types())
+                && !value.closed_result[0]
+            {
+                return Err(error(
+                    DiagnosticKind::ParallelResultRetainsBorrow,
+                    "parallel callback results must be proven free of borrowed environments",
+                    argument.span,
+                ));
+            }
+            if index == callback
+                && expression.ty.carries_loans(&self.module.types())
+                && !value.closed_result[result_arity]
+            {
+                return Err(error(
+                    DiagnosticKind::ParallelResultRetainsBorrow,
+                    "parallel callback results must be proven free of borrowed environments",
+                    argument.span,
+                ));
+            }
+            self.held.push(value);
+        }
+        // A31: the callback runs with what the other arguments reach (the chunks of an
+        // exclusive slice, the elements of the input, and for `init_with_worker` a scoped
+        // exclusive worker borrow that ends before the call returns).
+        if self.tracks_stores() && callback < arguments.len() {
+            if init_with_worker && arguments.len() == 4 {
+                let make_callee = Arg::of(Some(&arguments[2]), self.held[base + 2].clone());
+                let make_sources = vec![Arg::of(None, Value::default())];
+                self.apply_higher(&make_callee, &make_sources, expression.span, 0);
+            }
+            let mut others = Value::default();
+            for (index, value) in self.held[base..].iter().enumerate() {
+                if !operation.is_parallel_callback(index) {
+                    others.absorb(value);
+                }
+            }
+            let function = &arguments[callback];
+            let arity = match &function.kind {
+                E::Closure(id, captures) => self.module.functions[*id]
+                    .parameters
+                    .len()
+                    .saturating_sub(captures.len()),
+                _ => match &function.ty {
+                    Type::Function(parameters, _) => parameters.len(),
+                    _ => 1,
+                },
+            };
+            let callee = Arg::of(Some(function), self.held[base + callback].clone());
+            let sources = if chunk_with && arity == 3 && arguments.len() == 4 {
+                vec![
+                    Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
+                    Arg::of(None, Value::default()),
+                    Arg::of(Some(&arguments[3]), self.held[base + 3].clone()),
+                ]
+            } else if init_with && arity == 2 && arguments.len() == 3 {
+                vec![
+                    Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
+                    Arg::of(None, Value::default()),
+                ]
+            } else if init_with_worker && arity == 3 && arguments.len() == 4 {
+                let mut worker_arg = Arg {
+                    lent: true,
+                    locked: true,
+                    ..Arg::of(None, Value::default())
+                };
+                if let Type::Function(params, _) = &arguments[3].ty
+                    && let Some(ty) = params.get(1)
+                {
+                    let (target, hides) = self.argument_type(ty);
+                    worker_arg.target = target;
+                    worker_arg.hides = hides;
+                }
+                vec![
+                    Arg::of(Some(&arguments[1]), self.held[base + 1].clone()),
+                    worker_arg,
+                    Arg::of(None, Value::default()),
+                ]
+            } else if shared_arg && arguments.len() > 1 {
+                let shared_source = Arg::of(Some(&arguments[1]), Value::default());
+                let mut merged = Arg {
+                    lent: true,
+                    ..Arg::of(None, others)
+                };
+                merged.temporary |= shared_source.temporary;
+                merged.dying |= shared_source.dying;
+                if init_with_worker {
+                    merged.locked = true;
+                }
+                vec![merged; arity]
+            } else {
+                vec![
+                    Arg {
+                        lent: true,
+                        ..Arg::of(None, others)
+                    };
+                    arity
+                ]
+            };
+            self.apply_higher(&callee, &sources, expression.span, 0);
+        }
+        self.held.truncate(base);
+        Ok(())
     }
 
     pub(in crate::ownership) fn merge(&mut self, other: &State<'a>) {

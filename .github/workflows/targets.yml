@@ -28,6 +28,7 @@ on:
       - tests/**
       - benchmarks/**
       - Cargo.*
+      - build.rs
       - .config/**
       - scripts/toolchain/**
       - spec/**

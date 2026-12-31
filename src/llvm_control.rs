@@ -1434,6 +1434,7 @@ impl FunctionEmitter<'_, '_> {
         [(then_value, then_end), (else_value, else_end)]
     }
 
+    #[inline(never)]
     pub(super) fn match_expression(
         &mut self,
         local: &Local,

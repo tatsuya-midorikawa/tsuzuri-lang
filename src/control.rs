@@ -233,6 +233,7 @@ fn combine(
 }
 
 impl Checker<'_> {
+    #[inline(never)]
     pub(super) fn control_expression(
         &mut self,
         expression: &Expr,

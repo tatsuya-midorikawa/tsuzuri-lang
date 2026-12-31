@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, debugMapSupport, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, parseManifestDependencies, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
+import { affectsPackage, affectsRoot, assertSupportedHost, commandArguments, debugMapSupport, defaultNamespace, DirectoryEntry, directlyIn, directoryExists, endsInPath, formatCompilerStderr, inRoot, isMissingError, isNamespace, jsonLines, libraryModules, libraryQualifier, lldbLaunch, manifestPathDependencies, notifiesServer, parseManifestDependencies, plainPath, projectFile, ProjectRoot, projectRoot, ProjectRoots, reportedByServer, RootFileSystem, rootSpelling, reservedWords, runProcess, sourcePosition, sourceSelector, stampedFileTime, supportsDebug, supportsHost, testDebugArguments, testRunnerFiles, testRunnerPath } from '../core';
 
 test('only the five supported hosts enable the IDE, with debugging disabled on Windows ARM64', () => {
 	const supported = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64'];
@@ -824,4 +824,36 @@ test('fallback completions include all reserved words, contextual keywords, nume
 			}
 		}
 	}
+});
+
+test('formatCompilerStderr formats JSON Lines diagnostics with normalized Windows verbatim paths and preserves non-JSON stderr', () => {
+	const jsonDiag = JSON.stringify({
+		severity: 'error',
+		code: 'E1013',
+		message: "temporary value borrowed with 'ref' does not live beyond this statement; bind it with 'let' first",
+		path: '\\\\?\\C:\\Users\\taz\\Documents\\github\\akari\\Runtime\\Focus.tz',
+		span: { start: 27531, end: 27540, line: 633, column: 9, end_line: 633, end_column: 18 },
+		kind: 'borrow_of_temporary',
+		help: "bind the temporary value with 'let' before borrowing it, or return an owned value instead",
+	});
+	const note = JSON.stringify({ severity: 'note', message: '3 more diagnostics omitted' });
+	assert.deepEqual(formatCompilerStderr(`${jsonDiag}\r\n${note}\n`), {
+		message: "C:\\Users\\taz\\Documents\\github\\akari\\Runtime\\Focus.tz:633:9: error[E1013]: temporary value borrowed with 'ref' does not live beyond this statement; bind it with 'let' first\n  help: bind the temporary value with 'let' before borrowing it, or return an owned value instead\nnote: 3 more diagnostics omitted",
+		diagnosticOnly: true,
+	});
+
+	const overflow = "\nthread 'main' (6604) has overflowed its stack\n";
+	assert.deepEqual(formatCompilerStderr(`${jsonDiag}\n${overflow}`), {
+		message: "C:\\Users\\taz\\Documents\\github\\akari\\Runtime\\Focus.tz:633:9: error[E1013]: temporary value borrowed with 'ref' does not live beyond this statement; bind it with 'let' first\n  help: bind the temporary value with 'let' before borrowing it, or return an owned value instead\nthread 'main' (6604) has overflowed its stack",
+		diagnosticOnly: false,
+	});
+
+	assert.deepEqual(formatCompilerStderr('X.tz:1:1: error[E1003]: type mismatch'), {
+		message: 'X.tz:1:1: error[E1003]: type mismatch',
+		diagnosticOnly: false,
+	});
+	assert.deepEqual(formatCompilerStderr(' \r\n\t '), {
+		message: '',
+		diagnosticOnly: false,
+	});
 });

@@ -33,6 +33,7 @@ on:
       - scripts/**
       - docs/**
       - Cargo.*
+      - build.rs
       - .config/**
       - .github/actions/release-compiler/**
       - .github/actions/windows-bundle-checks/**

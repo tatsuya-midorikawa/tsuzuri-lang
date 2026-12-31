@@ -30,6 +30,7 @@ const SCRIPT_SUITES = [
     [/^\.(?:claude|agents|github)\/skills\/dev-velocity-audit\//, node('--test', '.claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs')],
     [/^\.(?:claude|agents|github)\/skills\/code-slop-audit\//, node('--test', '.claude/skills/code-slop-audit/scripts/audit-slop.test.mjs')],
     [/^\.(?:claude|agents|github)\/skills\/vscode-publish\//, node('--test', '.claude/skills/vscode-publish/scripts/verify-release.test.mjs')],
+    [/^\.(?:claude|agents|github)\/skills\/compiler-release\//, node('--test', '.claude/skills/compiler-release/scripts/verify-compiler-release.test.mjs')],
 ];
 
 /** The areas of the repository that `files` (paths relative to the root, `/`-separated) touch. */

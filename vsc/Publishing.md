@@ -205,7 +205,7 @@ node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-2026.12.14+stable.1-d
 
 `archive.mjs` は `toolchain/` を検証して `tsuzuri-<version>-<host>.tar.gz`（Windows は `.zip`）と `.sha256` を書き、展開した中身をもう一度検証します。
 `--discover` の smoke は `TSUZURI_*` を設定せず、`PATH` にコンパイラだけを置いて、同梱ツールを自動で見つけることを試します。
-配る archive は CI のものだけを使います（開発機で作ると Homebrew の LLVM がその macOS を最小版として要求します）。署名・公証・Release への自動公開はまだ行いません。
+配る archive は CI のものだけを使います（開発機で作ると Homebrew の LLVM がその macOS を最小版として要求します）。CI からの自動公開は行わず、GitHub Releases への検証・公開にはリポジトリの [compiler-release スキル](../.claude/skills/compiler-release/SKILL.md)（タグ `v<YYYY.MM.DD+stable.N>`、5 環境の archive・`.sha256`・`SHA256SUMS` の計 11 アセット）を使用します。署名と公証はまだ行いません。
 
 ## 6. CI で全プラットフォームを作成する
 

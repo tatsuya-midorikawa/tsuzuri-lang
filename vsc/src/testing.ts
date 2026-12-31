@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath, rm } from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { directoryExists, excludedPattern, exists, jsonLines, lldbLaunch, plainPath, ProcessResult, rootSpelling, supportsDebug, testDebugArguments, testRunnerFiles, testRunnerPath } from './core';
+import { affectsRoot, directoryExists, excludedPattern, exists, formatCompilerStderr, jsonLines, lldbLaunch, plainPath, ProcessResult, rootSpelling, supportsDebug, testDebugArguments, testRunnerFiles, testRunnerPath } from './core';
 import { compilerDebugMap, runCompiler } from './toolchain';
 import { directoryRoot, documentHasProject, documentProjectError, formatters, projectFor, projectRootFor, projectRoots, reportError, ResourceRoot, RunStart } from './workflow';
 
@@ -42,20 +42,26 @@ class DiscoveryError extends Error {
 	readonly stdout: string;
 	readonly code: number | null;
 	readonly signal: NodeJS.Signals | null;
+	readonly diagnosticOnly: boolean;
 	constructor(root: string, result: ProcessResult) {
 		const status = result.signal ? `signal ${result.signal}` : `code ${result.code}`;
 		const detail = result.stdout.length > 0
 			? `no stderr (${Buffer.byteLength(result.stdout, 'utf8')} bytes on stdout)`
 			: 'no output';
-		super(result.stderr.trim() ? result.stderr : `Test discovery failed for ${root}: the compiler exited with ${status} and ${detail}.`);
+		const formatted = formatCompilerStderr(result.stderr);
+		super(formatted.message || `Test discovery failed for ${root}: the compiler exited with ${status} and ${detail}.`);
 		this.name = 'DiscoveryError';
 		this.root = root;
 		this.stderr = result.stderr;
 		this.stdout = result.stdout;
 		this.code = result.signal ? null : result.code;
 		this.signal = result.signal;
+		this.diagnosticOnly = formatted.diagnosticOnly && !result.signal && result.code === 1;
 	}
 }
+
+const isBackgroundDiagnosticError = (error: unknown): boolean =>
+	error instanceof DiscoveryError && error.diagnosticOnly;
 
 export function registerTesting(context: vscode.ExtensionContext, output: vscode.OutputChannel, workflow: {
 	markStart: (initialRoots?: readonly string[], signal?: AbortSignal) => RunStart;
@@ -226,7 +232,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 	const changed = async (uri: vscode.Uri) => {
 		try {
 			const root = await projectFor(uri);
-			if (!roots.has(root)) { return; }
+			if (!roots.has(root) || !affectsRoot(root, uri.fsPath)) { return; }
 			clearTimeout(timers.get(root));
 			timers.set(root, setTimeout(() => {
 				timers.delete(root);
@@ -234,7 +240,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 					await refreshes.get(root)?.catch(() => undefined);
 					// A root removed while the earlier discovery ran (G40 D4) is not discovered, which would add it back.
 					if (roots.has(root)) { await discover(root); }
-				})().catch(error => output.appendLine(String(error)));
+				})().catch(error => { if (!isBackgroundDiagnosticError(error)) { output.appendLine(String(error)); } });
 			}, 300));
 		} catch (error) { output.appendLine(String(error)); }
 	};
@@ -252,7 +258,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 	controller.resolveHandler = async item => {
 		try {
 			if (item && roots.has(item.id)) { await discover(item.id); } else { await refreshRoots(); }
-		} catch (error) { output.appendLine(String(error)); }
+		} catch (error) { if (!isBackgroundDiagnosticError(error)) { output.appendLine(String(error)); } }
 	};
 	controller.refreshHandler = async token => {
 		const abort = new AbortController();
@@ -347,7 +353,8 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 				}
 				for (const item of selected) {
 					if (pending.delete(item)) {
-						execution.errored(item, new vscode.TestMessage(result.stderr || `Compiler returned ${result.code} without a test result.`));
+						const detail = formatCompilerStderr(result.stderr).message;
+						execution.errored(item, new vscode.TestMessage(detail || `Compiler returned ${result.code} without a test result.`));
 						summary.errored++;
 					}
 				}
@@ -414,7 +421,7 @@ export function registerTesting(context: vscode.ExtensionContext, output: vscode
 			activeRun = undefined;
 			const built = jsonLines(result.stdout).find(record => record.type === 'debug');
 			if (result.code !== 0 || !built || typeof built.program !== 'string' || !Array.isArray(built.arguments)) {
-				throw new Error(result.stderr || 'The test debug build failed.');
+				throw new Error(formatCompilerStderr(result.stderr).message || 'The test debug build failed.');
 			}
 			const configuration = {
 				...lldbLaunch(built.program, formatters(context), await exists(`${built.program}.dwarf`)), name: `Debug Test: ${item.label}`,
