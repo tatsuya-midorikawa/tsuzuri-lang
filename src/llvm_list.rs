@@ -20,6 +20,7 @@
 //! A suffix of a list is the same chunks with a shorter length, so skipping elements costs no
 //! more than finding the chunk. A list that is built at once is one chunk of exactly its length;
 //! `List.cons` adds chunks that grow by half up to `LIST_CHUNK_MAX_BYTES`.
+use super::drop_plan::Owned;
 use super::*;
 
 /// The bytes of a chunk header: the next pointer, `rest` and `capacity`.
@@ -261,6 +262,393 @@ impl FunctionEmitter<'_, '_> {
         self.list_walk(element, head, length, |emitter, step| {
             body(emitter, &step.pointer, &step.exit, &step.advance);
         });
+    }
+
+    /// PS12 (FP-H04): intercepts `for x in List.__rev_scan xs do body` and walks `xs` from the
+    /// last chunk to the first chunk (and within each chunk from its last slot down to its first
+    /// live slot) with zero intermediate list allocation.
+    pub(super) fn try_emit_rev_list_for_each(
+        &mut self,
+        local: &Local,
+        source: &TypedExpr,
+        body: &TypedExpr,
+    ) -> bool {
+        let unwrapped = match &source.kind {
+            TypedExprKind::Dereference(inner) => inner.as_ref(),
+            _ => source,
+        };
+        let TypedExprKind::Call(callee, args) = &unwrapped.kind else {
+            return false;
+        };
+        let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
+            return false;
+        };
+        if instance.builtin != Builtin::ListRevScan || args.len() != 1 {
+            return false;
+        }
+        let arg = &args[0];
+        let Type::List(element) = &source.ty else {
+            return false;
+        };
+        // Unwrap borrow/borrow-operand around an owned list rvalue or place so its drop scope
+        // matches `for_each`, or dereference an already-borrowed `ref [|T|]` pointer directly.
+        let owned_source = match &arg.kind {
+            TypedExprKind::BorrowOperand(inner) | TypedExprKind::Borrow(inner, false)
+                if matches!(inner.ty, Type::List(_)) =>
+            {
+                Some(inner.as_ref())
+            }
+            _ => None,
+        };
+        let (collection, frames, scoped_source) = if let Some(inner) = owned_source {
+            let (collection, frames) = self.read_operand(inner);
+            let scoped = (!self.is_place(inner)
+                && inner.ty.needs_drop(&self.module.types())
+                && (self.has_early_return || !self.try_targets.is_empty()))
+            .then(|| {
+                self.forget_temporary(&collection);
+                let slot = self.spill(&inner.ty, &collection);
+                if !frames.is_empty() {
+                    self.frame_slots.insert(slot.clone(), frames.clone());
+                }
+                if self.is_unowned_ssa(&inner.ty, &collection) && self.try_targets.is_empty() {
+                    self.unowned_slots.insert(slot.clone());
+                }
+                self.scopes.push(vec![Owned::temporary(&slot, &inner.ty)]);
+            });
+            (collection, frames, scoped)
+        } else {
+            let ptr = self.expression(arg);
+            let loaded = self.value(format!("load %tz.list, ptr {ptr}"));
+            (loaded, Vec::new(), None)
+        };
+        let head = self.value(format!("extractvalue %tz.list {collection}, 0"));
+        let length = self.value(format!("extractvalue %tz.list {collection}, 1"));
+        self.borrowed_locals.insert(local.id);
+        self.loop_items.insert(local.id);
+        self.list_loop_control_rev(
+            element,
+            &head,
+            &length,
+            |emitter, pointer, exit, advance| {
+                emitter.bind_storage(local.id, pointer.to_owned());
+                emitter.loop_targets.push(LoopTargets {
+                    exit: exit.to_owned(),
+                    advance: advance.to_owned(),
+                    scope_base: emitter.scopes.len(),
+                    temporary_base: emitter.temporaries.len(),
+                });
+                emitter.cover(crate::coverage::RegionKind::Loop, body.span);
+                emitter.with_temp_scope(|this| {
+                    this.expression(body);
+                });
+                emitter.loop_targets.pop();
+            },
+        );
+        self.loop_items.remove(&local.id);
+        self.borrowed_locals.remove(&local.id);
+        if scoped_source.is_some() {
+            let scope = self.scopes.pop().expect("rev for_each source scope");
+            self.drop_scope(&scope);
+        } else if let Some(inner) = owned_source {
+            self.release_operand(inner, &collection, &frames);
+        }
+        true
+    }
+
+    /// PS12 (FP-H04): reverse chunk-slice walk of `(head, length)`. Uses a zero-overhead single-
+    /// chunk fast path when `head.rest == 0`, a stack buffer of 64 chunk pointers for multi-chunk
+    /// lists up to 64 chunks, and a temporary heap pointer array only beyond 64 chunks.
+    pub(super) fn list_loop_control_rev(
+        &mut self,
+        element: &Type,
+        head: &str,
+        length: &str,
+        body: impl FnOnce(&mut Self, &str, &str, &str),
+    ) {
+        const STACK_CHUNKS: usize = 64;
+        let stack_buf = self.fresh();
+        self.allocas.push(format!(
+            "{stack_buf} = alloca [{STACK_CHUNKS} x ptr], align 8"
+        ));
+        let need_early_cleanup = self.has_early_return || !self.try_targets.is_empty();
+        let heap_slot = self.fresh();
+        let heap_vec_ty = Type::Vec(Box::new(Type::I64));
+        if need_early_cleanup {
+            self.allocas.push(format!("{heap_slot} = alloca %tz.vec"));
+            self.instruction(format!("store %tz.vec zeroinitializer, ptr {heap_slot}"));
+            self.scopes
+                .push(vec![Owned::temporary(&heap_slot, &heap_vec_ty)]);
+        } else {
+            self.allocas.push(format!("{heap_slot} = alloca ptr"));
+            self.instruction(format!("store ptr null, ptr {heap_slot}"));
+        }
+
+        let first = self.label();
+        let single_prep = self.label();
+        let multi_collect_init = self.label();
+        let collect_loop = self.label();
+        let collect_grow = self.label();
+        let grow_alloc = self.label();
+        let grow_realloc = self.label();
+        let grow_done = self.label();
+        let collect_store = self.label();
+        let collect_latch = self.label();
+        let multi_start = self.label();
+        let multi_step = self.label();
+        let run_body = self.label();
+        let slots = self.label();
+        let current = self.label();
+        let advance = self.label();
+        let after = self.label();
+        let multi_next = self.label();
+        let exit = self.label();
+
+        let cur_chunk = self.fresh();
+        let next_c = self.fresh();
+        let nchunks = self.fresh();
+        let next_n = self.fresh();
+        let buf_ptr = self.fresh();
+        let buf_after = self.fresh();
+        let buf_cap = self.fresh();
+        let cap_after = self.fresh();
+        let is_heap = self.fresh();
+        let heap_after = self.fresh();
+        let ci = self.fresh();
+        let prev_ci = self.fresh();
+        let buf_cur = self.fresh();
+        let chunks_buf = self.fresh();
+        let rem = self.fresh();
+        let next_rem = self.fresh();
+
+        let nonempty = self.value(format!("icmp ne i64 {length}, 0"));
+        self.branch(&nonempty, &first, &exit);
+
+        self.begin(&first);
+        let head_rest = self.list_load_field(element, head, 1);
+        let head_cap = self.list_load_field(element, head, 2);
+        let head_live = self.value(format!("sub i64 {length}, {head_rest}"));
+        let first_slot = self.value(format!("sub i64 {head_cap}, {head_live}"));
+        let single = self.value(format!("icmp eq i64 {head_rest}, 0"));
+        self.branch(&single, &single_prep, &multi_collect_init);
+
+        self.begin(&single_prep);
+        let single_base = self.list_slot(element, head, &first_slot);
+        self.jump(&run_body);
+
+        self.begin(&multi_collect_init);
+        self.jump(&collect_loop);
+
+        self.begin(&collect_loop);
+        self.instruction(format!(
+            "{cur_chunk} = phi ptr [ {head}, %{multi_collect_init} ], [ {next_c}, %{collect_latch} ]"
+        ));
+        self.instruction(format!(
+            "{nchunks} = phi i64 [ 0, %{multi_collect_init} ], [ {next_n}, %{collect_latch} ]"
+        ));
+        self.instruction(format!(
+            "{buf_ptr} = phi ptr [ {stack_buf}, %{multi_collect_init} ], [ {buf_after}, %{collect_latch} ]"
+        ));
+        self.instruction(format!(
+            "{buf_cap} = phi i64 [ {STACK_CHUNKS}, %{multi_collect_init} ], [ {cap_after}, %{collect_latch} ]"
+        ));
+        self.instruction(format!(
+            "{is_heap} = phi i1 [ false, %{multi_collect_init} ], [ {heap_after}, %{collect_latch} ]"
+        ));
+        let need_grow = self.value(format!("icmp eq i64 {nchunks}, {buf_cap}"));
+        self.branch(&need_grow, &collect_grow, &collect_store);
+
+        self.begin(&collect_grow);
+        let new_cap = self.value(format!("shl i64 {buf_cap}, 1"));
+        let ptr_stride = "ptrtoint (ptr getelementptr (ptr, ptr null, i32 1) to i64)";
+        let new_bytes = self.value(format!("mul i64 {new_cap}, {ptr_stride}"));
+        self.branch(&is_heap, &grow_realloc, &grow_alloc);
+
+        self.begin(&grow_alloc);
+        let fresh_buf = self.value(format!("call ptr @tz.alloc(i64 {new_bytes})"));
+        let copy_bytes_64 = self.value(format!("mul i64 {nchunks}, {ptr_stride}"));
+        let (width, copy_bytes) = if self.globals.wasm && !self.globals.memory64 {
+            (
+                "i32",
+                self.value(format!("trunc i64 {copy_bytes_64} to i32")),
+            )
+        } else {
+            ("i64", copy_bytes_64)
+        };
+        self.intrinsics.insert(format!(
+            "declare void @llvm.memcpy.p0.p0.{width}(ptr noalias writeonly, ptr noalias readonly, {width}, i1 immarg)"
+        ));
+        self.instruction(format!(
+            "call void @llvm.memcpy.p0.p0.{width}(ptr {fresh_buf}, ptr {buf_ptr}, {width} {copy_bytes}, i1 false)"
+        ));
+        self.jump(&grow_done);
+
+        self.begin(&grow_realloc);
+        let old_bytes = self.value(format!("mul i64 {buf_cap}, {ptr_stride}"));
+        let grown_buf = self.value(format!(
+            "call ptr @tz.realloc(ptr {buf_ptr}, i64 {old_bytes}, i64 {new_bytes})"
+        ));
+        self.jump(&grow_done);
+
+        self.begin(&grow_done);
+        let grown_ptr = self.value(format!(
+            "phi ptr [ {fresh_buf}, %{grow_alloc} ], [ {grown_buf}, %{grow_realloc} ]"
+        ));
+        if need_early_cleanup {
+            let v0 = self.value(format!(
+                "insertvalue %tz.vec zeroinitializer, ptr {grown_ptr}, 0"
+            ));
+            self.instruction(format!("store %tz.vec {v0}, ptr {heap_slot}"));
+        } else {
+            self.instruction(format!("store ptr {grown_ptr}, ptr {heap_slot}"));
+        }
+        self.jump(&collect_store);
+
+        self.begin(&collect_store);
+        self.instruction(format!(
+            "{buf_after} = phi ptr [ {buf_ptr}, %{collect_loop} ], [ {grown_ptr}, %{grow_done} ]"
+        ));
+        self.instruction(format!(
+            "{cap_after} = phi i64 [ {buf_cap}, %{collect_loop} ], [ {new_cap}, %{grow_done} ]"
+        ));
+        self.instruction(format!(
+            "{heap_after} = phi i1 [ {is_heap}, %{collect_loop} ], [ true, %{grow_done} ]"
+        ));
+        let slot_ptr = self.value(format!(
+            "getelementptr inbounds ptr, ptr {buf_after}, i64 {nchunks}"
+        ));
+        self.instruction(format!("store ptr {cur_chunk}, ptr {slot_ptr}"));
+        self.instruction(format!("{next_n} = add nuw i64 {nchunks}, 1"));
+        self.instruction(format!("{next_c} = load ptr, ptr {cur_chunk}"));
+        let has_more = self.value(format!("icmp ne ptr {next_c}, null"));
+        self.branch(&has_more, &collect_latch, &multi_start);
+
+        self.begin(&collect_latch);
+        self.jump(&collect_loop);
+
+        self.begin(&multi_start);
+        let last_idx = self.value(format!("sub nuw i64 {next_n}, 1"));
+        self.jump(&multi_step);
+
+        self.begin(&multi_step);
+        self.instruction(format!(
+            "{ci} = phi i64 [ {last_idx}, %{multi_start} ], [ {prev_ci}, %{multi_next} ]"
+        ));
+        self.instruction(format!(
+            "{buf_cur} = phi ptr [ {buf_after}, %{multi_start} ], [ {chunks_buf}, %{multi_next} ]"
+        ));
+        let c_ptr_slot = self.value(format!(
+            "getelementptr inbounds ptr, ptr {buf_cur}, i64 {ci}"
+        ));
+        let chunk_now = self.value(format!("load ptr, ptr {c_ptr_slot}"));
+        let chunk_cap = self.list_load_field(element, &chunk_now, 2);
+        let is_head = self.value(format!("icmp eq i64 {ci}, 0"));
+        let chunk_start = self.value(format!("select i1 {is_head}, i64 {first_slot}, i64 0"));
+        let chunk_run = self.value(format!("sub i64 {chunk_cap}, {chunk_start}"));
+        let chunk_base = self.list_slot(element, &chunk_now, &chunk_start);
+        self.jump(&run_body);
+
+        self.begin(&run_body);
+        let base = self.value(format!(
+            "phi ptr [ {single_base}, %{single_prep} ], [ {chunk_base}, %{multi_step} ]"
+        ));
+        let run = self.value(format!(
+            "phi i64 [ {length}, %{single_prep} ], [ {chunk_run}, %{multi_step} ]"
+        ));
+        let rem_chunks = self.value(format!(
+            "phi i64 [ 0, %{single_prep} ], [ {ci}, %{multi_step} ]"
+        ));
+        self.instruction(format!(
+            "{chunks_buf} = phi ptr [ null, %{single_prep} ], [ {buf_cur}, %{multi_step} ]"
+        ));
+        self.jump(&slots);
+
+        self.begin(&slots);
+        self.instruction(format!(
+            "{rem} = phi i64 [ {run}, %{run_body} ], [ {next_rem}, %{advance} ]"
+        ));
+        let more = self.value(format!("icmp ne i64 {rem}, 0"));
+        self.branch(&more, &current, &after);
+
+        self.begin(&current);
+        let offset = self.value(format!("sub nuw i64 {rem}, 1"));
+        let pointer = self.value(format!(
+            "getelementptr inbounds {}, ptr {base}, i64 {offset}",
+            self.ty(element)
+        ));
+        body(self, &pointer, &exit, &advance);
+        self.jump(&advance);
+
+        self.begin(&advance);
+        self.instruction(format!("{next_rem} = sub nuw i64 {rem}, 1"));
+        self.jump(&slots);
+
+        self.begin(&after);
+        let more_chunks = self.value(format!("icmp ne i64 {rem_chunks}, 0"));
+        self.branch(&more_chunks, &multi_next, &exit);
+
+        self.begin(&multi_next);
+        self.instruction(format!("{prev_ci} = sub nuw i64 {rem_chunks}, 1"));
+        self.jump(&multi_step);
+
+        self.begin(&exit);
+        if need_early_cleanup {
+            let scope = self.scopes.pop().expect("rev chunk buffer scope");
+            self.drop_scope(&scope);
+        } else {
+            let free_heap = self.label();
+            let done_exit = self.label();
+            let heap_ptr = self.value(format!("load ptr, ptr {heap_slot}"));
+            let has_heap = self.value(format!("icmp ne ptr {heap_ptr}, null"));
+            self.branch(&has_heap, &free_heap, &done_exit);
+            self.begin(&free_heap);
+            self.instruction(format!("call void @tz.free(ptr {heap_ptr})"));
+            self.jump(&done_exit);
+            self.begin(&done_exit);
+        }
+    }
+
+    /// PS12 (FP-H02): moves all elements of an owned `Vec<T>` (`vec_value`) into a single-chunk
+    /// list with one `llvm.memcpy` (no element clones, no element destructors) and frees only the
+    /// source `Vec` buffer shell. When `len == 0`, frees any reserved buffer and returns the empty
+    /// list (`zeroinitializer`) with 0 chunk allocations.
+    pub(super) fn list_of_vec_move(&mut self, element: &Type, vec_value: &str) -> String {
+        let data = self.value(format!("extractvalue %tz.vec {vec_value}, 0"));
+        let length = self.value(format!("extractvalue %tz.vec {vec_value}, 1"));
+        let capacity = self.value(format!("extractvalue %tz.vec {vec_value}, 2"));
+        let is_empty = self.value(format!("icmp eq i64 {length}, 0"));
+        let empty = self.label();
+        let free_empty = self.label();
+        let empty_done = self.label();
+        let nonempty = self.label();
+        let done = self.label();
+        self.branch(&is_empty, &empty, &nonempty);
+
+        self.begin(&empty);
+        let has_buf = self.value(format!("icmp ne i64 {capacity}, 0"));
+        self.branch(&has_buf, &free_empty, &empty_done);
+        self.begin(&free_empty);
+        self.instruction(format!("call void @tz.free(ptr {data})"));
+        self.jump(&empty_done);
+        self.begin(&empty_done);
+        self.jump(&done);
+
+        self.begin(&nonempty);
+        let chunk = self.list_alloc_chunk(element, &length, "null", "0");
+        let target = self.list_slot(element, &chunk, "0");
+        self.list_copy_slots(element, &target, &data, &length);
+        self.instruction(format!("call void @tz.free(ptr {data})"));
+        let list = self.value(format!(
+            "insertvalue %tz.list zeroinitializer, ptr {chunk}, 0"
+        ));
+        let nonempty_list = self.value(format!("insertvalue %tz.list {list}, i64 {length}, 1"));
+        let nonempty_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&done);
+        self.value(format!(
+            "phi %tz.list [ zeroinitializer, %{empty_done} ], [ {nonempty_list}, %{nonempty_end} ]"
+        ))
     }
 
     /// The loop of the three above. It is two loops. The outer one goes from chunk to chunk, and

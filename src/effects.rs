@@ -551,6 +551,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecToArray
         | VecView
         | VecAsSlice
+        | ListRevScan
         | VecPushUnchecked
         // PR71 D4: `Vec.__push_within` checks `len < cap` as an internal invariant (matching
         // `Vec.push_mut`'s `trap: false`) and never allocates.
@@ -765,7 +766,13 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8StringFromSlice | Utf8StringFromSliceLossy | StringFromUtf8Lossy
         | StringTryFromUtf8Slice | StringTryFromUtf8Owned | StringToWellFormed | ToString | Display
         | Parse | DisplayQuoted | DisplayQuotedInto | DisplayFinish
-        | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray
+        | ListCons
+        | ArrayConcat
+        | ArrayAppend
+        | ArrayToList
+        | ListReverse
+        | ListToArray
+        | ListOfVecMove
         | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | Utf8StringToBytes | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.

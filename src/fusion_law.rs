@@ -176,6 +176,8 @@ pub(super) fn run(
         collect_local_types(&func.body, &mut fn_local_types);
         let mut fn_captured_locals = BTreeSet::new();
         collect_captured_locals(&func.body, &mut fn_captured_locals);
+        let mut fn_cons_locals = BTreeSet::new();
+        collect_list_cons_locals(&func.body, module, &mut fn_cons_locals);
         let mut ctx = FusionCtx {
             module,
             recursive: rec,
@@ -188,6 +190,7 @@ pub(super) fn run(
             fn_mutated: call_specialization::mutated_locals(func),
             fn_local_types,
             fn_captured_locals,
+            fn_cons_locals,
             trace: FusionTrace::of(module, func),
         };
         let mut body: Cow<'_, TypedExpr> = Cow::Borrowed(&func.body);
@@ -207,6 +210,8 @@ pub(super) fn run(
             collect_local_types(body.as_ref(), &mut ctx.fn_local_types);
             ctx.fn_captured_locals.clear();
             collect_captured_locals(body.as_ref(), &mut ctx.fn_captured_locals);
+            ctx.fn_cons_locals.clear();
+            collect_list_cons_locals(body.as_ref(), module, &mut ctx.fn_cons_locals);
             if pass + 1 == MAX_PASSES_PER_FN {
                 optimization_report::budget(
                     module,
@@ -256,6 +261,8 @@ struct FusionCtx<'a> {
     fn_local_types: BTreeMap<usize, Type>,
     /// Locals captured by any closure in the current function (excluded from outer-local E3/E6).
     fn_captured_locals: BTreeSet<usize>,
+    /// Locals accumulated via `List.cons` in the current function (yield `List.rev` to PS01).
+    fn_cons_locals: BTreeSet<usize>,
     /// The attempts of this function for `--report fusion` (GE19).
     trace: FusionTrace,
 }
@@ -1220,6 +1227,19 @@ impl<'a> FusionCtx<'a> {
         call_span: Span,
         aliases: &AliasEnv<'_>,
     ) -> Option<TypedExpr> {
+        if let Some((builtin, _)) = resolve_callee_builtin(callee, self.module)
+            && matches!(
+                builtin,
+                Builtin::ListMap
+                    | Builtin::ListMapRef
+                    | Builtin::ListFoldRef
+                    | Builtin::ListToArray
+            )
+        {
+            return self.try_fuse_builtin_consumer_call(
+                builtin, args, is_pipe, result_ty, call_span, aliases,
+            );
+        }
         let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind else {
             return None;
         };
@@ -1534,21 +1554,440 @@ impl<'a> FusionCtx<'a> {
         if let Some(p) = self.match_array_literal_p1(expr, elem_ty, aliases) {
             return Some(p);
         }
-        // 3. Call to a producer-returning function (e.g. `Array.map`, `Array.filter`, `Array.scan`).
-        if let TypedExprKind::Call(callee, args) = &expr.kind
-            && let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind
-        {
-            return self.match_producer_call(fn_id, args, elem_ty, aliases, false, expr.span);
+        // 3. Call to a producer-returning function (e.g. `Array.map`, `Array.filter`, `Array.scan`)
+        //    or a builtin list producer (`List.map`, `List.mapr`, `List.rev`, `List.to_array`).
+        if let TypedExprKind::Call(callee, args) = &expr.kind {
+            if let Some((builtin, _)) = resolve_callee_builtin(callee, self.module)
+                && matches!(
+                    builtin,
+                    Builtin::ListMap
+                        | Builtin::ListMapRef
+                        | Builtin::ListReverse
+                        | Builtin::ListToArray
+                )
+            {
+                return self
+                    .match_builtin_producer(builtin, args, elem_ty, aliases, false, expr.span);
+            }
+            if let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind {
+                return self.match_producer_call(fn_id, args, elem_ty, aliases, false, expr.span);
+            }
         }
         if let TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) = &expr.kind
             && let Some((callee, partial)) = pipe_call_parts(rhs)
-            && let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind
         {
             let mut args = partial.to_vec();
             args.push((**lhs).clone());
-            return self.match_producer_call(fn_id, &args, elem_ty, aliases, true, expr.span);
+            if let Some((builtin, _)) = resolve_callee_builtin(callee, self.module)
+                && matches!(
+                    builtin,
+                    Builtin::ListMap
+                        | Builtin::ListMapRef
+                        | Builtin::ListReverse
+                        | Builtin::ListToArray
+                )
+            {
+                return self
+                    .match_builtin_producer(builtin, &args, elem_ty, aliases, true, expr.span);
+            }
+            if let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind {
+                return self.match_producer_call(fn_id, &args, elem_ty, aliases, true, expr.span);
+            }
         }
         None
+    }
+
+    /// PS12 (FP-H01, FP-H04): matches builtin list producers (`List.map`, `List.mapr`, `List.rev`,
+    /// `List.to_array`) as bounded `Producer::Builder` stages over `ForEach` (forward or reverse
+    /// chunk scan via `List.__rev_scan`), preserving A31 / PR71 D9 loan safety.
+    fn match_builtin_producer(
+        &mut self,
+        builtin: Builtin,
+        args: &[TypedExpr],
+        elem_ty: &Type,
+        aliases: &AliasEnv<'_>,
+        is_pipe: bool,
+        site: Span,
+    ) -> Option<Producer> {
+        let types = self.types();
+        if elem_ty.carries_loans(&types)
+            || args
+                .iter()
+                .any(|arg| arg_lends_inner_temporary(self.module, arg, &types))
+        {
+            return None;
+        }
+        let (list_arg, callback_arg) = match (builtin, args) {
+            (Builtin::ListMap | Builtin::ListMapRef, [f, xs]) => (xs, Some(f)),
+            (Builtin::ListReverse | Builtin::ListToArray, [xs]) => (xs, None),
+            _ => return None,
+        };
+        // PS01 (`llvm_accumulate`) promotes `cons`-accumulated locals followed by `List.rev` into
+        // a forward `Vec`, eliminating both `List.cons` chunks and `List.rev`. Yield to PS01 when
+        // the reversed list comes from a `List.cons` accumulator in this function.
+        if builtin == Builtin::ListReverse && self.is_cons_accumulated_list(list_arg, aliases) {
+            return None;
+        }
+        let src_elem_ty = collection_elem_type(&peel_shared_ref(list_arg).ty)?;
+        let list_ty = Type::List(Box::new(src_elem_ty.clone()));
+        let ref_list_ty = Type::Reference(Box::new(list_ty.clone()), false);
+
+        // Bind the source list in `prefix_bindings` unless it is already an immutable local or
+        // shared borrow of an immutable local (matching `match_producer_call`).
+        let mut src_bindings: Vec<Binding> = Vec::new();
+        let unb_list = unborrow_operand(list_arg.clone());
+        let src_expr = if is_trivial_local_or_shared_ref(&unb_list, &self.fn_mutated) {
+            unb_list
+        } else {
+            let src_local =
+                self.fresh_local("$fuse_lsrc", ref_list_ty.clone(), false, list_arg.span);
+            self.push_param_binding(&mut src_bindings, src_local.clone(), unb_list, false);
+            local_at(&src_local, list_arg.span)
+        };
+        let src_deref = autoderef_expr(src_expr.clone());
+        let cap_expr = TypedExpr {
+            kind: TypedExprKind::Length(Box::new(src_deref.clone())),
+            ty: Type::I64,
+            span: site,
+        };
+        let b_local =
+            self.fresh_local("$fuse_lb", Type::Vec(Box::new(elem_ty.clone())), true, site);
+        let item_local = self.fresh_local("$fuse_lx", src_elem_ty.clone(), false, site);
+        let owner_local = self.fresh_local("$enumerable", list_ty.clone(), false, site);
+
+        let mut cb_bindings: Vec<Binding> = Vec::new();
+        let (for_source, push_val) = match builtin {
+            Builtin::ListReverse => {
+                let ref_arg = ensure_shared_ref(src_expr, &ref_list_ty, site);
+                let rev_call = make_list_rev_scan(src_elem_ty.clone(), ref_arg, site);
+                let rev_source = autoderef_expr(rev_call);
+                (rev_source, local_at(&item_local, site))
+            }
+            Builtin::ListToArray => (src_deref, local_at(&item_local, site)),
+            Builtin::ListMap | Builtin::ListMapRef => {
+                let by_ref = builtin == Builtin::ListMapRef;
+                let cb = callback_arg.expect("List.map/mapr takes callback");
+                let arg_val = if by_ref {
+                    TypedExpr {
+                        kind: TypedExprKind::Borrow(Box::new(local_at(&item_local, site)), false),
+                        ty: Type::Reference(Box::new(src_elem_ty.clone()), false),
+                        span: site,
+                    }
+                } else {
+                    local_at(&item_local, site)
+                };
+                let mapped = if let Some((params, mut body, caps)) =
+                    self.instantiate_callback_fn(cb, 1, aliases)
+                {
+                    cb_bindings.extend(caps);
+                    let p = &params[0];
+                    if p.mutable {
+                        TypedExpr {
+                            kind: TypedExprKind::Block {
+                                bindings: vec![(p.clone(), arg_val)],
+                                result: Box::new(body),
+                            },
+                            ty: elem_ty.clone(),
+                            span: site,
+                        }
+                    } else {
+                        substitute_local(&mut body, p.id, &arg_val);
+                        body
+                    }
+                } else {
+                    let f_local = self.fresh_local("$fuse_lf", cb.ty.clone(), false, cb.span);
+                    self.push_param_binding(
+                        &mut cb_bindings,
+                        f_local.clone(),
+                        unborrow_operand(cb.clone()),
+                        true,
+                    );
+                    TypedExpr {
+                        kind: TypedExprKind::Call(
+                            Box::new(local_at(&f_local, cb.span)),
+                            vec![arg_val],
+                        ),
+                        ty: elem_ty.clone(),
+                        span: site,
+                    }
+                };
+                if by_ref && borrow_may_escape_iteration(&mapped, Some(item_local.id), self.module)
+                {
+                    return None;
+                }
+                (src_deref, mapped)
+            }
+            _ => return None,
+        };
+
+        // Preserve argument evaluation order: for `Pipe`, list precedes callback; for `Call`,
+        // callback precedes list.
+        let mut prefix_bindings = Vec::with_capacity(src_bindings.len() + cb_bindings.len());
+        if is_pipe {
+            prefix_bindings.extend(src_bindings);
+            prefix_bindings.extend(cb_bindings);
+        } else {
+            prefix_bindings.extend(cb_bindings);
+            prefix_bindings.extend(src_bindings);
+        }
+
+        let push = make_vec_push_within(elem_ty.clone(), push_val, &b_local, site);
+        let loop_expr = TypedExpr {
+            kind: TypedExprKind::ForEach(Box::new(crate::check::TypedForEach {
+                owner: owner_local,
+                local: item_local,
+                source: Box::new(for_source),
+                body: Box::new(push),
+            })),
+            ty: Type::Unit,
+            span: site,
+        };
+        let loop_local = self.fresh_local("$fuse_ll", Type::Unit, false, site);
+        let body_bindings = vec![(loop_local, loop_expr)];
+        let types = self.module.types();
+        let delayed_drop = bindings_drop_timing(&prefix_bindings, aliases, &types);
+        Some(Producer::Builder {
+            prefix_bindings,
+            builder_id: b_local.id,
+            cap: Some(cap_expr),
+            prior_try_elem: None,
+            cap_span: Some(site),
+            body_bindings,
+            elem_ty: elem_ty.clone(),
+            push_count: 1,
+            has_prior_heap_check: false,
+            delayed_drop,
+            span: site,
+        })
+    }
+
+    fn is_cons_accumulated_list(&self, expr: &TypedExpr, aliases: &AliasEnv<'_>) -> bool {
+        let peeled = peel_shared_ref(expr);
+        if let TypedExprKind::Local(id) = peeled.kind {
+            if self.fn_cons_locals.contains(&id) {
+                return true;
+            }
+            if let Some(init) = aliases.get(id)
+                && expr_uses_list_cons(init, self.module, true)
+            {
+                return true;
+            }
+        }
+        expr_uses_list_cons(peeled, self.module, true)
+    }
+
+    /// PS12 (FP-H01): Form 2 fusion when the consumer is a builtin (`List.map`, `List.mapr`,
+    /// `List.foldr`, `List.to_array`) applied directly or via `|>` to a producer expression.
+    fn try_fuse_builtin_consumer_call(
+        &mut self,
+        builtin: Builtin,
+        args: &[TypedExpr],
+        is_pipe: bool,
+        result_ty: &Type,
+        call_span: Span,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<TypedExpr> {
+        let list_idx = match (builtin, args.len()) {
+            (Builtin::ListMap | Builtin::ListMapRef, 2) => 1,
+            (Builtin::ListFoldRef, 3) => 2,
+            (Builtin::ListToArray, 1) => 0,
+            _ => return None,
+        };
+        let arg_expr = peel_shared_ref(&args[list_idx]);
+        let elem_ty = collection_elem_type(&arg_expr.ty)?;
+        if self.elem_drop_forbidden(&elem_ty) {
+            self.report_drop_elements(arg_expr, &elem_ty, aliases);
+            return None;
+        }
+        let producer = self.match_producer(arg_expr, &elem_ty, aliases)?;
+        if args.iter().enumerate().any(|(i, arg)| {
+            i != list_idx && arg_lends_inner_temporary(self.module, arg, &self.types())
+        }) {
+            return None;
+        }
+
+        let t_local = self.fresh_local("$fuse_bt", arg_expr.ty.clone(), false, arg_expr.span);
+        let t_id = t_local.id;
+
+        if builtin == Builtin::ListFoldRef {
+            // Evaluate arguments in call/pipe order, then expand `List.foldr` into a `ForEach`.
+            let call = ConsumerCall {
+                callee: ConsumerCallee::Builtin(builtin),
+                args: args.to_vec(),
+                param_idx: list_idx,
+                is_pipe,
+                site: call_span,
+            };
+            let ExpandedCall {
+                arg_bindings,
+                body,
+                param_aliases,
+            } = self.expand_consumer_call(&call, t_id, &t_local.ty)?;
+            let mut local_aliases = aliases.child();
+            for (param_id, arg_idx, alias) in param_aliases {
+                match alias {
+                    Some(alias) => local_aliases.insert_owned(param_id, alias),
+                    None => local_aliases.insert_borrowed(param_id, &args[arg_idx]),
+                }
+            }
+            let (c_bindings, c_result) = match body.kind {
+                TypedExprKind::Block { bindings, result } => (bindings, *result),
+                _ => (Vec::new(), body),
+            };
+            let (prefix, after): (Vec<Binding>, Vec<Binding>) = if is_pipe {
+                let mut a = arg_bindings;
+                a.extend(c_bindings);
+                (Vec::new(), a)
+            } else {
+                (arg_bindings, c_bindings)
+            };
+            let Some(plan) =
+                self.find_single_consumer(t_id, &producer, &after, &c_result, &local_aliases)
+            else {
+                self.report_unconsumed(arg_expr.span, t_id, &after, &c_result);
+                return None;
+            };
+            let fused = self.try_execute_fusion(
+                &prefix,
+                &t_local,
+                producer,
+                plan,
+                result_ty,
+                call_span,
+                &local_aliases,
+            );
+            self.trace
+                .finish(self.inlined, arg_expr.span, fused.is_some());
+            return fused;
+        }
+
+        // `List.map` / `List.mapr` / `List.to_array` -> `Consumer::MapToList`.
+        let out_elem_ty = collection_elem_type(result_ty)?;
+        if out_elem_ty.carries_loans(&self.types()) {
+            return None;
+        }
+        let (consumer, mut cap_prefix) = self.build_map_to_list_consumer(
+            builtin,
+            args.first().filter(|_| list_idx == 1),
+            &elem_ty,
+            &out_elem_ty,
+            call_span,
+            aliases,
+        )?;
+        // For non-pipe `List.map f P`, callback captures evaluate before `P` (`prefix`).
+        // For pipe `P |> List.map f`, `P` evaluates before callback captures (`cap_bindings`).
+        let (prefix, consumer) = if is_pipe {
+            let consumer = match consumer {
+                Consumer::MapToList {
+                    mut cap_bindings,
+                    elem_local,
+                    elem_body,
+                    out_elem_ty,
+                    by_ref,
+                    to_array,
+                    span,
+                } => {
+                    cap_prefix.append(&mut cap_bindings);
+                    Consumer::MapToList {
+                        cap_bindings: cap_prefix,
+                        elem_local,
+                        elem_body,
+                        out_elem_ty,
+                        by_ref,
+                        to_array,
+                        span,
+                    }
+                }
+                other => other,
+            };
+            (Vec::new(), consumer)
+        } else {
+            (cap_prefix, consumer)
+        };
+        let types = self.module.types();
+        let cap_timing = match &consumer {
+            Consumer::MapToList { cap_bindings, .. } => {
+                bindings_drop_timing(cap_bindings, aliases, &types)
+            }
+            _ => DropTiming::Unaffected,
+        };
+        let plan = ConsumerPlan {
+            between_bindings: Vec::new(),
+            consumer,
+            consumer_binding_local: None,
+            tail_bindings: Vec::new(),
+            result: None,
+            delayed_drop: cap_timing,
+        };
+        let fused = self.try_execute_fusion(
+            &prefix, &t_local, producer, plan, result_ty, call_span, aliases,
+        );
+        self.trace
+            .finish(self.inlined, arg_expr.span, fused.is_some());
+        fused
+    }
+
+    fn build_map_to_list_consumer(
+        &mut self,
+        builtin: Builtin,
+        callback: Option<&TypedExpr>,
+        src_elem_ty: &Type,
+        out_elem_ty: &Type,
+        span: Span,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<(Consumer, Vec<Binding>)> {
+        let by_ref = builtin == Builtin::ListMapRef;
+        let to_array = builtin == Builtin::ListToArray;
+        let mut cap_bindings = Vec::new();
+        let (elem_local, elem_body) = if to_array {
+            let l = self.fresh_local("$fuse_ce", src_elem_ty.clone(), false, span);
+            let e = local_at(&l, span);
+            (l, e)
+        } else {
+            let cb = callback?;
+            if let Some((params, body, caps)) = self.instantiate_callback_fn(cb, 1, aliases) {
+                cap_bindings.extend(caps);
+                (params.into_iter().next().unwrap(), body)
+            } else {
+                let param_ty = if by_ref {
+                    Type::Reference(Box::new(src_elem_ty.clone()), false)
+                } else {
+                    src_elem_ty.clone()
+                };
+                let l = self.fresh_local("$fuse_ce", param_ty, false, span);
+                let f_local = self.fresh_local("$fuse_cf", cb.ty.clone(), false, cb.span);
+                self.push_param_binding(
+                    &mut cap_bindings,
+                    f_local.clone(),
+                    unborrow_operand(cb.clone()),
+                    true,
+                );
+                let call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(local_at(&f_local, cb.span)),
+                        vec![local_at(&l, span)],
+                    ),
+                    ty: out_elem_ty.clone(),
+                    span,
+                };
+                (l, call)
+            }
+        };
+        if by_ref && borrow_may_escape_iteration(&elem_body, Some(elem_local.id), self.module) {
+            return None;
+        }
+        Some((
+            Consumer::MapToList {
+                cap_bindings: Vec::new(),
+                elem_local,
+                elem_body,
+                out_elem_ty: out_elem_ty.clone(),
+                by_ref,
+                to_array,
+                span,
+            },
+            cap_bindings,
+        ))
     }
 
     fn match_producer_call(
@@ -2044,9 +2483,22 @@ impl<'a> FusionCtx<'a> {
         init_fn: &TypedExpr,
         aliases: &AliasEnv<'_>,
     ) -> Option<IndexFnBody> {
+        let (params, body, cap_bindings) = self.instantiate_callback_fn(init_fn, 1, aliases)?;
+        Some((params.into_iter().next().unwrap(), body, cap_bindings))
+    }
+
+    /// Instantiates a known closure or user function of `arity` arguments (chasing up to 8
+    /// immutable local aliases), returning its fresh parameter locals, remapped body, and capture
+    /// bindings.
+    fn instantiate_callback_fn(
+        &mut self,
+        fn_expr: &TypedExpr,
+        arity: usize,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<(Vec<Local>, TypedExpr, Vec<Binding>)> {
         // PS08 (FP-D06): chase immutable local aliases bound to a known closure/function so
         // `let f = \i -> ...; Array.init n f |> Array.sum` fuses directly.
-        let mut resolved = init_fn.peel_callable_cast();
+        let mut resolved = fn_expr.peel_callable_cast();
         for _ in 0..8 {
             let TypedExprKind::Local(id) = resolved.kind else {
                 break;
@@ -2065,11 +2517,11 @@ impl<'a> FusionCtx<'a> {
                     return None;
                 }
                 let func = &self.module.functions[*fn_id];
-                let expected = captures.len() + 1;
+                let expected = captures.len() + arity;
                 if func.parameters.len() != expected {
                     return None;
                 }
-                let copy = self.copy_of_callback(*fn_id, init_fn.span);
+                let copy = self.copy_of_callback(*fn_id, fn_expr.span);
                 let mut map = BTreeMap::new();
                 let mut mutated = BTreeSet::new();
                 let mut cap_bindings = Vec::new();
@@ -2091,44 +2543,48 @@ impl<'a> FusionCtx<'a> {
                         false,
                     );
                 }
-                let idx_param = &func.parameters[captures.len()];
-                let span = self.inlined.placed(copy, idx_param.span);
-                let idx_local = self.fresh_local(
-                    &idx_param.name,
-                    idx_param.ty.clone(),
-                    idx_param.mutable,
-                    span,
-                );
-                map.insert(idx_param.id, idx_local.id);
+                let mut param_locals = Vec::with_capacity(arity);
+                for param in &func.parameters[captures.len()..] {
+                    let span = self.inlined.placed(copy, param.span);
+                    let fresh =
+                        self.fresh_local(&param.name, param.ty.clone(), param.mutable, span);
+                    map.insert(param.id, fresh.id);
+                    if param.mutable {
+                        mutated.insert(fresh.id);
+                    }
+                    param_locals.push(fresh);
+                }
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
                 self.inlined.place(copy, &mut body);
-                Some((idx_local, body, cap_bindings))
+                Some((param_locals, body, cap_bindings))
             }
             TypedExprKind::Function(FunctionRef::User(fn_id)) => {
                 if !self.can_expand_fn(*fn_id) {
                     return None;
                 }
                 let func = &self.module.functions[*fn_id];
-                if func.parameters.len() != 1 {
+                if func.parameters.len() != arity {
                     return None;
                 }
-                let copy = self.copy_of_callback(*fn_id, init_fn.span);
-                let idx_param = &func.parameters[0];
-                let span = self.inlined.placed(copy, idx_param.span);
-                let idx_local = self.fresh_local(
-                    &idx_param.name,
-                    idx_param.ty.clone(),
-                    idx_param.mutable,
-                    span,
-                );
+                let copy = self.copy_of_callback(*fn_id, fn_expr.span);
                 let mut map = BTreeMap::new();
-                map.insert(idx_param.id, idx_local.id);
                 let mut mutated = BTreeSet::new();
+                let mut param_locals = Vec::with_capacity(arity);
+                for param in &func.parameters {
+                    let span = self.inlined.placed(copy, param.span);
+                    let fresh =
+                        self.fresh_local(&param.name, param.ty.clone(), param.mutable, span);
+                    map.insert(param.id, fresh.id);
+                    if param.mutable {
+                        mutated.insert(fresh.id);
+                    }
+                    param_locals.push(fresh);
+                }
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
                 self.inlined.place(copy, &mut body);
-                Some((idx_local, body, Vec::new()))
+                Some((param_locals, body, Vec::new()))
             }
             _ => None,
         }
@@ -2335,7 +2791,7 @@ impl<'a> FusionCtx<'a> {
         let consumer = self.match_consumer(target_expr, t_id, &len_aliases, &consumer_aliases)?;
         let after_start = consumer_idx.map_or(after_bindings.len(), |i| i + 1);
         let cap_timing = match &consumer {
-            Consumer::NewArray { cap_bindings, .. } => {
+            Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } => {
                 bindings_drop_timing(cap_bindings, &consumer_aliases, &types)
             }
             Consumer::ForEach { .. }
@@ -2389,7 +2845,7 @@ impl<'a> FusionCtx<'a> {
             }
             if consumer_idx.is_none()
                 && !in_result
-                && Self::extract_consumer_call(init, t_id, false).is_some()
+                && self.extract_consumer_call(init, t_id, false).is_some()
             {
                 consumer_idx = Some(i);
             } else if allow_len && mentions_only_length(init, t_id) {
@@ -2399,8 +2855,7 @@ impl<'a> FusionCtx<'a> {
             }
         }
         if count_mentions(result, t_id) > 0 {
-            if consumer_idx.is_none() && Self::extract_consumer_call(result, t_id, false).is_some()
-            {
+            if consumer_idx.is_none() && self.extract_consumer_call(result, t_id, false).is_some() {
                 in_result = true;
             } else if allow_len && mentions_only_length(result, t_id) {
                 // Allowed: replaced with `n`.
@@ -2413,7 +2868,7 @@ impl<'a> FusionCtx<'a> {
             None if in_result => result,
             None => return None,
         };
-        let call = Self::extract_consumer_call(target_expr, t_id, false)?;
+        let call = self.extract_consumer_call(target_expr, t_id, false)?;
         let ExpandedCall {
             arg_bindings,
             body: remapped,
@@ -2486,11 +2941,12 @@ impl<'a> FusionCtx<'a> {
     /// The call in `expr` that receives `t_id` as exactly one argument. With `allow_len` the other
     /// arguments may read `t_id.length`.
     fn extract_consumer_call(
+        &self,
         expr: &TypedExpr,
         t_id: usize,
         allow_len: bool,
     ) -> Option<ConsumerCall> {
-        let (callee, args, is_pipe) = match &expr.kind {
+        let (callee_expr, args, is_pipe) = match &expr.kind {
             TypedExprKind::Call(callee, args) => (callee.as_ref(), args.clone(), false),
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
                 let (callee, partial) = pipe_call_parts(rhs)?;
@@ -2500,7 +2956,13 @@ impl<'a> FusionCtx<'a> {
             }
             _ => return None,
         };
-        let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind else {
+        let callee = if let Some((Builtin::ListFoldRef, _)) =
+            resolve_callee_builtin(callee_expr, self.module)
+        {
+            ConsumerCallee::Builtin(Builtin::ListFoldRef)
+        } else if let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee_expr.kind {
+            ConsumerCallee::User(fn_id)
+        } else {
             return None;
         };
         let mut found = None;
@@ -2515,10 +2977,16 @@ impl<'a> FusionCtx<'a> {
                 return None;
             }
         }
+        let param_idx = found?;
+        if matches!(callee, ConsumerCallee::Builtin(Builtin::ListFoldRef))
+            && (args.len() != 3 || param_idx != 2)
+        {
+            return None;
+        }
         Some(ConsumerCall {
-            fn_id,
+            callee,
             args,
-            param_idx: found?,
+            param_idx,
             is_pipe,
             site: expr.span,
         })
@@ -2534,7 +3002,7 @@ impl<'a> FusionCtx<'a> {
         t_ty: &Type,
     ) -> Option<ExpandedCall> {
         let ConsumerCall {
-            fn_id,
+            ref callee,
             ref args,
             param_idx,
             is_pipe,
@@ -2548,6 +3016,131 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
+        if let ConsumerCallee::Builtin(Builtin::ListFoldRef) = callee {
+            let elem_ty = collection_elem_type(t_ty)?;
+            let folder = &args[0];
+            let initial = &args[1];
+            let state_ty = initial.ty.clone();
+            let list_ty = Type::List(Box::new(elem_ty.clone()));
+            let ref_elem_ty = Type::Reference(Box::new(elem_ty.clone()), false);
+
+            let mut arg_bindings: Vec<Binding> = Vec::new();
+            let mut param_aliases = Vec::new();
+            let empty_aliases = AliasEnv::empty();
+            let item_local = self.fresh_local("$fuse_frx", elem_ty.clone(), false, site);
+            let owner_local = self.fresh_local("$enumerable", list_ty.clone(), false, site);
+            let state_local = self.fresh_local("$fuse_frs", state_ty.clone(), true, initial.span);
+
+            let item_ref = TypedExpr {
+                kind: TypedExprKind::Borrow(Box::new(local_at(&item_local, site)), false),
+                ty: ref_elem_ty,
+                span: site,
+            };
+            let next_state = if let Some((params, mut fbody, caps)) =
+                self.instantiate_callback_fn(folder, 2, &empty_aliases)
+            {
+                arg_bindings.extend(caps);
+                let mut step_binds = Vec::new();
+                let st_param = &params[0];
+                let el_param = &params[1];
+                if st_param.mutable {
+                    step_binds.push((st_param.clone(), local_at(&state_local, site)));
+                } else {
+                    substitute_local(&mut fbody, st_param.id, &local_at(&state_local, site));
+                }
+                if el_param.mutable {
+                    step_binds.push((el_param.clone(), item_ref));
+                } else {
+                    substitute_local(&mut fbody, el_param.id, &item_ref);
+                }
+                if step_binds.is_empty() {
+                    fbody
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::Block {
+                            bindings: step_binds,
+                            result: Box::new(fbody),
+                        },
+                        ty: state_ty.clone(),
+                        span: site,
+                    }
+                }
+            } else {
+                let f_local = self.fresh_local("$fuse_frf", folder.ty.clone(), false, folder.span);
+                let f_id = f_local.id;
+                let alias = self.push_param_binding(
+                    &mut arg_bindings,
+                    f_local.clone(),
+                    unborrow_operand(folder.clone()),
+                    true,
+                );
+                param_aliases.push((f_id, 0, alias));
+                TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(local_at(&f_local, folder.span)),
+                        vec![local_at(&state_local, site), item_ref],
+                    ),
+                    ty: state_ty.clone(),
+                    span: site,
+                }
+            };
+            if borrow_may_escape_iteration(&next_state, Some(item_local.id), self.module) {
+                return None;
+            }
+            let init_local = self.fresh_local("$fuse_fri", state_ty.clone(), false, initial.span);
+            let init_id = init_local.id;
+            let init_alias = self.push_param_binding(
+                &mut arg_bindings,
+                init_local.clone(),
+                unborrow_operand(initial.clone()),
+                true,
+            );
+            param_aliases.push((init_id, 1, init_alias));
+
+            let t_src = autoderef_expr(TypedExpr {
+                kind: TypedExprKind::Local(t_id),
+                ty: t_ty.clone(),
+                span: site,
+            });
+            let assign = TypedExpr {
+                kind: TypedExprKind::Assign(
+                    Box::new(local_at(&state_local, site)),
+                    Box::new(next_state),
+                ),
+                ty: Type::Unit,
+                span: site,
+            };
+            let loop_expr = TypedExpr {
+                kind: TypedExprKind::ForEach(Box::new(crate::check::TypedForEach {
+                    owner: owner_local,
+                    local: item_local,
+                    source: Box::new(t_src),
+                    body: Box::new(assign),
+                })),
+                ty: Type::Unit,
+                span: site,
+            };
+            let loop_local = self.fresh_local("$fuse_frl", Type::Unit, false, site);
+            let body = TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![
+                        (state_local.clone(), local_at(&init_local, initial.span)),
+                        (loop_local, loop_expr),
+                    ],
+                    result: Box::new(local_at(&state_local, site)),
+                },
+                ty: state_ty,
+                span: site,
+            };
+            return Some(ExpandedCall {
+                arg_bindings,
+                body,
+                param_aliases,
+            });
+        }
+        let ConsumerCallee::User(fn_id) = *callee else {
+            return None;
+        };
         let orig_moved: Vec<bool> = self
             .module
             .functions
@@ -2714,6 +3307,69 @@ impl<'a> FusionCtx<'a> {
                     uses_index: idx_outside_t,
                     span: expr.span,
                 })
+            }
+            TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..) => {
+                let (callee, args) = match &expr.kind {
+                    TypedExprKind::Call(callee, args) => {
+                        (callee.as_ref(), Cow::Borrowed(args.as_slice()))
+                    }
+                    TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                        let (callee, partial) = pipe_call_parts(rhs)?;
+                        let mut all = partial.to_vec();
+                        all.push((**lhs).clone());
+                        (callee, Cow::Owned(all))
+                    }
+                    _ => unreachable!(),
+                };
+                let (builtin, _) = resolve_callee_builtin(callee, self.module)?;
+                let (list_arg, cb_arg) = match (builtin, args.as_ref()) {
+                    (Builtin::ListMap | Builtin::ListMapRef, [f, xs])
+                        if is_local_ref(xs, t_id) && !expr_mentions_local(f, t_id) =>
+                    {
+                        (xs, Some(f))
+                    }
+                    (Builtin::ListToArray, [xs]) if is_local_ref(xs, t_id) => (xs, None),
+                    _ => return None,
+                };
+                let types = self.types();
+                if let Some(cb) = cb_arg
+                    && arg_lends_inner_temporary(self.module, cb, &types)
+                {
+                    return None;
+                }
+                let src_elem_ty = collection_elem_type(&peel_shared_ref(list_arg).ty)?;
+                let out_elem_ty = collection_elem_type(&expr.ty)?;
+                if out_elem_ty.carries_loans(&types) {
+                    return None;
+                }
+                let (consumer, cap_bindings) = self.build_map_to_list_consumer(
+                    builtin,
+                    cb_arg,
+                    &src_elem_ty,
+                    &out_elem_ty,
+                    expr.span,
+                    aliases,
+                )?;
+                match consumer {
+                    Consumer::MapToList {
+                        elem_local,
+                        elem_body,
+                        out_elem_ty,
+                        by_ref,
+                        to_array,
+                        span,
+                        ..
+                    } => Some(Consumer::MapToList {
+                        cap_bindings,
+                        elem_local,
+                        elem_body,
+                        out_elem_ty,
+                        by_ref,
+                        to_array,
+                        span,
+                    }),
+                    other => Some(other),
+                }
             }
             _ => None,
         }
@@ -2991,7 +3647,9 @@ impl<'a> FusionCtx<'a> {
                 alias_refs.insert(l.id, e);
             }
         }
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
+        if let Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } =
+            &plan.consumer
+        {
             for (l, e) in cap_bindings {
                 if !l.mutable {
                     alias_refs.insert(l.id, e);
@@ -3008,7 +3666,7 @@ impl<'a> FusionCtx<'a> {
             plan.result.as_ref(),
             matches!(
                 plan.consumer,
-                Consumer::NewArray { .. } | Consumer::View { .. }
+                Consumer::NewArray { .. } | Consumer::MapToList { .. } | Consumer::View { .. }
             ),
             &alias_refs,
             block_span,
@@ -3028,7 +3686,8 @@ impl<'a> FusionCtx<'a> {
         if plan.between_bindings.iter().any(|(_, e)| has_outer_exit(e)) {
             return None;
         }
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer
+        if let Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } =
+            &plan.consumer
             && cap_bindings.iter().any(|(_, e)| has_outer_exit(e))
         {
             return None;
@@ -3118,7 +3777,8 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer
+        if let Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } =
+            &plan.consumer
             && !cap_bindings.iter().all(|(_, e)| {
                 !writes_through_ref_mut_except_set(e, &c_allowed_mut_locals)
                     && !assigns_any(e, &p_reads)
@@ -3182,7 +3842,8 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer
+        if let Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } =
+            &plan.consumer
             && cap_bindings.iter().any(|(_, e)| consumes_p_owner(e))
         {
             return None;
@@ -3198,7 +3859,9 @@ impl<'a> FusionCtx<'a> {
             collect_locals(e, &mut c_reads);
         }
         collect_locals(plan.consumer.body_expr(), &mut c_reads);
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
+        if let Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } =
+            &plan.consumer
+        {
             for (_, e) in cap_bindings {
                 collect_locals(e, &mut c_reads);
             }
@@ -3503,10 +4166,25 @@ impl<'a> FusionCtx<'a> {
                 };
                 replace_indexed_access(&mut c_check_body, t_id, idx_local.id, &dummy);
             }
-            Consumer::ForEach { .. } | Consumer::View { .. } | Consumer::Length { .. } => {}
+            Consumer::ForEach { .. }
+            | Consumer::MapToList { .. }
+            | Consumer::View { .. }
+            | Consumer::Length { .. } => {}
         }
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
+        if let Consumer::NewArray { cap_bindings, .. } | Consumer::MapToList { cap_bindings, .. } =
+            &plan.consumer
+        {
             c_check_bindings.extend(cap_bindings.clone());
+        }
+        if let Consumer::MapToList { elem_local, .. } = &plan.consumer {
+            c_check_bindings.push((
+                elem_local.clone(),
+                TypedExpr {
+                    kind: TypedExprKind::Local(usize::MAX),
+                    ty: elem_local.ty.clone(),
+                    span: block_span,
+                },
+            ));
         }
         let mut c_check_block = TypedExpr {
             kind: TypedExprKind::Block {
@@ -3547,6 +4225,11 @@ impl<'a> FusionCtx<'a> {
             FUSION_FORBIDDEN_MAP
         } else if (p_is_silent && !owns_capture && producer_bounded) || p_is_trap_free_pure {
             FUSION_FORBIDDEN_SILENT_CONSUMER
+        } else if p_is_silent
+            && !owns_capture
+            && matches!(plan.consumer, Consumer::MapToList { .. })
+        {
+            FUSION_FORBIDDEN_NO_TRAP_PURE
         } else if p_is_silent && !owns_capture {
             FUSION_FORBIDDEN_RESIDUAL
         } else {
@@ -3577,7 +4260,11 @@ impl<'a> FusionCtx<'a> {
                 .between_bindings
                 .iter()
                 .any(|(_, e)| contains_heap_fits(e, self.module));
-            let allow_move = !has_heap_fits && !matches!(plan.consumer, Consumer::NewArray { .. });
+            let allow_move = !has_heap_fits
+                && !matches!(
+                    plan.consumer,
+                    Consumer::NewArray { .. } | Consumer::MapToList { .. }
+                );
             let mut between_for_rescue = plan.between_bindings.clone();
             deferred_drops = self.rescue_between_drops(
                 &mut between_for_rescue,
@@ -3732,10 +4419,66 @@ impl<'a> FusionCtx<'a> {
                             n_ref,
                             vec![(p_val, elem_p)],
                             c_body,
+                            true,
                             c_span,
                         );
                         out_bindings.extend(builder);
                         array
+                    }
+                    Consumer::MapToList {
+                        cap_bindings,
+                        elem_local,
+                        elem_body: mut c_body,
+                        out_elem_ty,
+                        by_ref,
+                        to_array,
+                        span: c_span,
+                    } => {
+                        out_bindings.extend(cap_bindings);
+                        let p_val = self.fresh_local("$fuse_p", elem_ty.clone(), false, p_span);
+                        let arg_val = if by_ref {
+                            TypedExpr {
+                                kind: TypedExprKind::Borrow(
+                                    Box::new(local_at(&p_val, p_span)),
+                                    false,
+                                ),
+                                ty: Type::Reference(Box::new(elem_ty.clone()), false),
+                                span: p_span,
+                            }
+                        } else {
+                            local_at(&p_val, p_span)
+                        };
+                        let mut loop_bindings = vec![(p_val, elem_body)];
+                        if elem_local.mutable {
+                            loop_bindings.push((elem_local, arg_val));
+                        } else {
+                            substitute_local(&mut c_body, elem_local.id, &arg_val);
+                        }
+                        let out_cap = if out_elem_ty == elem_ty {
+                            make_vec_with_cap(out_elem_ty.clone(), n_ref.clone(), p_span)
+                        } else if p_is_silent {
+                            make_vec_with_cap(out_elem_ty.clone(), n_ref.clone(), c_span)
+                        } else {
+                            make_vec_try_cap(
+                                out_elem_ty.clone(),
+                                elem_ty.clone(),
+                                n_ref.clone(),
+                                c_span,
+                            )
+                        };
+                        let (builder, result) = self.bounded_builder_loop(
+                            out_elem_ty,
+                            out_cap,
+                            idx_local,
+                            int_lit(0, c_span),
+                            n_ref,
+                            loop_bindings,
+                            c_body,
+                            to_array,
+                            c_span,
+                        );
+                        out_bindings.extend(builder);
+                        result
                     }
                     Consumer::ForEach { elem_local, body } => {
                         let mut k_body = body;
@@ -3920,20 +4663,31 @@ impl<'a> FusionCtx<'a> {
                     );
                 }
 
-                // For C3 over P1, allocate the rebuilt output builder right before P1's loop.
-                let out_builder = if let Consumer::NewArray {
-                    cap_bindings,
-                    out_elem_ty,
-                    span: c_span,
-                    ..
-                } = &plan.consumer
-                {
+                // For C3 / `List.map` / `List.mapr` / `List.to_array` over P1, allocate the
+                // rebuilt output builder right before P1's loop.
+                let out_builder = match &plan.consumer {
+                    Consumer::NewArray {
+                        cap_bindings,
+                        out_elem_ty,
+                        span: c_span,
+                        ..
+                    } => Some((cap_bindings, out_elem_ty, *c_span, true)),
+                    Consumer::MapToList {
+                        cap_bindings,
+                        out_elem_ty,
+                        to_array,
+                        span: c_span,
+                        ..
+                    } => Some((cap_bindings, out_elem_ty, *c_span, *to_array)),
+                    _ => None,
+                }
+                .map(|(cap_bindings, out_elem_ty, c_span, to_array)| {
                     out_bindings.extend(cap_bindings.clone());
                     let ob = self.fresh_local(
                         "$fuse_out",
                         Type::Vec(Box::new(out_elem_ty.clone())),
                         true,
-                        *c_span,
+                        c_span,
                     );
                     let first_elem = prior_try_elem.as_ref().unwrap_or(&elem_ty);
                     let first_span = cap_span.unwrap_or(p_span);
@@ -3942,23 +4696,21 @@ impl<'a> FusionCtx<'a> {
                             if out_elem_ty == first_elem {
                                 make_vec_with_cap(out_elem_ty.clone(), n.clone(), first_span)
                             } else if p_is_silent {
-                                make_vec_with_cap(out_elem_ty.clone(), n.clone(), *c_span)
+                                make_vec_with_cap(out_elem_ty.clone(), n.clone(), c_span)
                             } else {
                                 make_vec_try_cap(
                                     out_elem_ty.clone(),
                                     first_elem.clone(),
                                     n.clone(),
-                                    *c_span,
+                                    c_span,
                                 )
                             }
                         }
-                        None => make_vec_empty(out_elem_ty.clone(), *c_span),
+                        None => make_vec_empty(out_elem_ty.clone(), c_span),
                     };
                     out_bindings.push((ob.clone(), init));
-                    Some((ob, out_elem_ty.clone(), cap.is_some()))
-                } else {
-                    None
-                };
+                    (ob, out_elem_ty.clone(), cap.is_some(), to_array)
+                });
 
                 // For C2/C3 with `uses_index`, `Consumer::Length` (PS08 FP-D04 / FP-K02), or
                 // deferred `WasmHeapFits(T, t.length)` checks, add a 0-based counter incremented
@@ -4005,8 +4757,10 @@ impl<'a> FusionCtx<'a> {
                     }
                 }
 
-                if let Some((ob, out_elem_ty, bounded)) = out_builder {
-                    if bounded {
+                if let Some((ob, out_elem_ty, bounded, to_array)) = out_builder {
+                    if !to_array {
+                        make_list_of_vec_move(out_elem_ty, &ob, p_span)
+                    } else if bounded {
                         make_vec_into_array(out_elem_ty, &ob, p_span)
                     } else {
                         make_vec_to_array(out_elem_ty, &ob, p_span)
@@ -4167,7 +4921,7 @@ impl<'a> FusionCtx<'a> {
         elem_ty: &Type,
         t_id: usize,
         consumer: &Consumer,
-        out_builder: Option<&(Local, Type, bool)>,
+        out_builder: Option<&(Local, Type, bool, bool)>,
         out_idx_local: Option<&Local>,
     ) {
         if let Some((builtin, _types, args)) = match_builtin_call(expr, self.module)
@@ -4212,7 +4966,7 @@ impl<'a> FusionCtx<'a> {
         elem_ty: &Type,
         t_id: usize,
         consumer: &Consumer,
-        out_builder: Option<&(Local, Type, bool)>,
+        out_builder: Option<&(Local, Type, bool, bool)>,
         out_idx_local: Option<&Local>,
         span: Span,
     ) -> TypedExpr {
@@ -4308,7 +5062,7 @@ impl<'a> FusionCtx<'a> {
                 elem_body,
                 ..
             } => {
-                let (ob, out_elem_ty, bounded) = out_builder.expect("C3 has rebuilt builder");
+                let (ob, out_elem_ty, bounded, _) = out_builder.expect("C3 has rebuilt builder");
                 let mut k = elem_body.clone();
                 let mut map = BTreeMap::new();
                 let mut mutated = BTreeSet::new();
@@ -4325,6 +5079,45 @@ impl<'a> FusionCtx<'a> {
                 );
                 if let Some(ci) = cur_idx_expr {
                     substitute_local(&mut k, idx_local.id, &ci);
+                }
+                if *bounded {
+                    make_vec_push_within(out_elem_ty.clone(), k, ob, span)
+                } else {
+                    make_vec_push_mut(out_elem_ty.clone(), k, ob, span)
+                }
+            }
+            Consumer::MapToList {
+                elem_local,
+                elem_body,
+                by_ref,
+                ..
+            } => {
+                let (ob, out_elem_ty, bounded, _) =
+                    out_builder.expect("MapToList has rebuilt builder");
+                let mut k = elem_body.clone();
+                let mut map = BTreeMap::new();
+                let mut mutated = BTreeSet::new();
+                ce_inline::remap_expr(&mut k, &mut map, self.next_local, &mut mutated);
+                let arg_val = if *by_ref {
+                    TypedExpr {
+                        kind: TypedExprKind::Borrow(Box::new(local_at(&val_local, span)), false),
+                        ty: Type::Reference(Box::new(elem_ty.clone()), false),
+                        span,
+                    }
+                } else {
+                    local_at(&val_local, span)
+                };
+                if elem_local.mutable {
+                    let fresh_p = self.fresh_local(
+                        &elem_local.name,
+                        elem_local.ty.clone(),
+                        true,
+                        elem_local.span,
+                    );
+                    substitute_local(&mut k, elem_local.id, &local_at(&fresh_p, span));
+                    bindings.push((fresh_p, arg_val));
+                } else {
+                    substitute_local(&mut k, elem_local.id, &arg_val);
                 }
                 if *bounded {
                     make_vec_push_within(out_elem_ty.clone(), k, ob, span)
@@ -4501,6 +5294,7 @@ impl<'a> FusionCtx<'a> {
         finish: TypedExpr,
         mut loop_bindings: Vec<Binding>,
         elem: TypedExpr,
+        to_array: bool,
         span: Span,
     ) -> (Vec<Binding>, TypedExpr) {
         let out = self.fresh_local(
@@ -4535,8 +5329,12 @@ impl<'a> FusionCtx<'a> {
             span,
         };
         let step = self.fresh_local("$fuse_loop", Type::Unit, false, span);
-        let array = make_vec_into_array(out_elem_ty, &out, span);
-        (vec![(out, builder), (step, fill)], array)
+        let finished = if to_array {
+            make_vec_into_array(out_elem_ty, &out, span)
+        } else {
+            make_list_of_vec_move(out_elem_ty, &out, span)
+        };
+        (vec![(out, builder), (step, fill)], finished)
     }
 
     /// PS04: a consumer that reads the comprehension array `t` only by position. It is tried after
@@ -4643,7 +5441,7 @@ impl<'a> FusionCtx<'a> {
         builders: &mut Vec<usize>,
     ) {
         if depth <= MAX_FORWARD_DEPTH {
-            if let Some(consumer) = Self::extract_consumer_call(expr, t.id, true)
+            if let Some(consumer) = self.extract_consumer_call(expr, t.id, true)
                 && let Some(call) = self.expand_consumer_call(&consumer, t.id, &t.ty)
             {
                 *expr = TypedExpr {
@@ -4731,6 +5529,7 @@ impl<'a> FusionCtx<'a> {
             count,
             Vec::new(),
             body,
+            true,
             span,
         );
         let builder_id = fill[0].0.id;
@@ -4919,6 +5718,7 @@ impl<'a> FusionCtx<'a> {
             to_ref,
             Vec::new(),
             elem,
+            true,
             span,
         );
         bindings.extend(fill);
@@ -4933,9 +5733,14 @@ impl<'a> FusionCtx<'a> {
     }
 }
 
+enum ConsumerCallee {
+    User(usize),
+    Builtin(Builtin),
+}
+
 /// A call that receives a temporary as exactly one argument (`FusionCtx::extract_consumer_call`).
 struct ConsumerCall {
-    fn_id: usize,
+    callee: ConsumerCallee,
     args: Vec<TypedExpr>,
     /// The position of the temporary among `args`.
     param_idx: usize,
@@ -5606,6 +6411,17 @@ enum Consumer {
         uses_index: bool,
         span: Span,
     },
+    /// PS12 (FP-H01): `List.map`, `List.mapr`, or `List.to_array` consuming a producer directly
+    /// into a single-chunk list (via `List.__of_vec_move`) or array (via `Vec.__into_array`).
+    MapToList {
+        cap_bindings: Vec<(Local, TypedExpr)>,
+        elem_local: Local,
+        elem_body: TypedExpr,
+        out_elem_ty: Type,
+        by_ref: bool,
+        to_array: bool,
+        span: Span,
+    },
     /// PS04: statements that read the comprehension `t` only by position (`t.length`, `t[i]`,
     /// `deref (ref t[a ..< b])`). They stay in place and evaluate the elements they read.
     View {
@@ -5627,7 +6443,9 @@ impl Consumer {
     fn body_expr(&self) -> &TypedExpr {
         match self {
             Consumer::ForEach { body, .. } | Consumer::ForRange { body, .. } => body,
-            Consumer::NewArray { elem_body, .. } => elem_body,
+            Consumer::NewArray { elem_body, .. } | Consumer::MapToList { elem_body, .. } => {
+                elem_body
+            }
             Consumer::View { checked, .. } => checked,
             Consumer::Length { dummy } => dummy,
         }
@@ -5668,7 +6486,14 @@ fn has_fusion_candidate(func: &CheckedFunction, module: &CheckedModule) -> bool 
                 if let Some((b, _, _)) = match_builtin_call(expr, module)
                     && matches!(
                         b,
-                        Builtin::VecWithCapacity | Builtin::VecTryCapacity | Builtin::VecEmpty
+                        Builtin::VecWithCapacity
+                            | Builtin::VecTryCapacity
+                            | Builtin::VecEmpty
+                            | Builtin::ListMap
+                            | Builtin::ListMapRef
+                            | Builtin::ListReverse
+                            | Builtin::ListFoldRef
+                            | Builtin::ListToArray
                     )
                 {
                     return true;
@@ -5741,6 +6566,47 @@ fn is_wasm_heap_fits_call(expr: &TypedExpr, module: &CheckedModule) -> bool {
     )
 }
 
+fn resolve_callee_builtin<'e>(
+    callee: &'e TypedExpr,
+    module: &'e CheckedModule,
+) -> Option<(Builtin, &'e [Type])> {
+    match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(inst)) => Some((inst.builtin, &inst.types)),
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            let func = module.functions.get(*id)?;
+            let inst = call_specialization::builtin_wrapper(func)?;
+            Some((inst.builtin, &inst.types))
+        }
+        _ => None,
+    }
+}
+
+fn autoderef_expr(expr: TypedExpr) -> TypedExpr {
+    let span = expr.span;
+    if let Type::Reference(inner, _) = &expr.ty {
+        let inner_ty = (**inner).clone();
+        TypedExpr {
+            kind: TypedExprKind::Dereference(Box::new(expr)),
+            ty: inner_ty,
+            span,
+        }
+    } else {
+        expr
+    }
+}
+
+fn ensure_shared_ref(expr: TypedExpr, ref_ty: &Type, span: Span) -> TypedExpr {
+    if matches!(expr.ty, Type::Reference(_, false)) {
+        expr
+    } else {
+        TypedExpr {
+            kind: TypedExprKind::Borrow(Box::new(expr), false),
+            ty: ref_ty.clone(),
+            span,
+        }
+    }
+}
+
 fn match_builder_finish(expr: &TypedExpr, builder_id: usize, module: &CheckedModule) -> bool {
     let is_builder = |expr: &TypedExpr| matches!(peel_shared_ref(expr).kind, TypedExprKind::Local(id) if id == builder_id);
     let to_array_of_builder = |expr: &TypedExpr| {
@@ -5752,10 +6618,11 @@ fn match_builder_finish(expr: &TypedExpr, builder_id: usize, module: &CheckedMod
     if is_builder(expr) || to_array_of_builder(expr) {
         return true;
     }
-    matches!(
-        match_builtin_call(peel_shared_ref(expr), module),
-        Some((Builtin::ArrayToList, _, [inner])) if to_array_of_builder(inner)
-    )
+    match match_builtin_call(peel_shared_ref(expr), module) {
+        Some((Builtin::ListOfVecMove, _, [arg])) if is_builder(arg) => true,
+        Some((Builtin::ArrayToList, _, [inner])) if to_array_of_builder(inner) => true,
+        _ => false,
+    }
 }
 
 fn validate_builder_uses(
@@ -6649,6 +7516,37 @@ fn writes_through_ref_mut_except_set(expr: &TypedExpr, allowed_locals: &BTreeSet
     }
 }
 
+fn expr_uses_list_cons(expr: &TypedExpr, module: &CheckedModule, inspect_closures: bool) -> bool {
+    if matches!(
+        match_builtin_call(expr, module),
+        Some((Builtin::ListCons, _, _))
+    ) {
+        return true;
+    }
+    if inspect_closures
+        && let TypedExprKind::Closure(fn_id, _) = expr.kind
+        && let Some(func) = module.functions.get(fn_id)
+        && expr_uses_list_cons(&func.body, module, false)
+    {
+        return true;
+    }
+    expr.children()
+        .into_iter()
+        .any(|c| expr_uses_list_cons(c, module, inspect_closures))
+}
+
+fn collect_list_cons_locals(expr: &TypedExpr, module: &CheckedModule, out: &mut BTreeSet<usize>) {
+    if let TypedExprKind::Assign(place, value) = &expr.kind
+        && let Some(id) = place_root_id(place)
+        && expr_uses_list_cons(value, module, false)
+    {
+        out.insert(id);
+    }
+    for child in expr.children() {
+        collect_list_cons_locals(child, module, out);
+    }
+}
+
 fn collect_captured_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     if let TypedExprKind::Closure(_, captures) = &expr.kind {
         for cap in captures {
@@ -6946,6 +7844,8 @@ pub(super) const SYNTHESIZED_BUILTINS: &[Builtin] = &[
     Builtin::AccumStringAppend,
     Builtin::AccumStringFit,
     Builtin::ArrayToList,
+    Builtin::ListOfVecMove,
+    Builtin::ListRevScan,
 ];
 
 pub(super) fn make_builtin_call(
@@ -7548,6 +8448,35 @@ fn make_vec_to_array(elem_ty: Type, vec_local: &Local, span: Span) -> TypedExpr 
             ty: vec_ty,
             span,
         }],
+        span,
+    )
+}
+
+fn make_list_of_vec_move(elem_ty: Type, vec_local: &Local, span: Span) -> TypedExpr {
+    let vec_ty = Type::Vec(Box::new(elem_ty.clone()));
+    let list_ty = Type::List(Box::new(elem_ty.clone()));
+    make_builtin_call(
+        Builtin::ListOfVecMove,
+        vec![elem_ty],
+        vec![vec_ty.clone()],
+        list_ty,
+        vec![TypedExpr {
+            kind: TypedExprKind::Local(vec_local.id),
+            ty: vec_ty,
+            span,
+        }],
+        span,
+    )
+}
+
+fn make_list_rev_scan(elem_ty: Type, list_ref: TypedExpr, span: Span) -> TypedExpr {
+    let ref_list_ty = Type::Reference(Box::new(Type::List(Box::new(elem_ty.clone()))), false);
+    make_builtin_call(
+        Builtin::ListRevScan,
+        vec![elem_ty],
+        vec![ref_list_ty.clone()],
+        ref_list_ty,
+        vec![list_ref],
         span,
     )
 }

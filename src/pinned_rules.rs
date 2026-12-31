@@ -315,6 +315,8 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::ListReverse
         | Builtin::ListToArray
         | Builtin::ListFoldRef
+        | Builtin::ListOfVecMove
+        | Builtin::ListRevScan
         | Builtin::VecEmpty
         | Builtin::SeqNext
         | Builtin::SeqState

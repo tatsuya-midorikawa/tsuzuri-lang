@@ -2445,6 +2445,8 @@ impl FunctionEmitter<'_, '_> {
                 true,
                 SortBufferMode::InPlaceMut,
             ),
+            Builtin::ListOfVecMove => self.list_of_vec_move(element, "%arg0"),
+            Builtin::ListRevScan => "%arg0".to_owned(),
             Builtin::ListMap
             | Builtin::ListMapRef
             | Builtin::ListReverse

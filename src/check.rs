@@ -2484,6 +2484,13 @@ pub enum Builtin {
     ListReverse,
     ListToArray,
     ListFoldRef,
+    /// `List.__of_vec_move :: own Vec<'a> -> [|'a|]` (PS12) moves all elements from a `Vec` into a
+    /// single-chunk list with one `llvm.memcpy` without cloning or dropping elements, freeing only
+    /// the source `Vec` buffer shell. Private to stdlib modules.
+    ListOfVecMove,
+    /// `List.__rev_scan :: ref [|'a|] -> ref [|'a|]` (PS12) marks a `for` loop source for reverse
+    /// chunk-slice traversal with zero intermediate list allocations. Private to stdlib modules.
+    ListRevScan,
     VecEmpty,
     SeqNext,
     SeqState,

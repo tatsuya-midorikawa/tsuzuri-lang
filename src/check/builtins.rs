@@ -487,6 +487,8 @@ impl Builtin {
         Self::ListReverse,
         Self::ListToArray,
         Self::ListFoldRef,
+        Self::ListOfVecMove,
+        Self::ListRevScan,
         Self::VecEmpty,
         Self::SeqNext,
         Self::SeqState,
@@ -1117,6 +1119,8 @@ impl Builtin {
             Self::ListReverse => "List.rev",
             Self::ListToArray => "List.to_array",
             Self::ListFoldRef => "List.foldr",
+            Self::ListOfVecMove => "List.__of_vec_move",
+            Self::ListRevScan => "List.__rev_scan",
             Self::VecEmpty => "Vec.empty",
             Self::SeqNext => "Seq.next",
             Self::SeqState => "Seq.__state",
@@ -2413,7 +2417,9 @@ impl Builtin {
             | Self::ListMapRef
             | Self::ListReverse
             | Self::ListToArray
-            | Self::ListFoldRef => {
+            | Self::ListFoldRef
+            | Self::ListOfVecMove
+            | Self::ListRevScan => {
                 let list = || BuiltinType::List(Box::new(a()));
                 let array = || Array(Box::new(a()));
                 let borrowed = || Reference(Box::new(a()), false);
@@ -2491,6 +2497,10 @@ impl Builtin {
                         Var("state"),
                         Vec::new(),
                     ),
+                    Self::ListOfVecMove => {
+                        (vec![BuiltinType::Vec(Box::new(a()))], list(), Vec::new())
+                    }
+                    Self::ListRevScan => (vec![read_list()], read_list(), Vec::new()),
                     _ => unreachable!(),
                 }
             }
