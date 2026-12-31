@@ -677,6 +677,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
             TypedExprKind::Construct { payload, .. } => {
                 !expr.ty.has_user_drop(&types)
+                    && !types.recursive(&expr.ty)
                     && payload
                         .as_deref()
                         .is_none_or(|p| self.is_pure_binding_init(p, state))
