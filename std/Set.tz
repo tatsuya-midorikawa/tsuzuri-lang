@@ -16,17 +16,11 @@ private const MERGE_LIMIT: i64 = 256
 /// The number of keys of the chunks that `union`, `intersect` and `difference` build, except for the last one.
 private const BULK_FILL: i64 = 384
 
-/// Takes the item at `index` out of `items` in constant time, which moves the last item to `index`; `put` with the same `index` undoes that.
-private def take :: own Vec<'a> -> i64 -> (Vec<'a> * 'a) = \items index ->
-    let last = Vec.len items - 1
-    match Vec.pop (Vec.swap index last items) with
-    | (rest, Maybe.Some item) -> (rest, item)
-    | (_, Maybe.None) -> unreachable ()
-
-private def put :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
-    let pushed = Vec.push_owned item items
-    let last = Vec.len pushed - 1
-    Vec.swap index last pushed
+/// Allocates a new multi-chunk node with capacity `MAX_CHUNK` containing `item`.
+private def fresh_chunk :: own 'a -> Vec<'a> = \item ->
+    let mut chunk: Vec<'a> = Vec.with_cap MAX_CHUNK
+    Vec.__push_within item chunk
+    chunk
 
 private def insert_at :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index item ->
     Vec.__insert_at index item items
@@ -34,14 +28,13 @@ private def insert_at :: own Vec<'a> -> i64 -> own 'a -> Vec<'a> = \items index 
 private def remove_at :: own Vec<'a> -> i64 -> (Vec<'a> * 'a) = \items index ->
     Vec.__remove_at index items
 
-private def reverse :: own Vec<'a> -> Vec<'a> = \items ->
-    let mut result = items
-    let count = Vec.len result
+private def reverse_mut :: ref mut Vec<'a> -> unit = \items ->
+    let view = Vec.as_mut_slice items
+    let count = view.length
     let mut index = 0
     while index < count / 2 do
-        result = Vec.swap index (count - 1 - index) result
+        Array.swap_in index (count - 1 - index) view
         index = index + 1
-    result
 
 /// Moves the items from `at` on into a new `Vec`, in order.
 private def split_off :: own Vec<'a> -> i64 -> (Vec<'a> * Vec<'a>) = \items at ->
@@ -163,16 +156,38 @@ def contains :: Ord<'key> => own 'key -> ref Set<'key> -> bool = \key set ->
     match locate set key with
     | (_chunk, offset) -> offset >= 0
 
-/// Takes chunk `index` out of the set. The set that comes back has a hole at `index`; `put_chunk` fills it.
-private def take_chunk :: own Set<'key> -> i64 -> (Set<'key> * Vec<'key>) = \set index ->
-    if index == 0 then (Set { head: Vec.empty(), rest: set.rest, length: set.length }, set.head)
+/// Inserts `key` into chunk `rest_idx` of `rest` in place via `Vec.at_mut` (direct append) or `Array.replace_in` (interior shift).
+private def insert_into_rest :: i64 -> i64 -> own 'key -> own Vec<Vec<'key>> -> Vec<Vec<'key>> = \rest_idx offset key rest ->
+    let mut cur_rest = rest
+    let target = Vec.at_mut rest_idx cur_rest
+    if offset == Vec.len target then
+        Vec.push_mut key target
     else
-        match take set.rest (index - 1) with
-        | (others, chunk) -> (Set { head: set.head, rest: others, length: set.length }, chunk)
+        let taken = Array.replace_in rest_idx (Vec.empty()) (Vec.as_mut_slice cur_rest)
+        ignore (Array.replace_in rest_idx (insert_at taken offset key) (Vec.as_mut_slice cur_rest))
+    cur_rest
 
-private def put_chunk :: own Set<'key> -> i64 -> own Vec<'key> -> i64 -> Set<'key> = \set index chunk count ->
-    if index == 0 then Set { head: chunk, rest: set.rest, length: count }
-    else Set { head: set.head, rest: put set.rest (index - 1) chunk, length: count }
+/// Splits full chunk `chunk` at `middle`, inserts `key` into the appropriate half, and inserts the right half into `rest`.
+private def split_chunk_and_insert :: own Vec<'key> -> own Vec<Vec<'key>> -> i64 -> i64 -> own 'key -> i64 -> Set<'key> = \head rest chunk offset key new_length ->
+    let mut cur_head = head
+    let mut cur_rest = rest
+    if chunk == 0 then
+        let middle = Vec.len cur_head / 2
+        let (left, right) = split_off cur_head middle
+        let (new_left, new_right) =
+            if offset <= middle then (insert_at left offset key, right)
+            else (left, insert_at right (offset - middle) key)
+        Set { head: new_left, rest: insert_at cur_rest 0 new_right, length: new_length }
+    else
+        let rest_idx = chunk - 1
+        let keys = Array.replace_in rest_idx (Vec.empty()) (Vec.as_mut_slice cur_rest)
+        let middle = Vec.len keys / 2
+        let (left, right) = split_off keys middle
+        let (new_left, new_right) =
+            if offset <= middle then (insert_at left offset key, right)
+            else (left, insert_at right (offset - middle) key)
+        ignore (Array.replace_in rest_idx new_left (Vec.as_mut_slice cur_rest))
+        Set { head: cur_head, rest: insert_at cur_rest chunk new_right, length: new_length }
 
 /// Splits a full single-layer `head` (`SINGLE_LIMIT` keys) into `SINGLE_LIMIT / MAX_CHUNK` full chunks of `MAX_CHUNK`
 /// keys, shrinks `head` to capacity `MAX_CHUNK`, and inserts `key` at the remapped position of `offset`.
@@ -182,30 +197,19 @@ private def split_single_and_add :: own Vec<'key> -> i64 -> i64 -> own 'key -> S
     let mut tail_rev: Vec<Vec<'key>> = Vec.with_cap chunk_n
     let mut idx = chunk_n - 1
     while idx >= 1 do
-        match split_off remaining (idx * MAX_CHUNK) with
-        | (left, right) ->
-            remaining = left
-            tail_rev = Vec.push_owned right tail_rev
+        let (left, right) = split_off remaining (idx * MAX_CHUNK)
+        remaining = left
+        Vec.__push_within right tail_rev
         idx = idx - 1
     let shrunk_head = Vec.set_cap MAX_CHUNK remaining
-    let others = reverse tail_rev
+    reverse_mut tail_rev
     if offset == SINGLE_LIMIT then
-        Set { head: shrunk_head, rest: Vec.push_owned (Vec.push_owned key (Vec.empty())) others, length: count + 1 }
+        Vec.push_mut (fresh_chunk key) tail_rev
+        Set { head: shrunk_head, rest: tail_rev, length: count + 1 }
     else
         let new_chunk = offset / MAX_CHUNK
         let new_offset = offset % MAX_CHUNK
-        let split_set = Set { head: shrunk_head, rest: others, length: count }
-        match take_chunk split_set new_chunk with
-        | (hole, keys) ->
-            let middle = MAX_CHUNK / 2
-            match split_off keys middle with
-            | (left, right) ->
-                if new_offset <= middle then
-                    let restored = put_chunk hole new_chunk (insert_at left new_offset key) (count + 1)
-                    Set { head: restored.head, rest: insert_at restored.rest new_chunk right, length: count + 1 }
-                else
-                    let restored = put_chunk hole new_chunk left (count + 1)
-                    Set { head: restored.head, rest: insert_at restored.rest new_chunk (insert_at right (new_offset - middle) key), length: count + 1 }
+        split_chunk_and_insert shrunk_head tail_rev new_chunk new_offset key (count + 1)
 
 /// Puts `key` at `offset` of chunk `chunk`. A single-layer `head` grows up to `SINGLE_LIMIT` before splitting into
 /// `MAX_CHUNK`-key chunks; in multi-chunk sets, a full chunk splits in two halves first, except at the end of the last
@@ -215,27 +219,32 @@ private def add_key :: own Set<'key> -> i64 -> i64 -> own 'key -> Set<'key> = \s
     if count == 0 then Set { head: Vec.push_owned key (Vec.empty()), rest: Vec.empty(), length: 1 }
     elif Vec.len set.rest == 0 then
         if Vec.len set.head < SINGLE_LIMIT then
-            Set { head: insert_at set.head offset key, rest: set.rest, length: count + 1 }
+            if offset == Vec.len set.head then
+                let mut owned = set
+                Vec.push_mut key owned.head
+                owned.length = count + 1
+                owned
+            else Set { head: insert_at set.head offset key, rest: set.rest, length: count + 1 }
         else split_single_and_add set.head count offset key
     else
         let total = 1 + Vec.len set.rest
         let size = Vec.len (chunk_of set chunk)
         if size < MAX_CHUNK then
-            match take_chunk set chunk with
-            | (hole, keys) -> put_chunk hole chunk (insert_at keys offset key) (count + 1)
-        elif chunk == total - 1 && offset == size then Set { head: set.head, rest: Vec.push_owned (Vec.push_owned key (Vec.empty())) set.rest, length: count + 1 }
-        else
-            match take_chunk set chunk with
-            | (hole, keys) ->
-                let middle = size / 2
-                match split_off keys middle with
-                | (left, right) ->
-                    if offset <= middle then
-                        let restored = put_chunk hole chunk (insert_at left offset key) (count + 1)
-                        Set { head: restored.head, rest: insert_at restored.rest chunk right, length: count + 1 }
-                    else
-                        let restored = put_chunk hole chunk left (count + 1)
-                        Set { head: restored.head, rest: insert_at restored.rest chunk (insert_at right (offset - middle) key), length: count + 1 }
+            if chunk == 0 then
+                if offset == size then
+                    let mut owned = set
+                    Vec.push_mut key owned.head
+                    owned.length = count + 1
+                    owned
+                else Set { head: insert_at set.head offset key, rest: set.rest, length: count + 1 }
+            else
+                Set { head: set.head, rest: insert_into_rest (chunk - 1) offset key set.rest, length: count + 1 }
+        elif chunk == total - 1 && offset == size then
+            let mut owned = set
+            Vec.push_mut (fresh_chunk key) owned.rest
+            owned.length = count + 1
+            owned
+        else split_chunk_and_insert set.head set.rest chunk offset key (count + 1)
 
 /// Whether `key` is greater than every key of the set, which makes an insertion an append.
 @inline
@@ -270,10 +279,15 @@ def insert :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
 /// Merges chunk `index + 1` into chunk `index`.
 private def merge_next :: own Set<'key> -> i64 -> Set<'key> = \set index ->
     let count = set.length
-    match remove_at set.rest index with
-    | (others, tail) ->
-        match take_chunk (Set { head: set.head, rest: others, length: count }) index with
-        | (hole, keys) -> put_chunk hole index (join keys tail) count
+    let (others, tail) = remove_at set.rest index
+    if index == 0 then
+        Set { head: join set.head tail, rest: others, length: count }
+    else
+        let mut rest = others
+        let rest_idx = index - 1
+        let taken = Array.replace_in rest_idx (Vec.empty()) (Vec.as_mut_slice rest)
+        ignore (Array.replace_in rest_idx (join taken tail) (Vec.as_mut_slice rest))
+        Set { head: set.head, rest: rest, length: count }
 
 /// Restores the rule for neighbouring chunks after chunk `index` lost a key: it merges with the chunk before it or, failing that, after it.
 private def shrink :: own Set<'key> -> i64 -> Set<'key> = \set index ->
@@ -288,11 +302,45 @@ private def delete_chunk :: own Set<'key> -> i64 -> Set<'key> = \set index ->
     if index == 0 then
         if Vec.len set.rest == 0 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
         else
-            match remove_at set.rest 0 with
-            | (others, first) -> Set { head: first, rest: others, length: count }
+            let (others, first) = remove_at set.rest 0
+            Set { head: first, rest: others, length: count }
     else
-        match remove_at set.rest (index - 1) with
-        | (others, _gone) -> Set { head: set.head, rest: others, length: count }
+        let (others, _gone) = remove_at set.rest (index - 1)
+        Set { head: set.head, rest: others, length: count }
+
+private def delete_at :: own Set<'key> -> i64 -> i64 -> Set<'key> = \set chunk offset ->
+    let count = set.length
+    if Vec.len set.rest == 0 then
+        if count == 1 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
+        elif offset == Vec.len set.head - 1 then
+            let mut owned = set
+            ignore (Vec.pop_mut owned.head)
+            owned.length = count - 1
+            owned
+        else
+            let (remaining, _removed) = remove_at set.head offset
+            Set { head: remaining, rest: set.rest, length: count - 1 }
+    elif Vec.len (chunk_of set chunk) == 1 then delete_chunk set chunk
+    elif chunk == 0 then
+        if offset == Vec.len set.head - 1 then
+            let mut owned = set
+            ignore (Vec.pop_mut owned.head)
+            owned.length = count - 1
+            shrink owned 0
+        else
+            let (remaining, _removed) = remove_at set.head offset
+            shrink (Set { head: remaining, rest: set.rest, length: count - 1 }) 0
+    else
+        let mut owned = set
+        let rest_idx = chunk - 1
+        let target = Vec.at_mut rest_idx owned.rest
+        if offset == Vec.len target - 1 then ignore (Vec.pop_mut target)
+        else
+            let taken = Array.replace_in rest_idx (Vec.empty()) (Vec.as_mut_slice owned.rest)
+            let (remaining, _removed) = remove_at taken offset
+            ignore (Array.replace_in rest_idx remaining (Vec.as_mut_slice owned.rest))
+        owned.length = count - 1
+        shrink owned chunk
 
 /// Removes `key`; a set without it comes back unchanged.
 ///
@@ -303,32 +351,8 @@ private def delete_chunk :: own Set<'key> -> i64 -> Set<'key> = \set index ->
 /// set |> Set.remove 1 |> Set.remove 5 |> Set.to_array
 /// ```
 def remove :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
-    match locate set key with
-    | (chunk, offset) ->
-        if offset >= 0 then
-            let count = set.length
-            if Vec.len set.rest == 0 then
-                if count == 1 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
-                else
-                    match remove_at set.head offset with
-                    | (remaining, _removed) -> Set { head: remaining, rest: set.rest, length: count - 1 }
-            elif Vec.len (chunk_of set chunk) == 1 then delete_chunk set chunk
-            else
-                match take_chunk set chunk with
-                | (hole, keys) ->
-                    match remove_at keys offset with
-                    | (remaining, _removed) -> shrink (put_chunk hole chunk remaining (count - 1)) chunk
-        else set
-
-/// Reads the keys through its own parameter, not through a local reference: a key that holds a borrow would otherwise keep the loan of that
-/// reference alive in the `Vec` that is built, and moving that `Vec` would be rejected (`E1014`).
-private def append_keys :: Copy<'key> => own Vec<'key> -> ref Vec<'key> -> Vec<'key> = \output keys ->
-    let mut result = output
-    let mut offset = 0
-    while offset < Vec.len keys do
-        result = Vec.push_owned keys[offset] result
-        offset = offset + 1
-    result
+    let (chunk, offset) = locate set key
+    if offset >= 0 then delete_at set chunk offset else set
 
 /// The keys in ascending order.
 ///
@@ -338,11 +362,12 @@ private def append_keys :: Copy<'key> => own Vec<'key> -> ref Vec<'key> -> Vec<'
 /// Set.empty() |> Set.insert 9 |> Set.insert 1 |> Set.insert 5 |> Set.to_array
 /// ```
 def to_array :: Copy<'key> => ref Set<'key> -> ['key] = \set ->
-    let mut output = append_keys (Vec.with_cap set.length) set.head
-    let mut chunk = 0
-    while chunk < Vec.len set.rest do
-        output = append_keys output set.rest[chunk]
-        chunk = chunk + 1
+    let mut output = Vec.with_cap set.length
+    for key in Vec.as_slice set.head do
+        Vec.__push_within key output
+    for chunk in Vec.as_slice set.rest do
+        for key in Vec.as_slice chunk do
+            Vec.__push_within key output
     Vec.__into_array output
 
 /// Folds `folder` over the keys in ascending order, starting from `initial`.
@@ -355,39 +380,108 @@ def to_array :: Copy<'key> => ref Set<'key> -> ['key] = \set ->
 /// ```
 def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref Set<'key> -> 'state = \folder initial set ->
     let mut state = initial
-    let total = chunk_total set
-    let mut chunk = 0
-    while chunk < total do
-        let keys = chunk_of set chunk
-        let count = Vec.len keys
-        let mut offset = 0
-        while offset < count do
-            state = folder state (ref keys[offset])
-            offset = offset + 1
-        chunk = chunk + 1
+    for key in Vec.as_slice set.head do
+        state = folder state (ref key)
+    for chunk in Vec.as_slice set.rest do
+        for key in Vec.as_slice chunk do
+            state = folder state (ref key)
     state
-
-private def compare_keys :: Ord<'key> => ref 'key -> ref 'key -> i64 = \left right ->
-    assert (Eq.eq left left && Eq.eq right right)
-    if Ord.lt left right then -1 else if Ord.lt right left then 1 else 0
-
-/// All chunks of `set`, in key order, in one `Vec`.
-private def chunk_list :: own Set<'key> -> Vec<Vec<'key>> = \set -> if set.length == 0 then Vec.empty() else insert_at set.rest 0 set.head
-
-/// Gives `keys` the last chunk of `chunks` when `keys` has run out.
-private def refill :: own Vec<Vec<'a>> -> own Vec<'a> -> (Vec<Vec<'a>> * Vec<'a>) = \chunks keys ->
-    if Vec.len keys > 0 then (chunks, keys)
-    else
-        match Vec.pop chunks with
-        | (rest, Maybe.Some chunk) -> (rest, chunk)
-        | (rest, Maybe.None) -> (rest, keys)
 
 /// The set whose chunks are `chunks`, in key order, with `total` keys.
 private def from_chunks :: own Vec<Vec<'key>> -> i64 -> Set<'key> = \chunks total ->
     if total == 0 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }
     else
-        match remove_at chunks 0 with
-        | (others, first) -> Set { head: first, rest: others, length: total }
+        let (others, first) = remove_at chunks 0
+        Set { head: first, rest: others, length: total }
+
+/// Inserts `key` into `set`, replacing an equal existing key so left-hand representatives win in `union`.
+private def insert_overwrite :: Ord<'key> => own 'key -> own Set<'key> -> Set<'key> = \key set ->
+    if beyond_last set key then
+        let chunk = chunk_total set - 1
+        let size = Vec.len (chunk_of set chunk)
+        add_key set chunk size key
+    else
+        let (chunk, offset) = locate_checked set key
+        if offset >= 0 then
+            let mut owned = set
+            if chunk == 0 then
+                ignore (Array.replace_in offset key (Vec.as_mut_slice owned.head))
+            else
+                let target = Vec.at_mut (chunk - 1) owned.rest
+                ignore (Array.replace_in offset key (Vec.as_mut_slice target))
+            owned
+        else add_key set chunk (-1 - offset) key
+
+private def drain_into_set :: Ord<'key> => own Set<'key> -> own Set<'key> -> bool -> Set<'key> = \source target overwrite ->
+    let mut result = target
+    let mut src_head = source.head
+    let mut src_rest = source.rest
+    while Vec.len src_head > 0 do
+        match Vec.pop_mut src_head with
+        | Maybe.Some key -> result = if overwrite then insert_overwrite key result else insert key result
+        | Maybe.None -> ()
+    let mut idx = 0
+    let rlen = Vec.len src_rest
+    while idx < rlen do
+        let mut chunk = Array.replace_in idx (Vec.empty()) (Vec.as_mut_slice src_rest)
+        while Vec.len chunk > 0 do
+            match Vec.pop_mut chunk with
+            | Maybe.Some key -> result = if overwrite then insert_overwrite key result else insert key result
+            | Maybe.None -> ()
+        idx = idx + 1
+    result
+
+/// Takes the next forward chunk from `(rest, idx)` and reverses it in place for O(1) ascending `Vec.pop_mut`.
+private def take_next_rev :: ref mut Vec<Vec<'key>> -> i64 -> (Vec<'key> * i64) = \rest pos ->
+    if pos >= Vec.len rest then (Vec.empty(), pos)
+    else
+        let mut chunk = Array.replace_in pos (Vec.empty()) (Vec.as_mut_slice rest)
+        reverse_mut chunk
+        (chunk, pos + 1)
+
+/// Appends `key` to the chunked builder (`current`, `finished`), flushing `current` at `BULK_FILL` when `!single`.
+private def flush_push_chunk :: own 'key -> own bool -> own Vec<'key> -> own Vec<Vec<'key>> -> (Vec<'key> * Vec<Vec<'key>>) = \key single current finished ->
+    let mut buf = current
+    Vec.__push_within key buf
+    if !single && Vec.len buf == BULK_FILL then
+        (Vec.with_cap BULK_FILL, Vec.push_owned buf finished)
+    else (buf, finished)
+
+private def drain_rev_buf :: own Vec<'key> -> own bool -> own Vec<'key> -> own Vec<Vec<'key>> -> (Vec<'key> * Vec<Vec<'key>> * i64) = \source single current finished ->
+    let mut src = source
+    let mut buf = current
+    let mut out = finished
+    let mut added = 0
+    while Vec.len src > 0 do
+        match Vec.pop_mut src with
+        | Maybe.Some key ->
+            let (next_buf, next_out) = flush_push_chunk key single buf out
+            buf = next_buf
+            out = next_out
+            added = added + 1
+        | Maybe.None -> ()
+    (buf, out, added)
+
+private def drain_rest_chunks :: ref mut Vec<Vec<'key>> -> i64 -> own bool -> own Vec<'key> -> own Vec<Vec<'key>> -> (Vec<'key> * Vec<Vec<'key>> * i64) = \rest start single current finished ->
+    let mut buf = current
+    let mut out = finished
+    let mut added = 0
+    let mut pos = start
+    let rlen = Vec.len rest
+    while pos < rlen do
+        let mut chunk = Array.replace_in pos (Vec.empty()) (Vec.as_mut_slice rest)
+        pos = pos + 1
+        let clen = Vec.len chunk
+        if !single && Vec.len buf == 0 && clen > MERGE_LIMIT && clen <= MAX_CHUNK then
+            out = Vec.push_owned chunk out
+            added = added + clen
+        else
+            reverse_mut chunk
+            let (next_buf, next_out, n) = drain_rev_buf chunk single buf out
+            buf = next_buf
+            out = next_out
+            added = added + n
+    (buf, out, added)
 
 /// The keys that are in `left`, in `right` or in both.
 ///
@@ -402,103 +496,237 @@ def union :: Ord<'key> => own Set<'key> -> own Set<'key> -> Set<'key> = \left ri
     let left_count = left.length
     let right_count = right.length
     assert (left_count <= 9223372036854775807 - right_count)
-    let mut left_chunks = chunk_list left
-    let mut right_chunks = chunk_list right
-    let mut left_keys: Vec<'key> = Vec.empty()
-    let mut right_keys: Vec<'key> = Vec.empty()
-    let upper = left_count + right_count
-    let single = upper <= SINGLE_LIMIT
-    let mut finished: Vec<Vec<'key>> = Vec.empty()
-    let mut current: Vec<'key> = Vec.with_cap (if single then upper elif upper < BULK_FILL then upper else BULK_FILL)
-    let mut total = 0
-    let mut more = true
-    while more do
-        match refill left_chunks left_keys with
-        | (rest, keys) ->
-            left_chunks = rest
-            left_keys = keys
-        match refill right_chunks right_keys with
-        | (rest, keys) ->
-            right_chunks = rest
-            right_keys = keys
-        let left_length = Vec.len left_keys
-        let right_length = Vec.len right_keys
-        if left_length == 0 && right_length == 0 then more = false
-        else
-            let order = if left_length == 0 then -1 else if right_length == 0 then 1 else compare_keys left_keys[left_length - 1] right_keys[right_length - 1]
-            if order >= 0 then
-                match Vec.pop left_keys with
-                | (remaining, value) ->
-                    left_keys = remaining
-                    let key = Maybe.get value
-                    assert (Eq.eq key key)
-                    current = Vec.push_owned key current
+    if left_count == 1 then assert (Eq.eq left.head[0] left.head[0])
+    if right_count == 1 then assert (Eq.eq right.head[0] right.head[0])
+    if left_count == 0 then right
+    elif right_count == 0 then left
+    elif right_count * 16 < left_count then drain_into_set right left false
+    elif left_count * 16 < right_count then drain_into_set left right true
+    else
+        let upper = left_count + right_count
+        let single = upper <= SINGLE_LIMIT
+        let init_cap = if single then upper elif upper < BULK_FILL then upper else BULK_FILL
+        let mut finished: Vec<Vec<'key>> = Vec.empty()
+        let mut current: Vec<'key> = Vec.with_cap init_cap
+        let mut total = 0
+        let mut l_buf = left.head
+        let mut l_rest = left.rest
+        let mut l_idx = 0
+        reverse_mut l_buf
+        let mut r_buf = right.head
+        let mut r_rest = right.rest
+        let mut r_idx = 0
+        reverse_mut r_buf
+        while Vec.len l_buf > 0 && Vec.len r_buf > 0 do
+            let l_last = Vec.len l_buf - 1
+            let r_last = Vec.len r_buf - 1
+            if Ord.lt l_buf[l_last] r_buf[r_last] then
+                match Vec.pop_mut l_buf with
+                | Maybe.Some key ->
+                    let (next_cur, next_fin) = flush_push_chunk key single current finished
+                    current = next_cur
+                    finished = next_fin
+                    total = total + 1
+                | Maybe.None -> ()
+                if Vec.len l_buf == 0 then
+                    let (nb, ni) = take_next_rev l_rest l_idx
+                    l_buf = nb
+                    l_idx = ni
+            elif Ord.lt r_buf[r_last] l_buf[l_last] then
+                match Vec.pop_mut r_buf with
+                | Maybe.Some key ->
+                    let (next_cur, next_fin) = flush_push_chunk key single current finished
+                    current = next_cur
+                    finished = next_fin
+                    total = total + 1
+                | Maybe.None -> ()
+                if Vec.len r_buf == 0 then
+                    let (nb, ni) = take_next_rev r_rest r_idx
+                    r_buf = nb
+                    r_idx = ni
             else
-                match Vec.pop right_keys with
-                | (remaining, value) ->
-                    right_keys = remaining
-                    let key = Maybe.get value
-                    assert (Eq.eq key key)
-                    current = Vec.push_owned key current
-            total = total + 1
-            if order == 0 then
-                match Vec.pop right_keys with
-                | (remaining, _duplicate) -> right_keys = remaining
-            if !single && Vec.len current == BULK_FILL then
-                finished = Vec.push_owned (reverse current) finished
-                current = Vec.with_cap BULK_FILL
-    if Vec.len current > 0 then finished = Vec.push_owned (reverse current) finished
-    from_chunks (reverse finished) total
+                match Vec.pop_mut l_buf with
+                | Maybe.Some key ->
+                    let (next_cur, next_fin) = flush_push_chunk key single current finished
+                    current = next_cur
+                    finished = next_fin
+                    total = total + 1
+                | Maybe.None -> ()
+                ignore (Vec.pop_mut r_buf)
+                if Vec.len l_buf == 0 then
+                    let (nb, ni) = take_next_rev l_rest l_idx
+                    l_buf = nb
+                    l_idx = ni
+                if Vec.len r_buf == 0 then
+                    let (nb, ni) = take_next_rev r_rest r_idx
+                    r_buf = nb
+                    r_idx = ni
+        let (buf1, fin1, n1) = drain_rev_buf l_buf single current finished
+        let (buf2, fin2, n2) = drain_rest_chunks l_rest l_idx single buf1 fin1
+        let (buf3, fin3, n3) = drain_rev_buf r_buf single buf2 fin2
+        let (buf4, fin4, n4) = drain_rest_chunks r_rest r_idx single buf3 fin3
+        total = total + n1 + n2 + n3 + n4
+        let final_chunks = if Vec.len buf4 > 0 then Vec.push_owned buf4 fin4 else fin4
+        from_chunks final_chunks total
 
-/// The key at `offset` of chunk `chunk`, copied. Like `append_keys`, it reads through its own parameter.
+/// The key at `offset` of chunk `chunk`, copied. Reads through its own parameter to avoid local-borrow retention.
 private def key_at :: Copy<'key> => ref Set<'key> -> i64 -> i64 -> 'key = \set chunk offset -> if chunk == 0 then set.head[offset] else set.rest[chunk - 1][offset]
 
-private def chunk_size :: ref Set<'key> -> i64 -> i64 = \set chunk -> if chunk == 0 then Vec.len set.head else Vec.len set.rest[chunk - 1]
+/// Appends keys `slice[from..]` into the chunked builder, reading through its own parameter so borrowed keys stay valid.
+private def push_slice_from :: Copy<'key> => ref ['key] -> i64 -> own bool -> own Vec<'key> -> own Vec<Vec<'key>> -> (Vec<'key> * Vec<Vec<'key>> * i64) = \slice from single current finished ->
+    let mut buf = current
+    let mut out = finished
+    let mut pos = from
+    let limit = slice.length
+    while pos < limit do
+        let (next_buf, next_out) = flush_push_chunk slice[pos] single buf out
+        buf = next_buf
+        out = next_out
+        pos = pos + 1
+    (buf, out, limit - from)
+
+private def select_lookup_left :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> own bool -> own bool -> own i64 -> Set<'key> = \left right include_equal single init_cap ->
+    let mut finished: Vec<Vec<'key>> = Vec.empty()
+    let mut current: Vec<'key> = Vec.with_cap init_cap
+    let mut total = 0
+    for key in Vec.as_slice left.head do
+        let (_, offset) = locate_checked right (ref key)
+        if (offset >= 0) == include_equal then
+            let (next_cur, next_fin) = flush_push_chunk key single current finished
+            current = next_cur
+            finished = next_fin
+            total = total + 1
+    for chunk in Vec.as_slice left.rest do
+        for key in Vec.as_slice chunk do
+            let (_, offset) = locate_checked right (ref key)
+            if (offset >= 0) == include_equal then
+                let (next_cur, next_fin) = flush_push_chunk key single current finished
+                current = next_cur
+                finished = next_fin
+                total = total + 1
+    let final_chunks = if Vec.len current > 0 then Vec.push_owned current finished else finished
+    from_chunks final_chunks total
+
+private def select_lookup_right :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> own bool -> own i64 -> Set<'key> = \left right single init_cap ->
+    let mut finished: Vec<Vec<'key>> = Vec.empty()
+    let mut current: Vec<'key> = Vec.with_cap init_cap
+    let mut total = 0
+    for key in Vec.as_slice right.head do
+        let (chunk, offset) = locate_checked left (ref key)
+        if offset >= 0 then
+            let (next_cur, next_fin) = flush_push_chunk (key_at left chunk offset) single current finished
+            current = next_cur
+            finished = next_fin
+            total = total + 1
+    for rchunk in Vec.as_slice right.rest do
+        for key in Vec.as_slice rchunk do
+            let (chunk, offset) = locate_checked left (ref key)
+            if offset >= 0 then
+                let (next_cur, next_fin) = flush_push_chunk (key_at left chunk offset) single current finished
+                current = next_cur
+                finished = next_fin
+                total = total + 1
+    let final_chunks = if Vec.len current > 0 then Vec.push_owned current finished else finished
+    from_chunks final_chunks total
+
+private def clone_set :: Copy<'key> => ref Set<'key> -> Set<'key> = \set ->
+    if set.length == 0 then empty()
+    else
+        let mut head = Vec.with_cap (Vec.len set.head)
+        for key in Vec.as_slice set.head do Vec.__push_within key head
+        let rlen = Vec.len set.rest
+        let mut rest: Vec<Vec<'key>> = Vec.with_cap rlen
+        for chunk in Vec.as_slice set.rest do
+            let mut copy_chunk = Vec.with_cap (Vec.len chunk)
+            for key in Vec.as_slice chunk do Vec.__push_within key copy_chunk
+            Vec.__push_within copy_chunk rest
+        Set { head: head, rest: rest, length: set.length }
+
+/// Merges two slices `(l_slice[l_off..], r_slice[r_off..])`, returning `(new_l_off, new_r_off, new_buf, new_finished, added)`.
+private def merge_select_slices :: (Ord<'key>, Copy<'key>) => ref ['key] -> i64 -> ref ['key] -> i64 -> own bool -> own bool -> own Vec<'key> -> own Vec<Vec<'key>> -> (i64 * i64 * Vec<'key> * Vec<Vec<'key>> * i64) = \l_slice l_start r_slice r_start include_equal single current finished ->
+    let mut lo = l_start
+    let mut ro = r_start
+    let mut buf = current
+    let mut out = finished
+    let mut added = 0
+    let l_len = l_slice.length
+    let r_len = r_slice.length
+    if Ord.lt r_slice[r_len - 1] l_slice[lo] then
+        return (lo, r_len, buf, out, 0)
+    if Ord.lt l_slice[l_len - 1] r_slice[ro] then
+        if include_equal then return (l_len, ro, buf, out, 0)
+        else
+            let (next_buf, next_out, n) = push_slice_from l_slice lo single buf out
+            return (l_len, ro, next_buf, next_out, n)
+    while lo < l_len && ro < r_len do
+        if Ord.lt l_slice[lo] r_slice[ro] then
+            if !include_equal then
+                let (next_buf, next_out) = flush_push_chunk l_slice[lo] single buf out
+                buf = next_buf
+                out = next_out
+                added = added + 1
+            lo = lo + 1
+        elif Ord.lt r_slice[ro] l_slice[lo] then
+            ro = ro + 1
+        else
+            if include_equal then
+                let (next_buf, next_out) = flush_push_chunk l_slice[lo] single buf out
+                buf = next_buf
+                out = next_out
+                added = added + 1
+            lo = lo + 1
+            ro = ro + 1
+    (lo, ro, buf, out, added)
 
 private def select :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> bool -> Set<'key> = \left right include_equal ->
     let left_count = left.length
     let right_count = right.length
-    let capacity = if include_equal && right_count < left_count then right_count else left_count
-    let single = capacity <= SINGLE_LIMIT
-    let mut finished: Vec<Vec<'key>> = Vec.empty()
-    let mut current: Vec<'key> = Vec.with_cap (if single then capacity elif capacity < BULK_FILL then capacity else BULK_FILL)
-    let mut total = 0
-    let mut left_index = 0
-    let mut left_chunk = 0
-    let mut left_offset = 0
-    let mut right_index = 0
-    let mut right_chunk = 0
-    let mut right_offset = 0
-    while left_index < left_count do
-        let keys = chunk_of left left_chunk
-        let key = ref keys[left_offset]
-        assert (Eq.eq key key)
-        let order =
-            if right_index >= right_count then -1
-            else
-                let other = chunk_of right right_chunk
-                compare_keys key other[right_offset]
-        if order <= 0 then
-            if (order == 0) == include_equal then
-                current = Vec.push_owned (key_at left left_chunk left_offset) current
-                total = total + 1
-                if !single && Vec.len current == BULK_FILL then
-                    finished = Vec.push_owned current finished
-                    current = Vec.with_cap BULK_FILL
-            left_index = left_index + 1
-            if left_offset + 1 < chunk_size left left_chunk then left_offset = left_offset + 1
-            else
-                left_chunk = left_chunk + 1
-                left_offset = 0
-        if order >= 0 then
-            right_index = right_index + 1
-            if right_index < right_count then
-                if right_offset + 1 < chunk_size right right_chunk then right_offset = right_offset + 1
-                else
-                    right_chunk = right_chunk + 1
-                    right_offset = 0
-    if Vec.len current > 0 then finished = Vec.push_owned current finished
-    from_chunks finished total
+    if left_count == 1 then assert (Eq.eq left.head[0] left.head[0])
+    if right_count == 1 then assert (Eq.eq right.head[0] right.head[0])
+    if left_count == 0 then empty()
+    elif right_count == 0 then if include_equal then empty() else clone_set left
+    else
+        let capacity = if include_equal && right_count < left_count then right_count else left_count
+        let single = capacity <= SINGLE_LIMIT
+        let init_cap = if single then capacity elif capacity < BULK_FILL then capacity else BULK_FILL
+        if left_count * 16 < right_count then select_lookup_left left right include_equal single init_cap
+        elif include_equal && right_count * 16 < left_count then select_lookup_right left right single init_cap
+        else
+            let mut finished: Vec<Vec<'key>> = Vec.empty()
+            let mut current: Vec<'key> = Vec.with_cap init_cap
+            let mut total = 0
+            let l_chunks = chunk_total left
+            let r_chunks = chunk_total right
+            let mut lc = 0
+            let mut lo = 0
+            let mut rc = 0
+            let mut ro = 0
+            while lc < l_chunks && rc < r_chunks do
+                let l_slice = Vec.as_slice (chunk_of left lc)
+                let r_slice = Vec.as_slice (chunk_of right rc)
+                let (nlo, nro, next_buf, next_fin, added) = merge_select_slices l_slice lo r_slice ro include_equal single current finished
+                current = next_buf
+                finished = next_fin
+                total = total + added
+                if nlo >= l_slice.length then
+                    lc = lc + 1
+                    lo = 0
+                else lo = nlo
+                if nro >= r_slice.length then
+                    rc = rc + 1
+                    ro = 0
+                else ro = nro
+            if !include_equal then
+                while lc < l_chunks do
+                    let l_slice = Vec.as_slice (chunk_of left lc)
+                    let (next_buf, next_fin, added) = push_slice_from l_slice lo single current finished
+                    current = next_buf
+                    finished = next_fin
+                    total = total + added
+                    lc = lc + 1
+                    lo = 0
+            let final_chunks = if Vec.len current > 0 then Vec.push_owned current finished else finished
+            from_chunks final_chunks total
 
 /// The keys that are in both `left` and `right`.
 ///
@@ -525,21 +753,29 @@ def difference :: (Ord<'key>, Copy<'key>) => ref Set<'key> -> ref Set<'key> -> S
 record Iter<'key> { r } {
     set: ref { r } Set<'key>,
     chunk: i64,
-    offset: i64
+    offset: i64,
+    chunk_len: i64,
+    total_chunks: i64
 }
 
 instance Iterator<Iter<'key>, ref 'key> {
     fn next self =
-        let chunk = self.chunk
-        if chunk < chunk_total self.set then
-            let offset = self.offset
+        let offset = self.offset
+        if offset < self.chunk_len then
+            let chunk = self.chunk
             let keys = chunk_of self.set chunk
             let item = ref keys[offset]
-            if offset + 1 < Vec.len keys then
-                self.offset = offset + 1
+            let next_offset = offset + 1
+            if next_offset < self.chunk_len then
+                self.offset = next_offset
             else
-                self.chunk = chunk + 1
-                self.offset = 0
+                let next_chunk = chunk + 1
+                if next_chunk < self.total_chunks then
+                    self.chunk = next_chunk
+                    self.offset = 0
+                    self.chunk_len = Vec.len (chunk_of self.set next_chunk)
+                else
+                    self.offset = next_offset
             Maybe.Some item
         else Maybe.None
 }
@@ -554,7 +790,7 @@ instance Iterator<Iter<'key>, ref 'key> {
 /// for key in Set.iter set do text = $"{text}{key}"
 /// text
 /// ```
-def iter { r } :: ref { r } Set<'key> -> Iter<'key> { r } = \set -> Iter { set, chunk: 0, offset: 0 }
+def iter { r } :: ref { r } Set<'key> -> Iter<'key> { r } = \set -> Iter { set, chunk: 0, offset: 0, chunk_len: Vec.len set.head, total_chunks: chunk_total set }
 
 /// Whether the chunks obey their rules: 1 to 1,024 keys in a single-layer `head` when `rest` is empty, or 1 to 512 keys
 /// per chunk with more than 256 keys in any two neighbours when `rest` is non-empty, strictly ascending keys, and `length`

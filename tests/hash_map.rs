@@ -690,3 +690,135 @@ test "HashMap try_insert handles empty existing new resize and collisions" =
         }
     }
 }
+
+/// PS16: `HashMap.insert_mut` (`Array.replace_in` + restore `old_key`), `HashMap.insert` (direct
+/// `.value = value`), `HashSet.insert_mut` (no rewrite on hit), and packed slot fingerprints
+/// perform zero clones/allocations on existing-key updates while preserving old keys and exact
+/// drop counts across B1/B2 boundaries on native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn ps16_hashmap_zero_clone_update_old_key_preservation_and_fingerprints() {
+    let source = r#"record TrackedKey { id: i64, tag: string, drops: Arc<Atomic<i64>> }
+instance Eq<TrackedKey> {
+    fn eq a b = a.id == b.id
+    fn ne a b = a.id != b.id
+}
+instance Hash<TrackedKey> {
+    fn hash k = Hash.hash (ref k.id)
+}
+instance Drop<TrackedKey> {
+    fn drop k =
+        let _ = Atomic.fetch_add (Arc.get (ref k.drops)) 1
+}
+
+record TrackedVal { id: i64, text: string, drops: Arc<Atomic<i64>> }
+instance Drop<TrackedVal> {
+    fn drop v =
+        let _ = Atomic.fetch_add (Arc.get (ref v.drops)) 1
+}
+
+def make_key :: own i64 -> own string -> ref Arc<Atomic<i64>> -> TrackedKey
+fn make_key id tag drops = TrackedKey { id: id, tag: tag, drops: Arc.share drops }
+
+def make_val :: own i64 -> own string -> ref Arc<Atomic<i64>> -> TrackedVal
+fn make_val id text drops = TrackedVal { id: id, text: text, drops: Arc.share drops }
+
+test "PS16 HashMap.insert_mut existing non-Copy key updates with 0 allocs and keeps old key" =
+    let kdrops = Arc.new (Atomic.create 0)
+    let vdrops = Arc.new (Atomic.create 0)
+    let mut map: HashMap<TrackedKey, TrackedVal> = HashMap.with_cap 16
+    let k0 = make_key 7 "old_key_non_sso_0123456789abcdef" (ref kdrops)
+    let v0 = make_val 10 "old_val_non_sso_0123456789abcdef" (ref vdrops)
+    let _ = HashMap.insert_mut k0 v0 (ref mut map)
+    let new_k = make_key 7 "new_key_non_sso_0123456789abcdef" (ref kdrops)
+    let new_v = make_val 20 "new_val_non_sso_0123456789abcdef" (ref vdrops)
+    let snap = Alloc.snapshot ()
+    let old_opt = HashMap.insert_mut new_k new_v (ref mut map)
+    let used = Alloc.since snap
+    let alloc_ok = used.allocs == 0 && used.reallocs == 0
+    // Incoming duplicate key was dropped once; old key stays in map; old value was returned.
+    let drop_mid_ok = Atomic.load (Arc.get (ref kdrops)) == 1 && Atomic.load (Arc.get (ref vdrops)) == 0
+    let old_val_ok =
+        match old_opt with
+        | Maybe.Some ov -> ov.id == 20 - 10 && ov.text == "old_val_non_sso_0123456789abcdef"
+        | Maybe.None -> false
+    // Verify old key representative and new value are stored via both fold and iter.
+    let fold_tag = HashMap.fold (\acc k v -> if k.id == 7 && v.id == 20 then $"{acc}{k.tag}" else acc) "" (ref map)
+    let mut iter_tag = ""
+    for (k, v) in HashMap.iter (ref map) do
+        if k.id == 7 && v.id == 20 then iter_tag = $"{iter_tag}{k.tag}"
+    let rep_ok = fold_tag == "old_key_non_sso_0123456789abcdef" && iter_tag == "old_key_non_sso_0123456789abcdef"
+    // Also test owned HashMap.insert existing-key overwrite: 0 allocs, keeps old key.
+    let new_k2 = make_key 7 "third_key_non_sso_0123456789abcd" (ref kdrops)
+    let new_v2 = make_val 30 "third_val_non_sso_0123456789abcd" (ref vdrops)
+    let snap2 = Alloc.snapshot ()
+    map = HashMap.insert new_k2 new_v2 map
+    let used2 = Alloc.since snap2
+    let owned_ok = used2.allocs == 0 && used2.reallocs == 0
+        && Atomic.load (Arc.get (ref kdrops)) == 2
+        && Atomic.load (Arc.get (ref vdrops)) == 2
+    let final_tag = HashMap.fold (\acc k v -> if k.id == 7 && v.id == 30 then $"{acc}{k.tag}" else acc) "" (ref map)
+    HashMap.clear_mut (ref mut map)
+    let final_drops_ok = Atomic.load (Arc.get (ref kdrops)) == 3 && Atomic.load (Arc.get (ref vdrops)) == 3
+    Test.is_true (alloc_ok && drop_mid_ok && old_val_ok && rep_ok && owned_ok && final_tag == "old_key_non_sso_0123456789abcdef" && final_drops_ok)
+
+test "PS16 HashSet.insert_mut skips rewrite on existing non-Copy key and keeps old key" =
+    let kdrops = Arc.new (Atomic.create 0)
+    let mut set: HashSet<TrackedKey> = HashSet.with_cap 16
+    let added1 = HashSet.insert_mut (make_key 42 "first_set_key_0123456789abcdef" (ref kdrops)) (ref mut set)
+    let dup_k = make_key 42 "second_set_key_0123456789abcde" (ref kdrops)
+    let snap = Alloc.snapshot ()
+    let added2 = HashSet.insert_mut dup_k (ref mut set)
+    let used = Alloc.since snap
+    let tag = HashSet.fold (\acc k -> $"{acc}{k.tag}") "" (ref set)
+    HashSet.clear_mut (ref mut set)
+    Test.is_true (added1 && !added2 && used.allocs == 0 && used.reallocs == 0 && tag == "first_set_key_0123456789abcdef" && Atomic.load (Arc.get (ref kdrops)) == 2)
+
+record SameBucketKey { id: i64, hi: i64u } deriving (Eq)
+instance Hash<SameBucketKey> {
+    fn hash k = (k.hi <<< 32) | 5i64u
+}
+
+test "PS16 packed slot fingerprints handle collisions and relink across B1 and B2" =
+    let mut map: HashMap<SameBucketKey, i64> = HashMap.empty()
+    for i in 0 ..< 80 do
+        map = HashMap.insert (SameBucketKey { id: i, hi: (i * 17) as i64u }) (i * 3) map
+    let mut ok = HashMap.len (ref map) == 80
+    // Remove every third key to exercise backward-shift + relink with packed tags.
+    for i in 0 ..< 80 do
+        if i % 3 == 0 then
+            let k = SameBucketKey { id: i, hi: (i * 17) as i64u }
+            map = HashMap.remove_ref (ref k) map
+    for i in 0 ..< 80 do
+        let k = SameBucketKey { id: i, hi: (i * 17) as i64u }
+        if i % 3 == 0 then
+            ok = ok && !(HashMap.has_ref (ref k) (ref map))
+        else
+            ok = ok && Maybe.or (-1) (HashMap.get_ref (ref k) (ref map)) == i * 3
+    Test.is_true ok
+"#;
+    let module = analyze_with_edition(source, Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
