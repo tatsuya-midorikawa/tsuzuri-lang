@@ -111,6 +111,18 @@ impl Names {
         self.module_packages.get(module).copied()
     }
 
+    /// Whether `requester` and `target` belong to the same package (E45 `@opaque` boundary).
+    pub(in crate::check) fn same_package(&self, requester: &str, target: &str) -> bool {
+        if requester == target {
+            return true;
+        }
+        match (self.owner(requester), self.owner(target)) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// `owner` when `module` is of a dependency package: the root package, which no package
     /// depends on, has `None`.
     pub(in crate::check) fn dependency(&self, module: &str) -> Option<usize> {
@@ -1901,7 +1913,21 @@ impl Names {
             |case| case.info.module.as_str(),
             |case| case.info.visible_from(module),
         ) {
-            Choice::Found(case, _) => Ok(Some(case)),
+            Choice::Found(case, _) => {
+                if self.opaque_unions.contains(&case.info.id)
+                    && !self.same_package(module, &case.info.module)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::OpaqueTypeInternalsPrivate,
+                        format!(
+                            "internals of '@opaque' union '{}' are private to its declaring package",
+                            type_display(&case.info.name)
+                        ),
+                        span,
+                    ));
+                }
+                Ok(Some(case))
+            }
             Choice::Hidden(case) => Err(case.info.private_error("union case", span)),
             Choice::Missing => Ok(None),
             Choice::Ambiguous(visible, _) => Err(Diagnostic::of(
@@ -1965,6 +1991,16 @@ impl Names {
         let Some(info) = self.unions.get(&format!("{module}.{union}")) else {
             return Ok(None);
         };
+        if self.opaque_unions.contains(&info.id) && !self.same_package(requester, module) {
+            return Err(Diagnostic::of(
+                DiagnosticKind::OpaqueTypeInternalsPrivate,
+                format!(
+                    "internals of '@opaque' union '{}' are private to its declaring package",
+                    type_display(&info.name)
+                ),
+                span,
+            ));
+        }
         let case = self
             .cases
             .get(&format!("{module}.{name}"))
@@ -2081,6 +2117,18 @@ impl Names {
             let case = self.cases.get(&full);
             if let Some(case) = case {
                 case.info.require_visible("union case", requester, span)?;
+                if self.opaque_unions.contains(&case.info.id)
+                    && !self.same_package(requester, &case.info.module)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::OpaqueTypeInternalsPrivate,
+                        format!(
+                            "internals of '@opaque' union '{}' are private to its declaring package",
+                            type_display(&case.info.name)
+                        ),
+                        span,
+                    ));
+                }
             }
             case
         } else {

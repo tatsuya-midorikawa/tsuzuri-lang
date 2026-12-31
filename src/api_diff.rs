@@ -304,6 +304,12 @@ struct Item {
     /// `@must_consume` on a `record`, `union`, or `extern type` (A63): adding it breaks callers
     /// that drop values implicitly; removing it is compatible.
     must_consume: bool,
+    /// `@opaque` on a `record` or `union` (E45): adding it hides fields/variants from other
+    /// packages (breaking); removing it is compatible.
+    opaque: bool,
+    /// `@inlinable` on a top-level `def` (E45): removing it breaks cross-package inlining and
+    /// `.tzapi` source-body exposure; adding it is compatible.
+    inlinable: bool,
     /// `@consumes` / `@consumes(1, 3)` on an `extern def` (A63): `None` when absent, `Some(vec)`
     /// with 1-based positions (empty vec for bare `@consumes`).
     extern_consumes: Option<Vec<u32>>,
@@ -373,6 +379,8 @@ impl Item {
             packed: None,
             soa: false,
             must_consume: false,
+            opaque: false,
+            inlinable: false,
             extern_consumes: None,
             constant: false,
             borrowing_defaults: Vec::new(),
@@ -429,6 +437,12 @@ impl Item {
         }
         if self.must_consume {
             text.push_str("@must_consume ");
+        }
+        if self.opaque {
+            text.push_str("@opaque ");
+        }
+        if self.inlinable {
+            text.push_str("@inlinable ");
         }
         if let Some(positions) = &self.extern_consumes {
             if positions.is_empty() {
@@ -1953,6 +1967,7 @@ fn add_items(
         }
         item.exported = declaration.exported;
         item.constant = declaration.constant;
+        item.inlinable = declaration.inlinable.is_some();
         item.purity = declaration.purity;
         item.stage_arity =
             (!declaration.purity.is_normal()).then_some(declaration.parameters.len());
@@ -2339,28 +2354,31 @@ fn add_items(
         item.packed = declaration.packed.map(|(backing, _)| backing);
         item.soa = declaration.soa.is_some();
         item.must_consume = declaration.must_consume.is_some();
-        for (field, ty) in declaration.fields.iter().zip(types) {
-            let field_spec = match (declaration.packed, &field.ty.kind, field.bits) {
-                (Some((backing, _)), TypeExprKind::Length(w), _) => {
-                    format!("{} @bits({w})", backing.name())
-                }
-                (_, _, Some((w, _))) => format!("{ty} @bits({w})"),
-                _ => ty,
-            };
-            let mut member = Member::new(
-                "field",
-                field.name.text.clone(),
-                format!(
-                    "{}{}{}: {field_spec}",
-                    json_text(field.json.as_ref()),
-                    if field.mutable { "mut " } else { "" },
-                    field.name.text,
-                ),
-            );
-            member.contract = effective
-                .and_then(|resolved| resolved.contracts.get(&api_key(field.name.span)))
-                .cloned();
-            item.members.push(member);
+        item.opaque = declaration.opaque.is_some();
+        if !item.opaque {
+            for (field, ty) in declaration.fields.iter().zip(types) {
+                let field_spec = match (declaration.packed, &field.ty.kind, field.bits) {
+                    (Some((backing, _)), TypeExprKind::Length(w), _) => {
+                        format!("{} @bits({w})", backing.name())
+                    }
+                    (_, _, Some((w, _))) => format!("{ty} @bits({w})"),
+                    _ => ty,
+                };
+                let mut member = Member::new(
+                    "field",
+                    field.name.text.clone(),
+                    format!(
+                        "{}{}{}: {field_spec}",
+                        json_text(field.json.as_ref()),
+                        if field.mutable { "mut " } else { "" },
+                        field.name.text,
+                    ),
+                );
+                member.contract = effective
+                    .and_then(|resolved| resolved.contracts.get(&api_key(field.name.span)))
+                    .cloned();
+                item.members.push(member);
+            }
         }
         item.derives = derives(&declaration.derives);
         add(item);
@@ -2396,20 +2414,23 @@ fn add_items(
         let mut item = Item::new("union", qualified(&declaration.name.text), header)
             .documented(declaration.doc.as_ref());
         item.must_consume = declaration.must_consume.is_some();
-        for (case, payload) in declaration.cases.iter().zip(payloads) {
-            let mut member = Member::new(
-                "case",
-                case.name.text.clone(),
-                format!(
-                    "{}{}{payload}",
-                    json_text(case.json.as_ref()),
-                    case.name.text
-                ),
-            );
-            member.contract = effective
-                .and_then(|resolved| resolved.contracts.get(&api_key(case.name.span)))
-                .cloned();
-            item.members.push(member);
+        item.opaque = declaration.opaque.is_some();
+        if !item.opaque {
+            for (case, payload) in declaration.cases.iter().zip(payloads) {
+                let mut member = Member::new(
+                    "case",
+                    case.name.text.clone(),
+                    format!(
+                        "{}{}{payload}",
+                        json_text(case.json.as_ref()),
+                        case.name.text
+                    ),
+                );
+                member.contract = effective
+                    .and_then(|resolved| resolved.contracts.get(&api_key(case.name.span)))
+                    .cloned();
+                item.members.push(member);
+            }
         }
         item.derives = derives(&declaration.derives);
         add(item);
@@ -2983,15 +3004,18 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         .iter()
         .enumerate()
         .all(|(i, m)| new.members.get(i).is_some_and(|nm| nm.name == m.name));
+    let unopaqued = old.opaque && !new.opaque;
     for (new_index, member) in new.members.iter().enumerate() {
         if before.contains_key(&member.name) {
             continue;
         }
         let (breaking, note) = match member.kind {
+            "field" if unopaqued => (false, ""),
             "field" => (
                 true,
                 "constructions of the record without it stop compiling",
             ),
+            "case" if unopaqued => (false, ""),
             "case" => (true, "exhaustive matches over the union stop compiling"),
             // M02: a member of an extern class or category only adds a method to call.
             "objc member" => (false, ""),
@@ -3533,6 +3557,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         || old.packed != new.packed
         || old.soa != new.soa
         || old.must_consume != new.must_consume
+        || old.opaque != new.opaque
+        || old.inlinable != new.inlinable
         || old.extern_consumes != new.extern_consumes
         || old.constant != new.constant
         || borrowing_defaults_changed
@@ -3575,6 +3601,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && old.packed == new.packed
             && old.soa == new.soa
             && old.must_consume >= new.must_consume
+            && old.opaque >= new.opaque
+            && old.inlinable <= new.inlinable
             && old.extern_consumes == new.extern_consumes
             && old.constant <= new.constant
             && !borrowing_defaults_changed
@@ -3641,6 +3669,14 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "type now requires callers to explicitly consume every value ('@must_consume')"
             } else if old.must_consume && !new.must_consume {
                 "type no longer requires explicit consumption ('@must_consume' removed)"
+            } else if !old.opaque && new.opaque {
+                "type internals are now hidden from other packages ('@opaque')"
+            } else if old.opaque && !new.opaque {
+                "type internals are now exposed to other packages ('@opaque' removed)"
+            } else if old.inlinable && !new.inlinable {
+                "function body is no longer exposed across package boundaries ('@inlinable' removed)"
+            } else if !old.inlinable && new.inlinable {
+                "function body is now exposed across package boundaries ('@inlinable')"
             } else if old.extern_consumes != new.extern_consumes {
                 "consumed handle parameter contract ('@consumes') changes"
             } else if added_obligation {

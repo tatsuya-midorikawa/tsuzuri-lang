@@ -239,6 +239,7 @@ impl Parser<'_> {
             doc: None,
             visibility: function.visibility,
             must_consume: None,
+            opaque: None,
             name: union_name,
             parameters,
             regions: Vec::new(),

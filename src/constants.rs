@@ -678,6 +678,7 @@ fn check_constant_lambdas_ownership(
         derived_ord_fast: BTreeMap::new(),
         must_consume_handles: types.must_consume_handles.clone(),
         inlined: Default::default(),
+        tzapi_packages: Vec::new(),
     };
     crate::ownership::check(&shell)
 }

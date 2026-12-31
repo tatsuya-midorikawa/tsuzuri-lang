@@ -8,7 +8,7 @@ use crate::check::{
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::interval::Flags;
 use crate::overflow;
-use crate::syntax::{BinaryOp, HandleKind, StringLiteral, UnaryOp};
+use crate::syntax::{BinaryOp, HandleKind, Provenance, StringLiteral, UnaryOp};
 use crate::trap::{TrapKind, TrapSource};
 
 #[path = "llvm_traps.rs"]
@@ -40,6 +40,7 @@ pub(crate) mod last_use;
 mod simplify;
 pub use debug::{with_cfguard, with_codeview};
 pub use drop_plan::{DropPlanMode, ENVIRONMENT_VARIABLE as DROP_PLAN_VARIABLE};
+pub(crate) use layout::{opaque_abi_repr_of, target_scope_for};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
 pub use simplify::{
     ENVIRONMENT_VARIABLE as SIMPLIFY_VARIABLE, Effort as SimplifyEffort,
@@ -773,8 +774,77 @@ fn extract_param_types(params: &str) -> String {
 /// `$tz.weak.<name> = comdat any`, and `@<name>` becomes a `weak` alias to `@tz.weak.<name>`: every
 /// Tsuzuri object names the same coalesced fallback `tz.weak.<name>`, while a strong host definition
 /// still overrides `@<name>`.
+fn format_llvm_sym(sigil: char, raw: &str, force_quote: bool) -> String {
+    let needs_quote = force_quote
+        || raw.is_empty()
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$' | b'-'));
+    if needs_quote {
+        format!("{sigil}\"{raw}\"")
+    } else {
+        format!("{sigil}{raw}")
+    }
+}
+
+fn extract_alias_ret_type(ret_prefix: &str) -> &str {
+    let mut rest = ret_prefix.trim();
+    loop {
+        if let Some(after) = [
+            "fastcc ",
+            "ccc ",
+            "coldcc ",
+            "tailcc ",
+            "swiftcc ",
+            "win64cc ",
+            "x86_64_sysvcc ",
+            "dso_local ",
+            "dso_preemptable ",
+            "noundef ",
+            "noalias ",
+            "nonnull ",
+            "signext ",
+            "zeroext ",
+            "inreg ",
+        ]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix))
+        {
+            rest = after.trim_start();
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("align ") {
+            let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 {
+                rest = after[digits..].trim_start();
+                continue;
+            }
+        }
+        if let Some(after) = [
+            "range(",
+            "dereferenceable(",
+            "dereferenceable_or_null(",
+            "sret(",
+            "byval(",
+        ]
+        .iter()
+        .find_map(|prefix| rest.strip_prefix(prefix))
+            && let Some(close) = after.find(')')
+        {
+            rest = after[close + 1..].trim_start();
+            continue;
+        }
+        break;
+    }
+    extract_llvm_type(rest)
+}
+
 pub(crate) fn with_coff_comdats(ir: &str) -> String {
-    if !ir.contains("define weak ") && !ir.contains(" = weak ") {
+    if !ir.contains("define weak ")
+        && !ir.contains("define weak_odr ")
+        && !ir.contains(" = weak ")
+        && !ir.contains(" = weak_odr ")
+    {
         return ir.to_owned();
     }
     let mut output = String::with_capacity(ir.len() + 1024);
@@ -782,21 +852,25 @@ pub(crate) fn with_coff_comdats(ir: &str) -> String {
     let mut aliases = Vec::new();
     let mut seen = BTreeSet::new();
     for line in ir.lines() {
-        if let Some(after_weak) = line.strip_prefix("define weak ")
+        if let Some(after_weak) = line
+            .strip_prefix("define weak_odr ")
+            .or_else(|| line.strip_prefix("define weak "))
             && let (visibility, after_vis) = after_weak
                 .strip_prefix("hidden ")
                 .map_or(("", after_weak), |rest| ("hidden ", rest))
             && let Some((ret_ty, after_at)) = after_vis.split_once(" @")
-            && let Some((name, _)) = after_at.split_once('(')
-            && !name.is_empty()
+            && let Some((name_token, _)) = after_at.split_once('(')
+            && !name_token.is_empty()
         {
-            debug_assert!(
-                !name.starts_with('"'),
-                "unexpected quoted weak function name: {line}"
-            );
+            let was_quoted = name_token.starts_with('"') && name_token.ends_with('"');
+            let raw_name = name_token
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(name_token);
             let ret_ty = ret_ty.trim();
+            let alias_ret_ty = extract_alias_ret_type(ret_ty);
             let at_index = line.len() - after_at.len() - 1;
-            let params_open = at_index + 1 + name.len();
+            let params_open = at_index + 1 + name_token.len();
             let mut depth = 0i32;
             let mut params_close = params_open;
             for (offset, byte) in line[params_open..].bytes().enumerate() {
@@ -833,56 +907,75 @@ pub(crate) fn with_coff_comdats(ir: &str) -> String {
                 "unexpected weak function header without '{{': {line}"
             );
             if let Some(index) = insert_at {
-                let fallback = format!("tz.weak.{name}");
+                let fallback_raw = format!("tz.weak.{raw_name}");
+                let fallback_at = format_llvm_sym('@', &fallback_raw, was_quoted);
+                let orig_at = format_llvm_sym('@', raw_name, was_quoted);
+                let comdat_sym = format_llvm_sym('$', &fallback_raw, was_quoted);
                 let _ = write!(
                     output,
-                    "define hidden {ret_ty} @{fallback}{}",
+                    "define hidden {ret_ty} {fallback_at}{}",
                     &line[params_open..index]
                 );
                 if !line[after_params..index].contains(" comdat") {
                     output.push_str(" comdat");
                 }
                 let _ = writeln!(output, "{}", &line[index..]);
-                if seen.insert(name.to_owned()) {
+                if seen.insert(raw_name.to_owned()) {
                     aliases.push(format!(
-                        "@{name} = weak {visibility}alias {ret_ty} ({param_types}), ptr @{fallback}"
+                        "{orig_at} = weak {visibility}alias {alias_ret_ty} ({param_types}), ptr {fallback_at}"
                     ));
-                    comdats.push(fallback);
+                    comdats.push(comdat_sym);
                 }
                 continue;
             }
         } else if let Some((lhs, rhs)) = line.split_once(" = ")
-            && let Some(name) = lhs.strip_prefix('@')
-            && !name.is_empty()
-            && let Some((visibility, after_global)) = rhs
-                .strip_prefix("weak hidden global ")
-                .map(|rest| ("hidden ", rest))
-                .or_else(|| rhs.strip_prefix("weak global ").map(|rest| ("", rest)))
+            && let Some(name_token) = lhs.strip_prefix('@')
+            && !name_token.is_empty()
+            && let Some(after_weak) = rhs
+                .strip_prefix("weak_odr ")
+                .or_else(|| rhs.strip_prefix("weak "))
+            && let (visibility, after_vis) = after_weak
+                .strip_prefix("hidden ")
+                .map_or(("", after_weak), |rest| ("hidden ", rest))
+            && let Some((kind_prefix, after_kind)) = [
+                "unnamed_addr constant ",
+                "local_unnamed_addr constant ",
+                "constant ",
+                "unnamed_addr global ",
+                "local_unnamed_addr global ",
+                "global ",
+            ]
+            .iter()
+            .find_map(|prefix| after_vis.strip_prefix(prefix).map(|rest| (*prefix, rest)))
         {
-            debug_assert!(
-                !name.starts_with('"'),
-                "unexpected quoted weak global name: {line}"
-            );
-            let ty = extract_llvm_type(after_global);
-            let fallback = format!("tz.weak.{name}");
-            let insert_at = [after_global.find(", align "), after_global.find(", !")]
+            let was_quoted = name_token.starts_with('"') && name_token.ends_with('"');
+            let raw_name = name_token
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(name_token);
+            let ty = extract_llvm_type(after_kind);
+            let fallback_raw = format!("tz.weak.{raw_name}");
+            let fallback_at = format_llvm_sym('@', &fallback_raw, was_quoted);
+            let orig_at = format_llvm_sym('@', raw_name, was_quoted);
+            let comdat_sym = format_llvm_sym('$', &fallback_raw, was_quoted);
+            let insert_at = [after_kind.find(", align "), after_kind.find(", !")]
                 .into_iter()
                 .flatten()
                 .min()
-                .unwrap_or(after_global.len());
+                .unwrap_or(after_kind.len());
             output.push_str(&format!(
-                "@{fallback} = hidden global {}",
-                &after_global[..insert_at]
+                "{fallback_at} = hidden {kind_prefix}{}",
+                &after_kind[..insert_at]
             ));
-            if !after_global.contains(", comdat") {
+            if !after_kind.contains(", comdat") {
                 output.push_str(", comdat");
             }
-            let _ = writeln!(output, "{}", &after_global[insert_at..]);
-            if seen.insert(name.to_owned()) {
+            let _ = writeln!(output, "{}", &after_kind[insert_at..]);
+            if seen.insert(raw_name.to_owned()) {
                 aliases.push(format!(
-                    "@{name} = weak {visibility}alias {ty}, ptr @{fallback}"
+                    "{orig_at} = weak {visibility}alias {ty}, ptr {fallback_at}"
                 ));
-                comdats.push(fallback);
+                comdats.push(comdat_sym);
             }
             continue;
         }
@@ -892,7 +985,7 @@ pub(crate) fn with_coff_comdats(ir: &str) -> String {
         let _ = writeln!(output, "{alias}");
     }
     for comdat in comdats {
-        let _ = writeln!(output, "${comdat} = comdat any");
+        let _ = writeln!(output, "{comdat} = comdat any");
     }
     output
 }
@@ -2789,7 +2882,7 @@ pub fn emit_test_runner_with(
     let traps = options.trap_sources.filter(|_| !options.wasm);
     // B10: a runner of a program with `Domain.run` runs on the tracked heap, and its traps return to the
     // innermost domain; without a source map a site's text is its reason.
-    let domain = !crate::check::domain_calls(module).is_empty();
+    let domain = module_has_domain_calls(module);
     if domain && options.wasm {
         return Err(domain_unsupported(
             module,
@@ -2887,7 +2980,7 @@ fn emit_bench_runner_in(
         ));
     }
     // B10: as a test runner, a bench runner of a program with `Domain.run` keeps the domains' runtime.
-    let domain = !crate::check::domain_calls(module).is_empty();
+    let domain = module_has_domain_calls(module);
     if domain && allocator != Allocator::System {
         return Err(domain_unsupported(
             module,
@@ -4226,11 +4319,19 @@ fn emit_program_in_sections(
     // A14: only a program that writes `dyn` defines the dyn value type. In pruned builds, only
     // reached functions, kept type declarations, and their transitive emitted type graph decide it
     // so unreached dependency bodies never perturb the IR (PB28).
-    let uses_dyn = if pruned {
+    let uses_dyn = (if pruned {
         emitted_uses_dyn(module, &emitted, &named)
     } else {
         module.uses_dyn
-    };
+    }) || module.records.iter().any(|r| {
+        r.opaque_layout
+            .as_ref()
+            .is_some_and(|l| l.abi_repr.uses_dyn())
+    }) || module.unions.iter().any(|u| {
+        u.opaque_layout
+            .as_ref()
+            .is_some_and(|l| l.abi_repr.uses_dyn())
+    });
     if uses_dyn {
         output.push_str("%tz.dyn = type { ptr, ptr }\n");
     }
@@ -4263,6 +4364,19 @@ fn emit_program_in_sections(
         .chain(generic_records);
     let mut record_definitions = String::new();
     for ty in record_types {
+        if let Type::Record(id, args) = &ty
+            && args.is_empty()
+            && let Some(layout) = &module.records[*id].opaque_layout
+        {
+            if let Some(body) = layout.abi_repr.struct_body() {
+                let _ = writeln!(
+                    record_definitions,
+                    "{} = type {body}",
+                    llvm_type(&ty, module)
+                );
+            }
+            continue;
+        }
         let fields = layout::physical_fields(&ty, module)
             .iter()
             .map(|(_, ty)| llvm_type(ty, module))
@@ -4316,6 +4430,18 @@ fn emit_program_in_sections(
         let Type::Union(id, arguments) = &ty else {
             unreachable!("only union types are collected")
         };
+        if arguments.is_empty()
+            && let Some(layout) = &module.unions[*id].opaque_layout
+        {
+            if let Some(body) = layout.abi_repr.struct_body() {
+                let _ = writeln!(
+                    union_definitions,
+                    "{} = type {body}",
+                    llvm_type(&ty, module)
+                );
+            }
+            continue;
+        }
         if module.types().recursive(&ty) {
             let _ = writeln!(
                 union_definitions,
@@ -4507,6 +4633,8 @@ fn emit_program_in_sections(
         let caller_platform = crate::target::current_platform();
         let caller_fma = crate::target::hardware_fma_enabled();
         let caller_x86_simd = crate::target::native_x86_simd();
+        let caller_tzapi_abi = tzapi_abi_enabled();
+        let caller_tzapi_pkg_prefix = tzapi_abi_pkg_prefix();
         let mut budget_exhausted = false;
         let mut fn_buf = String::new();
         crate::parallel::ordered_for_each(
@@ -4519,6 +4647,8 @@ fn emit_program_in_sections(
                 let _platform_scope = crate::target::PlatformScope::enter(caller_platform);
                 let _fma_scope = crate::target::NativeFmaScope::enter(caller_fma);
                 let _x86_simd_scope = crate::target::NativeX86SimdScope::enter(caller_x86_simd);
+                let _tzapi_abi_scope =
+                    TzapiAbiScope::enter(caller_tzapi_abi, caller_tzapi_pkg_prefix.clone());
                 let id = emittable[index];
                 emit_function_worker(module, wasm, id, &template_globals, &template_specs)
             },
@@ -4895,6 +5025,15 @@ entry:\n\
     } else {
         None
     };
+    if tzapi_abi_enabled() && !module.functions.is_empty() {
+        output.push_str(&emit_opaque_drop_wrappers(
+            module,
+            &mut builtins,
+            &mut intrinsics,
+            &mut globals,
+            &mut specializations,
+        ));
+    }
     output.push_str(&recursive::emit_helpers(
         module,
         &mut builtins,
@@ -5134,6 +5273,24 @@ entry:\n\
         Some(sec) => crate::runtime_cache::RuntimeSymbols::collect_sections(sec, &output),
         None => crate::runtime_cache::RuntimeSymbols::collect(&output),
     };
+    let extra_syms = extra_runtime_symbols();
+    for symbol in &extra_syms {
+        runtime_symbols.insert_symbol(symbol);
+    }
+    if extra_syms.iter().any(|s| s == "tz.trap.report")
+        && !instrumentation.traps
+        && !output.contains("@tz.trap.report(")
+    {
+        output.push_str(
+            "define hidden void @tz.trap.report(i32 %site) cold nounwind {\nentry:\n  ret void\n}\n",
+        );
+    }
+    if extra_syms.iter().any(|s| s == "tz.trap.text")
+        && !output.contains("@tz.trap.text(")
+        && !output.contains("call ptr @tz.trap.text(")
+    {
+        output.push_str("define hidden ptr @tz.trap.text(i32 %site, ptr %length) cold nounwind {\nentry:\n  store i64 0, ptr %length\n  ret ptr null\n}\n");
+    }
     let reads_counters = runtime_symbols.contains("tz.heap.counter");
     if reads_counters && matches!(allocator, Allocator::Host | Allocator::Small) {
         return Err(Diagnostic::of(
@@ -5152,10 +5309,7 @@ entry:\n\
     }
     // B10: a failure domain frees the blocks of a trapped closure in src/runtime/trap.c, past the counters of the
     // counting heap, so a test runner whose tests read them cannot hold one (the domain's `trap_return`).
-    if reads_counters
-        && instrumentation.trap_return
-        && !crate::check::domain_calls(module).is_empty()
-    {
+    if reads_counters && instrumentation.trap_return && module_has_domain_calls(module) {
         return Err(domain_unsupported(
             module,
             "the allocator is not the system allocator: the tests read the allocation counters (Alloc), which a domain's freeing would bypass",
@@ -6420,6 +6574,211 @@ impl Drop for NoUnrollHints {
     }
 }
 
+thread_local! {
+    /// E45: enabled during `--emit tzmod` for `.tzapi`-eligible packages so public boundary
+    /// functions keep signature-only `fastcc` ABI and non-Copy `@opaque` types emit drop wrappers.
+    static TZAPI_ABI: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// E45: optional dependency namespace prefix (`"Vault."`) active while analyzing/emitting
+    /// `--emit tzmod` for a `.tzapi`-eligible package so instance keys match `.tzapi` metadata.
+    static TZAPI_PKG_PREFIX: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// E45: runtime symbols referenced by linked `.tzmod` units that consumer IR must emit.
+    static EXTRA_RUNTIME_SYMBOLS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) struct TzapiAbiScope(bool, Option<String>);
+
+impl TzapiAbiScope {
+    pub(crate) fn enter(enabled: bool, pkg_prefix: Option<String>) -> Self {
+        let prev_enabled = TZAPI_ABI.replace(enabled);
+        let prev_prefix = TZAPI_PKG_PREFIX.replace(pkg_prefix);
+        Self(prev_enabled, prev_prefix)
+    }
+}
+
+impl Drop for TzapiAbiScope {
+    fn drop(&mut self) {
+        TZAPI_ABI.set(self.0);
+        TZAPI_PKG_PREFIX.replace(self.1.take());
+    }
+}
+
+pub(in crate::llvm) fn tzapi_abi_enabled() -> bool {
+    TZAPI_ABI.get()
+}
+
+pub(crate) fn tzapi_abi_pkg_prefix() -> Option<String> {
+    TZAPI_PKG_PREFIX.with(|cell| cell.borrow().clone())
+}
+
+pub(in crate::llvm) fn is_tzapi_boundary_fn(function: &CheckedFunction) -> bool {
+    if function.precompiled.is_some() {
+        return true;
+    }
+    tzapi_abi_enabled()
+        && function.origin.module == ModuleOrigin::User
+        && function.type_parameters.is_empty()
+        && ((function.origin.provenance == Provenance::User
+            && function.visibility == crate::syntax::Visibility::Public
+            && !function.origin.inlinable)
+            || function.tzapi_instance_key.is_some())
+}
+
+pub(crate) struct ExtraRuntimeSymbolsScope(Vec<String>);
+
+impl ExtraRuntimeSymbolsScope {
+    pub(crate) fn enter(symbols: Vec<String>) -> Self {
+        Self(EXTRA_RUNTIME_SYMBOLS.replace(symbols))
+    }
+}
+
+impl Drop for ExtraRuntimeSymbolsScope {
+    fn drop(&mut self) {
+        EXTRA_RUNTIME_SYMBOLS.replace(std::mem::take(&mut self.0));
+    }
+}
+
+fn extra_runtime_symbols() -> Vec<String> {
+    EXTRA_RUNTIME_SYMBOLS.with(|cell| cell.borrow().clone())
+}
+
+fn emit_precompiled_declaration(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    meta: &crate::tzapi::PrecompiledFnMeta,
+) -> String {
+    let sret = facts::uses_sret_return(&function.signature.result, module);
+    let mut params = Vec::new();
+    if let Some((_, align)) = sret {
+        let ret_ty = llvm_type(&function.signature.result, module);
+        params.push(format!("ptr noalias nonnull sret({ret_ty}) align {align}"));
+    }
+    for parameter in &function.parameters {
+        if facts::promoted_param(&parameter.ty, module).is_some() {
+            params.push("ptr".to_owned());
+        } else {
+            params.push(llvm_type(&parameter.ty, module));
+        }
+    }
+    let ret_header = if sret.is_some() {
+        "void".to_owned()
+    } else {
+        llvm_type(&function.signature.result, module)
+    };
+    format!(
+        "declare hidden fastcc {ret_header} @{}({}) nounwind\n\n",
+        meta.symbol,
+        params.join(", ")
+    )
+}
+
+fn emit_opaque_drop_wrappers(
+    module: &CheckedModule,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let mut out = String::new();
+    let types = module.types();
+    for (id, rec) in module.records.iter().enumerate() {
+        if rec.origin != ModuleOrigin::User
+            || !rec.user_opaque
+            || rec.opaque_layout.is_some()
+            || !rec.parameters.is_empty()
+        {
+            continue;
+        }
+        let ty = Type::Record(id, Box::default());
+        if !ty.needs_drop(&types) {
+            continue;
+        }
+        let mut emitter = FunctionEmitter::new(
+            module,
+            &module.functions[0],
+            0,
+            builtins,
+            intrinsics,
+            globals,
+            specializations,
+        );
+        let ty_llvm = emitter.ty(&ty);
+        let val = emitter.value(format!("load {ty_llvm}, ptr %self"));
+        emitter.drop_value(&ty, &val);
+        emitter.instruction("ret void");
+        out.push_str(&emitter.auxiliary(&format!("void @tz.opaque.drop.{}(ptr %self)", rec.name)));
+        if ty.is_copy(&types) {
+            let mut cloner = FunctionEmitter::new(
+                module,
+                &module.functions[0],
+                0,
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            );
+            let ty_llvm = cloner.ty(&ty);
+            let val = cloner.value(format!("load {ty_llvm}, ptr %src"));
+            let cloned = cloner.clone_value(&ty, &val);
+            cloner.instruction(format!("store {ty_llvm} {cloned}, ptr %out"));
+            cloner.instruction("ret void");
+            out.push_str(&cloner.auxiliary(&format!(
+                "void @tz.opaque.clone.{}(ptr %out, ptr %src)",
+                rec.name
+            )));
+        }
+    }
+    for (id, union) in module.unions.iter().enumerate() {
+        if union.origin != ModuleOrigin::User
+            || !union.user_opaque
+            || union.opaque_layout.is_some()
+            || !union.parameters.is_empty()
+        {
+            continue;
+        }
+        let ty = Type::Union(id, Box::default());
+        if !ty.needs_drop(&types) {
+            continue;
+        }
+        let mut emitter = FunctionEmitter::new(
+            module,
+            &module.functions[0],
+            0,
+            builtins,
+            intrinsics,
+            globals,
+            specializations,
+        );
+        let ty_llvm = emitter.ty(&ty);
+        let val = emitter.value(format!("load {ty_llvm}, ptr %self"));
+        emitter.drop_value(&ty, &val);
+        emitter.instruction("ret void");
+        out.push_str(
+            &emitter.auxiliary(&format!("void @tz.opaque.drop.{}(ptr %self)", union.name)),
+        );
+        if ty.is_copy(&types) {
+            let mut cloner = FunctionEmitter::new(
+                module,
+                &module.functions[0],
+                0,
+                builtins,
+                intrinsics,
+                globals,
+                specializations,
+            );
+            let ty_llvm = cloner.ty(&ty);
+            let val = cloner.value(format!("load {ty_llvm}, ptr %src"));
+            let cloned = cloner.clone_value(&ty, &val);
+            cloner.instruction(format!("store {ty_llvm} {cloned}, ptr %out"));
+            cloner.instruction("ret void");
+            out.push_str(&cloner.auxiliary(&format!(
+                "void @tz.opaque.clone.{}(ptr %out, ptr %src)",
+                union.name
+            )));
+        }
+    }
+    out
+}
+
 enum DeferredOp {
     Placeholder,
     TrapSite(traps::Mark),
@@ -6586,6 +6945,10 @@ fn emit_one_function(
     output: &mut String,
 ) {
     let function = &module.functions[id];
+    if let Some(meta) = &function.precompiled {
+        output.push_str(&emit_precompiled_declaration(module, function, meta));
+        return;
+    }
     let start = output.len();
     let emitter = FunctionEmitter::new(
         module,
@@ -6658,6 +7021,29 @@ fn emit_function_worker(
     template_specs: &Specializations,
 ) -> WorkerFunctionResult {
     let function = &module.functions[id];
+    if let Some(meta) = &function.precompiled {
+        return WorkerFunctionResult::Chunk(Box::new(WorkerFunctionChunk {
+            text: emit_precompiled_declaration(module, function, meta),
+            builtins: Builtins::new(),
+            intrinsics: BTreeSet::new(),
+            ops: Vec::new(),
+            recursive_types: BTreeSet::new(),
+            shared_types: BTreeSet::new(),
+            anchor_types: BTreeSet::new(),
+            drop_helpers: BTreeSet::new(),
+            clone_helpers: BTreeSet::new(),
+            closure_wrappers: BTreeSet::new(),
+            join_workers: BTreeSet::new(),
+            callbacks: BTreeSet::new(),
+            objc_blocks: BTreeSet::new(),
+            data_symbols: BTreeMap::new(),
+            weak_checked_symbols: BTreeSet::new(),
+            main_thread_checked: false,
+            refusals: Vec::new(),
+            #[cfg(debug_assertions)]
+            emitted_copies: BTreeSet::new(),
+        }));
+    }
     let mut builtins = Builtins::new();
     let mut intrinsics = BTreeSet::new();
     let mut globals = template_globals.instantiate();
@@ -7975,9 +8361,24 @@ fn llvm_type(ty: &Type, module: &CheckedModule) -> String {
             .llvm_type()
             .into(),
         Type::Record(id, arguments) if arguments.is_empty() => {
+            if let Some(layout) = &module.records[*id].opaque_layout
+                && let crate::tzapi::OpaqueAbiRepr::Direct(direct) = &layout.abi_repr
+            {
+                return direct.llvm_name();
+            }
             format!("%tz.record.{}", module.records[*id].name)
         }
         Type::Record(..) => format!("%\"tz.record.{}\"", canonical_type(ty, module)),
+        Type::Union(id, arguments)
+            if arguments.is_empty() && module.unions[*id].opaque_layout.is_some() =>
+        {
+            match &module.unions[*id].opaque_layout.as_ref().unwrap().abi_repr {
+                crate::tzapi::OpaqueAbiRepr::Direct(direct) => direct.llvm_name(),
+                crate::tzapi::OpaqueAbiRepr::Struct(_) => {
+                    format!("%\"tz.union.{}\"", canonical_type(ty, module))
+                }
+            }
+        }
         Type::Union(..) if module.types().recursive(ty) => "ptr".into(),
         Type::Union(id, arguments) => match union_layout(*id, arguments, module) {
             UnionLayout::Niche { niche, .. } if niche.is_bare_bool() => "i8".into(),
@@ -9179,6 +9580,24 @@ struct NameRenumber {
     instance_ids: BTreeMap<(String, String, String, String), usize>,
 }
 
+fn tzapi_emitted_name(function: &CheckedFunction) -> Option<String> {
+    if let Some(meta) = &function.precompiled {
+        return Some(
+            meta.symbol
+                .strip_prefix("tz.fn.")
+                .unwrap_or(&meta.symbol)
+                .to_owned(),
+        );
+    }
+    if tzapi_abi_enabled()
+        && function.origin.module == ModuleOrigin::User
+        && let Some(inst_key) = &function.tzapi_instance_key
+    {
+        return Some(format!("{}.{inst_key}", function.module));
+    }
+    None
+}
+
 impl NameRenumber {
     fn next(&mut self, group: &str, key: &str) -> usize {
         let entry = self
@@ -9190,6 +9609,9 @@ impl NameRenumber {
     }
 
     fn normalize(&mut self, function: &CheckedFunction) -> String {
+        if let Some(name) = tzapi_emitted_name(function) {
+            return name;
+        }
         match function.module.as_str() {
             "$lambda" if all_digits(&function.name) => {
                 format!("$lambda.{}", self.next("$lambda", ""))
@@ -9326,7 +9748,7 @@ fn build_passthrough_names(module: &CheckedModule, emitted: &[bool]) -> EmittedN
         .enumerate()
         .map(|(id, function)| {
             if emitted[id] {
-                function.qualified_name()
+                tzapi_emitted_name(function).unwrap_or_else(|| function.qualified_name())
             } else {
                 String::new()
             }
@@ -10178,7 +10600,34 @@ pub fn reaches_net(module: &CheckedModule) -> bool {
 /// or a std function that the program reaches holds a `tzroutine { }` or refers to a builtin that
 /// spawns (`Builtin::spawns`). Only then do the boundaries wait for the tzroutines spawned in them,
 /// so the IR of every other program stays the same.
+/// Whether `module` or any linked `.tzapi` dependency uses `Domain.run` (E45).
+pub(crate) fn module_has_domain_calls(module: &CheckedModule) -> bool {
+    !crate::check::domain_calls(module).is_empty()
+        || module
+            .tzapi_packages
+            .iter()
+            .any(|dep| (dep.archive.package_build_flags & crate::tzapi::PKG_FLAG_DOMAIN) != 0)
+}
+
+/// Whether `module` or any linked `.tzapi` dependency reads `Alloc` allocation counters (E45).
+pub(crate) fn module_uses_alloc_counter(module: &CheckedModule) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|f| f.origin.module == ModuleOrigin::Std && f.module == "Alloc")
+        || module.tzapi_packages.iter().any(|dep| {
+            (dep.archive.package_build_flags & crate::tzapi::PKG_FLAG_ALLOC_COUNTER) != 0
+        })
+}
+
 pub fn spawns(module: &CheckedModule) -> bool {
+    if module
+        .tzapi_packages
+        .iter()
+        .any(|dep| (dep.archive.package_build_flags & crate::tzapi::PKG_FLAG_SPAWNS) != 0)
+    {
+        return true;
+    }
     let reachable = reachable_functions(module, None, true);
     module.functions.iter().enumerate().any(|(id, function)| {
         (function.origin.module == ModuleOrigin::User || reachable.contains(&id))

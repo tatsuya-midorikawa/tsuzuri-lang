@@ -104,6 +104,7 @@ fn build_template(
             package: None,
             scope: None,
             orphan_as_dependency: false,
+            tzapi: None,
         })
         .collect();
     super::build_std_template_inner(&rebound, parallelism)

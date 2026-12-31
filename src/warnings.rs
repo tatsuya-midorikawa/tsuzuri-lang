@@ -1524,6 +1524,7 @@ mod tests {
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         };
         let user = ModuleOrigin::User;
         // No tag: the check runs no collection.
@@ -1870,6 +1871,7 @@ mod tests {
             package: None,
             scope: None,
             orphan_as_dependency: false,
+            tzapi: None,
         }];
         for enabled in [false, true] {
             let module = check_modules_collect(

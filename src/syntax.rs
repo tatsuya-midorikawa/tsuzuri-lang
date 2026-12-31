@@ -1619,6 +1619,8 @@ pub struct RecordDecl {
     pub soa: Option<Span>,
     /// `@must_consume` attribute span when declaring a linear resource record (A63).
     pub must_consume: Option<Span>,
+    /// `@opaque` attribute span when hiding record internals outside the declaring package (E45).
+    pub opaque: Option<Span>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub regions: Vec<Ident>,
@@ -1632,6 +1634,8 @@ pub struct UnionDecl {
     pub visibility: Visibility,
     /// `@must_consume` attribute span when declaring a linear resource union (A63).
     pub must_consume: Option<Span>,
+    /// `@opaque` attribute span when hiding union internals outside the declaring package (E45).
+    pub opaque: Option<Span>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub regions: Vec<Ident>,
@@ -1725,6 +1729,8 @@ pub struct FunctionDecl {
     /// Declared `const def`: a const initializer may call it, and the compiler evaluates the call
     /// (D11). It is an ordinary function at run time.
     pub constant: bool,
+    /// `@inlinable` attribute span when exposing the body across package boundaries and in `.tzapi` (E45).
+    pub inlinable: Option<Span>,
     pub purity: FnPurity,
     pub parameters: Vec<Parameter>,
     pub result: TypeExpr,

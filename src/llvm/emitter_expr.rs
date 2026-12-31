@@ -1459,7 +1459,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             Type::Record(id, _) if module.records[*id].packed.is_some() => Some(1),
             Type::Record(id, arguments)
-                if !module.records[*id].opaque()
+                if !module.records[*id].is_layout_opaque()
                     && module.records[*id].com_methods_for.is_none()
                     && !ty.needs_drop(&module.types())
                     && storage_layout(ty, module).0 <= facts::PROMOTED_BYVAL_THRESHOLD =>
@@ -5830,6 +5830,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.is_unowned_ssa(ty, value) {
             return;
         }
+        let opaque_drop_symbol = match ty {
+            Type::Record(id, args) if args.is_empty() => self.module.records[*id]
+                .opaque_layout
+                .as_ref()
+                .and_then(|layout| layout.drop_symbol.as_deref()),
+            Type::Union(id, args) if args.is_empty() => self.module.unions[*id]
+                .opaque_layout
+                .as_ref()
+                .and_then(|layout| layout.drop_symbol.as_deref()),
+            _ => None,
+        };
+        if let Some(symbol) = opaque_drop_symbol {
+            let symbol = symbol.to_owned();
+            let slot = self.spill(ty, value);
+            self.intrinsics
+                .insert(format!("declare hidden void @{symbol}(ptr) nounwind"));
+            self.instruction(format!("call void @{symbol}(ptr {slot})"));
+            return;
+        }
         if self.auditing && self.owns_one_thing(ty) {
             return self.audit_empty(ty, value);
         }
@@ -6024,6 +6043,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             !ty.has_user_drop(&self.module.types()) && !ty.is_owned_function(&self.module.types()),
             "Drop types and owned functions are never cloned"
         );
+        let opaque_clone_symbol = match ty {
+            Type::Record(id, args) if args.is_empty() => self.module.records[*id]
+                .opaque_layout
+                .as_ref()
+                .and_then(|layout| layout.clone_symbol.as_deref()),
+            Type::Union(id, args) if args.is_empty() => self.module.unions[*id]
+                .opaque_layout
+                .as_ref()
+                .and_then(|layout| layout.clone_symbol.as_deref()),
+            _ => None,
+        };
+        if let Some(symbol) = opaque_clone_symbol {
+            let symbol = symbol.to_owned();
+            let src = self.spill(ty, value);
+            let out = self.slot(ty);
+            self.intrinsics
+                .insert(format!("declare hidden void @{symbol}(ptr, ptr) nounwind"));
+            self.instruction(format!("call void @{symbol}(ptr {out}, ptr {src})"));
+            return self.value(format!("load {}, ptr {out}", self.ty(ty)));
+        }
         if self.can_outline_clone(ty) {
             let src = self.spill(ty, value);
             let out = self.slot(ty);

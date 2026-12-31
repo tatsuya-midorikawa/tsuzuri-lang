@@ -79,6 +79,7 @@ pub(crate) mod syntax_codec;
 pub mod target;
 pub mod timings;
 pub mod trap;
+pub mod tzapi;
 pub mod tzlib;
 pub mod tzmod;
 pub mod watch;
@@ -139,6 +140,9 @@ pub struct SourceInput<'a> {
     /// (E43). When present and valid, `parse_input` decodes directly on cache miss or
     /// `--no-cache`, falling back to text parsing on decode failure.
     pub preparsed: Option<&'a [u8]>,
+    /// E45: `(package_relative_module_name, archive)` when this source comes from a `.tzapi`
+    /// closed-source package archive.
+    pub tzapi: Option<(&'a str, &'a std::sync::Arc<crate::tzapi::TzapiArchive>)>,
 }
 
 /// Checks a source with the stable 2026 convention. Use [`analyze_with_edition`] to select a
@@ -234,6 +238,7 @@ pub fn analyze_modules_with_contracts(
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         })
         .chain(std_sources.iter().map(|(path, text)| SourceInput {
             path,
@@ -246,6 +251,7 @@ pub fn analyze_modules_with_contracts(
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         }))
         .collect();
     analyze_inputs_with_contracts(&inputs, None, None, parallel::Parallelism::library(), mode)
@@ -269,6 +275,7 @@ fn analyze_modules_in_edition(
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         })
         .chain(std_sources.iter().map(|(path, text)| {
             let std_edition = if stdlib::is_embedded_source(path, text) {
@@ -287,6 +294,7 @@ fn analyze_modules_in_edition(
                 target: target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             }
         }))
         .collect();
@@ -1965,6 +1973,7 @@ fn module_inputs<'a>(
                 package: input.package,
                 scope: input.scope,
                 orphan_as_dependency: input.orphan_as_dependency,
+                tzapi: input.tzapi,
             },
         )
         .collect()
@@ -2241,6 +2250,10 @@ fn tzlib_validation_key(
         }
         if let Some(scope) = input.scope {
             scope.hash(&mut hash);
+        }
+        if let Some((rel_mod, archive)) = &input.tzapi {
+            hash.field("tzapi-mod", rel_mod.as_bytes());
+            hash.field("tzapi-sha", &archive.api_sha256);
         }
         if input.origin == ModuleOrigin::Std
             && crate::stdlib::is_embedded_source(input.path, input.text)
@@ -2720,6 +2733,7 @@ pub fn analyze_modules_with_semantics(
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         })
         .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
             path,
@@ -2732,6 +2746,7 @@ pub fn analyze_modules_with_semantics(
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         }))
         .collect();
     let mut index = check::semantic::SemanticIndex::default();
@@ -3003,6 +3018,7 @@ mod tests {
                 target: target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             })
             .collect();
         run(&inputs)
@@ -3353,6 +3369,7 @@ mod tests {
                     target: target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 })
                 .collect();
             (
@@ -3734,6 +3751,7 @@ mod tests {
                     target: target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 })
                 .collect();
             let mut index = check::semantic::SemanticIndex::default();
@@ -4012,6 +4030,7 @@ mod tests {
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         };
         let (result, stages) =
             parallel_stages(|| analyze_inputs_with(&[input], None, None, Parallelism::fixed(8)));
@@ -4069,6 +4088,7 @@ def main :: unit -> i32 = \\() -> {
                     target,
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 },
                 SourceInput {
                     path: "Main.tz",
@@ -4081,6 +4101,7 @@ def main :: unit -> i32 = \\() -> {
                     target,
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 },
             ]
         };

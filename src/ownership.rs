@@ -2134,6 +2134,10 @@ pub(crate) fn public_ownership_summaries(
         let fn_drop_envs = function_returns_drop_environment(module);
         for id in mono_targets {
             let function = &module.functions[id];
+            if let Some(meta) = &function.precompiled {
+                summaries.insert(id, meta.ownership_effective.clone());
+                continue;
+            }
             let result_carries = !owned(&function.signature.result, module);
             let has_loan_param = function.parameters.iter().any(|param| {
                 param.ty.carries_loans(&types)
@@ -2291,6 +2295,75 @@ pub(crate) struct SavedDeclOwnership {
     pub(crate) contents_returns: Option<Vec<bool>>,
     pub(crate) serial_callbacks: Vec<usize>,
     pub(crate) neutral: FnFactNeutral,
+}
+
+impl SavedDeclOwnership {
+    pub(crate) fn default_plain() -> Self {
+        Self {
+            closed: true,
+            retained: None,
+            lending_facts: false,
+            lending_reads: false,
+            lending_opaque: false,
+            revoked: false,
+            share_returns: None,
+            direct_share_returns: None,
+            contents_returns: None,
+            serial_callbacks: Vec::new(),
+            neutral: FnFactNeutral {
+                is_user_drop: false,
+                owned_body: true,
+                retention_applies_result: false,
+                calls_read_through: false,
+                lends_mutable_false: false,
+                lends_mutable_true: false,
+                opaque_direct: false,
+                opaque_environment: false,
+                opaque_has_callees: false,
+                has_closure_targets: false,
+                params_neutral: true,
+                has_loan_seed_or_retention_call: false,
+            },
+        }
+    }
+}
+
+/// Extracts `(SavedDeclOwnership, EffectiveOwnershipSummary)` for every monomorphic public user
+/// function in `module`, used when packaging a `.tzapi` archive (E45).
+pub(crate) fn extract_function_ownership_meta(
+    module: &CheckedModule,
+) -> BTreeMap<usize, (SavedDeclOwnership, EffectiveOwnershipSummary)> {
+    let facts = call_facts(module, false);
+    let effective = public_ownership_summaries(module);
+    let mut opaque_cache = BTreeMap::new();
+    let mut result = BTreeMap::new();
+    for (id, func) in module.functions.iter().enumerate() {
+        if func.origin.module != crate::check::ModuleOrigin::User
+            || func.visibility != crate::syntax::Visibility::Public
+            || !func.type_parameters.is_empty()
+            || id >= facts.closed.len()
+        {
+            continue;
+        }
+        let saved = SavedDeclOwnership {
+            closed: facts.closed[id],
+            retained: facts.retained[id].as_deref().map(<[bool]>::to_vec),
+            lending_facts: facts.lending.facts[id],
+            lending_reads: facts.lending.reads[id],
+            lending_opaque: facts.lending.opaque[id],
+            revoked: facts.revoked[id],
+            share_returns: facts.share_returns[id].as_deref().map(<[bool]>::to_vec),
+            direct_share_returns: facts.direct_share_returns[id]
+                .as_deref()
+                .map(<[bool]>::to_vec),
+            contents_returns: facts.contents_returns[id].as_deref().map(<[bool]>::to_vec),
+            serial_callbacks: facts.serial_callbacks[id].iter().copied().collect(),
+            neutral: FnFactNeutral::compute(module, id, &mut opaque_cache),
+        };
+        let eff = effective.get(&id).cloned().unwrap_or_default();
+        result.insert(id, (saved, eff));
+    }
+    result
 }
 
 /// Whole-program disk-persisted ownership summary for incremental root checks (PB56).
@@ -2507,6 +2580,10 @@ pub(crate) fn check_subset_with_facts(
     let mut errors = Vec::new();
     for &id in ids {
         let function = &module.functions[id];
+        if function.precompiled.is_some() {
+            out.push((id, BTreeSet::new()));
+            continue;
+        }
         let mut recovered = Vec::new();
         let mut checked = check_body_with_list_moves(
             module,
@@ -2763,6 +2840,9 @@ fn check_functions_precomputed_with_list_moves(
                 return Some((Vec::new(), Ok((cached.clone(), BTreeSet::new()))));
             }
             let function = &module.functions[id];
+            if function.precompiled.is_some() {
+                return Some((Vec::new(), Ok((BTreeSet::new(), BTreeSet::new()))));
+            }
             let scalar = !infer && ownership_free(&function.body);
             if scalar && !cfg!(debug_assertions) {
                 return None;
@@ -3520,11 +3600,17 @@ pub(crate) fn owned(ty: &Type, module: &CheckedModule) -> bool {
                 | Type::Shared(element, _) => owned(element, module),
                 Type::Tuple(elements) => elements.iter().all(|ty| owned(ty, module)),
                 Type::Record(id, arguments) => {
+                    if let Some(layout) = &module.records[*id].opaque_layout {
+                        return !layout.carries_loans;
+                    }
                     module
                         .types()
                         .record_fields_all(*id, arguments, |ty| owned(ty, module))
                 }
                 Type::Union(id, arguments) => {
+                    if let Some(layout) = &module.unions[*id].opaque_layout {
+                        return !layout.carries_loans;
+                    }
                     module
                         .types()
                         .union_payloads_all(*id, arguments, |ty| owned(ty, module))
@@ -3780,10 +3866,22 @@ fn all_early_returns_closed(
 }
 
 fn closed_returns(module: &CheckedModule) -> Vec<bool> {
-    let mut known = vec![false; module.functions.len()];
+    let mut known: Vec<bool> = module
+        .functions
+        .iter()
+        .map(|function| {
+            function
+                .precompiled
+                .as_ref()
+                .is_some_and(|meta| meta.ownership_saved.closed)
+        })
+        .collect();
     loop {
         let mut changed = false;
         for (id, function) in module.functions.iter().enumerate() {
+            if function.precompiled.is_some() {
+                continue;
+            }
             if !known[id]
                 && closed(&function.body, module, &known, &BTreeMap::new())
                 && all_early_returns_closed(&function.body, module, &known, &BTreeMap::new())

@@ -86,6 +86,12 @@ pub(in crate::llvm) fn plan(
     let mut result = TailScratchPlan::default();
 
     for bucket in buckets {
+        if bucket
+            .iter()
+            .any(|&id| super::is_tzapi_boundary_fn(&module.functions[id]))
+        {
+            continue;
+        }
         let arity = module.functions[bucket[0]].signature.parameters.len();
         let bucket_set: BTreeSet<usize> = bucket.iter().copied().collect();
         let mut self_tails: BTreeMap<usize, Option<crate::self_tail::Plan>> = BTreeMap::new();

@@ -1317,6 +1317,7 @@ impl Wire for RecordDecl {
             packed,
             soa,
             must_consume,
+            opaque,
             name,
             parameters,
             regions,
@@ -1328,6 +1329,7 @@ impl Wire for RecordDecl {
         packed.put(out)?;
         soa.put(out)?;
         must_consume.put(out)?;
+        opaque.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
         regions.put(out)?;
@@ -1342,6 +1344,7 @@ impl Wire for RecordDecl {
             packed: Option::get(input)?,
             soa: Option::get(input)?,
             must_consume: Option::get(input)?,
+            opaque: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
@@ -1357,6 +1360,7 @@ impl Wire for UnionDecl {
             doc,
             visibility,
             must_consume,
+            opaque,
             name,
             parameters,
             regions,
@@ -1366,6 +1370,7 @@ impl Wire for UnionDecl {
         put_doc(doc, out)?;
         visibility.put(out)?;
         must_consume.put(out)?;
+        opaque.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
         regions.put(out)?;
@@ -1378,6 +1383,7 @@ impl Wire for UnionDecl {
             doc: Option::get(input)?,
             visibility: Visibility::get(input)?,
             must_consume: Option::get(input)?,
+            opaque: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             regions: Vec::get(input)?,
@@ -1440,6 +1446,7 @@ impl Wire for FunctionDecl {
             visibility,
             exported,
             constant,
+            inlinable,
             purity,
             parameters,
             result,
@@ -1455,6 +1462,7 @@ impl Wire for FunctionDecl {
         visibility.put(out)?;
         exported.put(out)?;
         constant.put(out)?;
+        inlinable.put(out)?;
         purity.put(out)?;
         if out.full() {
             parameters.put(out)?;
@@ -1501,6 +1509,7 @@ impl Wire for FunctionDecl {
             visibility: Visibility::get(input)?,
             exported: bool::get(input)?,
             constant: bool::get(input)?,
+            inlinable: Option::get(input)?,
             purity: FnPurity::get(input)?,
             parameters: Vec::get(input)?,
             result: TypeExpr::get(input)?,
@@ -4719,10 +4728,33 @@ extern \"c_pair\" def close_two :: Handle -> Maybe<Handle> -> unit
         assert_ne!(interface(source), interface(&without_consumes));
     }
 
+    #[test]
+    fn round_trips_inlinable_and_opaque_and_interface_sees_them() {
+        let source = "\
+@opaque
+record Secret { key: i64 }
+
+@opaque
+union Hidden =
+    | A of i64
+    | B
+
+@inlinable
+def id<'a> :: 'a -> 'a = \\x -> x
+";
+        let without_opaque_rec = source.replacen("@opaque\nrecord", "record", 1);
+        let without_opaque_union = source.replacen("@opaque\nunion", "union", 1);
+        let without_inlinable = source.replacen("@inlinable\n", "", 1);
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(interface(source), interface(&without_opaque_rec));
+        assert_ne!(interface(source), interface(&without_opaque_union));
+        assert_ne!(interface(source), interface(&without_inlinable));
+    }
+
     const GOLDEN: &str = concat!(
-        "00000000000000000000000101084120706f696e742e000c0100000000015014150100000001017818190100",
-        "00036936341b1e010000000000010001662627010000000000000000010178393a010000036936342b2e01",
-        "0000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
+        "00000000000000000000000101084120706f696e742e000c0100000000000150141501000000010178181901",
+        "0000036936341b1e01000000000001000166262701000000000000000000010178393a010000036936342b2e",
+        "010000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",
         "000000000000000000000000030022450000",

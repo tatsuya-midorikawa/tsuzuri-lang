@@ -518,15 +518,45 @@ pub fn build_debug_runner(
         .map_err(|error| io_error("create output directory", parent, error))?;
     let mut temporary = TemporaryDirectory::new(parent)?;
     let _platform_scope = PlatformScope::enter(platform);
+    let mut debug_allocator = options.allocator;
+    let debug_opt = OptLevel::from_speed_level(options.optimization).unwrap_or(OptLevel::O0);
+    let debug_tzapi = if !module.tzapi_packages.is_empty() {
+        Some(crate::driver::validate_tzapi_tzmods(
+            &module.tzapi_packages,
+            options.target,
+            options.triple,
+            debug_opt,
+            &mut debug_allocator,
+            false,
+        )?)
+    } else {
+        None
+    };
+    let _debug_extra_rt = debug_tzapi
+        .as_ref()
+        .filter(|v| !v.runtime_symbols.is_empty())
+        .map(|v| {
+            llvm::ExtraRuntimeSymbolsScope::enter(v.runtime_symbols.iter().cloned().collect())
+        });
+    let effective_debug_backend = if debug_tzapi.is_some() {
+        Backend::Llvm
+    } else {
+        options.backend
+    };
     let mut text = project.with_trap_sources(|sources| {
         llvm::emit_test_runner_with(
             module,
             &[index],
             llvm::TestRunnerOptions {
                 seed: options.seed,
-                allocator: options.allocator,
+                allocator: debug_allocator,
                 debug: Some((sources, options.optimization != 0)),
-                f16: f16_path_for(options.backend, platform, options.target, Cpu::Generic),
+                f16: f16_path_for(
+                    effective_debug_backend,
+                    platform,
+                    options.target,
+                    Cpu::Generic,
+                ),
                 ..llvm::TestRunnerOptions::default()
             },
         )
@@ -553,11 +583,38 @@ pub fn build_debug_runner(
     if effective_cf != CfGuard::Off {
         text = llvm::with_cfguard(text, effective_cf == CfGuard::Checks);
     }
-    let attr_link_libraries = crate::driver::system_libraries(module, &text, links);
+    if let Some(tzapi) = debug_tzapi.as_ref()
+        && !tzapi.runtime_symbols.is_empty()
+        && let Some(promoted) =
+            crate::driver::prune::promote_internal_defs_to_hidden(&text, &tzapi.runtime_symbols)
+    {
+        text = promoted;
+    }
+    let mut attr_link_libraries = crate::driver::system_libraries(module, &text, links);
+    for dep in &module.tzapi_packages {
+        for lib in &dep.archive.link_libraries {
+            if !links.libraries.iter().any(|existing| existing == lib)
+                && !attr_link_libraries.iter().any(|existing| existing == lib)
+            {
+                attr_link_libraries.push(lib.clone());
+            }
+        }
+    }
+    attr_link_libraries.sort();
     let mut sys_libraries = attr_link_libraries.clone();
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
     crate::driver::add_com_libraries(&mut sys_libraries, &text, platform, links)?;
-    let sys_frameworks = crate::driver::system_frameworks(module, &text, links);
+    let mut sys_frameworks = crate::driver::system_frameworks(module, &text, links);
+    for dep in &module.tzapi_packages {
+        for fw in &dep.archive.link_frameworks {
+            if !links.frameworks.iter().any(|existing| existing == fw)
+                && !sys_frameworks.iter().any(|existing| existing == fw)
+            {
+                sys_frameworks.push(fw.clone());
+            }
+        }
+    }
+    sys_frameworks.sort();
     let sdk_link_args = crate::driver::prepare_link_extras(
         platform,
         &tool("TSUZURI_CLANG", "clang"),
@@ -570,14 +627,47 @@ pub fn build_debug_runner(
         system_frameworks: &sys_frameworks,
         sdk: &sdk_link_args,
     };
-    let os_version_runtime = text.contains("declare i64 @tsuzuri_os_version(");
-    let executable_path_runtime = text.contains("declare i64 @tsuzuri_os_executable_path(");
+    let tzapi_dbg_has = |prefix: &str| {
+        debug_tzapi
+            .as_ref()
+            .is_some_and(|t| t.runtime_symbols.iter().any(|s| s.starts_with(prefix)))
+    };
+    let os_version_runtime =
+        text.contains("declare i64 @tsuzuri_os_version(") || tzapi_dbg_has("tsuzuri_os_version");
+    let executable_path_runtime = text.contains("declare i64 @tsuzuri_os_executable_path(")
+        || tzapi_dbg_has("tsuzuri_os_executable_path");
     let map_runtime = text.contains("declare i64 @tsuzuri_os_map(")
-        || text.contains("declare i64 @tsuzuri_os_unmap(");
+        || text.contains("declare i64 @tsuzuri_os_unmap(")
+        || tzapi_dbg_has("tsuzuri_os_map")
+        || tzapi_dbg_has("tsuzuri_os_unmap");
     // M10: the scheduler of an Objective-C image runs each tzroutine inside an autorelease pool.
     let objc_pools = crate::driver::objc_pools_runtime(&text, platform);
     let macos_choice = crate::driver::effective_macos_version(platform, options.macos_min_version)?;
-    let sources = native_runtime_sources(&text, platform)?;
+    let mut sources = native_runtime_sources(&text, platform)?;
+    if let Some(tzapi) = debug_tzapi.as_ref() {
+        let needs_os = tzapi
+            .runtime_symbols
+            .iter()
+            .any(|s| s.starts_with("tsuzuri_os_"));
+        if needs_os && !sources.iter().any(|(name, _)| *name == "os.c") {
+            sources.push(("os.c", include_str!("runtime/os.c").to_owned()));
+        }
+        let needs_trap = tzapi
+            .runtime_symbols
+            .iter()
+            .any(|s| s.starts_with("tsuzuri_boundary_") || s.starts_with("tsuzuri_trap_"))
+            || llvm::module_has_domain_calls(module);
+        if needs_trap && !sources.iter().any(|(name, _)| *name == "trap.c") {
+            sources.push(("trap.c", include_str!("runtime/trap.c").to_owned()));
+        }
+        let needs_io = tzapi
+            .runtime_symbols
+            .iter()
+            .any(|s| s.starts_with("tsuzuri_io_"));
+        if needs_io && !sources.iter().any(|(name, _)| *name == "io.c") {
+            sources.push(("io.c", include_str!("runtime/io.c").to_owned()));
+        }
+    }
     let ir = temporary.path.join("tests.ll");
     let object = temporary.path.join("tests.o");
     let artifact = temporary.path.join(if platform.windows() {
@@ -744,6 +834,60 @@ pub fn build_debug_runner(
             &mut messages,
         )?;
         link.arg(runtime);
+    }
+    let debug_tzapi_objects = if let Some(tzapi) = &debug_tzapi {
+        let owned_cid;
+        let cid = match debug_clang_id.as_ref() {
+            Some(id) => id,
+            None => {
+                owned_cid = crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic)
+                    .map_err(|error| {
+                        driver_error_of(
+                            DiagnosticKind::ExternalToolFailed,
+                            format!("cannot inspect Clang to verify .tzmod compatibility: {error}"),
+                        )
+                    })?;
+                &owned_cid
+            }
+        };
+        let f16 = f16_path_for(Backend::Llvm, platform, options.target, Cpu::Generic);
+        let fma = crate::driver::fma_for(Backend::Llvm, platform, options.target, Cpu::Generic);
+        let x86_simd =
+            crate::driver::x86_simd_for(Backend::Llvm, platform, options.target, Cpu::Generic);
+        let build_opts = crate::driver::BuildOptions {
+            target: options.target,
+            triple: options.triple,
+            optimization: debug_opt,
+            backend: Backend::Llvm,
+            allocator: debug_allocator,
+            macos_min_version: options.macos_min_version,
+            ..crate::driver::BuildOptions::default()
+        };
+        let expected_prefix = crate::driver::tzmod_portable_prefix(
+            build_opts,
+            platform,
+            macos_choice,
+            tzapi.has_thinlto,
+            f16,
+            fma,
+            x86_simd,
+            &[],
+            cid,
+            None,
+        )?;
+        crate::driver::materialize_tzapi_objects(
+            &module.tzapi_packages,
+            expected_prefix,
+            &temporary.path,
+        )?
+    } else {
+        Vec::new()
+    };
+    if debug_tzapi.as_ref().is_some_and(|v| v.has_thinlto) {
+        link.arg("-flto=thin");
+    }
+    for obj in &debug_tzapi_objects {
+        link.arg(obj);
     }
     link.arg(&module_input).arg("-o").arg(&artifact);
     if !platform.windows() {
@@ -980,19 +1124,44 @@ fn build_runner(
         (simplify_mode == llvm::SimplifyMode::Light).then_some(llvm::SimplifyEffort::Light)
     };
     let _simplify_effort = simplify_effort.map(llvm::SimplifyEffortScope::enter);
+    let opt_level = OptLevel::from_speed_level(options.optimization).unwrap_or(OptLevel::O0);
+    let mut runner_allocator = options.allocator;
+    let effective_backend = if !module.tzapi_packages.is_empty() {
+        Backend::Llvm
+    } else {
+        options.backend
+    };
+    let tzapi_link = if !module.tzapi_packages.is_empty() {
+        Some(crate::driver::validate_tzapi_tzmods(
+            &module.tzapi_packages,
+            options.target,
+            options.triple,
+            opt_level,
+            &mut runner_allocator,
+            false,
+        )?)
+    } else {
+        None
+    };
+    let _extra_rt = tzapi_link
+        .as_ref()
+        .filter(|v| !v.runtime_symbols.is_empty())
+        .map(|v| {
+            llvm::ExtraRuntimeSymbolsScope::enter(v.runtime_symbols.iter().cloned().collect())
+        });
     let mut text = llvm::emit_test_runner_with(
         module,
         selected,
         llvm::TestRunnerOptions {
             wasm,
-            allocator: options.allocator,
+            allocator: runner_allocator,
             memory64,
             coverage,
             seed: options.seed,
             debug_output,
             debug: None,
             f16: f16_path_for(
-                options.backend,
+                effective_backend,
                 options.platform(),
                 options.target,
                 Cpu::Generic,
@@ -1018,10 +1187,11 @@ fn build_runner(
                 },
                 optimization: options.optimization,
                 platform: options.platform(),
-                backend: options.backend,
+                backend: effective_backend,
                 macos_min_version: options.macos_min_version,
                 cet_compat: options.cet_compat,
                 cf_guard: options.cf_guard,
+                tzapi: tzapi_link.as_ref(),
             },
             links,
             directory,
@@ -1081,6 +1251,13 @@ fn build_runner(
     if !has_memcmp {
         text.push_str(&llvm::wasm_memcmp_runtime(options.target == Target::Wasm64));
     }
+    if let Some(tzapi) = tzapi_link.as_ref()
+        && !tzapi.runtime_symbols.is_empty()
+        && let Some(promoted) =
+            crate::driver::prune::promote_internal_defs_to_hidden(&text, &tzapi.runtime_symbols)
+    {
+        text = promoted;
+    }
     if text.contains("declare i64 @tsuzuri_os_") {
         return Err(driver_error_of(
             DiagnosticKind::WasmOsApiNeedsOptIn,
@@ -1104,10 +1281,14 @@ fn build_runner(
     let wld_id = cache_root
         .as_ref()
         .and_then(|_| crate::cache::tool_identity("TSUZURI_WASM_LD", "wasm-ld", Cpu::Generic).ok());
+    let tzapi_fp = tzapi_link
+        .as_ref()
+        .map(|v| v.cache_fingerprint.as_str())
+        .unwrap_or("");
     let wasm_summary = format!(
-        "wasm:{memory64}:opt={}:backend={:?}:max={max_memory}:stack={stack_size}:dbg={debug_output}:ovf={}",
+        "wasm:{memory64}:opt={}:backend={:?}:max={max_memory}:stack={stack_size}:dbg={debug_output}:ovf={}:tzapi={tzapi_fp}",
         options.optimization,
-        options.backend,
+        effective_backend,
         overflow_table.is_some()
     );
     let wasm_cache = match (&cache_root, &clang_id, &wld_id) {
@@ -1150,7 +1331,7 @@ fn build_runner(
                 .filter(|n| !n.starts_with('$'))
                 .collect();
             let names: Vec<&str> = names.into_iter().collect();
-            let backend = if options.backend == Backend::Fast && cfg!(feature = "fast-backend") {
+            let backend = if effective_backend == Backend::Fast && cfg!(feature = "fast-backend") {
                 crate::driver::units::CompileBackend::Fast {
                     platform: Platform::HOST,
                     wasm_multivalue: Some(false),
@@ -1197,7 +1378,7 @@ fn build_runner(
         }
         let module_input = if let Some(objs) = &unit_objects {
             crate::driver::units::response_file(objs, directory)?
-        } else if options.backend == Backend::Fast && !memory64 {
+        } else if effective_backend == Backend::Fast && !memory64 {
             crate::driver::translate_fast_wasm(&text, false, &object)?;
             object.clone().into_os_string()
         } else {
@@ -1247,6 +1428,55 @@ fn build_runner(
             .args(debug_output.then_some("--export-memory"))
             .args(memory64.then_some("-mwasm64"))
             .arg(&module_input);
+        if let Some(tzapi) = &tzapi_link {
+            let owned_cid;
+            let cid = match clang_id.as_ref() {
+                Some(id) => id,
+                None => {
+                    owned_cid = crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic)
+                        .map_err(|error| {
+                            driver_error_of(
+                                DiagnosticKind::ExternalToolFailed,
+                                format!(
+                                    "cannot inspect Clang to verify .tzmod compatibility: {error}"
+                                ),
+                            )
+                        })?;
+                    &owned_cid
+                }
+            };
+            let f16 = f16_path_for(
+                Backend::Llvm,
+                options.platform(),
+                options.target,
+                Cpu::Generic,
+            );
+            let build_opts = crate::driver::BuildOptions {
+                target: options.target,
+                optimization: opt_level,
+                backend: Backend::Llvm,
+                ..crate::driver::BuildOptions::default()
+            };
+            let expected_prefix = crate::driver::tzmod_portable_prefix(
+                build_opts,
+                options.platform(),
+                crate::driver::MacosChoice::None,
+                tzapi.has_thinlto,
+                f16,
+                false,
+                0,
+                &[],
+                cid,
+                None,
+            )?;
+            for obj in crate::driver::materialize_tzapi_objects(
+                &module.tzapi_packages,
+                expected_prefix,
+                directory,
+            )? {
+                linker.arg(obj);
+            }
+        }
         if tzroutine_single {
             let single_args: Vec<OsString> = [
                 if memory64 {
@@ -1330,6 +1560,7 @@ struct NativeRunner<'a> {
     macos_min_version: Option<crate::target::MacosVersion>,
     cet_compat: Option<bool>,
     cf_guard: Option<CfGuard>,
+    tzapi: Option<&'a crate::driver::ValidatedTzapiLink>,
 }
 
 /// Compiles the runner IR `text` with its C entry, the runtimes the IR declares, and the host
@@ -1361,11 +1592,43 @@ fn compile_native_runner(
             text = llvm::with_cfguard(text, effective_cf == CfGuard::Checks);
         }
     }
-    let attr_link_libraries = crate::driver::system_libraries(module, &text, links);
+    if let Some(tzapi) = runner.tzapi
+        && !tzapi.runtime_symbols.is_empty()
+        && let Some(promoted) =
+            crate::driver::prune::promote_internal_defs_to_hidden(&text, &tzapi.runtime_symbols)
+    {
+        text = promoted;
+    }
+    let tzapi_has_prefix = |prefix: &str| {
+        runner
+            .tzapi
+            .is_some_and(|t| t.runtime_symbols.iter().any(|s| s.starts_with(prefix)))
+    };
+    let mut attr_link_libraries = crate::driver::system_libraries(module, &text, links);
+    for dep in &module.tzapi_packages {
+        for lib in &dep.archive.link_libraries {
+            if !links.libraries.iter().any(|existing| existing == lib)
+                && !attr_link_libraries.iter().any(|existing| existing == lib)
+            {
+                attr_link_libraries.push(lib.clone());
+            }
+        }
+    }
+    attr_link_libraries.sort();
     let mut sys_libraries = attr_link_libraries.clone();
     crate::driver::add_objc_libraries(&mut sys_libraries, &text, platform, links);
     crate::driver::add_com_libraries(&mut sys_libraries, &text, platform, links)?;
-    let sys_frameworks = crate::driver::system_frameworks(module, &text, links);
+    let mut sys_frameworks = crate::driver::system_frameworks(module, &text, links);
+    for dep in &module.tzapi_packages {
+        for fw in &dep.archive.link_frameworks {
+            if !links.frameworks.iter().any(|existing| existing == fw)
+                && !sys_frameworks.iter().any(|existing| existing == fw)
+            {
+                sys_frameworks.push(fw.clone());
+            }
+        }
+    }
+    sys_frameworks.sort();
     let sdk_link_args = crate::driver::prepare_link_extras(
         platform,
         &tool("TSUZURI_CLANG", "clang"),
@@ -1380,21 +1643,28 @@ fn compile_native_runner(
     };
     // TZ02: a test that spawns waits for its tzroutines in the scheduler of src/runtime/tzroutine.c,
     // which a native DataChannel waits on too (TZ12).
-    let tzroutine_runtime = text.contains("@tsuzuri_tz_") || text.contains("@tsuzuri_channel_");
+    let tzroutine_runtime = text.contains("@tsuzuri_tz_")
+        || text.contains("@tsuzuri_channel_")
+        || tzapi_has_prefix("tsuzuri_tz_")
+        || tzapi_has_prefix("tsuzuri_channel_");
     if tzroutine_runtime {
         tzroutine_platform(platform)?;
     }
     // M09: a test or a bench that posts to the main thread, which is the runner's own thread.
-    let main_thread_runtime = text.contains("@tsuzuri_mainthread_");
+    let main_thread_runtime =
+        text.contains("@tsuzuri_mainthread_") || tzapi_has_prefix("tsuzuri_mainthread_");
     if main_thread_runtime {
         main_thread_platform(platform, &text)?;
     }
     // A test may build IO actions without running them; their primitives still need the runtime.
-    let os_runtime = text.contains("declare i64 @tsuzuri_os_");
-    let net_runtime = llvm::uses_net(&text);
-    let io_runtime = text.contains("declare i32 @tsuzuri_io_");
+    let os_runtime = text.contains("declare i64 @tsuzuri_os_") || tzapi_has_prefix("tsuzuri_os_");
+    let net_runtime = llvm::uses_net(&text) || tzapi_has_prefix("tsuzuri_net_");
+    let io_runtime = text.contains("declare i32 @tsuzuri_io_") || tzapi_has_prefix("tsuzuri_io_");
     let gpu_runtime = llvm::declares_gpu_runtime(&text);
-    let trap_runtime = text.contains(TRAP_RUNTIME_DECLARATION);
+    let trap_runtime = text.contains(TRAP_RUNTIME_DECLARATION)
+        || tzapi_has_prefix("tsuzuri_boundary_")
+        || tzapi_has_prefix("tsuzuri_trap_")
+        || llvm::module_has_domain_calls(module);
     if trap_runtime && !platform.unix() && !platform.windows() {
         return Err(driver_error_of(
             DiagnosticKind::DomainTargetUnsupported,
@@ -1427,10 +1697,14 @@ fn compile_native_runner(
         runner.stem.to_owned()
     });
     let fast = runner.backend == Backend::Fast;
-    let os_version_runtime = text.contains("declare i64 @tsuzuri_os_version(");
-    let executable_path_runtime = text.contains("declare i64 @tsuzuri_os_executable_path(");
+    let os_version_runtime =
+        text.contains("declare i64 @tsuzuri_os_version(") || tzapi_has_prefix("tsuzuri_os_version");
+    let executable_path_runtime = text.contains("declare i64 @tsuzuri_os_executable_path(")
+        || tzapi_has_prefix("tsuzuri_os_executable_path");
     let map_runtime = text.contains("declare i64 @tsuzuri_os_map(")
-        || text.contains("declare i64 @tsuzuri_os_unmap(");
+        || text.contains("declare i64 @tsuzuri_os_unmap(")
+        || tzapi_has_prefix("tsuzuri_os_map")
+        || tzapi_has_prefix("tsuzuri_os_unmap");
     let macos_choice = crate::driver::effective_macos_version(platform, runner.macos_min_version)?;
     let objc_pools = tzroutine_runtime && crate::driver::objc_pools_runtime(&text, platform);
 
@@ -1439,8 +1713,12 @@ fn compile_native_runner(
     let clang_id = cache_root
         .as_ref()
         .and_then(|_| crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic).ok());
+    let tzapi_fp = runner
+        .tzapi
+        .map(|v| v.cache_fingerprint.as_str())
+        .unwrap_or("");
     let native_summary = format!(
-        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}:libs={sys_libraries:?}:frameworks={sys_frameworks:?}",
+        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}:libs={sys_libraries:?}:frameworks={sys_frameworks:?}:tzapi={tzapi_fp}",
         runner.kind,
         platform,
         runner.optimization,
@@ -1711,6 +1989,59 @@ fn compile_native_runner(
             runner.cet_compat,
             runner.cf_guard,
         ));
+    let tzapi_objects = if let Some(tzapi) = runner.tzapi {
+        let owned_cid;
+        let cid = match clang_id.as_ref() {
+            Some(id) => id,
+            None => {
+                owned_cid = crate::cache::tool_identity("TSUZURI_CLANG", "clang", Cpu::Generic)
+                    .map_err(|error| {
+                        driver_error_of(
+                            DiagnosticKind::ExternalToolFailed,
+                            format!("cannot inspect Clang to verify .tzmod compatibility: {error}"),
+                        )
+                    })?;
+                &owned_cid
+            }
+        };
+        let opt_level = OptLevel::from_speed_level(runner.optimization).unwrap_or(OptLevel::O0);
+        let f16 = f16_path_for(Backend::Llvm, platform, Target::Native, Cpu::Generic);
+        let fma = crate::driver::fma_for(Backend::Llvm, platform, Target::Native, Cpu::Generic);
+        let x86_simd =
+            crate::driver::x86_simd_for(Backend::Llvm, platform, Target::Native, Cpu::Generic);
+        let build_opts = crate::driver::BuildOptions {
+            target: Target::Native,
+            optimization: opt_level,
+            backend: Backend::Llvm,
+            macos_min_version: runner.macos_min_version,
+            ..crate::driver::BuildOptions::default()
+        };
+        let expected_prefix = crate::driver::tzmod_portable_prefix(
+            build_opts,
+            platform,
+            macos_choice,
+            tzapi.has_thinlto,
+            f16,
+            fma,
+            x86_simd,
+            &[],
+            cid,
+            None,
+        )?;
+        crate::driver::materialize_tzapi_objects(
+            &module.tzapi_packages,
+            expected_prefix,
+            directory,
+        )?
+    } else {
+        Vec::new()
+    };
+    if runner.tzapi.is_some_and(|v| v.has_thinlto) {
+        clang.arg("-flto=thin");
+    }
+    for obj in &tzapi_objects {
+        clang.arg(obj);
+    }
     for r_obj in &runtime_objs {
         clang.arg(r_obj);
     }
@@ -1924,6 +2255,26 @@ pub fn run_benches_linked(
     let temporary = TemporaryDirectory::new(&env::temp_dir())?;
     let _platform_scope = PlatformScope::enter(platform);
     let indices: Vec<_> = selected.iter().map(|bench| bench.index).collect();
+    let bench_opt = OptLevel::from_speed_level(options.optimization).unwrap_or(OptLevel::O0);
+    let mut bench_allocator = llvm::Allocator::System;
+    let bench_tzapi = if !module.tzapi_packages.is_empty() {
+        Some(crate::driver::validate_tzapi_tzmods(
+            &module.tzapi_packages,
+            options.target,
+            options.triple,
+            bench_opt,
+            &mut bench_allocator,
+            false,
+        )?)
+    } else {
+        None
+    };
+    let _bench_extra_rt = bench_tzapi
+        .as_ref()
+        .filter(|v| !v.runtime_symbols.is_empty())
+        .map(|v| {
+            llvm::ExtraRuntimeSymbolsScope::enter(v.runtime_symbols.iter().cloned().collect())
+        });
     let f16 = platform_f16_path(platform, Target::Native, Cpu::Generic);
     let text = llvm::emit_bench_runner_with(module, &indices, f16)?;
     let artifact = compile_native_runner(
@@ -1941,6 +2292,7 @@ pub fn run_benches_linked(
             macos_min_version: options.macos_min_version,
             cet_compat: options.cet_compat,
             cf_guard: options.cf_guard,
+            tzapi: bench_tzapi.as_ref(),
         },
         links,
         &temporary.path,
@@ -1990,6 +2342,7 @@ pub fn run_benches_linked(
                 macos_min_version: options.macos_min_version,
                 cet_compat: options.cet_compat,
                 cf_guard: options.cf_guard,
+                tzapi: bench_tzapi.as_ref(),
             },
             links,
             &temporary.path,
@@ -2496,6 +2849,7 @@ mod tests {
                 macos_min_version: None,
                 cet_compat: None,
                 cf_guard: None,
+                tzapi: None,
             },
             &LinkInputs::default(),
             &temporary.path,

@@ -42,6 +42,16 @@ pub struct Project {
     /// Verified `.tzmod` precompiled sidecars whose `content_sha256` matches their `.tzlib` and
     /// whose target matches `self.target` (E44).
     pub(crate) tzmods: Vec<crate::tzmod::TzmodArchive>,
+    /// Verified `.tzapi` closed-source package archives by package root (E45).
+    pub(crate) tzapis:
+        std::collections::BTreeMap<PathBuf, std::sync::Arc<crate::tzapi::TzapiArchive>>,
+    /// The `.tzapi` archive file path of each package loaded from one, by package root (E45).
+    pub(crate) tzapi_files: std::collections::BTreeMap<PathBuf, PathBuf>,
+    /// Package-relative module name for each source loaded from a `.tzapi` archive, keyed by
+    /// `SourceFile::path` (E45).
+    pub(crate) tzapi_rel_modules: std::collections::BTreeMap<PathBuf, String>,
+    /// Non-root `.tzapi` dependencies of this project, with any resolved `.tzmod` sidecar (E45).
+    pub(crate) tzapi_packages: Vec<TzapiDependency>,
     /// What the code of each package may name (E30), by package root: empty without a root
     /// manifest. `SourceInput::scope` of a source is the entry of its package.
     pub packages: std::collections::BTreeMap<PathBuf, crate::package::PackageScope>,
@@ -61,6 +71,19 @@ pub struct Project {
     pub inactive: Vec<SourceFile>,
     /// E35: whether `validate_orphan_instance` treats the root package as a dependency package.
     pub orphan_as_dependency: bool,
+}
+
+/// A non-root `.tzapi` dependency loaded into a [`Project`] (E45).
+#[derive(Clone, Debug)]
+pub(crate) struct TzapiDependency {
+    pub package_name: String,
+    pub archive_path: PathBuf,
+    pub api_sha256: [u8; 32],
+    pub target_key: String,
+    pub instance: String,
+    pub archive: std::sync::Arc<crate::tzapi::TzapiArchive>,
+    pub tzmod: Option<(PathBuf, crate::tzmod::TzmodArchive)>,
+    pub tzmod_error: Option<Diagnostic>,
 }
 
 #[derive(Debug)]
@@ -88,6 +111,7 @@ impl SourceError {
         read_source_text(&self.path, false)
             .ok()
             .or_else(|| crate::tzlib::member_text(&self.path))
+            .or_else(|| crate::tzapi::member_text(&self.path))
             .unwrap_or_default()
     }
 }
@@ -380,7 +404,14 @@ pub(crate) struct LoadedPackage {
     /// The `.tzlib` that the package was read from (E28): the file, and its verified content,
     /// which holds the manifest and the sources whatever the root is.
     pub(crate) archive: Option<(PathBuf, crate::tzlib::Archive)>,
-    /// Explicit `tzmod = "..."` declarations referencing this `.tzlib` package (E44):
+    /// The `.tzapi` that the package was read from (E45): the file, its verified archive, and an
+    /// optional fetched `package.tzmod` file in the store.
+    pub(crate) tzapi: Option<(
+        PathBuf,
+        std::sync::Arc<crate::tzapi::TzapiArchive>,
+        Option<PathBuf>,
+    )>,
+    /// Explicit `tzmod = "..."` declarations referencing this `.tzlib` or `.tzapi` package (E44/E45):
     /// `(declaring_base_dir, relative_tzmod_path, declaring_manifest_path, span)`.
     pub(crate) explicit_tzmods: Vec<(PathBuf, PathBuf, PathBuf, Span)>,
     /// Whether the package is a `.tzlib` that a dependency names by path or by url. The root
@@ -425,6 +456,7 @@ pub(crate) struct Resolution {
     pub(crate) root: PathBuf,
     pub(crate) sha256: String,
     pub(crate) version: Option<crate::package::Version>,
+    pub(crate) tzmod_sha256: Option<String>,
 }
 
 /// Resolves a git, registry, or `.tzlib` url dependency. `None` leaves the dependency out of the
@@ -477,6 +509,19 @@ pub(in crate::driver) enum Origin {
         url: String,
         sha256: String,
     },
+    /// A `.tzapi` closed-source interface package (E45): path dependency or standalone input.
+    Tzapi {
+        file: PathBuf,
+        archive: std::sync::Arc<crate::tzapi::TzapiArchive>,
+    },
+    /// A `.tzapi` that a dependency names by url (E45): stored as `<store>/tzapi/<sha256>/package.tzapi`.
+    TzapiUrl {
+        url: String,
+        sha256: String,
+        file: PathBuf,
+        archive: std::sync::Arc<crate::tzapi::TzapiArchive>,
+        tzmod_file: Option<PathBuf>,
+    },
 }
 
 /// Reads and parses the `Tsuzuri.toml` at `path`, which must be a regular file and not a
@@ -511,8 +556,10 @@ pub(crate) fn load_packages(
 ) -> Result<Vec<LoadedPackage>, SourceError> {
     use crate::package::DependencySource;
     use std::collections::{BTreeMap, BTreeSet};
-    // E28: `directory` may be a `.tzlib`, which is then the root package and holds its manifest.
-    let archive = crate::tzlib::is_archive(directory);
+    // E28 / E45: `directory` may be a `.tzlib` or `.tzapi`, which is then the root package.
+    let is_tzlib_input = crate::tzlib::is_archive(directory);
+    let is_tzapi_input = crate::tzapi::is_archive(directory);
+    let archive = is_tzlib_input || is_tzapi_input;
     let manifest_path = directory.join("Tsuzuri.toml");
     if !archive {
         match fs::symlink_metadata(&manifest_path) {
@@ -540,13 +587,22 @@ pub(crate) fn load_packages(
     // The files that the comparison of copies read, by content, for the package of that content
     // that the walk has not loaded yet (`LoadedPackage::archive_files`).
     let mut archive_reads = BTreeMap::<String, Vec<PathBuf>>::new();
-    let origin = if archive {
+    let origin = if is_tzlib_input {
         // A command that only inspects a `.tzlib` unpacks nothing: the file is the root.
         let archive = crate::tzlib::Archive::read(&root, Span::default())
             .map_err(|error| SourceError::new(directory, error))?;
         archive_roots.insert(archive.content_sha256.clone(), root.clone());
         archive_firsts.insert(archive.content_sha256.clone(), root.clone());
         Origin::Tzlib {
+            file: root.clone(),
+            archive,
+        }
+    } else if is_tzapi_input {
+        let archive = std::sync::Arc::new(
+            crate::tzapi::TzapiArchive::read(&root, Span::default())
+                .map_err(|error| SourceError::new(directory, error))?,
+        );
+        Origin::Tzapi {
             file: root.clone(),
             archive,
         }
@@ -571,6 +627,7 @@ pub(crate) fn load_packages(
         Git(String, String),
         Registry,
         Tzlib(String, String),
+        Tzapi(String, String),
     }
     let mut sources = BTreeMap::<String, Source>::new();
     // E29: the `.tzlib` packages that the root package names by path or by url, by name: the
@@ -602,6 +659,9 @@ pub(crate) fn load_packages(
         // that package; its file is one of the package's files all the same.
         let archive_file = match &origin {
             Origin::Tzlib { file, archive } => Some((file.clone(), archive.content_sha256.clone())),
+            Origin::Tzapi { file, archive } | Origin::TzapiUrl { file, archive, .. } => {
+                Some((file.clone(), archive.content_sha256()))
+            }
             _ => None,
         };
         if !loaded.contains_key(&root) {
@@ -621,6 +681,12 @@ pub(crate) fn load_packages(
                         .manifest()
                         .map_err(|error| SourceError::new(&path, error))?,
                 ),
+                Origin::Tzapi { archive, .. } | Origin::TzapiUrl { archive, .. } => {
+                    let text = archive.files["Tsuzuri.toml"].clone();
+                    let manifest = crate::package::parse_manifest(&text, 0)
+                        .map_err(|error| SourceError::new(&path, error))?;
+                    (text, manifest)
+                }
                 _ => read_manifest(&path)?,
             };
             // Nobody edits the manifest inside a `.tzlib`: what it may not declare is reported
@@ -631,8 +697,13 @@ pub(crate) fn load_packages(
                 }
                 None => SourceError::new(directory, driver_error_of(kind, message)),
             };
-            if matches!(origin, Origin::Tzlib { .. } | Origin::TzlibUrl { .. })
-                && manifest.native.is_some()
+            if matches!(
+                origin,
+                Origin::Tzlib { .. }
+                    | Origin::TzlibUrl { .. }
+                    | Origin::Tzapi { .. }
+                    | Origin::TzapiUrl { .. }
+            ) && manifest.native.is_some()
             {
                 return Err(archive_error(
                     DiagnosticKind::NativeLinkSettingNotAllowed,
@@ -702,8 +773,10 @@ pub(crate) fn load_packages(
             let gives = |entry: &crate::package::Dependency, package: &str| {
                 entry.package == package
                     && match &entry.source {
-                        DependencySource::Path(path) => crate::tzlib::has_extension(path),
-                        DependencySource::Tzlib { .. } => true,
+                        DependencySource::Path(path) => {
+                            crate::tzlib::has_extension(path) || crate::tzapi::has_extension(path)
+                        }
+                        DependencySource::Tzlib { .. } | DependencySource::Tzapi { .. } => true,
                         _ => false,
                     }
             };
@@ -724,6 +797,9 @@ pub(crate) fn load_packages(
                     DependencySource::Registry(_) => Source::Registry,
                     DependencySource::Tzlib { url, sha256 } => {
                         Source::Tzlib(url.clone(), sha256.clone())
+                    }
+                    DependencySource::Tzapi { url, sha256, .. } => {
+                        Source::Tzapi(url.clone(), sha256.clone())
                     }
                 };
                 let error = |kind: DiagnosticKind, message: String| {
@@ -805,7 +881,8 @@ pub(crate) fn load_packages(
                     (
                         DependencySource::Path(_)
                         | DependencySource::Git { .. }
-                        | DependencySource::Tzlib { .. },
+                        | DependencySource::Tzlib { .. }
+                        | DependencySource::Tzapi { .. },
                         Origin::Registry { .. },
                     ) => {
                         return Err(error(
@@ -823,17 +900,19 @@ pub(crate) fn load_packages(
                     (DependencySource::Path(relative), Origin::Local) => {
                         dependency_directory(&root, relative, &path, dependency.span)?
                     }
-                    (DependencySource::Path(relative), Origin::Tzlib { file, .. }) => {
-                        // The directory is not where the `.tzlib` goes: a path that does not
-                        // name a `.tzlib` is refused before anything is looked up.
+                    (
+                        DependencySource::Path(relative),
+                        Origin::Tzlib { file, .. } | Origin::Tzapi { file, .. },
+                    ) => {
                         let directory = file.parent().unwrap_or(file);
-                        match crate::tzlib::has_extension(relative)
-                            .then(|| {
-                                dependency_directory(directory, relative, &path, dependency.span)
-                            })
-                            .transpose()?
+                        match (crate::tzlib::has_extension(relative)
+                            || crate::tzapi::has_extension(relative))
+                        .then(|| dependency_directory(directory, relative, &path, dependency.span))
+                        .transpose()?
                         {
-                            Some(package @ (_, Origin::Tzlib { .. })) => package,
+                            Some(package @ (_, Origin::Tzlib { .. } | Origin::Tzapi { .. })) => {
+                                package
+                            }
                             _ => {
                                 return Err(archive_error(
                                     DiagnosticKind::DependencyKindNotAllowed,
@@ -842,16 +921,16 @@ pub(crate) fn load_packages(
                             }
                         }
                     }
-                    (DependencySource::Git { .. }, Origin::Tzlib { .. }) => {
+                    (DependencySource::Git { .. }, Origin::Tzlib { .. } | Origin::Tzapi { .. }) => {
                         return Err(archive_error(
                             DiagnosticKind::DependencyKindNotAllowed,
                             crate::tzlib::GIT_DEPENDENCY,
                         ));
                     }
-                    // E29: no directory holds a `.tzlib` that a url names.
+                    // E29: no directory holds a `.tzlib` or `.tzapi` that a url names.
                     (
                         DependencySource::Path(_) | DependencySource::Git { .. },
-                        Origin::TzlibUrl { .. },
+                        Origin::TzlibUrl { .. } | Origin::TzapiUrl { .. },
                     ) => {
                         return Err(archive_error(
                             DiagnosticKind::DependencyKindNotAllowed,
@@ -861,7 +940,8 @@ pub(crate) fn load_packages(
                     (
                         DependencySource::Git { .. }
                         | DependencySource::Registry(_)
-                        | DependencySource::Tzlib { .. },
+                        | DependencySource::Tzlib { .. }
+                        | DependencySource::Tzapi { .. },
                         _,
                     ) => {
                         let Some(resolution) = resolve(&PackageRequest {
@@ -869,9 +949,9 @@ pub(crate) fn load_packages(
                             source: &dependency.source,
                             parent: &manifest.name,
                             parent_url: match &origin {
-                                Origin::Git { url, .. } | Origin::TzlibUrl { url, .. } => {
-                                    Some(url.as_str())
-                                }
+                                Origin::Git { url, .. }
+                                | Origin::TzlibUrl { url, .. }
+                                | Origin::TzapiUrl { url, .. } => Some(url.as_str()),
                                 _ => None,
                             },
                             manifest: &path,
@@ -895,10 +975,52 @@ pub(crate) fn load_packages(
                                 url: url.clone(),
                                 sha256: resolution.sha256,
                             },
-                            (_, version) => Origin::Registry {
-                                version: version.expect("registry resolutions have a version"),
-                                sha256: resolution.sha256,
-                            },
+                            (DependencySource::Tzapi { url, tzmod, .. }, _) => {
+                                let expected_tzmod_sha = resolution
+                                    .tzmod_sha256
+                                    .as_deref()
+                                    .or_else(|| tzmod.as_ref().map(|(_, sha)| sha.as_str()));
+                                let (tzapi_file, archive, tzmod_file) = verify_stored_tzapi(
+                                    &package_root,
+                                    package,
+                                    &resolution.sha256,
+                                    expected_tzmod_sha,
+                                    &path,
+                                    dependency.span,
+                                )?;
+                                Origin::TzapiUrl {
+                                    url: url.clone(),
+                                    sha256: resolution.sha256,
+                                    file: tzapi_file,
+                                    archive,
+                                    tzmod_file,
+                                }
+                            }
+                            (_, version) => {
+                                if package_root.join("package.tzapi").is_file() {
+                                    let (tzapi_file, archive, tzmod_file) = verify_stored_tzapi(
+                                        &package_root,
+                                        package,
+                                        &resolution.sha256,
+                                        resolution.tzmod_sha256.as_deref(),
+                                        &path,
+                                        dependency.span,
+                                    )?;
+                                    Origin::TzapiUrl {
+                                        url: String::new(),
+                                        sha256: resolution.sha256,
+                                        file: tzapi_file,
+                                        archive,
+                                        tzmod_file,
+                                    }
+                                } else {
+                                    Origin::Registry {
+                                        version: version
+                                            .expect("registry resolutions have a version"),
+                                        sha256: resolution.sha256,
+                                    }
+                                }
+                            }
                         };
                         (package_root, dependency_origin)
                     }
@@ -969,7 +1091,9 @@ pub(crate) fn load_packages(
                 dependency_roots.push((name.clone(), dependency_root.clone()));
                 if let Some(rel_tzmod) = &dependency.tzmod {
                     let base_dir = match &origin {
-                        Origin::Tzlib { file, .. } => file.parent().unwrap_or(file).to_path_buf(),
+                        Origin::Tzlib { file, .. } | Origin::Tzapi { file, .. } => {
+                            file.parent().unwrap_or(file).to_path_buf()
+                        }
                         _ => root.clone(),
                     };
                     explicit_tzmods
@@ -985,12 +1109,30 @@ pub(crate) fn load_packages(
                 ));
             }
             pending.extend(dependencies.into_iter().rev());
-            let (sha256, version, archive, tzlib) = match origin {
-                Origin::Local => (None, None, None, false),
-                Origin::Git { sha256, .. } => (Some(sha256), None, None, false),
-                Origin::Registry { version, sha256 } => (Some(sha256), Some(version), None, false),
-                Origin::Tzlib { file, archive } => (None, None, Some((file, archive)), true),
-                Origin::TzlibUrl { sha256, .. } => (Some(sha256), None, None, true),
+            let (sha256, version, archive, tzapi, tzlib) = match origin {
+                Origin::Local => (None, None, None, None, false),
+                Origin::Git { sha256, .. } => (Some(sha256), None, None, None, false),
+                Origin::Registry { version, sha256 } => {
+                    (Some(sha256), Some(version), None, None, false)
+                }
+                Origin::Tzlib { file, archive } => (None, None, Some((file, archive)), None, true),
+                Origin::TzlibUrl { sha256, .. } => (Some(sha256), None, None, None, true),
+                Origin::Tzapi { file, archive } => {
+                    (None, None, None, Some((file, archive, None)), false)
+                }
+                Origin::TzapiUrl {
+                    sha256,
+                    file,
+                    archive,
+                    tzmod_file,
+                    ..
+                } => (
+                    Some(sha256),
+                    None,
+                    None,
+                    Some((file, archive, tzmod_file)),
+                    false,
+                ),
             };
             loaded.insert(
                 root.clone(),
@@ -1006,6 +1148,7 @@ pub(crate) fn load_packages(
                     dependency_roots,
                     archive_files: Vec::new(),
                     archive,
+                    tzapi,
                     explicit_tzmods: Vec::new(),
                     tzlib,
                     instance: String::new(),
@@ -1330,6 +1473,100 @@ fn load_package_tzmods(
     Ok(())
 }
 
+/// Discovers the `.tzmod` companion for a `.tzapi` dependency without failing `Project::load`
+/// when absent so `check`/`doc`/`audit`/`api-diff`/`lsp` succeed on `.tzapi` alone (E45).
+/// Any decode failure or explicit missing path is recorded on `TzapiDependency` and reported on
+/// `build`/`run`/`test`/`bench`.
+fn load_tzapi_package_tzmod(
+    tzapi_file: &Path,
+    fetched_tzmod: Option<&Path>,
+    explicit_tzmods: &[(PathBuf, PathBuf, PathBuf, Span)],
+    target: TargetProfile,
+    tzmod_files: &mut Vec<PathBuf>,
+) -> (
+    Option<(PathBuf, crate::tzmod::TzmodArchive)>,
+    Option<Diagnostic>,
+) {
+    if let Some(fetched) = fetched_tzmod {
+        match crate::tzmod::TzmodArchive::read(fetched, Span::default()) {
+            Ok(tzmod) => {
+                if !tzmod_files.contains(&fetched.to_path_buf()) {
+                    tzmod_files.push(fetched.to_path_buf());
+                }
+                return (Some((fetched.to_path_buf(), tzmod)), None);
+            }
+            Err(err) => return (None, Some(err)),
+        }
+    }
+    if !explicit_tzmods.is_empty() {
+        let mut first_error = None;
+        for (base_dir, relative, manifest, span) in explicit_tzmods {
+            let resolved = match resolve_explicit_tzmod(base_dir, relative, manifest, *span) {
+                Ok(path) => path,
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err.diagnostic);
+                    }
+                    continue;
+                }
+            };
+            match crate::tzmod::TzmodArchive::read(&resolved, *span) {
+                Ok(tzmod) => {
+                    if !tzmod_files.contains(&resolved) {
+                        tzmod_files.push(resolved.clone());
+                    }
+                    if tzmod_target_matches_profile(&tzmod.header.target, target) {
+                        return (Some((resolved, tzmod)), None);
+                    }
+                    // Keep the first explicit tzmod even if target differs so build reports TzmodIncompatible.
+                    return (Some((resolved, tzmod)), None);
+                }
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+        return (None, first_error);
+    }
+    let (Some(dir), Some(stem)) = (
+        tzapi_file.parent(),
+        tzapi_file.file_stem().and_then(OsStr::to_str),
+    ) else {
+        return (None, None);
+    };
+    let candidates = [
+        dir.join(format!(
+            "{stem}-{}.{}",
+            target.cache_key(),
+            crate::tzmod::EXTENSION
+        )),
+        dir.join(format!("{stem}.{}", crate::tzmod::EXTENSION)),
+    ];
+    let mut fallback: Option<(PathBuf, crate::tzmod::TzmodArchive)> = None;
+    for candidate in candidates {
+        if !fs::symlink_metadata(&candidate).is_ok_and(|metadata| metadata.is_file()) {
+            continue;
+        }
+        match crate::tzmod::TzmodArchive::read(&candidate, Span::default()) {
+            Ok(tzmod) => {
+                if !tzmod_files.contains(&candidate) {
+                    tzmod_files.push(candidate.clone());
+                }
+                if tzmod_target_matches_profile(&tzmod.header.target, target) {
+                    return (Some((candidate, tzmod)), None);
+                }
+                if fallback.is_none() {
+                    fallback = Some((candidate, tzmod));
+                }
+            }
+            Err(err) => return (None, Some(err)),
+        }
+    }
+    (fallback, None)
+}
+
 /// The package that a path dependency names and how the walk reads it: a directory, checked
 /// component by component so that it never passes through a symbolic link, or a `.tzlib` in
 /// such a directory (E28).
@@ -1364,11 +1601,13 @@ pub(in crate::driver) fn dependency_directory(
             diagnostic.span = span;
             SourceError::new(manifest, diagnostic)
         })?;
-        if components.peek().is_none()
-            && metadata.is_file()
-            && crate::tzlib::has_extension(&directory)
-        {
-            return dependency_archive(directory, manifest, span);
+        if components.peek().is_none() && metadata.is_file() {
+            if crate::tzlib::has_extension(&directory) {
+                return dependency_archive(directory, manifest, span);
+            }
+            if crate::tzapi::has_extension(&directory) {
+                return dependency_tzapi_archive(directory, manifest, span);
+            }
         }
         if !metadata.is_dir() || metadata.is_symlink() {
             return Err(SourceError::new(
@@ -1400,6 +1639,18 @@ fn dependency_archive(
         .and_then(|store| archive.materialize_in_store(&store).ok())
         .unwrap_or_else(|| file.clone());
     Ok((root, Origin::Tzlib { file, archive }))
+}
+
+fn dependency_tzapi_archive(
+    file: PathBuf,
+    manifest: &Path,
+    span: Span,
+) -> Result<(PathBuf, Origin), SourceError> {
+    let archive = std::sync::Arc::new(
+        crate::tzapi::TzapiArchive::read(&file, span)
+            .map_err(|error| SourceError::new(manifest, error))?,
+    );
+    Ok((file.clone(), Origin::Tzapi { file, archive }))
 }
 
 /// Whether two `.tzlib` files of one content, `first` and `second`, need different packages
@@ -1500,7 +1751,7 @@ fn has_cfg_word(text: &str) -> bool {
 /// manifest of a `.tzlib` that is the input is inside it, so its lockfile is the one in the
 /// directory of the file (E29): that of the package when `--emit tzlib` wrote the file there.
 pub(crate) fn lockfile_path(directory: &Path) -> PathBuf {
-    if crate::tzlib::is_archive(directory) {
+    if crate::tzlib::is_archive(directory) || crate::tzapi::is_archive(directory) {
         directory.with_file_name("Tsuzuri.lock")
     } else {
         directory.join("Tsuzuri.lock")
@@ -1511,6 +1762,7 @@ pub(crate) fn lockfile_path(directory: &Path) -> PathBuf {
 /// and a lockfile.
 pub(crate) fn read_lockfile(directory: &Path) -> Result<Option<Lockfile>, SourceError> {
     if !crate::tzlib::is_archive(directory)
+        && !crate::tzapi::is_archive(directory)
         && fs::symlink_metadata(directory.join("Tsuzuri.toml")).is_err()
     {
         return Ok(None);
@@ -1576,6 +1828,71 @@ pub(crate) fn read_lockfile(directory: &Path) -> Result<Option<Lockfile>, Source
     }))
 }
 
+/// Verifies a stored `package.tzapi` (and its locked `package.tzmod`, when pinned) on every
+/// offline project load against the digests recorded in `Tsuzuri.toml` / `Tsuzuri.lock` (E45).
+#[allow(clippy::type_complexity)]
+fn verify_stored_tzapi(
+    package_root: &Path,
+    package: &str,
+    expected_api_sha: &str,
+    expected_tzmod_sha: Option<&str>,
+    manifest_path: &Path,
+    span: Span,
+) -> Result<
+    (
+        PathBuf,
+        std::sync::Arc<crate::tzapi::TzapiArchive>,
+        Option<PathBuf>,
+    ),
+    SourceError,
+> {
+    let error =
+        |kind, message| SourceError::new(manifest_path, Diagnostic::of(kind, message, span));
+    let tzapi_file = package_root.join("package.tzapi");
+    let archive = std::sync::Arc::new(
+        crate::tzapi::TzapiArchive::read(&tzapi_file, span)
+            .map_err(|err| SourceError::new(manifest_path, err))?,
+    );
+    if archive.content_sha256() != expected_api_sha {
+        return Err(error(
+            DiagnosticKind::TzapiChecksumMismatch,
+            format!(
+                "stored .tzapi for '{package}' does not match locked sha256 {expected_api_sha}; run tsuzuri fetch"
+            ),
+        ));
+    }
+    let tzmod_file = if let Some(expected_sha) = expected_tzmod_sha {
+        let tzmod_candidate = crate::tzapi::stored_tzmod_path(package_root, expected_sha);
+        if !tzmod_candidate.is_file() {
+            return Err(error(
+                DiagnosticKind::PackageNotDownloaded,
+                format!("stored .tzmod for '{package}' is missing; run tsuzuri fetch"),
+            ));
+        }
+        let bytes = fs::read(&tzmod_candidate).map_err(|err| {
+            SourceError::new(
+                manifest_path,
+                io_error("read stored .tzmod", &tzmod_candidate, err),
+            )
+        })?;
+        let mut hash = crate::cache::Sha256::new();
+        hash.update(&bytes);
+        let got = crate::cache::hex_encode(&hash.finalize());
+        if got != expected_sha {
+            return Err(error(
+                DiagnosticKind::TzmodChecksumMismatch,
+                format!(
+                    "stored .tzmod for '{package}' has sha256 {got}, which does not match locked tzmod_sha256 {expected_sha}; run tsuzuri fetch"
+                ),
+            ));
+        }
+        Some(tzmod_candidate)
+    } else {
+        None
+    };
+    Ok((tzapi_file, archive, tzmod_file))
+}
+
 fn lockfile_missing_message(input: &Path, request: &PackageRequest<'_>) -> String {
     use crate::package::DependencySource;
     let mut has_git = false;
@@ -1584,12 +1901,15 @@ fn lockfile_missing_message(input: &Path, request: &PackageRequest<'_>) -> Strin
     let mut note = |source: &DependencySource| match source {
         DependencySource::Git { .. } => has_git = true,
         DependencySource::Registry(_) => has_registry = true,
-        DependencySource::Tzlib { .. } => has_tzlib = true,
+        DependencySource::Tzlib { .. } | DependencySource::Tzapi { .. } => has_tzlib = true,
         DependencySource::Path(_) => {}
     };
     note(request.source);
-    let text = read_source_text(request.manifest, false)
-        .or_else(|error| crate::tzlib::member_text(request.manifest).ok_or(error));
+    let text = read_source_text(request.manifest, false).or_else(|error| {
+        crate::tzlib::member_text(request.manifest)
+            .or_else(|| crate::tzapi::member_text(request.manifest))
+            .ok_or(error)
+    });
     if let Ok(text) = text
         && let Ok(manifest) = crate::package::parse_manifest(&text, 0)
     {
@@ -1597,7 +1917,7 @@ fn lockfile_missing_message(input: &Path, request: &PackageRequest<'_>) -> Strin
             note(&dependency.source);
         }
     }
-    let archive_input = crate::tzlib::is_archive(input);
+    let archive_input = crate::tzlib::is_archive(input) || crate::tzapi::is_archive(input);
     if !archive_input && has_git && !has_registry && !has_tzlib {
         return "Tsuzuri.lock is missing; run tsuzuri fetch to download git dependencies and record them".to_owned();
     }
@@ -1684,6 +2004,27 @@ pub(in crate::driver) fn offline_package(
                 })?,
             ".tzlib dependency",
         ),
+        DependencySource::Tzapi { url, sha256, tzmod } => (
+            lock.entries
+                .get(&key(None))
+                .filter(|entry| {
+                    matches!(
+                        &entry.source,
+                        IndexEntrySource::Tzapi {
+                            url: locked,
+                            tzmod: locked_tzmod,
+                        } if locked == url && locked_tzmod == tzmod
+                    ) && entry.sha256 == *sha256
+                        && entry.version.is_none()
+                })
+                .ok_or_else(|| {
+                    error(DiagnosticKind::LockfileEntryMissing, format!(
+                        "Tsuzuri.lock does not record .tzapi dependency '{}' at this url and sha256; run tsuzuri fetch",
+                        request.name
+                    ))
+                })?,
+            ".tzapi dependency",
+        ),
         DependencySource::Registry(requirement) => (
             lock.entries
                 .get(&key(Some(requirement.series())))
@@ -1723,10 +2064,15 @@ pub(in crate::driver) fn offline_package(
             ),
         ));
     }
+    let tzmod_sha256 = match &entry.source {
+        IndexEntrySource::Tzapi { tzmod, .. } => tzmod.as_ref().map(|(_, sha)| sha.clone()),
+        _ => None,
+    };
     Ok(Some(Resolution {
         root,
         sha256: entry.sha256.clone(),
         version: entry.version,
+        tzmod_sha256,
     }))
 }
 
@@ -1984,30 +2330,44 @@ impl Project {
             let package = package_index.map(|index| &packages[index]);
             let listed = package.map_or(&no_sources_section, |package| &package.manifest.sources);
             let edition = Edition::LATEST;
-            let mut paths: std::collections::BTreeMap<_, _> =
-                match package.and_then(|package| package.archive.as_ref()) {
-                    // E28: the sources of a `.tzlib` are its verified content, at paths below the root.
-                    Some((_, archive)) => archive
-                        .files
-                        .iter()
-                        .filter(|(path, _)| source_kind(Path::new(path)).is_some())
-                        .map(|(path, text)| {
-                            let path = path
-                                .split('/')
-                                .fold(root.clone(), |path, segment| path.join(segment));
-                            (path, Some(text))
-                        })
-                        .collect(),
-                    None => {
-                        if let Some(package) = package {
-                            validate_sources_directories(root, listed, package.sha256.is_some())?;
-                        }
-                        collect_sources(root, &roots, listed)?
-                            .into_iter()
-                            .map(|path| (path, None))
-                            .collect()
-                    }
-                };
+            let mut paths: std::collections::BTreeMap<_, _> = if let Some((_, archive)) =
+                package.and_then(|package| package.archive.as_ref())
+            {
+                // E28: the sources of a `.tzlib` are its verified content, at paths below the root.
+                archive
+                    .files
+                    .iter()
+                    .filter(|(path, _)| source_kind(Path::new(path)).is_some())
+                    .map(|(path, text)| {
+                        let path = path
+                            .split('/')
+                            .fold(root.clone(), |path, segment| path.join(segment));
+                        (path, Some(text))
+                    })
+                    .collect()
+            } else if let Some((_, archive, _)) = package.and_then(|package| package.tzapi.as_ref())
+            {
+                // E45: the sources of a `.tzapi` are its sanitized public stubs.
+                archive
+                    .files
+                    .iter()
+                    .filter(|(path, _)| source_kind(Path::new(path)).is_some())
+                    .map(|(path, text)| {
+                        let path = path
+                            .split('/')
+                            .fold(root.clone(), |path, segment| path.join(segment));
+                        (path, Some(text))
+                    })
+                    .collect()
+            } else {
+                if let Some(package) = package {
+                    validate_sources_directories(root, listed, package.sha256.is_some())?;
+                }
+                collect_sources(root, &roots, listed)?
+                    .into_iter()
+                    .map(|path| (path, None))
+                    .collect()
+            };
             for (path, text) in overlays {
                 if path.starts_with(root)
                     && !roots.iter().any(|other| {
@@ -2368,17 +2728,22 @@ impl Project {
             let Some(sha256) = &package.sha256 else {
                 continue;
             };
-            let mut files: std::collections::BTreeMap<String, &[u8]> = fetched
-                .get(package.id.root.as_path())
-                .into_iter()
-                .flatten()
-                .map(|(path, (active, index))| {
-                    let loaded = if *active { &sources } else { &inactive };
-                    (path.clone(), loaded[*index].text.as_bytes())
-                })
-                .collect();
-            files.insert("Tsuzuri.toml".to_owned(), package.text.as_bytes());
-            if crate::package::content_sha256(&files) != *sha256 {
+            let matches = if let Some((_, archive, _)) = &package.tzapi {
+                archive.content_sha256() == *sha256
+            } else {
+                let mut files: std::collections::BTreeMap<String, &[u8]> = fetched
+                    .get(package.id.root.as_path())
+                    .into_iter()
+                    .flatten()
+                    .map(|(path, (active, index))| {
+                        let loaded = if *active { &sources } else { &inactive };
+                        (path.clone(), loaded[*index].text.as_bytes())
+                    })
+                    .collect();
+                files.insert("Tsuzuri.toml".to_owned(), package.text.as_bytes());
+                crate::package::content_sha256(&files) == *sha256
+            };
+            if !matches {
                 let lock = lock
                     .as_ref()
                     .map_or_else(|| directory.join("Tsuzuri.lock"), |lock| lock.path.clone());
@@ -2446,7 +2811,8 @@ impl Project {
                 }
                 crate::package::DependencySource::Git { .. }
                 | crate::package::DependencySource::Registry(_)
-                | crate::package::DependencySource::Tzlib { .. } => None,
+                | crate::package::DependencySource::Tzlib { .. }
+                | crate::package::DependencySource::Tzapi { .. } => None,
             })
             .collect();
         let mut native = LinkInputs::default();
@@ -2541,7 +2907,46 @@ impl Project {
         let mut archive_summaries = std::collections::BTreeMap::new();
         let mut tzmod_files = Vec::new();
         let mut tzmods = Vec::new();
+        let mut tzapis = std::collections::BTreeMap::new();
+        let mut tzapi_files = std::collections::BTreeMap::new();
+        let mut tzapi_rel_modules = std::collections::BTreeMap::new();
+        let mut tzapi_packages = Vec::new();
         for package in &packages {
+            if let Some((tzapi_file, archive, fetched_tzmod)) = package.tzapi.as_ref() {
+                tzapis.insert(package.id.root.clone(), std::sync::Arc::clone(archive));
+                tzapi_files.insert(package.id.root.clone(), tzapi_file.clone());
+                for rel_path in archive.files.keys() {
+                    if source_kind(Path::new(rel_path)).is_none() {
+                        continue;
+                    }
+                    let full_path = rel_path
+                        .split('/')
+                        .fold(package.id.root.clone(), |p, seg| p.join(seg));
+                    if let Ok(rel_mod) = crate::module_name_from_relative(Path::new(rel_path)) {
+                        tzapi_rel_modules.insert(full_path, rel_mod);
+                    }
+                }
+                if package.id.root != directory {
+                    let (tzmod, tzmod_error) = load_tzapi_package_tzmod(
+                        tzapi_file,
+                        fetched_tzmod.as_deref(),
+                        &package.explicit_tzmods,
+                        target,
+                        &mut tzmod_files,
+                    );
+                    tzapi_packages.push(TzapiDependency {
+                        package_name: package.id.name.clone(),
+                        archive_path: tzapi_file.clone(),
+                        api_sha256: archive.api_sha256,
+                        target_key: archive.target_key.clone(),
+                        instance: package.instance.clone(),
+                        archive: std::sync::Arc::clone(archive),
+                        tzmod,
+                        tzmod_error,
+                    });
+                }
+                continue;
+            }
             let Some((tzlib_file, archive)) = package.archive.as_ref() else {
                 continue;
             };
@@ -2646,6 +3051,10 @@ impl Project {
             archive_summaries,
             tzmod_files,
             tzmods,
+            tzapis,
+            tzapi_files,
+            tzapi_rel_modules,
+            tzapi_packages,
             packages: scopes,
             target,
             cache_target,
@@ -2675,6 +3084,7 @@ impl Project {
     /// without `Main.tz` are loaded without an entry (`AnalysisKind::Tests`).
     pub fn analysis_kind_for_check(input: &Path, emit_tzlib: bool) -> AnalysisKind {
         if crate::tzlib::is_archive(input)
+            || crate::tzapi::is_archive(input)
             || emit_tzlib
             || (input.is_dir()
                 && fs::symlink_metadata(input.join("Tsuzuri.toml")).is_ok()
@@ -2774,7 +3184,8 @@ impl Project {
         let metadata = fs::symlink_metadata(input)
             .map_err(|error| SourceError::new(input, io_error("inspect input", input, error)))?;
         // E28: a `.tzlib` is a package as a directory is, and `load_from_root_with` reads it.
-        let archive = metadata.is_file() && crate::tzlib::has_extension(input);
+        let archive = metadata.is_file()
+            && (crate::tzlib::has_extension(input) || crate::tzapi::has_extension(input));
         if !metadata.is_dir() && !archive {
             return Self::load_with_options(input, dependencies, parallelism, target);
         }
@@ -2949,6 +3360,10 @@ impl Project {
             archive_summaries: Default::default(),
             tzmod_files: Default::default(),
             tzmods: Default::default(),
+            tzapis: Default::default(),
+            tzapi_files: Default::default(),
+            tzapi_rel_modules: Default::default(),
+            tzapi_packages: Default::default(),
             packages: Default::default(),
             target: TargetProfile::host(),
             cache_target: None,
@@ -2961,13 +3376,17 @@ impl Project {
         &self.sources[self.root].path
     }
 
-    /// The file that holds `source`: its path, or the `.tzlib` of its package (E28), whose
-    /// sources are at paths that need not exist.
+    /// The file that holds `source`: its path, or the `.tzlib`/`.tzapi` of its package (E28/E45),
+    /// whose sources are at paths that need not exist.
     pub(crate) fn file_of<'a>(&'a self, source: &'a SourceFile) -> &'a Path {
         source
             .package
             .as_ref()
-            .and_then(|package| self.archives.get(&package.root))
+            .and_then(|package| {
+                self.archives
+                    .get(&package.root)
+                    .or_else(|| self.tzapi_files.get(&package.root))
+            })
             .map_or(&source.path, PathBuf::as_path)
     }
 
@@ -3135,7 +3554,9 @@ impl Project {
     }
 
     pub fn analyze_all(&self) -> Result<CheckedModule, crate::diagnostic::DiagnosticSet> {
-        crate::analyze_inputs_all(&self.inputs())
+        let mut module = crate::analyze_inputs_all(&self.inputs())?;
+        module.tzapi_packages = self.tzapi_packages.clone();
+        Ok(module)
     }
 
     /// Analyzes the project like `analyze_all`, reusing parsed sources from the frontend cache
@@ -3240,7 +3661,7 @@ impl Project {
         let tzlib_sources = (!tzlib_sources.is_empty()).then_some(tzlib_sources.as_slice());
         // The commands of the command line use the available cores unless `TSUZURI_THREADS` says otherwise.
         let parallelism = crate::parallel::Parallelism::command_line();
-        match frontend {
+        let mut module = match frontend {
             Some(mut cache) => {
                 // E31: the parses of the sources of other targets stay in the pack.
                 for source in &self.inactive {
@@ -3255,7 +3676,7 @@ impl Project {
                     contracts,
                     reduction,
                     tzlib_sources,
-                )
+                )?
             }
             None => crate::analyze_inputs_core_reduced(
                 &inputs,
@@ -3266,14 +3687,30 @@ impl Project {
                 contracts,
                 reduction,
                 tzlib_sources,
-            ),
-        }
+            )?,
+        };
+        module.tzapi_packages = self.tzapi_packages.clone();
+        Ok(module)
     }
 
     /// Pre-parsed `syntax_codec` bytes for `source` when loaded from a `.tzlib` format 2 archive
     /// (E43).
     pub(crate) fn preparsed(&self, source: &SourceFile) -> Option<&[u8]> {
         self.archive_preparsed.get(&source.path).map(Vec::as_slice)
+    }
+
+    pub(crate) fn tzapi<'a>(
+        &'a self,
+        source: &SourceFile,
+    ) -> Option<(&'a str, &'a std::sync::Arc<crate::tzapi::TzapiArchive>)> {
+        let pkg = source.package.as_ref()?;
+        let archive = self.tzapis.get(&pkg.root)?;
+        let rel_mod = self.tzapi_rel_modules.get(&source.path)?;
+        Some((rel_mod.as_str(), archive))
+    }
+
+    pub(crate) fn has_tzapi_dependencies(&self) -> bool {
+        !self.tzapi_packages.is_empty()
     }
 
     pub(crate) fn inputs(&self) -> Vec<crate::SourceInput<'_>> {
@@ -3290,6 +3727,7 @@ impl Project {
                 target: self.target,
                 orphan_as_dependency: self.orphan_as_dependency,
                 preparsed: self.preparsed(source),
+                tzapi: self.tzapi(source),
             })
             .collect()
     }

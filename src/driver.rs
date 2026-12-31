@@ -1107,6 +1107,10 @@ pub enum Emit {
     /// `--emit tzmod` (E44): target-specific precompiled codegen units of a package as one `.tzmod`
     /// sidecar file. [`build_tzmod`] writes it once the package has passed analysis.
     Tzmod,
+    /// `--emit tzapi` (E45): closed-source public API interface archive (`.tzapi`) containing
+    /// sanitized public stubs, `@inlinable` bodies, opaque type ABI layouts, and precompiled
+    /// function metadata without private implementation sources.
+    Tzapi,
 }
 
 impl Emit {
@@ -1561,6 +1565,9 @@ impl BuildOptions {
         }
         if self.emit == Emit::Tzlib {
             return self.validate_tzlib();
+        }
+        if self.emit == Emit::Tzapi {
+            return self.validate_tzapi();
         }
         if self.emit == Emit::Tzmod {
             self.validate_tzmod()?;
@@ -2338,6 +2345,44 @@ impl BuildOptions {
         Ok(())
     }
 
+    /// `--emit tzapi` (E45) writes a sanitized public API archive. It accepts `--target` when
+    /// target-conditional sources or `@cfg` are present, and rejects code generation options.
+    fn validate_tzapi(self) -> Result<(), Diagnostic> {
+        let unused = self.cpu != Cpu::Generic
+            || self.backend_explicit
+            || self.lto_explicit
+            || self.debug_info
+            || self.debug_output
+            || self.debug_map
+            || self.trap_info
+            || self.trap_return
+            || self.overflow_report
+            || self.allocator_explicit
+            || self.freestanding
+            || self.strip
+            || self.emit_relocs
+            || self.wasm_simd
+            || self.wasm_threads
+            || self.wasm_jspi
+            || self.wasm_webgpu
+            || self.wasm_net
+            || self.wasm_tail_call
+            || self.wasm_host.is_some()
+            || self.wasm_max_memory.is_some()
+            || self.wasm_stack_size.is_some()
+            || self.wasm_opt
+            || self.subsystem.is_some()
+            || self.cet_compat.is_some()
+            || self.cf_guard.is_some();
+        if unused {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionRequiresBuild,
+                TZAPI_OPTIONS,
+            ));
+        }
+        Ok(())
+    }
+
     /// `--emit tzmod` (E44) accepts target, optimization, CPU, backend, and LTO options, and
     /// rejects executable-only or unsupported codegen options.
     fn validate_tzmod(self) -> Result<(), Diagnostic> {
@@ -2452,6 +2497,7 @@ impl BuildOptions {
             Emit::App => "app",
             Emit::Tzlib => crate::tzlib::EXTENSION,
             Emit::Tzmod => crate::tzmod::EXTENSION,
+            Emit::Tzapi => crate::tzapi::EXTENSION,
         })
     }
 
@@ -2494,6 +2540,9 @@ pub const TZLIB_OPTIONS: &str = "tzlib output does not use target, optimization,
 /// The message for an option that `--emit tzmod` does not use (E44).
 pub const TZMOD_OPTIONS: &str = "tzmod output does not use debug, trap, overflow, allocator, freestanding, strip, subsystem, hardening, or WASM host/feature/memory options";
 
+/// The message for an option that `--emit tzapi` does not use (E45).
+pub const TZAPI_OPTIONS: &str = "tzapi output accepts only --target; it does not use optimization, CPU, backend, LTO, debug, trap, overflow, allocator, strip, subsystem, hardening, or WASM options";
+
 /// The error for an output path that `--emit tzlib` cannot use (E28): a dependency names a
 /// `.tzlib` by its extension.
 pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
@@ -2503,6 +2552,17 @@ pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
     Some(driver_error_of(
         DiagnosticKind::OutputExtensionInvalid,
         "tzlib output must end with '.tzlib'",
+    ))
+}
+
+/// The error for an output path that `--emit tzapi` cannot use (E45).
+pub fn tzapi_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
+    if emit != Emit::Tzapi || crate::tzapi::has_extension(output) {
+        return None;
+    }
+    Some(driver_error_of(
+        DiagnosticKind::OutputExtensionInvalid,
+        "tzapi output must end with '.tzapi'",
     ))
 }
 
@@ -3469,7 +3529,7 @@ pub struct SourceFile {
 }
 
 #[path = "driver/project.rs"]
-mod project;
+pub(crate) mod project;
 pub use project::*;
 
 pub fn document(project: &Project, output: &Path) -> Result<Vec<String>, Diagnostic> {
@@ -4125,8 +4185,11 @@ pub fn build_with_profiles(
     if options.emit == Emit::Tzlib {
         return build_tzlib(project, Some(output)).map(|()| Vec::new());
     }
+    if options.emit == Emit::Tzapi {
+        return build_tzapi(project, Some(output), options).map(|()| Vec::new());
+    }
     if options.emit == Emit::Tzmod {
-        return build_tzmod(project, Some(output), options);
+        return build_tzmod(project, Some(output), options, ContractMode::Off);
     }
     build_complete(
         module, project, output, options, links, "build", profile, bolt,
@@ -4164,6 +4227,58 @@ pub fn build_tzlib(project: &Project, output: Option<&Path>) -> Result<(), Diagn
     temporary.close()
 }
 
+/// Analyzes `project` in the canonical `.tzapi` metadata configuration (`ContractMode::Check`,
+/// `orphan_as_dependency = true`) so `--emit tzapi` and `--emit tzmod` derive identical
+/// `api_sha256` digests regardless of the build's codegen contract mode (E45).
+fn canonical_tzapi_archive(project: &Project) -> Result<crate::tzapi::TzapiArchive, Diagnostic> {
+    let mut canonical = project.clone();
+    canonical.orphan_as_dependency = true;
+    let checked = canonical.analyze_all().map_err(|set| {
+        set.first().unwrap_or_else(|| {
+            driver_error_of(
+                DiagnosticKind::ExternalToolFailed,
+                "failed to analyze package for canonical .tzapi metadata",
+            )
+        })
+    })?;
+    crate::tzapi::build_archive(&canonical, &checked)
+}
+
+/// `--emit tzapi` (E45): writes the closed-source public API archive `.tzapi` of the root
+/// package of `project` to `output`, or `<package>.tzapi` in the package directory when `output`
+/// is `None`.
+pub fn build_tzapi(
+    project: &Project,
+    output: Option<&Path>,
+    options: BuildOptions,
+) -> Result<(), Diagnostic> {
+    options.validate()?;
+    let bytes = canonical_tzapi_archive(project)?.encode()?;
+    let default = project.root_package.as_ref().map(|package| {
+        package
+            .root
+            .join(format!("{}.{}", package.name, crate::tzapi::EXTENSION))
+    });
+    let output = output
+        .or(default.as_deref())
+        .expect("a packaged project has a root package");
+    if let Some(error) = tzapi_output_error(Emit::Tzapi, output) {
+        return Err(error);
+    }
+    protect_sources(project, output)?;
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| io_error("create output directory", parent, error))?;
+    let temporary = TemporaryDirectory::new(parent)?;
+    let artifact = temporary.path.join("artifact.tzapi");
+    fs::write(&artifact, bytes).map_err(|error| io_error("write output", &artifact, error))?;
+    fs::rename(&artifact, output).map_err(|error| io_error("publish output", output, error))?;
+    temporary.close()
+}
+
 /// Canonical target identifier stored in `.tzmod` headers and matched against builds (E44).
 pub(crate) fn canonical_target_name(target: Target, triple: Option<Triple>) -> String {
     match target {
@@ -4180,6 +4295,263 @@ pub(crate) fn canonical_target_name(target: Target, triple: Option<Triple>) -> S
     }
 }
 
+/// Result of validating mandatory `.tzmod` sidecars for `.tzapi` dependencies (E45).
+pub(crate) struct ValidatedTzapiLink {
+    pub runtime_symbols: BTreeSet<String>,
+    pub has_thinlto: bool,
+    pub cache_fingerprint: String,
+}
+
+/// Validates mandatory `.tzmod` archives for every `.tzapi` dependency before IR emission (E45).
+/// Shared by `build`, `run`, `test`, and `bench`.
+pub(crate) fn validate_tzapi_tzmods(
+    tzapi_packages: &[project::TzapiDependency],
+    target: Target,
+    triple: Option<Triple>,
+    optimization: OptLevel,
+    allocator: &mut llvm::Allocator,
+    allocator_explicit: bool,
+) -> Result<ValidatedTzapiLink, Diagnostic> {
+    let current_target_name = canonical_target_name(target, triple);
+    let target_profile = TargetProfile::from_target(target, triple);
+    let mut runtime_symbols = BTreeSet::new();
+    let mut has_thinlto = false;
+    let mut fp_hash = crate::cache::Sha256::new();
+    for dep in tzapi_packages {
+        if !dep.instance.is_empty() {
+            return Err(driver_error_of(
+                DiagnosticKind::DuplicateDependencyNamespace,
+                format!(
+                    ".tzapi dependency '{}' cannot be instantiated under a disambiguated namespace segment '{}'; resolve the dependency namespace conflict",
+                    dep.package_name, dep.instance
+                ),
+            ));
+        }
+        if dep.target_key != "any" && dep.target_key != target_profile.cache_key() {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                format!(
+                    ".tzapi dependency '{}' was built for target '{}' and is incompatible with '{}'",
+                    dep.package_name,
+                    dep.target_key,
+                    target_profile.cache_key()
+                ),
+            ));
+        }
+        if let Some(error) = &dep.tzmod_error {
+            return Err(error.clone());
+        }
+        let Some((_, tzmod)) = &dep.tzmod else {
+            let stem = dep
+                .archive_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&dep.package_name);
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodMissing,
+                format!(
+                    ".tzapi dependency '{}' requires a matching .tzmod archive to link (expected '{stem}-{}.tzmod' or '{stem}.tzmod', or explicit tzmod = \"...\" in Tsuzuri.toml)",
+                    dep.package_name,
+                    target_profile.cache_key()
+                ),
+            ));
+        };
+        if tzmod.header.api_sha256 != dep.api_sha256 {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                format!(
+                    ".tzmod for .tzapi dependency '{}' does not match the .tzapi api_sha256; rebuild both from the same package sources",
+                    dep.package_name
+                ),
+            ));
+        }
+        if tzmod.header.target != current_target_name {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                format!(
+                    ".tzmod for .tzapi dependency '{}' targets '{}', but this build targets '{}'",
+                    dep.package_name, tzmod.header.target, current_target_name
+                ),
+            ));
+        }
+        if tzmod.header.backend_kind == crate::tzmod::BackendKind::FastObject {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                format!(
+                    ".tzmod for .tzapi dependency '{}' was built with --backend fast; rebuild it with --backend llvm or -O3",
+                    dep.package_name
+                ),
+            ));
+        }
+        if tzmod.header.opt_level != crate::tzmod::opt_level_code(optimization) {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                format!(
+                    ".tzmod for .tzapi dependency '{}' was built with a different optimization level than '{}'",
+                    dep.package_name,
+                    optimization.flag()
+                ),
+            ));
+        }
+        let tzmod_uses_small =
+            (tzmod.header.program_flags & crate::tzmod::PROGRAM_FLAG_SMALL_ALLOCATOR) != 0;
+        if target == Target::Native {
+            if !tzmod_uses_small && !allocator_explicit && *allocator == llvm::Allocator::Small {
+                *allocator = llvm::Allocator::System;
+            } else if tzmod_uses_small
+                && *allocator != llvm::Allocator::Small
+                && tzmod
+                    .header
+                    .runtime_symbols
+                    .iter()
+                    .any(|sym| sym.starts_with("tz.slab.") || sym.starts_with("tz.heap."))
+            {
+                return Err(driver_error_of(
+                    DiagnosticKind::TzmodIncompatible,
+                    format!(
+                        ".tzmod for .tzapi dependency '{}' was built with the small allocator, which is incompatible with this build's allocator",
+                        dep.package_name
+                    ),
+                ));
+            }
+        }
+        if tzmod.header.backend_kind == crate::tzmod::BackendKind::ClangThinLtoBitcode {
+            has_thinlto = true;
+        }
+        runtime_symbols.extend(tzmod.header.runtime_symbols.iter().cloned());
+        fp_hash.field("pkg", dep.package_name.as_bytes());
+        fp_hash.field("api", &dep.api_sha256);
+        fp_hash.field("prefix", &tzmod.header.unit_key_prefix);
+        for unit in &tzmod.units {
+            if unit.package_owned {
+                fp_hash.field("unit", &unit.unit_key);
+            }
+        }
+    }
+    Ok(ValidatedTzapiLink {
+        runtime_symbols,
+        has_thinlto,
+        cache_fingerprint: crate::cache::hex_encode(&fp_hash.finalize()),
+    })
+}
+
+/// Computes the path-independent `.tzmod` compatibility prefix for a Clang-based build/runner (E44/E45).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tzmod_portable_prefix(
+    options: BuildOptions,
+    platform: Platform,
+    macos_choice: MacosChoice,
+    use_thinlto: bool,
+    f16: llvm::F16Path,
+    fma: bool,
+    x86_simd: u8,
+    x86_avx512_selector: &[&'static str],
+    clang_id: &crate::cache::ToolIdentity,
+    profile: Option<(&str, &[u8])>,
+) -> Result<[u8; 32], Diagnostic> {
+    let expected_args = tzmod_clang_unit_args(
+        options,
+        platform,
+        macos_choice,
+        use_thinlto,
+        f16,
+        fma,
+        x86_simd,
+        x86_avx512_selector,
+    )?;
+    crate::cache::portable_unit_key_prefix(&expected_args, clang_id, profile).ok_or_else(|| {
+        driver_error_of(
+            DiagnosticKind::ExternalToolFailed,
+            "cannot compute unit key prefix to verify .tzmod compatibility",
+        )
+    })
+}
+
+/// Verifies every `.tzapi` dependency's `.tzmod` compatibility prefix against `expected_prefix`
+/// and writes its `package_owned` object/bitcode units into `temp_dir/tzapi-units/` (E45).
+pub(crate) fn materialize_tzapi_objects(
+    tzapi_packages: &[project::TzapiDependency],
+    expected_prefix: [u8; 32],
+    temp_dir: &Path,
+) -> Result<Vec<PathBuf>, Diagnostic> {
+    let tzapi_dir = temp_dir.join("tzapi-units");
+    fs::create_dir_all(&tzapi_dir)
+        .map_err(|error| io_error("create .tzapi unit directory", &tzapi_dir, error))?;
+    let mut objects = Vec::new();
+    for (dep_idx, dep) in tzapi_packages.iter().enumerate() {
+        let (_, tzmod) = dep
+            .tzmod
+            .as_ref()
+            .expect("tzmod presence verified before codegen");
+        if tzmod.header.unit_key_prefix != expected_prefix {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                format!(
+                    ".tzmod for .tzapi dependency '{}' was built with incompatible compiler flags, LTO mode, or Clang version; rebuild it with matching options",
+                    dep.package_name
+                ),
+            ));
+        }
+        for (unit_idx, unit) in tzmod.units.iter().enumerate() {
+            if !unit.package_owned {
+                continue;
+            }
+            let obj_path = tzapi_dir.join(format!("tzapi_{dep_idx}_{unit_idx}.o"));
+            fs::write(&obj_path, &unit.bytes)
+                .map_err(|error| io_error("write .tzmod unit object", &obj_path, error))?;
+            objects.push(obj_path);
+        }
+    }
+    Ok(objects)
+}
+
+/// Shared Clang codegen-unit compile flags used by both `--emit tzmod` (E44) and `.tzapi`
+/// `.tzmod` compatibility verification (E45) so both compute identical `unit_key_prefix` hashes.
+#[allow(clippy::too_many_arguments)]
+fn tzmod_clang_unit_args(
+    options: BuildOptions,
+    platform: Platform,
+    macos_choice: MacosChoice,
+    use_thinlto: bool,
+    f16: llvm::F16Path,
+    fma: bool,
+    x86_simd: u8,
+    x86_avx512_selector: &[&'static str],
+) -> Result<Vec<OsString>, Diagnostic> {
+    let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(options.optimization.flag().into());
+    if use_thinlto {
+        args.push("-flto=thin".into());
+    }
+    if options.target.is_wasm() {
+        args.extend(wasm_target_args(&options));
+    } else {
+        args.extend(compile_args(platform, macos_choice));
+        args.extend(
+            selector_args(platform, options.optimization != OptLevel::O0)
+                .iter()
+                .chain(x86_avx512_selector.iter())
+                .map(OsString::from),
+        );
+        if options.cpu == Cpu::Native {
+            args.extend(
+                native_ir_cpu_args(platform.arch_name(), f16, fma)?
+                    .into_iter()
+                    .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
+                    .map(OsString::from),
+            );
+        }
+        if !platform.mach_o() {
+            args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
+        }
+        args.extend(no_sdk_args(platform));
+    }
+    Ok(args)
+}
+
 /// `--emit tzmod` (E44): compiles every monomorphic function of the root package into deterministic
 /// codegen units for `options` and writes the verified `.tzmod` archive to `output` (or
 /// `<package_name>.tzmod` next to the package or `.tzlib` when `output` is `None`).
@@ -4187,6 +4559,7 @@ pub fn build_tzmod(
     project: &Project,
     output: Option<&Path>,
     options: BuildOptions,
+    contracts: ContractMode,
 ) -> Result<Vec<String>, Diagnostic> {
     options.validate()?;
     let (root_package, content_sha256) =
@@ -4203,6 +4576,12 @@ pub fn build_tzmod(
         return Err(error);
     }
     protect_sources(project, output)?;
+
+    // E45: compute the deterministic `.tzapi` `api_sha256` whenever this package satisfies
+    // `.tzapi` rules so `.tzmod` headers bind strictly to the matching `.tzapi` archive.
+    let tzapi_sha256 = canonical_tzapi_archive(project)
+        .map(|archive| archive.api_sha256)
+        .unwrap_or([0; 32]);
 
     // Re-analyze the package with its dependency-qualified relative paths (`<Namespace>/Mod.tz`,
     // `namespace = ""`, `root_package = None`) so module keys, LLVM symbol names
@@ -4228,24 +4607,25 @@ pub fn build_tzmod(
     }
     dep_project.root_package = None;
     dep_project.orphan_as_dependency = true;
-    let dep_module = dep_project.analyze_all().map_err(|set| {
-        set.first().unwrap_or_else(|| {
-            driver_error_of(
-                DiagnosticKind::ExternalToolFailed,
-                "failed to analyze package in dependency namespace layout for --emit tzmod",
-            )
-        })
-    })?;
+    let tzapi_pkg_prefix = (!root_namespace.is_empty()).then(|| format!("{root_namespace}."));
+    let _tzapi_abi_scope = llvm::TzapiAbiScope::enter(tzapi_sha256 != [0; 32], tzapi_pkg_prefix);
+    let dep_module = dep_project
+        .analyze_cached_with_contracts(options.cache, AnalysisKind::Program, contracts)
+        .map_err(|set| {
+            set.first().unwrap_or_else(|| {
+                driver_error_of(
+                    DiagnosticKind::ExternalToolFailed,
+                    "failed to analyze package in dependency namespace layout for --emit tzmod",
+                )
+            })
+        })?;
     let module = &dep_module;
     let project = &dep_project;
 
     // Align allocator and codegen defaults with standalone consumer executables so `m.<module>`
     // unit IR and `unit_key` match consumer builds without surprises.
-    let uses_alloc_counter = module
-        .functions
-        .iter()
-        .any(|f| f.origin.module == crate::check::ModuleOrigin::Std && f.module == "Alloc");
-    let domain = !crate::check::domain_calls(module).is_empty();
+    let uses_alloc_counter = llvm::module_uses_alloc_counter(module);
+    let domain = llvm::module_has_domain_calls(module);
     let mut options = options;
     if options.target == Target::Native && !uses_alloc_counter && !domain {
         options.allocator = llvm::Allocator::Small;
@@ -4451,6 +4831,26 @@ pub fn build_tzmod(
         })
         .map(|function| function.module.clone())
         .collect();
+    // E45: monomorphic `@inlinable` functions remain in `.tzapi` stubs, so consumers also compile
+    // them. Mark their provider-side definitions `weak_odr hidden` in `m.<owned>` units so split
+    // consumer builds coalesce cleanly instead of failing with duplicate strong hidden symbols.
+    let inlinable_fn_symbols: BTreeSet<String> = if tzapi_sha256 != [0; 32] {
+        module
+            .functions
+            .iter()
+            .filter(|function| {
+                function.origin.module == ModuleOrigin::User
+                    && function.origin.provenance == crate::syntax::Provenance::User
+                    && function.visibility == crate::syntax::Visibility::Public
+                    && function.origin.inlinable
+                    && function.type_parameters.is_empty()
+                    && owned_modules.contains(&function.module)
+            })
+            .map(|function| format!("tz.fn.{}.{}", function.module, function.name))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let all_modules: BTreeSet<&str> = module
         .functions
         .iter()
@@ -4478,7 +4878,7 @@ pub fn build_tzmod(
     let mut compiled: Option<(crate::tzmod::BackendKind, units::CompiledTzmod)> = None;
 
     if explicit_fast || auto_fast {
-        let fast_units = crate::llvm::split::split_with_reachability(
+        let mut fast_units = crate::llvm::split::split_with_reachability(
             &split_input,
             crate::llvm::split::SplitOptions {
                 mark_tail: true,
@@ -4493,6 +4893,28 @@ pub fn build_tzmod(
                 format!("failed to split package IR for .tzmod: {error}"),
             )
         })?;
+        if tzapi_sha256 != [0; 32] {
+            if let Some(helper) = crate::llvm::split::extract_tzapi_helper_unit(
+                &fast_units,
+                &owned_modules,
+                &tzapi_sha256,
+            ) {
+                fast_units.push(helper);
+            }
+            for unit in &mut fast_units {
+                if let Some(owned_mod) = unit
+                    .name
+                    .strip_prefix("m.")
+                    .filter(|m| owned_modules.contains(*m))
+                {
+                    crate::llvm::split::weaken_tzapi_owned_unit_shared_defs(
+                        &mut unit.text,
+                        owned_mod,
+                        &inlinable_fn_symbols,
+                    );
+                }
+            }
+        }
         let fast_backend = units::CompileBackend::Fast {
             platform,
             wasm_multivalue: (options.target == Target::Wasm32).then_some(false),
@@ -4532,7 +4954,33 @@ pub fn build_tzmod(
                     format!("failed to split package IR for .tzmod: {error}"),
                 )
             })?;
-            if had_coff_comdats {
+            if tzapi_sha256 != [0; 32] {
+                if let Some(helper) = crate::llvm::split::extract_tzapi_helper_unit(
+                    &clang_units,
+                    &owned_modules,
+                    &tzapi_sha256,
+                ) {
+                    clang_units.push(helper);
+                }
+                for unit in &mut clang_units {
+                    if let Some(owned_mod) = unit
+                        .name
+                        .strip_prefix("m.")
+                        .filter(|m| owned_modules.contains(*m))
+                    {
+                        crate::llvm::split::weaken_tzapi_owned_unit_shared_defs(
+                            &mut unit.text,
+                            owned_mod,
+                            &inlinable_fn_symbols,
+                        );
+                    }
+                }
+            }
+            if had_coff_comdats
+                || (tzapi_sha256 != [0; 32]
+                    && platform.windows()
+                    && options.target == Target::Native)
+            {
                 for unit in &mut clang_units {
                     unit.text = crate::llvm::with_coff_comdats(&unit.text);
                 }
@@ -4547,37 +4995,16 @@ pub fn build_tzmod(
                         )
                     })?,
             };
-            let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
-                .into_iter()
-                .map(OsString::from)
-                .collect();
-            args.push(options.optimization.flag().into());
-            if use_thinlto {
-                args.push("-flto=thin".into());
-            }
-            if options.target.is_wasm() {
-                args.extend(wasm_target_args(&options));
-            } else {
-                args.extend(compile_args(platform, macos_choice));
-                args.extend(
-                    selector_args(platform, options.optimization != OptLevel::O0)
-                        .iter()
-                        .chain(x86_avx512_selector.iter())
-                        .map(OsString::from),
-                );
-                if options.cpu == Cpu::Native {
-                    args.extend(
-                        native_ir_cpu_args(platform.arch_name(), f16, fma)?
-                            .into_iter()
-                            .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
-                            .map(OsString::from),
-                    );
-                }
-                if !platform.mach_o() {
-                    args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
-                }
-                args.extend(no_sdk_args(platform));
-            }
+            let args = tzmod_clang_unit_args(
+                options,
+                platform,
+                macos_choice,
+                use_thinlto,
+                f16,
+                fma,
+                x86_simd,
+                x86_avx512_selector,
+            )?;
             let hint = cross_hint(
                 platform,
                 "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
@@ -4610,17 +5037,16 @@ pub fn build_tzmod(
     compiled_tzmod
         .units
         .sort_by(|a, b| a.unit.name.cmp(&b.unit.name));
+    let is_tzmod_owned = |name: &str| {
+        name.starts_with("p.")
+            || name
+                .strip_prefix("m.")
+                .is_some_and(|module_name| owned_modules.contains(module_name))
+    };
     let unit_refs: Vec<(&crate::llvm::split::Unit, bool)> = compiled_tzmod
         .units
         .iter()
-        .map(|entry| {
-            let owned = entry
-                .unit
-                .name
-                .strip_prefix("m.")
-                .is_some_and(|module_name| owned_modules.contains(module_name));
-            (&entry.unit, owned)
-        })
+        .map(|entry| (&entry.unit, is_tzmod_owned(&entry.unit.name)))
         .collect();
     let runtime_symbols = crate::llvm::split::external_runtime_symbols(&unit_refs);
     let unit_key_prefix = compiled_tzmod.unit_key_prefix;
@@ -4628,11 +5054,7 @@ pub fn build_tzmod(
         .units
         .into_iter()
         .map(|entry| {
-            let package_owned = entry
-                .unit
-                .name
-                .strip_prefix("m.")
-                .is_some_and(|module_name| owned_modules.contains(module_name));
+            let package_owned = is_tzmod_owned(&entry.unit.name);
             crate::tzmod::TzmodUnit {
                 name: entry.unit.name,
                 package_owned,
@@ -4656,7 +5078,7 @@ pub fn build_tzmod(
     let archive = crate::tzmod::TzmodArchive {
         header: crate::tzmod::TzmodHeader {
             content_sha256,
-            api_sha256: [0; 32],
+            api_sha256: tzapi_sha256,
             unit_key_prefix,
             target: canonical_target_name(options.target, options.triple),
             backend_kind,
@@ -5626,11 +6048,26 @@ fn build_complete_keyed_inner(
     // `Allocator::Small` when `--allocator` was not explicitly specified; keep `Allocator::System`
     // for objects, shared libraries, LLVM IR, headers, bindings, WebAssembly, `--trap-mode return`,
     // `Domain`, and programs calling `Alloc` (so `Alloc` still reports `E1018` cleanly).
-    let uses_alloc_counter = module
-        .functions
-        .iter()
-        .any(|f| f.origin.module == crate::check::ModuleOrigin::Std && f.module == "Alloc");
+    let uses_alloc_counter = llvm::module_uses_alloc_counter(module);
     let mut options = options;
+    let allocator_was_explicit = options.allocator_explicit;
+    let has_tzapi_deps = project.has_tzapi_dependencies();
+    let needs_tzapi_link = has_tzapi_deps
+        && !matches!(options.emit, Emit::Llvm | Emit::Header)
+        && !options.emit.is_kernel()
+        && !options.emit.is_bindings();
+    if needs_tzapi_link {
+        if options.emit == Emit::Bitcode {
+            return Err(driver_error_of(
+                DiagnosticKind::TzmodIncompatible,
+                "--emit bitcode cannot link precompiled .tzmod archives for .tzapi dependencies; build an executable, shared library, object, or WebAssembly module",
+            ));
+        }
+        // E45: `.tzapi` consumers transparently route to the LLVM backend so `fastcc` ABI and
+        // `.tzmod` codegen units link reliably.
+        options.backend = Backend::Llvm;
+        options.backend_explicit = true;
+    }
     if !options.allocator_explicit
         && options.allocator == llvm::Allocator::System
         && options.target == Target::Native
@@ -5638,13 +6075,27 @@ fn build_complete_keyed_inner(
         && !options.trap_return
         && !options.freestanding
         && !uses_alloc_counter
-        && crate::check::domain_calls(module).is_empty()
+        && !llvm::module_has_domain_calls(module)
     {
         options.allocator = llvm::Allocator::Small;
     }
     options.allocator_explicit = false;
     // E44: active `.tzmod` sidecars whose target matches this exact build target.
     let current_target_name = canonical_target_name(options.target, options.triple);
+    // E45: validate mandatory `.tzmod` archives for every `.tzapi` dependency before codegen.
+    let (tzapi_runtime_symbols, has_tzapi_thinlto) = if needs_tzapi_link {
+        let validated = validate_tzapi_tzmods(
+            &project.tzapi_packages,
+            options.target,
+            options.triple,
+            options.optimization,
+            &mut options.allocator,
+            allocator_was_explicit,
+        )?;
+        (validated.runtime_symbols, validated.has_thinlto)
+    } else {
+        (BTreeSet::new(), false)
+    };
     let active_tzmods: Vec<crate::tzmod::TzmodArchive> = project
         .tzmods
         .iter()
@@ -5660,11 +6111,13 @@ fn build_complete_keyed_inner(
         && active_tzmods
             .iter()
             .any(|archive| archive.header.opt_level == crate::tzmod::opt_level_code(OptLevel::O0));
-    let has_tzmod_thinlto = options.optimization != OptLevel::O0
-        && active_tzmods.iter().any(|archive| {
-            archive.header.backend_kind == crate::tzmod::BackendKind::ClangThinLtoBitcode
-                && archive.header.opt_level == crate::tzmod::opt_level_code(options.optimization)
-        });
+    let has_tzmod_thinlto = has_tzapi_thinlto
+        || (options.optimization != OptLevel::O0
+            && active_tzmods.iter().any(|archive| {
+                archive.header.backend_kind == crate::tzmod::BackendKind::ClangThinLtoBitcode
+                    && archive.header.opt_level
+                        == crate::tzmod::opt_level_code(options.optimization)
+            }));
     // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below. PB23: `--debug-map` builds
     // from units whatever the variable says, because the objects of the units are the ones that the cache keeps.
     let codegen_mode = match units::mode()? {
@@ -5795,7 +6248,7 @@ fn build_complete_keyed_inner(
     }
     // B10: a program that calls `Domain.run` runs on the tracked heap of src/runtime/trap.c, whose
     // frames contain its traps; a build that cannot hold them is rejected at the first call.
-    let domain = !crate::check::domain_calls(module).is_empty();
+    let domain = llvm::module_has_domain_calls(module);
     if domain {
         let why = if options.target.is_wasm() {
             Some("WebAssembly cannot return from a trap into the module")
@@ -5932,7 +6385,8 @@ fn build_complete_keyed_inner(
     let allow_numeric_partition = matches!(
         (options.target, options.emit),
         (Target::Native, Emit::Executable) | (Target::Wasm32 | Target::Wasm64, Emit::Wasm)
-    ) && links.is_empty()
+    ) && !needs_tzapi_link
+        && links.is_empty()
         && module.link_libraries.is_empty()
         && module.link_frameworks.is_empty();
     // PB22: the emitter writes the text as the build hands it on. The attribute that forces known closures to
@@ -5980,6 +6434,9 @@ fn build_complete_keyed_inner(
     // The names of the text when the emitter knows them; the passes below keep them up to date or drop them (PB22).
     let mut runtime_symbols: Option<crate::runtime_cache::RuntimeSymbols> = None;
     let emit_time = crate::timings::Phase::start("emit");
+    let _extra_runtime_symbols = (!tzapi_runtime_symbols.is_empty()).then(|| {
+        llvm::ExtraRuntimeSymbolsScope::enter(tzapi_runtime_symbols.iter().cloned().collect())
+    });
     let mut text = if options.emit == Emit::Header {
         if options.trap_return {
             llvm::header_with(module, true)
@@ -6067,6 +6524,7 @@ fn build_complete_keyed_inner(
                 closure_inlining_suppressed = false;
             }
             let try_direct_sections = codegen_mode != units::Mode::Single
+                && !needs_tzapi_link
                 && !platform.windows()
                 && !(platform.mach_o() && options.emit == Emit::Executable)
                 && !domain
@@ -6224,7 +6682,11 @@ fn build_complete_keyed_inner(
     if finish.suppress_closure_inlining && !closure_inlining_suppressed {
         text = llvm::without_closure_inlining(text);
     }
-    if options.target == Target::Native && options.emit == Emit::Executable && links.is_empty() {
+    if options.target == Target::Native
+        && options.emit == Emit::Executable
+        && links.is_empty()
+        && !needs_tzapi_link
+    {
         let syms = runtime_symbols.get_or_insert_with(|| match &direct_sections {
             Some(sections) => crate::runtime_cache::RuntimeSymbols::collect_sections(sections, ""),
             None => crate::runtime_cache::RuntimeSymbols::collect(&text),
@@ -6308,6 +6770,16 @@ fn build_complete_keyed_inner(
             append(include_str!("runtime/tzroutine-jspi.ll"));
         }
     }
+    // E45: promote internal/private runtime definitions referenced by linked `.tzmod` units to
+    // `hidden` so precompiled `.tzmod` objects resolve them against the consumer IR.
+    if !tzapi_runtime_symbols.is_empty()
+        && direct_sections.is_none()
+        && let Some(promoted) =
+            prune::promote_internal_defs_to_hidden(&text, &tzapi_runtime_symbols)
+    {
+        text = promoted;
+        runtime_symbols = None;
+    }
     // PB43: prune unreachable internal/private runtime functions, internal constants, and orphaned
     // `declare` lines on optimized non-debug standalone executables and WebAssembly modules before
     // symbol collection, cache hashing, or Clang compilation.
@@ -6319,11 +6791,19 @@ fn build_complete_keyed_inner(
             (Target::Native, Emit::Executable) | (Target::Wasm32 | Target::Wasm64, Emit::Wasm)
         )
     {
-        let prune_small_stats = options.emit == Emit::Executable && links.is_empty();
-        if let Some(pruned) = prune::prune_unreachable_internal_defs(&text, prune_small_stats) {
+        let prune_small_stats =
+            options.emit == Emit::Executable && links.is_empty() && !needs_tzapi_link;
+        if let Some(pruned) = prune::prune_unreachable_internal_defs_keeping(
+            &text,
+            prune_small_stats,
+            &tzapi_runtime_symbols,
+        ) {
             text = pruned;
             runtime_symbols = None;
         }
+    }
+    if !tzapi_runtime_symbols.is_empty() {
+        runtime_symbols = None;
     }
     // `llvm::emit_*` keeps one `declare` per symbol, so a repeat here comes from a pass above (D12).
     #[cfg(debug_assertions)]
@@ -6334,7 +6814,7 @@ fn build_complete_keyed_inner(
             "the IR declares {repeated:?} more than once"
         );
     }
-    let runtime_symbols = match runtime_symbols {
+    let mut runtime_symbols = match runtime_symbols {
         Some(symbols) => {
             #[cfg(debug_assertions)]
             {
@@ -6353,6 +6833,9 @@ fn build_complete_keyed_inner(
         }
         None => crate::runtime_cache::RuntimeSymbols::collect(&text),
     };
+    for sym in &tzapi_runtime_symbols {
+        runtime_symbols.insert_symbol(sym);
+    }
     let os_version_runtime = runtime_symbols.contains("tsuzuri_os_version");
     // M15 D13: the part of the runtime behind `Env.exe` is compiled only into the programs that reach it.
     let executable_path_runtime = runtime_symbols.contains("tsuzuri_os_executable_path");
@@ -6368,7 +6851,17 @@ fn build_complete_keyed_inner(
     } else {
         MacosChoice::None
     };
-    let attr_link_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
+    let mut attr_link_libraries = system_libraries_from_symbols(module, &runtime_symbols, links);
+    for dep in &module.tzapi_packages {
+        for lib in &dep.archive.link_libraries {
+            if !links.libraries.iter().any(|existing| existing == lib)
+                && !attr_link_libraries.iter().any(|existing| existing == lib)
+            {
+                attr_link_libraries.push(lib.clone());
+            }
+        }
+    }
+    attr_link_libraries.sort();
     let mut sys_libraries = attr_link_libraries.clone();
     if options.target == Target::Native {
         let ir_probe = direct_sections
@@ -6380,7 +6873,17 @@ fn build_complete_keyed_inner(
             add_com_libraries(&mut sys_libraries, ir_probe, platform, links)?;
         }
     }
-    let sys_frameworks = system_frameworks_from_symbols(module, &runtime_symbols, links);
+    let mut sys_frameworks = system_frameworks_from_symbols(module, &runtime_symbols, links);
+    for dep in &module.tzapi_packages {
+        for fw in &dep.archive.link_frameworks {
+            if !links.frameworks.iter().any(|existing| existing == fw)
+                && !sys_frameworks.iter().any(|existing| existing == fw)
+            {
+                sys_frameworks.push(fw.clone());
+            }
+        }
+    }
+    sys_frameworks.sort();
     let sdk_link_args = if options.target == Target::Native
         && matches!(options.emit, Emit::Executable | Emit::Shared)
     {
@@ -6886,7 +7389,8 @@ fn build_complete_keyed_inner(
     let has_cache_root = crate::cache::default_root().is_some();
     let clang_identity: Option<Arc<crate::cache::ToolIdentity>> = if (options.cache
         && (has_cache_root || crate::runtime_cache::prebuilt_possible())
-        || !active_tzmods.is_empty())
+        || !active_tzmods.is_empty()
+        || needs_tzapi_link)
         && !matches!(options.emit, Emit::Llvm | Emit::Header | Emit::Bitcode)
         && !options.emit.is_kernel()
     {
@@ -6909,6 +7413,7 @@ fn build_complete_keyed_inner(
     };
     let mut link_libraries_memo = None;
     let cache = if options.cache
+        && !needs_tzapi_link
         && !matches!(options.emit, Emit::Header | Emit::Bitcode)
         && !options.emit.is_spirv()
         && links.is_cacheable()
@@ -7200,6 +7705,37 @@ fn build_complete_keyed_inner(
             let effective_options = BuildOptions {
                 lto: effective_lto,
                 ..options
+            };
+            // E45: verify `.tzmod` `unit_key_prefix` matches this Clang invocation and materialize
+            // each `.tzapi` dependency's `package_owned` compiled objects for linking.
+            let tzapi_objects: Vec<PathBuf> = if needs_tzapi_link {
+                let clang_id = clang_identity.as_deref().ok_or_else(|| {
+                    driver_error_of(
+                        DiagnosticKind::ExternalToolFailed,
+                        "cannot inspect Clang to verify .tzmod compatibility for .tzapi dependencies",
+                    )
+                })?;
+                let expected_prefix = tzmod_portable_prefix(
+                    options,
+                    platform,
+                    macos_choice,
+                    effective_lto == LtoMode::Thin,
+                    f16,
+                    fma,
+                    x86_simd,
+                    x86_avx512_selector,
+                    clang_id,
+                    staged_profile
+                        .as_ref()
+                        .map(profile::PreparedProfile::cache_field),
+                )?;
+                materialize_tzapi_objects(
+                    &project.tzapi_packages,
+                    expected_prefix,
+                    &temporary.path,
+                )?
+            } else {
+                Vec::new()
             };
             if auto_thinlto {
                 if let Some(secs) = direct_sections.take() {
@@ -7598,6 +8134,11 @@ fn build_complete_keyed_inner(
                     fs::write(&ir, &text).map_err(|error| io_error("write LLVM IR", &ir, error))?;
                 }
             }
+            if !tzapi_objects.is_empty()
+                && let Some(objects) = unit_objects.as_mut()
+            {
+                objects.extend(tzapi_objects.iter().cloned());
+            }
             // The Clang run that links the units reads their objects; a debug build on macOS links in a step of its own,
             // after which dsymutil reads the objects again, so the objects stay where they are until the end of the build.
             let units_linked_by_clang = unit_objects.is_some()
@@ -7694,6 +8235,7 @@ fn build_complete_keyed_inner(
                 relative_thinlto_units,
                 module_input,
                 stage2_debug_map,
+                tzapi_objects,
             ))
         })();
         let (
@@ -7708,6 +8250,7 @@ fn build_complete_keyed_inner(
             relative_thinlto_units,
             module_input,
             stage2_debug_map,
+            tzapi_objects,
         ) = match stage2 {
             Ok(output) => output,
             Err(error) => return Err(runtime_jobs.fail_stage2(error)),
@@ -7885,7 +8428,7 @@ fn build_complete_keyed_inner(
             || dwarf_sidecar.is_some()
             || ((options.wasm_threads || wasi_runtime || tzroutine_single || tzroutine_jspi)
                 && options.emit == Emit::Object)
-            || (native_runtime
+            || ((native_runtime || !tzapi_objects.is_empty())
                 && options.emit == Emit::Object
                 && !merge_debug_ir
                 && !windows_trap_object)
@@ -7935,6 +8478,13 @@ fn build_complete_keyed_inner(
         }
         if options.emit == Emit::Executable && runtime_objects && !numeric_objects.is_empty() {
             clang.args(["-x", "none"]).args(&numeric_objects);
+        }
+        if options.emit == Emit::Executable
+            && dwarf_sidecar.is_none()
+            && unit_objects.is_none()
+            && !tzapi_objects.is_empty()
+        {
+            clang.args(["-x", "none"]).args(&tzapi_objects);
         }
         if native_runtime && options.emit == Emit::Executable && dwarf_sidecar.is_none() {
             clang.args(["-x", "none"]).arg(&runtime_object);
@@ -8077,11 +8627,18 @@ fn build_complete_keyed_inner(
             }
         }
         if let Some(symbols) = &shared_symbols {
+            let shared_links = if !tzapi_objects.is_empty() {
+                let mut combined = links.clone();
+                combined.paths.extend(tzapi_objects.iter().cloned());
+                Some(combined)
+            } else {
+                None
+            };
             link_shared(
                 symbols,
                 options,
                 macos_choice,
-                links,
+                shared_links.as_ref().unwrap_or(links),
                 link_extras,
                 (
                     &object,
@@ -8167,6 +8724,9 @@ fn build_complete_keyed_inner(
                 ))
                 .arg(&module_input)
                 .args(["-g", "-lm"]);
+            if unit_objects.is_none() && !tzapi_objects.is_empty() {
+                linker.args(&tzapi_objects);
+            }
             // The link of an instrumented program reads Clang's profile runtime, and ThinLTO
             // profile-use links propagate the staged profile flag to the linker.
             if let Some(staged) = staged_profile
@@ -8244,7 +8804,7 @@ fn build_complete_keyed_inner(
                 );
             }
         }
-        if (native_runtime || unit_objects.is_some())
+        if (native_runtime || unit_objects.is_some() || !tzapi_objects.is_empty())
             && options.emit == Emit::Object
             && !merge_debug_ir
             && !windows_trap_object
@@ -8262,6 +8822,9 @@ fn build_complete_keyed_inner(
                 linker.arg("-no-pie");
             }
             linker.arg(&module_input);
+            if unit_objects.is_none() && !tzapi_objects.is_empty() {
+                linker.args(&tzapi_objects);
+            }
             if native_runtime {
                 linker.arg(&runtime_object);
             }
@@ -8328,6 +8891,11 @@ fn build_complete_keyed_inner(
             let mut base_args: Vec<OsString> = Vec::new();
             for obj in &numeric_objects {
                 base_args.push(obj.as_os_str().to_owned());
+            }
+            if unit_objects.is_none() {
+                for obj in &tzapi_objects {
+                    base_args.push(obj.as_os_str().to_owned());
+                }
             }
             base_args.extend([
                 "--no-entry".into(),

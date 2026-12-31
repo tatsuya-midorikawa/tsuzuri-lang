@@ -1917,3 +1917,28 @@ fn a63_formats_must_consume_and_consumes_idempotently() {
         );
     }
 }
+
+#[test]
+fn e45_formats_inlinable_and_opaque_idempotently() {
+    for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+        let source = "\
+@opaque
+record Secret { key: i64 }
+
+@opaque
+union State =
+    | Ready of i64
+    | Closed
+
+@inlinable
+def id<'a> :: 'a -> 'a = \\x -> x
+
+@inlinable
+pure def add_one :: i64 -> i64 = \\x -> x + 1
+
+@inlinable
+const def magic :: i64 -> i64 = \\x -> x * 2
+";
+        assert_eq!(formatted_in(source, edition), source, "{edition:?}");
+    }
+}

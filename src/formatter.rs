@@ -342,6 +342,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         if let Some(span) = &mut record.must_consume {
             *span = Span::default();
         }
+        if let Some(span) = &mut record.opaque {
+            *span = Span::default();
+        }
         for region in &mut record.regions {
             canonical.ident(region);
         }
@@ -360,6 +363,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     for union in &mut program.unions {
         Canonical::doc(&mut union.doc);
         if let Some(span) = &mut union.must_consume {
+            *span = Span::default();
+        }
+        if let Some(span) = &mut union.opaque {
             *span = Span::default();
         }
         for region in &mut union.regions {
@@ -385,6 +391,9 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for function in &mut program.functions {
         Canonical::doc(&mut function.doc);
+        if let Some(span) = &mut function.inlinable {
+            *span = Span::default();
+        }
         if let Some(first) = function.type_parameters.first() {
             canonical.hints.first_type_params.insert(first.span.start);
         }

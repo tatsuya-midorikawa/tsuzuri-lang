@@ -839,6 +839,8 @@ pub(in crate::check) fn recovery_module(
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         })
         .collect();
     for (id, function) in checked {
@@ -882,6 +884,7 @@ pub(in crate::check) fn recovery_module(
         derived_ord_fast: BTreeMap::new(),
         must_consume_handles: BTreeSet::new(),
         inlined: Default::default(),
+        tzapi_packages: Vec::new(),
     }
 }
 
@@ -2136,6 +2139,7 @@ pub(in crate::check) fn declare_objc_sends(
                 },
                 exported: false,
                 constant: false,
+                inlinable: None,
                 purity: FnPurity::Normal,
                 parameters: parameters
                     .into_iter()
@@ -3422,6 +3426,8 @@ pub(in crate::check) fn synthesize_com_methods_records(
             span: info.span,
             user_drop: false,
             must_consume: false,
+            user_opaque: false,
+            opaque_layout: None,
             c_layout: None,
             packed: None,
             has_soa: false,
@@ -3896,6 +3902,7 @@ pub(in crate::check) fn declare_com_methods(
                 visibility: Visibility::Public,
                 exported: false,
                 constant: false,
+                inlinable: None,
                 purity: FnPurity::Normal,
                 parameters: parameters
                     .into_iter()

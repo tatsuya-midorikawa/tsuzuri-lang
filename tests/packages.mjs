@@ -683,6 +683,58 @@ try {
   assert.notEqual(brokenResult.status, 0);
   assert.match(brokenResult.stderr, /E2007/);
   console.log("Packages: --emit tzmod (-O0 and -O3 --lto thin), explicit & adjacent sidecar builds under --no-cache, and E2007 corruption rejection");
+
+  // E45: `.tzapi` closed-source distribution, `@opaque`, `@inlinable`, and mandatory `.tzmod` linking.
+  const apiLib = join(directory, "tzapi", "secret");
+  writeFiles(apiLib, {
+    "Tsuzuri.toml": `[package]\nname = "secret-kit"\nversion = "1.0.0"\n`,
+    "Core.tz": [
+      "private def secret_mul :: i64 -> i64 = \\x -> x * 7",
+      "@opaque",
+      "record Handle { hidden_num: i64 }",
+      "def open :: i64 -> Handle = \\n -> Handle { hidden_num: secret_mul n }",
+      "def read :: Handle -> i64 = \\h -> h.hidden_num",
+      "@inlinable",
+      "def keep_first<'a> :: 'a -> i64 -> 'a = \\x _ -> x",
+      "",
+    ].join("\n"),
+  });
+  const apiFile = join(directory, "tzapi", "secret-kit.tzapi");
+  const apiModO0 = join(directory, "tzapi", "secret-kit-o0.tzmod");
+  const apiModO3 = join(directory, "tzapi", "secret-kit-o3.tzmod");
+  cli(["build", apiLib, "--emit", "tzapi", "-o", apiFile]);
+  cli(["build", apiLib, "--emit", "tzmod", "-O0", "--backend", "llvm", "-o", apiModO0]);
+  cli(["build", apiLib, "--emit", "tzmod", "-O3", "--lto", "thin", "-o", apiModO3]);
+  const apiBytes = readFileSync(apiFile);
+  assert.ok(apiBytes.subarray(0, 8).equals(Buffer.from("TZAPI\0\0\x01", "binary")));
+  assert.ok(!apiBytes.includes(Buffer.from("secret_mul")), ".tzapi strips private helper");
+  assert.ok(!apiBytes.includes(Buffer.from("hidden_num")), ".tzapi strips @opaque field names");
+  cli(["check", apiFile]);
+  cli(["audit", apiFile, "--json"]);
+  cli(["api-diff", apiFile, apiFile]);
+
+  const apiApp = join(directory, "tzapi", "app");
+  writeFiles(apiApp, {
+    "Tsuzuri.toml": `[package]\nname = "api-app"\nversion = "0.1.0"\n[dependencies]\nsecret-kit = { path = "vendor/secret-kit.tzapi" }\n`,
+    "Main.tz": `def main :: unit -> i32 = \\() ->\n    let h = SecretKit::Core.open 6\n    let v = SecretKit::Core.keep_first (SecretKit::Core.read h) 0\n    IO.puts (str v)\n    0\n`,
+  });
+  mkdirSync(join(apiApp, "vendor"), { recursive: true });
+  writeFileSync(join(apiApp, "vendor", "secret-kit.tzapi"), apiBytes);
+  // `check` works without `.tzmod`, while `build` rejects missing `.tzmod` with E2007.
+  cli(["check", apiApp]);
+  const missingModRes = cli(["build", apiApp, "-O0"], false);
+  assert.notEqual(missingModRes.status, 0);
+  assert.match(missingModRes.stderr, /E2007/);
+  // Placing matching `.tzmod` enables `-O0` and `-O3 --lto thin` builds and execution.
+  writeFileSync(join(apiApp, "vendor", "secret-kit.tzmod"), readFileSync(apiModO0));
+  const apiBinO0 = join(directory, "tzapi", `app-o0${exe}`);
+  cli(["build", apiApp, "-O0", "-o", apiBinO0]);
+  assert.equal(run(apiBinO0, []).stdout, "42\n");
+  writeFileSync(join(apiApp, "vendor", "secret-kit.tzmod"), readFileSync(apiModO3));
+  const apiBinO3 = join(directory, "tzapi", `app-o3${exe}`);
+  cli(["build", apiApp, "-O3", "--lto", "thin", "-o", apiBinO3]);
+  assert.equal(run(apiBinO3, []).stdout, "42\n");
+  console.log("Packages: --emit tzapi (@opaque + @inlinable), standalone check/audit/api-diff, mandatory .tzmod linking (-O0 & -O3), and E2007 missing .tzmod rejection");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

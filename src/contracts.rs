@@ -1091,6 +1091,7 @@ fn property_test(
         visibility: Visibility::Private,
         exported: false,
         constant: false,
+        inlinable: None,
         purity: function.purity,
         parameters: function
             .parameters

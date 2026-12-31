@@ -54,6 +54,7 @@ pub(super) fn declarations() -> Vec<UnionDecl> {
                 doc: None,
                 visibility: Visibility::Public,
                 must_consume: None,
+                opaque: None,
                 name: generated(name),
                 parameters: (0..members)
                     .map(|parameter| generated(format!("$t{parameter}")))

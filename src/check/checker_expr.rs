@@ -157,6 +157,7 @@ impl<'a> Checker<'a> {
             suppress_implicit_control_at: None,
             failed_implicit_trials: BTreeSet::new(),
             probed_implicit_builders: BTreeMap::new(),
+            in_inlinable: false,
         }
     }
 
@@ -15837,6 +15838,57 @@ impl<'a> Checker<'a> {
                 span,
             ));
         }
+        if record.user_opaque {
+            let decl_module = record.name.rsplit_once('.').map_or("", |(m, _)| m);
+            if !self.names.same_package(self.module, decl_module) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::OpaqueTypeInternalsPrivate,
+                    format!(
+                        "internals of '@opaque' record '{}' are private to its declaring package",
+                        type_display(&record.name)
+                    ),
+                    span,
+                ));
+            }
+            if self.in_inlinable {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InlinableReferencesPrivate,
+                    format!(
+                        "'@inlinable' function cannot access internals of '@opaque' record '{}'",
+                        type_display(&record.name)
+                    ),
+                    span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::check) fn union_storage(&self, id: usize, span: Span) -> Result<(), Diagnostic> {
+        let union = &self.types.unions[id];
+        if union.user_opaque {
+            let decl_module = union.module();
+            if !self.names.same_package(self.module, decl_module) {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::OpaqueTypeInternalsPrivate,
+                    format!(
+                        "internals of '@opaque' union '{}' are private to its declaring package",
+                        type_display(&union.name)
+                    ),
+                    span,
+                ));
+            }
+            if self.in_inlinable {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InlinableReferencesPrivate,
+                    format!(
+                        "'@inlinable' function cannot access internals of '@opaque' union '{}'",
+                        type_display(&union.name)
+                    ),
+                    span,
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -17718,10 +17770,14 @@ impl<'a> Checker<'a> {
                 return Ok(None);
             }
         }
-        Ok(self
+        let found = self
             .names
             .case_path(self.module, &path, span)?
-            .map(|case| (case.info.id, case.case)))
+            .map(|case| (case.info.id, case.case));
+        if let Some((union_id, _)) = found {
+            self.union_storage(union_id, span)?;
+        }
+        Ok(found)
     }
 
     /// A fully applied case constructor builds its union value directly,

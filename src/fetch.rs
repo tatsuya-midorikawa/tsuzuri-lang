@@ -146,7 +146,9 @@ fn archive_needs_lock(
     if manifest.dependencies.values().any(|dependency| {
         matches!(
             dependency.source,
-            DependencySource::Registry(_) | DependencySource::Tzlib { .. }
+            DependencySource::Registry(_)
+                | DependencySource::Tzlib { .. }
+                | DependencySource::Tzapi { .. }
         )
     }) {
         return Ok(true);
@@ -328,7 +330,11 @@ type Publication = (String, Version, BTreeMap<String, Vec<Version>>);
 fn publication(path: &Path) -> Result<Publication, SourceError> {
     // The manifest of a `.tzlib` is a file inside it.
     let text = crate::driver::read_source_text(path, false)
-        .or_else(|error| crate::tzlib::member_text(path).ok_or(error))
+        .or_else(|error| {
+            crate::tzlib::member_text(path)
+                .or_else(|| crate::tzapi::member_text(path))
+                .ok_or(error)
+        })
         .map_err(|error| SourceError::new(path, error))?;
     let manifest =
         crate::package::parse_manifest(&text, 0).map_err(|error| SourceError::new(path, error))?;
@@ -400,6 +406,7 @@ fn publication(path: &Path) -> Result<Publication, SourceError> {
 fn other_kind(source: &DependencySource) -> &'static str {
     match source {
         DependencySource::Tzlib { .. } => "a .tzlib url",
+        DependencySource::Tzapi { .. } => "a .tzapi url",
         _ => "a path or git",
     }
 }
@@ -468,6 +475,9 @@ impl Fetcher {
             DependencySource::Tzlib { url, sha256 } => {
                 self.resolve_tzlib(request, url, sha256).map(Some)
             }
+            DependencySource::Tzapi { url, sha256, tzmod } => self
+                .resolve_tzapi(request, url, sha256, tzmod.as_ref())
+                .map(Some),
             DependencySource::Registry(requirement) => {
                 if !self.selected {
                     self.requirements.push(Requirement {
@@ -496,10 +506,17 @@ impl Fetcher {
                             ),
                         )
                     })?;
+                let tzmod_sha256 = match &entry.source {
+                    IndexEntrySource::Tzapi { tzmod, .. } => {
+                        tzmod.as_ref().map(|(_, sha)| sha.clone())
+                    }
+                    _ => None,
+                };
                 Ok(Some(Resolution {
                     root: self.store_path(entry),
                     sha256: entry.sha256.clone(),
                     version: entry.version,
+                    tzmod_sha256,
                 }))
             }
             DependencySource::Path(_) => unreachable!("the walk resolves path dependencies itself"),
@@ -538,6 +555,7 @@ impl Fetcher {
                 root: store.join("git").join(&entry.sha256),
                 sha256: entry.sha256.clone(),
                 version: None,
+                tzmod_sha256: None,
             });
         }
         let old = self
@@ -556,6 +574,7 @@ impl Fetcher {
                     root,
                     sha256: old.sha256.clone(),
                     version: None,
+                    tzmod_sha256: None,
                 });
             }
         }
@@ -593,6 +612,7 @@ impl Fetcher {
             root,
             sha256,
             version: None,
+            tzmod_sha256: None,
         })
     }
 
@@ -647,6 +667,133 @@ impl Fetcher {
             root,
             sha256: sha256.to_owned(),
             version: None,
+            tzmod_sha256: None,
+        })
+    }
+
+    fn resolve_tzapi(
+        &mut self,
+        request: &PackageRequest<'_>,
+        url: &str,
+        sha256: &str,
+        tzmod: Option<&(String, String)>,
+    ) -> Result<Resolution, SourceError> {
+        let location = Location::of(request);
+        if !url_allowed(request.parent_url, url) {
+            return Err(location.error(
+                DiagnosticKind::FileUrlAfterHttps,
+                format!(
+                    "package '{}' was fetched over https and cannot use the file:// url of '{}'",
+                    request.parent, request.name
+                ),
+            ));
+        }
+        if let Some((tzmod_url, _)) = tzmod
+            && !url_allowed(request.parent_url, tzmod_url)
+        {
+            return Err(location.error(
+                DiagnosticKind::FileUrlAfterHttps,
+                format!(
+                    "package '{}' was fetched over https and cannot use the file:// tzmod url of '{}'",
+                    request.parent, request.name
+                ),
+            ));
+        }
+        let store = open_store(crate::tzapi::EXTENSION, &location)?;
+        let root = store.join(crate::tzapi::EXTENSION).join(sha256);
+        let tzapi_file = root.join("package.tzapi");
+        if let std::collections::btree_map::Entry::Vacant(entry) =
+            self.new.entry((request.name.to_owned(), None))
+        {
+            let have_tzapi = tzapi_file.is_file()
+                && crate::tzapi::TzapiArchive::read(&tzapi_file, location.span)
+                    .is_ok_and(|a| a.content_sha256() == sha256);
+            if !have_tzapi {
+                let bytes = download_archive_bytes(
+                    &store,
+                    url,
+                    ".tzapi",
+                    crate::tzapi::MAX_ARCHIVE_BYTES as u64,
+                    DiagnosticKind::TzapiDownloadFailed,
+                    DiagnosticKind::TzapiTooLarge,
+                    &location,
+                )?;
+                let archive = crate::tzapi::TzapiArchive::decode(&bytes, location.span)
+                    .map_err(|error| SourceError::new(&location.manifest, error))?;
+                if archive.content_sha256() != sha256 {
+                    return Err(location.error(
+                        DiagnosticKind::TzapiChecksumMismatch,
+                        format!(
+                            "the .tzapi at {url} has api_sha256 {} but dependency '{}' states {sha256}; change the sha256 only if you trust the new content",
+                            archive.content_sha256(),
+                            request.name
+                        ),
+                    ));
+                }
+                fs::create_dir_all(&root)
+                    .map_err(|error| io_error("create .tzapi store directory", &root, error))?;
+                let tmp = root.join(".package.tzapi.tmp");
+                fs::write(&tmp, &bytes)
+                    .map_err(|error| io_error("write fetched .tzapi", &tmp, error))?;
+                fs::rename(&tmp, &tzapi_file)
+                    .map_err(|error| io_error("publish fetched .tzapi", &tzapi_file, error))?;
+            }
+            if let Some((tzmod_url, tzmod_sha)) = tzmod {
+                let tzmod_file = crate::tzapi::stored_tzmod_path(&root, tzmod_sha);
+                let have_tzmod = tzmod_file.is_file()
+                    && fs::read(&tzmod_file).is_ok_and(|bytes| {
+                        let mut hash = crate::cache::Sha256::new();
+                        hash.update(&bytes);
+                        crate::cache::hex_encode(&hash.finalize()) == *tzmod_sha
+                            && crate::tzmod::TzmodArchive::decode(&bytes, location.span).is_ok()
+                    });
+                if !have_tzmod {
+                    let bytes = download_archive_bytes(
+                        &store,
+                        tzmod_url,
+                        ".tzmod",
+                        crate::tzmod::MAX_ARCHIVE_BYTES as u64,
+                        DiagnosticKind::TzapiDownloadFailed,
+                        DiagnosticKind::TzmodTooLarge,
+                        &location,
+                    )?;
+                    let mut hash = crate::cache::Sha256::new();
+                    hash.update(&bytes);
+                    let got = crate::cache::hex_encode(&hash.finalize());
+                    if got != *tzmod_sha {
+                        return Err(location.error(
+                            DiagnosticKind::TzmodChecksumMismatch,
+                            format!(
+                                "the .tzmod at {tzmod_url} has sha256 {got} but dependency '{}' states {tzmod_sha}",
+                                request.name
+                            ),
+                        ));
+                    }
+                    let _ = crate::tzmod::TzmodArchive::decode(&bytes, location.span)
+                        .map_err(|error| SourceError::new(&location.manifest, error))?;
+                    fs::create_dir_all(&root)
+                        .map_err(|error| io_error("create .tzapi store directory", &root, error))?;
+                    let tmp = root.join(format!(".tzmod-{tzmod_sha}.tzmod.tmp"));
+                    fs::write(&tmp, &bytes)
+                        .map_err(|error| io_error("write fetched .tzmod", &tmp, error))?;
+                    fs::rename(&tmp, &tzmod_file)
+                        .map_err(|error| io_error("publish fetched .tzmod", &tzmod_file, error))?;
+                }
+            }
+            entry.insert(LockEntry {
+                source: IndexEntrySource::Tzapi {
+                    url: url.to_owned(),
+                    tzmod: tzmod.cloned(),
+                },
+                sha256: sha256.to_owned(),
+                version: None,
+            });
+        }
+        Ok(Resolution {
+            root,
+            sha256: sha256.to_owned(),
+            version: None,
+            tzmod_sha256: tzmod.map(|(_, sha)| sha.clone()),
         })
     }
 
@@ -844,6 +991,12 @@ impl Fetcher {
                     archive
                         .materialize_in_store(&store)
                         .map_err(|error| SourceError::new(&store, error))?
+                }
+                IndexEntrySource::Tzapi { .. } => {
+                    return Err(mismatch(
+                        "tzapi",
+                        "registry index entries cannot reference .tzapi packages directly",
+                    ));
                 }
             };
         }
@@ -1884,25 +2037,36 @@ fn file_url_path(url: &str, windows: bool) -> Option<Result<PathBuf, &'static st
 /// most `MAX_ARCHIVE_BYTES + 1` bytes from curl's standard output regardless of curl's version
 /// or `Content-Length`, killing curl and reporting `E1017` (`tzlib_too_large`) if more arrive.
 /// Nothing is unpacked here: the caller compares the content hash with the one it expects first.
-fn download_tzlib(
+fn download_archive_bytes(
     store: &Path,
     url: &str,
+    label: &str,
+    limit: u64,
+    download_failed: DiagnosticKind,
+    too_large_kind: DiagnosticKind,
     location: &Location,
-) -> Result<crate::tzlib::Archive, SourceError> {
+) -> Result<Vec<u8>, SourceError> {
     let failed = |detail: String| {
         location.error(
-            DiagnosticKind::TzlibDownloadFailed,
-            format!("cannot get the .tzlib at {url}: {detail}; check the url and network access"),
+            download_failed,
+            format!("cannot get the {label} at {url}: {detail}; check the url and network access"),
         )
     };
-    let limit = crate::tzlib::MAX_ARCHIVE_BYTES as u64;
+    let too_large = || {
+        location.error(
+            too_large_kind,
+            format!(
+                "the {label} exceeds a limit of this compiler: a {label} has at most {limit} bytes"
+            ),
+        )
+    };
     let temporary;
     let path = match file_url_path(url, cfg!(windows)) {
         Some(path) => path.map_err(|reason| failed(reason.to_owned()))?,
         None => {
             temporary =
                 TemporaryDirectory::new(store).map_err(|error| SourceError::new(store, error))?;
-            let path = temporary.path.join("download.tzlib");
+            let path = temporary.path.join("download.bin");
             let mut file = fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -1971,15 +2135,6 @@ fn download_tzlib(
                     return Err(failed(error.to_string()));
                 }
             };
-            let too_large = || {
-                location.error(
-                    DiagnosticKind::TzlibTooLarge,
-                    format!(
-                        "the .tzlib exceeds a limit of this compiler: a .tzlib has at most {} bytes",
-                        crate::tzlib::MAX_ARCHIVE_BYTES
-                    ),
-                )
-            };
             if written > limit {
                 drop(temporary);
                 return Err(too_large());
@@ -1996,6 +2151,7 @@ fn download_tzlib(
                 } else {
                     detail
                 };
+                drop(temporary);
                 return Err(failed(detail));
             }
             path
@@ -2006,11 +2162,27 @@ fn download_tzlib(
         Ok(_) => return Err(failed("it is not a regular file".to_owned())),
         Err(error) => return Err(failed(error.to_string())),
     }
-    // One byte more than a `.tzlib` may have, so that `Archive::decode` reports a larger file.
     let mut bytes = Vec::new();
     fs::File::open(&path)
         .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|error| failed(error.to_string()))?;
+    Ok(bytes)
+}
+
+fn download_tzlib(
+    store: &Path,
+    url: &str,
+    location: &Location,
+) -> Result<crate::tzlib::Archive, SourceError> {
+    let bytes = download_archive_bytes(
+        store,
+        url,
+        ".tzlib",
+        crate::tzlib::MAX_ARCHIVE_BYTES as u64,
+        DiagnosticKind::TzlibDownloadFailed,
+        DiagnosticKind::TzlibTooLarge,
+        location,
+    )?;
     crate::tzlib::Archive::decode(&bytes, location.span)
         .map_err(|error| SourceError::new(&location.manifest, error))
 }

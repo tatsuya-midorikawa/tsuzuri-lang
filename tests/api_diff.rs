@@ -3131,3 +3131,62 @@ fn e41_io_def_effect_matrix_and_variance_in_syntactic_and_effective_modes() {
     std::fs::remove_dir_all(dir_normal).unwrap();
     std::fs::remove_dir_all(dir_io).unwrap();
 }
+
+#[test]
+fn e45_opaque_and_inlinable_api_diff_rules() {
+    // Adding `@opaque` hides fields/cases (breaking); removing `@opaque` exposes them (non-breaking).
+    let open_rec = "record Token { value: i64 }\n";
+    let opaque_rec = "@opaque\nrecord Token { value: i64 }\n";
+    let opaque_rec_changed = "@opaque\nrecord Token { secret: string, count: i64 }\n";
+    check(
+        open_rec,
+        opaque_rec,
+        &[
+            "breaking changed record Main.Token",
+            "breaking removed field Main.Token.value",
+        ],
+    );
+    check(
+        opaque_rec,
+        open_rec,
+        &[
+            "non-breaking changed record Main.Token",
+            "non-breaking added field Main.Token.value",
+        ],
+    );
+    // Internal layout edits inside an `@opaque` record or union do not change the public API.
+    check(opaque_rec, opaque_rec_changed, &[]);
+
+    let open_union = "union Mode = Fast | Slow\n";
+    let opaque_union = "@opaque\nunion Mode = Fast | Slow\n";
+    let opaque_union_changed = "@opaque\nunion Mode = Internal of i64\n";
+    check(
+        open_union,
+        opaque_union,
+        &[
+            "breaking changed union Main.Mode",
+            "breaking removed case Main.Mode.Fast",
+            "breaking removed case Main.Mode.Slow",
+        ],
+    );
+    check(
+        opaque_union,
+        open_union,
+        &[
+            "non-breaking changed union Main.Mode",
+            "non-breaking added case Main.Mode.Fast",
+            "non-breaking added case Main.Mode.Slow",
+        ],
+    );
+    check(opaque_union, opaque_union_changed, &[]);
+
+    // Removing `@inlinable` is breaking; adding `@inlinable` is non-breaking.
+    let plain_fn = "def id<'a> :: 'a -> 'a = \\x -> x\n";
+    let inlinable_fn = "@inlinable\ndef id<'a> :: 'a -> 'a = \\x -> x\n";
+    check(inlinable_fn, plain_fn, &["breaking changed def Main.id"]);
+    check(
+        plain_fn,
+        inlinable_fn,
+        &["non-breaking changed def Main.id"],
+    );
+}

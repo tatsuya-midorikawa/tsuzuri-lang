@@ -1294,6 +1294,9 @@ impl<'a> Translator<'a> {
 
     fn inline_call(&mut self, id: usize, values: Vec<Value>, path: &str, span: Span) -> Translated {
         let function = &self.module.functions[id];
+        if function.precompiled.is_some() {
+            return Err(unsupported("a precompiled .tzapi call", span));
+        }
         if self.inlined.contains(&id) {
             return Err(unsupported("a recursive call", span));
         }

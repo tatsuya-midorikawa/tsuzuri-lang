@@ -359,11 +359,73 @@ fn parse_comdat_name(stmt: &str) -> Option<&str> {
     }
 }
 
+/// Promotes `internal` / `private` definitions of symbols in `keep_symbols` to `hidden` so
+/// precompiled `.tzmod` units linked alongside this IR can resolve consumer runtime symbols (E45).
+pub(crate) fn promote_internal_defs_to_hidden(
+    ir: &str,
+    keep_symbols: &std::collections::BTreeSet<String>,
+) -> Option<String> {
+    if keep_symbols.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(ir.len());
+    let mut changed = false;
+    for line in ir.split_inclusive('\n') {
+        if let Some(rest) = line
+            .strip_prefix("define internal ")
+            .or_else(|| line.strip_prefix("define private "))
+        {
+            let mut found = None;
+            for_each_symbol_ref(rest, |sym| {
+                if found.is_none() {
+                    found = Some(sym);
+                }
+            });
+            if found.is_some_and(|sym| keep_symbols.contains(sym)) {
+                out.push_str("define hidden ");
+                out.push_str(rest);
+                changed = true;
+                continue;
+            }
+        } else if line.starts_with('@')
+            && let Some((sym, end)) = parse_at_symbol(line, 0)
+            && keep_symbols.contains(sym)
+        {
+            let after = &line[end..];
+            if let Some(rest) = after
+                .strip_prefix(" = internal ")
+                .or_else(|| after.strip_prefix(" = private "))
+            {
+                out.push_str(&line[..end]);
+                out.push_str(" = hidden ");
+                out.push_str(rest);
+                changed = true;
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    changed.then_some(out)
+}
+
 /// Removes unreachable `internal`/`private` functions and globals (plus `@tsuzuri_small_stats` when
 /// `prune_small_stats` is true on a standalone executable without host link inputs) and any
 /// `declare` lines left unreferenced after pruning. Returns `Some(pruned_ir)` when at least one
 /// item was removed, or `None` when everything was already reachable.
+#[cfg(test)]
 pub(crate) fn prune_unreachable_internal_defs(ir: &str, prune_small_stats: bool) -> Option<String> {
+    prune_unreachable_internal_defs_keeping(
+        ir,
+        prune_small_stats,
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+pub(crate) fn prune_unreachable_internal_defs_keeping(
+    ir: &str,
+    prune_small_stats: bool,
+    keep_symbols: &std::collections::BTreeSet<String>,
+) -> Option<String> {
     let bytes = ir.as_bytes();
     let mut items: Vec<Item<'_>> = Vec::new();
     let mut defs_by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -470,6 +532,11 @@ pub(crate) fn prune_unreachable_internal_defs(ir: &str, prune_small_stats: bool)
 
     let mut seen_syms: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
+    for sym in keep_symbols {
+        if seen_syms.insert(sym.clone()) {
+            queue.push_back(sym.clone());
+        }
+    }
     for item in &items {
         if matches!(item.kind, ItemKind::RootChunk) {
             for_each_symbol_ref(&ir[item.span.clone()], |sym| {

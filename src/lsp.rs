@@ -2329,6 +2329,7 @@ fn project_source_inputs<'a>(
             preparsed: (!overrides.contains_key(&id))
                 .then(|| project.preparsed(source))
                 .flatten(),
+            tzapi: project.tzapi(source),
         })
         .collect()
 }
@@ -3230,6 +3231,7 @@ fn std_index() -> &'static SemanticIndex {
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         })
         .chain(
             crate::stdlib::SOURCES
@@ -3245,6 +3247,7 @@ fn std_index() -> &'static SemanticIndex {
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 }),
         )
         .collect();

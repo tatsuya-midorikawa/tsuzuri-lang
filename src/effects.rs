@@ -138,6 +138,14 @@ impl EffectSet {
         self.0 == 0
     }
 
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits)
+    }
+
     /// The effects of the set in name order.
     pub fn iter(self) -> impl Iterator<Item = Effect> {
         Effect::ALL
@@ -1304,6 +1312,143 @@ pub fn summarize(module: &CheckedModule, options: Options) -> Result<FunctionEff
     summarize_with(module, options, Limits::default())
 }
 
+/// Bit mask for `Effect::UserDrop` in packed `effects::Bits` summaries (E45 `.tzapi`).
+pub(crate) fn user_drop_bit() -> u32 {
+    1u32 << bit(Effect::UserDrop)
+}
+
+fn module_has_any_user_drops(module: &CheckedModule) -> bool {
+    !module.user_drops.is_empty()
+        || module.records.iter().any(|r| {
+            r.opaque_layout
+                .as_ref()
+                .is_some_and(|l| l.user_drop || l.holds_user_drop || l.drop_effects != 0)
+        })
+        || module.unions.iter().any(|u| {
+            u.opaque_layout
+                .as_ref()
+                .is_some_and(|l| l.user_drop || l.holds_user_drop || l.drop_effects != 0)
+        })
+}
+
+fn type_opaque_drop_bits(ty: &Type, types: &TypeContext<'_>) -> u32 {
+    let bits = std::cell::Cell::new(0u32);
+    let mut pending = vec![ty.clone()];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let hidden = std::cell::RefCell::new(Vec::new());
+        types.stored_all_closed(
+            &current,
+            |part| {
+                hidden
+                    .borrow_mut()
+                    .extend(hidden_handle_args(part, types).iter().cloned());
+                let layout = match part {
+                    Type::Record(id, _) => types.records[*id].opaque_layout.as_ref(),
+                    Type::Union(id, _) => types.unions[*id].opaque_layout.as_ref(),
+                    _ => None,
+                };
+                if let Some(layout) = layout {
+                    let mut next = bits.get() | layout.drop_effects;
+                    if layout.user_drop || layout.holds_user_drop {
+                        next |= user_drop_bit();
+                    }
+                    bits.set(next);
+                }
+                true
+            },
+            |part| {
+                matches!(
+                    part,
+                    Type::Shared(
+                        _,
+                        crate::check::SharedKind::RcWeak | crate::check::SharedKind::ArcWeak
+                    )
+                )
+            },
+        );
+        pending.extend(hidden.into_inner());
+    }
+    bits.get()
+}
+
+fn has_direct_or_opaque_user_drop(ty: &Type, types: &TypeContext<'_>) -> bool {
+    ty.has_user_drop(types)
+        || matches!(ty, Type::Record(id, _) if types.records[*id].opaque_layout.as_ref().is_some_and(|l| l.user_drop || l.holds_user_drop))
+        || matches!(ty, Type::Union(id, _) if types.unions[*id].opaque_layout.as_ref().is_some_and(|l| l.user_drop || l.holds_user_drop))
+}
+
+fn opaque_drop_bits_violate(raw: u32, forbidden: EffectSet) -> bool {
+    if raw == 0 {
+        return false;
+    }
+    let b = Bits(raw);
+    b.effects().intersects(forbidden)
+        || b.contains(DYN)
+        || b.contains(UNRESOLVED)
+        || b.contains(VALUE_CALL)
+}
+
+/// Computes the packed `(effect_summary, calls_params)` pair for every function in `module` (E45 `.tzapi`).
+pub(crate) fn precompiled_summaries(module: &CheckedModule) -> Vec<(u32, u64)> {
+    let options = Options {
+        scope: Scope::All,
+        computed: EffectSet::ALL,
+        sites: false,
+        trusted: None,
+        pure_values: false,
+        templates: false,
+        wasm_limited_heap: false,
+        wasm32: None,
+    };
+    let Ok(effects) = summarize(module, options) else {
+        return vec![(0, 0); module.functions.len()];
+    };
+    effects
+        .summaries
+        .iter()
+        .map(|summary| {
+            let mut raw = u32::from(summary.effects.bits());
+            if let Some(unknown) = summary.unknown {
+                let bit = match unknown {
+                    Unknown::Dyn => DYN,
+                    Unknown::Unresolved => UNRESOLVED,
+                    Unknown::ValueCall => VALUE_CALL,
+                    Unknown::HiddenDrop => HIDDEN_DROP,
+                };
+                raw |= 1u32 << bit;
+            }
+            if summary.drops_params {
+                raw |= 1u32 << HIDDEN_DROP;
+            }
+            (raw, summary.calls_params)
+        })
+        .collect()
+}
+
+fn local_from_precompiled(meta: &crate::tzapi::PrecompiledFnMeta, span: Span) -> Local {
+    let mut local = Local {
+        bits: Bits(meta.effect_summary),
+        param_calls: meta.effect_param_calls,
+        ..Local::default()
+    };
+    for index in 0..BITS {
+        if local.bits.contains(index) {
+            local.first[index] = Some((
+                span,
+                Why {
+                    code: "precompiled",
+                    builtin: None,
+                },
+            ));
+        }
+    }
+    local
+}
+
 /// The parameters whose calls a summary records, one bit each; a call of a later parameter is a
 /// call of a value that the analysis cannot follow.
 const PARAMETER_BITS: usize = 64;
@@ -1455,8 +1600,10 @@ enum Item<'a> {
 struct State<'a> {
     module: &'a CheckedModule,
     options: Options,
+    has_user_drops: bool,
     copy_sites: Vec<Vec<&'a CopySite>>,
     drops: BTreeMap<Type, Vec<usize>>,
+    opaque_drops: BTreeMap<Type, u32>,
     hidden_drops: BTreeMap<Type, bool>,
     open: BTreeMap<Type, bool>,
     calls_itself: BTreeMap<Type, bool>,
@@ -1516,8 +1663,15 @@ impl State<'_> {
                         if let Some(&id) = self.module.user_drops.get(part) {
                             found.borrow_mut().push(id);
                         } else {
-                            // A Drop type without a specialized `Drop.drop` still runs user code.
-                            found.borrow_mut().push(usize::MAX);
+                            let has_opaque_summary = match part {
+                                Type::Record(id, _) => types.records[*id].opaque_layout.is_some(),
+                                Type::Union(id, _) => types.unions[*id].opaque_layout.is_some(),
+                                _ => false,
+                            };
+                            if !has_opaque_summary {
+                                // A Drop type without a specialized `Drop.drop` still runs user code.
+                                found.borrow_mut().push(usize::MAX);
+                            }
                         }
                     }
                     true
@@ -1541,8 +1695,20 @@ impl State<'_> {
         found
     }
 
+    fn opaque_drop_bits(&mut self, ty: &Type) -> u32 {
+        if !self.has_user_drops {
+            return 0;
+        }
+        if let Some(&bits) = self.opaque_drops.get(ty) {
+            return bits;
+        }
+        let bits = type_opaque_drop_bits(ty, &self.module.types());
+        self.opaque_drops.insert(ty.clone(), bits);
+        bits
+    }
+
     fn has_hidden_drop(&mut self, ty: &Type) -> bool {
-        if self.module.user_drops.is_empty() {
+        if !self.has_user_drops {
             return false;
         }
         if let Some(&hidden) = self.hidden_drops.get(ty) {
@@ -2214,25 +2380,37 @@ impl<'s, 'a> Scan<'s, 'a> {
         }
     }
 
-    /// The `Drop` implementations that dropping a value of type `ty` runs: a source of
-    /// `user_drop` and an edge to each.
-    fn user_drop(&mut self, ty: &Type, span: Span) {
-        let drops = self.state.drop_functions(ty);
-        if drops.is_empty() {
-            return;
-        }
-        self.source(Effect::UserDrop, span, "user-drop");
-        for id in drops {
-            if id == usize::MAX {
-                self.unknown(UNRESOLVED, span, "user-drop");
-            } else {
-                self.local.edges.push((id, span, CARRY_ALL));
+    fn record_opaque_drop_bits(&mut self, raw: u32, span: Span) {
+        let bits = Bits(raw);
+        for index in 0..BITS {
+            if bits.contains(index) {
+                self.local.source(index, span, why("user-drop"));
             }
         }
     }
 
+    /// The `Drop` implementations that dropping a value of type `ty` runs: a source of
+    /// `user_drop` and an edge to each.
+    fn user_drop(&mut self, ty: &Type, span: Span) {
+        let drops = self.state.drop_functions(ty);
+        let opaque_bits = self.state.opaque_drop_bits(ty);
+        if !drops.is_empty() {
+            self.source(Effect::UserDrop, span, "user-drop");
+            for id in drops {
+                if id == usize::MAX {
+                    self.unknown(UNRESOLVED, span, "user-drop");
+                } else {
+                    self.local.edges.push((id, span, CARRY_ALL));
+                }
+            }
+        }
+        if opaque_bits != 0 {
+            self.record_opaque_drop_bits(opaque_bits, span);
+        }
+    }
+
     fn hidden_drop(&mut self, ty: &Type, span: Span) {
-        if !self.state.module.user_drops.is_empty() && self.state.has_hidden_drop(ty) {
+        if self.state.has_user_drops && self.state.has_hidden_drop(ty) {
             self.unknown(HIDDEN_DROP, span, "hidden-drop");
         }
     }
@@ -2339,7 +2517,7 @@ impl<'s, 'a> Scan<'s, 'a> {
 
     fn scan(&mut self) -> Result<(), Diagnostic> {
         let function = self.function;
-        let user_drops = !self.state.module.user_drops.is_empty();
+        let user_drops = self.state.has_user_drops;
         let objc = self.state.module.objc.has_objects()
             || self.state.module.com.has_interfaces()
             || self.state.module.records.iter().rev().any(|record| {
@@ -2441,7 +2619,7 @@ impl<'s, 'a> Scan<'s, 'a> {
     fn scan_root(&mut self, root: &'a TypedExpr) -> Result<(), Diagnostic> {
         let module = self.state.module;
         let types = module.types();
-        let user_drops = !module.user_drops.is_empty();
+        let user_drops = self.state.has_user_drops;
         let objc = module.objc.has_objects()
             || module.com.has_interfaces()
             || module.records.iter().rev().any(|record| {
@@ -2679,15 +2857,13 @@ impl<'s, 'a> Scan<'s, 'a> {
                         | Builtin::AnchorReadShared
                 ) && let Some(element) = instance.types.first()
                 {
-                    if !self.state.module.user_drops.is_empty() {
+                    if self.state.has_user_drops {
                         self.user_drop(element, span);
                         self.hidden_drop(element, span);
                     }
                     self.objc_release(element, span);
                 }
-                if instance.builtin == Builtin::AnchorReleaseShared
-                    && !self.state.module.user_drops.is_empty()
-                {
+                if instance.builtin == Builtin::AnchorReleaseShared && self.state.has_user_drops {
                     self.source(Effect::UserDrop, span, "user-drop");
                     let mut ids: Vec<usize> =
                         self.state.module.user_drops.values().copied().collect();
@@ -2695,6 +2871,31 @@ impl<'s, 'a> Scan<'s, 'a> {
                     ids.dedup();
                     for id in ids {
                         self.local.edges.push((id, span, CARRY_ALL));
+                    }
+                    let mut opaque_bits = 0u32;
+                    for layout in self
+                        .state
+                        .module
+                        .records
+                        .iter()
+                        .filter_map(|r| r.opaque_layout.as_ref())
+                        .chain(
+                            self.state
+                                .module
+                                .unions
+                                .iter()
+                                .filter_map(|u| u.opaque_layout.as_ref()),
+                        )
+                    {
+                        if layout.user_drop || layout.holds_user_drop || layout.drop_effects != 0 {
+                            opaque_bits |= layout.drop_effects;
+                            if layout.user_drop || layout.holds_user_drop {
+                                opaque_bits |= user_drop_bit();
+                            }
+                        }
+                    }
+                    if opaque_bits != 0 {
+                        self.record_opaque_drop_bits(opaque_bits, span);
                     }
                 }
                 if matches!(
@@ -2936,7 +3137,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // as the emitter writes it without its check; the call does nothing else. PR15: nor
                 // can a `Bytes` word load or store.
                 let module = self.state.module;
-                if !module.user_drops.is_empty()
+                if self.state.has_user_drops
                     && let Some(builtin) = crate::kg::sites::called_builtin(module, callee)
                     && !matches!(
                         builtin,
@@ -3228,7 +3429,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                 }
                 // What `recv _` receives is dropped by the select: its type is in no expression.
                 // Any received item whose type hides a user `Drop` may drop behind a reference.
-                if !self.state.module.user_drops.is_empty() {
+                if self.state.has_user_drops {
                     for arm in &wait.arms {
                         if arm.send.is_none() {
                             if arm.field.is_none() {
@@ -3867,8 +4068,10 @@ fn summarize_roots(
     let mut state = State {
         module,
         options,
+        has_user_drops: module_has_any_user_drops(module),
         copy_sites,
         drops: BTreeMap::new(),
+        opaque_drops: BTreeMap::new(),
         hidden_drops: BTreeMap::new(),
         open: BTreeMap::new(),
         calls_itself: BTreeMap::new(),
@@ -3888,7 +4091,11 @@ fn summarize_roots(
             .parameters
             .iter()
             .any(|parameter| state.is_open(&parameter.ty));
-        let local = scan_function(&mut state, id)?;
+        let local = if let Some(meta) = &function.precompiled {
+            local_from_precompiled(meta, function.span)
+        } else {
+            scan_function(&mut state, id)?
+        };
         for &(callee, _, _) in &local.edges {
             if queued.insert(callee) {
                 pending.push_back(callee);
@@ -4767,7 +4974,7 @@ impl Report<'_> {
     }
 
     fn hidden_drop_offender(&self, kind: EffectKind) -> Option<String> {
-        if self.module.user_drops.is_empty() {
+        if !module_has_any_user_drops(self.module) {
             return None;
         }
         let bad = forbidden(kind);
@@ -4778,7 +4985,7 @@ impl Report<'_> {
             .map(|(ty, &id)| (ty, id))
             .collect();
         drops.sort_by_key(|(_, id)| *id);
-        drops.into_iter().find_map(|(ty, id)| {
+        if let Some(found) = drops.into_iter().find_map(|(ty, id)| {
             let summary = self.effects.summary(id);
             let violates = summary.effects.intersects(bad)
                 || matches!(
@@ -4786,7 +4993,28 @@ impl Report<'_> {
                     Some(Unknown::Dyn | Unknown::Unresolved | Unknown::ValueCall)
                 );
             violates.then(|| ty.display_with(&self.module.types()))
-        })
+        }) {
+            return Some(found);
+        }
+        self.module
+            .records
+            .iter()
+            .filter_map(|r| Some((&r.name, r.opaque_layout.as_ref()?)))
+            .chain(
+                self.module
+                    .unions
+                    .iter()
+                    .filter_map(|u| Some((&u.name, u.opaque_layout.as_ref()?))),
+            )
+            .find_map(|(name, layout)| {
+                let raw = layout.drop_effects
+                    | if layout.user_drop || layout.holds_user_drop {
+                        user_drop_bit()
+                    } else {
+                        0
+                    };
+                opaque_drop_bits_violate(raw, bad).then(|| name.clone())
+            })
     }
 
     /// The `E1031` of attribute `kind` on function `id`, or `None` when the summary keeps it.
@@ -5321,8 +5549,10 @@ pub(crate) fn impurities(
     let mut state = State {
         module,
         options,
+        has_user_drops: module_has_any_user_drops(module),
         copy_sites: vec![Vec::new(); count],
         drops: BTreeMap::new(),
+        opaque_drops: BTreeMap::new(),
         hidden_drops: BTreeMap::new(),
         open: BTreeMap::new(),
         calls_itself: BTreeMap::new(),
@@ -5604,9 +5834,12 @@ impl FusionEffects {
         {
             return false;
         }
-        if !module.user_drops.is_empty()
-            && forbidden.contains(Effect::UserDrop)
-            && func.parameters.iter().any(|p| p.ty.has_user_drop(&types))
+        if module_has_any_user_drops(module)
+            && func.parameters.iter().any(|p| {
+                (forbidden.contains(Effect::UserDrop)
+                    && has_direct_or_opaque_user_drop(&p.ty, &types))
+                    || opaque_drop_bits_violate(type_opaque_drop_bits(&p.ty, &types), forbidden)
+            })
         {
             return false;
         }
@@ -5802,8 +6035,7 @@ impl FusionEffects {
     ) -> bool {
         use TypedExprKind as K;
         let types = module.types();
-        let check_user_drops =
-            !module.user_drops.is_empty() && forbidden.contains(Effect::UserDrop);
+        let check_user_drops = module_has_any_user_drops(module);
         let check_foreign = forbidden.contains(Effect::Extern)
             && (module.objc.has_objects()
                 || module.com.has_interfaces()
@@ -5820,7 +6052,15 @@ impl FusionEffects {
             if visited_nodes > 4096 {
                 return false;
             }
-            if check_user_drops && expr.ty.has_user_drop(&types) {
+            if check_user_drops
+                && ((forbidden.contains(Effect::UserDrop)
+                    && has_direct_or_opaque_user_drop(&expr.ty, &types))
+                    || (!expr.is_place()
+                        && opaque_drop_bits_violate(
+                            type_opaque_drop_bits(&expr.ty, &types),
+                            forbidden,
+                        )))
+            {
                 return false;
             }
             if check_foreign

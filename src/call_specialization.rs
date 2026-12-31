@@ -180,7 +180,7 @@ impl Specializations {
             .functions
             .iter()
             .map(|function| {
-                if forwards_all_parameters(function) {
+                if forwards_all_parameters(function) || function.precompiled.is_some() {
                     return BTreeSet::new();
                 }
                 let once_value_get = builtin_wrapper(function)

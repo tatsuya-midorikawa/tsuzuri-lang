@@ -83,11 +83,15 @@ impl Drop for InMemoryScope {
     }
 }
 
+pub(crate) fn in_memory_enabled() -> bool {
+    IN_MEMORY.with(std::cell::Cell::get)
+}
+
 /// The package store that unpacked `.tzlib` files go to, with its `tzlib` directory made: `None`
 /// inside an [`InMemoryScope`], without a cache root (`TSUZURI_CACHE_DIR=`), and for a root that
 /// cannot hold packages.
 pub fn store() -> Option<PathBuf> {
-    if IN_MEMORY.with(std::cell::Cell::get) {
+    if in_memory_enabled() {
         return None;
     }
     crate::cache::open_package_store(&crate::cache::default_root()?, EXTENSION).ok()
@@ -145,13 +149,17 @@ pub(crate) fn validate_and_collect_package_files<'a>(
         .unwrap_or(&package.root);
     for dependency in manifest.dependencies.values() {
         let refused = match &dependency.source {
-            DependencySource::Path(path) if !is_archive(&base_dir.join(path)) => {
+            DependencySource::Path(path)
+                if !is_archive(&base_dir.join(path))
+                    && !crate::tzapi::is_archive(&base_dir.join(path)) =>
+            {
                 DIRECTORY_DEPENDENCY
             }
             DependencySource::Git { .. } => GIT_DEPENDENCY,
             DependencySource::Path(_)
             | DependencySource::Registry(_)
-            | DependencySource::Tzlib { .. } => continue,
+            | DependencySource::Tzlib { .. }
+            | DependencySource::Tzapi { .. } => continue,
         };
         return Err(Diagnostic::of(
             DiagnosticKind::DependencyKindNotAllowed,

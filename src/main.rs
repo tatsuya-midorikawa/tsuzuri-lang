@@ -45,9 +45,9 @@ Tsuzuri - a statically typed language with ownership, powered by LLVM
 Usage:
     tsuzuri lsp
     tsuzuri mcp [--root DIR] [--kg-dir DIR]
-  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib [--json] [--report parallel|specialization|fusion|budgets]
+  tsuzuri check source.tz|source.tt|source.tc|directory|package.tzlib|package.tzapi [--json] [--report parallel|specialization|fusion|budgets]
                              [--target native|wasm32|wasm64|TRIPLE]
-    tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib -o outdir [--target native|wasm32|wasm64|TRIPLE] [--json]
+    tsuzuri doc source.tz|source.tt|source.tc|directory|package.tzlib|package.tzapi -o outdir [--target native|wasm32|wasm64|TRIPLE] [--json]
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
     tsuzuri test source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [-O0|-O1|-O2|-O3]
                              [--target native|wasm32|wasm64|TRIPLE] [--wasm-max-memory SIZE] [--wasm-stack-size SIZE]
@@ -188,7 +188,7 @@ entry of its commit (--git and --rev), or with --tzlib-url URL the entry of its 
 that url, for a package directory (--tzlib FILE checks that FILE was built from it) or for
 the .tzlib itself. It changes no registry and downloads no .tzlib.
 `tsuzuri api-diff old new` lists, one line per change, how the public API of the package or
-project in `new` differs from `old` (each a directory, a file in the root directory, or a .tzlib): a
+project in `new` differs from `old` (each a directory, a file in the root directory, a .tzlib, or a .tzapi): a
 removed or changed declaration, a record field or union case that was added, and a class method
 added without a default are `breaking`; an added declaration, a documentation change and a new
 `@deprecated` tag are `non-breaking`. When either version uses target-conditional `[sources]` or
@@ -278,7 +278,7 @@ Build options:
                          stacks. Tsuzuri.toml [stack] main/tzroutine set project defaults
     --emit KIND            exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv,
                          spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py,
-                         bindings-cpp, bindings-swift, app, tzlib, or tzmod
+                         bindings-cpp, bindings-swift, app, tzlib, tzmod, or tzapi
                          Default: exe for native, wasm for wasm32 and wasm64
                          wgsl writes the strict WebGPU compute shader of the one exported kernel
                          (i32 or i32u lanes); wgsl-relaxed also allows f32 lanes and values,
@@ -315,6 +315,12 @@ Build options:
                          .tzlib as NAME-TARGET.tzmod or NAME.tzmod) seeds codegen units directly even
                          without a warm cache or under --no-cache; target or prefix mismatches fall
                          back to building from the .tzlib sources
+                         tzapi checks the package of a directory with Tsuzuri.toml (Main.tz is not
+                         needed) and writes a closed-source public interface archive NAME.tzapi
+                         without private implementation sources or @opaque type internals (public
+                         generics, const def, and .tc builders must be marked @inlinable); consumers
+                         check/doc/audit/api-diff with .tzapi alone and link the matching .tzmod for
+                         build, run, test, and bench
   -O0, -O1, -O2, -O3    LLVM optimization level (default: -O3; no fast-math)
   -Os, -Oz               Optimize for size (LLVM -Os or -Oz) with build and run; test and bench
                          take -O0 to -O3. Language semantics, traps, and debug information do
@@ -1485,10 +1491,11 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
                             Some("app") => Emit::App,
                             Some("tzlib") => Emit::Tzlib,
                             Some("tzmod") => Emit::Tzmod,
+                            Some("tzapi") => Emit::Tzapi,
                             _ => {
                                 return Err(command_line_error(
                                     DiagnosticKind::OptionInvalidValue,
-                                    "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, app, tzlib, or tzmod",
+                                    "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, app, tzlib, tzmod, or tzapi",
                                 ));
                             }
                         },
@@ -1696,6 +1703,12 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         return Err(command_line_error(
             DiagnosticKind::OptionRequiresBuild,
             driver::TZLIB_OPTIONS,
+        ));
+    }
+    if emit == Some(Emit::Tzapi) && (optimization.is_some() || cpu.is_some()) {
+        return Err(command_line_error(
+            DiagnosticKind::OptionRequiresBuild,
+            driver::TZAPI_OPTIONS,
         ));
     }
     if (wasm_simd || wasm_threads || wasm_jspi || wasm_webgpu || wasm_net || wasm_tail_call)
@@ -2235,6 +2248,7 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         driver::bindings_output_error(options.emit, output)
             .or_else(|| driver::app_output_error(options.emit, output))
             .or_else(|| driver::tzlib_output_error(options.emit, output))
+            .or_else(|| driver::tzapi_output_error(options.emit, output))
             .or_else(|| driver::tzmod_output_error(options.emit, output))
             .or_else(|| driver::shared_output_error(options, output))
     }) {
@@ -2632,9 +2646,16 @@ fn run_action(
         Action::Build if arguments.options.emit == Emit::Tzlib => {
             driver::build_tzlib(project, arguments.output.as_deref()).map(|()| Vec::new())
         }
-        Action::Build if arguments.options.emit == Emit::Tzmod => {
-            driver::build_tzmod(project, arguments.output.as_deref(), arguments.options)
+        Action::Build if arguments.options.emit == Emit::Tzapi => {
+            driver::build_tzapi(project, arguments.output.as_deref(), arguments.options)
+                .map(|()| Vec::new())
         }
+        Action::Build if arguments.options.emit == Emit::Tzmod => driver::build_tzmod(
+            project,
+            arguments.output.as_deref(),
+            arguments.options,
+            arguments.contract_mode(),
+        ),
         Action::Build => driver::build_with_profiles(
             module,
             project,
@@ -4072,8 +4093,9 @@ fn audit_command(arguments: &[OsString]) -> ExitCode {
     };
     let json = arguments.json;
     let cli_par = tsuzuri::parallel::Parallelism::command_line();
-    // E28, GA37: a `.tzlib` and a package directory without `Main.tz` have no entry.
-    let is_archive = tsuzuri::tzlib::is_archive(&arguments.path);
+    // E28, E45, GA37: a `.tzlib`, `.tzapi`, and a package directory without `Main.tz` have no entry.
+    let is_archive =
+        tsuzuri::tzlib::is_archive(&arguments.path) || tsuzuri::tzapi::is_archive(&arguments.path);
     let kind = Project::analysis_kind_for_check(&arguments.path, false);
     // E31: the sources of the named target are checked, and the others are read for their
     // extern declarations.
@@ -5012,13 +5034,18 @@ fn cli(
         let _ = err.write_all(response.stderr.as_bytes());
         return response.exit;
     }
-    // E28 / E44: `check`, `doc`, and `build --emit tzmod` take a `.tzlib` (as `api-diff` and
-    // `audit` do); the commands that make a program take the sources of an application, which
-    // names the file in [dependencies].
+    // E28 / E44 / E45: `check`, `doc`, and `build --emit tzmod` take a `.tzlib`, and `check` /
+    // `doc` take a `.tzapi` (as `api-diff` and `audit` do); the commands that make a program take
+    // the sources of an application, which names the archive in [dependencies].
     let emit_package = arguments.action == Action::Build
-        && matches!(arguments.options.emit, Emit::Tzlib | Emit::Tzmod);
-    let archive = tsuzuri::tzlib::is_archive(&arguments.input);
-    if archive
+        && matches!(
+            arguments.options.emit,
+            Emit::Tzlib | Emit::Tzmod | Emit::Tzapi
+        );
+    let is_tzlib = tsuzuri::tzlib::is_archive(&arguments.input);
+    let is_tzapi = tsuzuri::tzapi::is_archive(&arguments.input);
+    let archive = is_tzlib || is_tzapi;
+    if is_tzlib
         && !matches!(arguments.action, Action::Check | Action::Doc)
         && !(arguments.action == Action::Build && arguments.options.emit == Emit::Tzmod)
     {
@@ -5027,6 +5054,19 @@ fn cli(
             &command_line_error(
                 DiagnosticKind::InputExtensionInvalid,
                 "a .tzlib is an input of check, doc, api-diff, audit, publish, and build --emit tzmod only; to build with it, name it in [dependencies] as { path = \"...\" }",
+            ),
+            &arguments.input,
+            "",
+            json,
+        );
+        return EXIT_FAILURE;
+    }
+    if is_tzapi && !matches!(arguments.action, Action::Check | Action::Doc) {
+        write_diagnostic(
+            err,
+            &command_line_error(
+                DiagnosticKind::InputExtensionInvalid,
+                "a .tzapi is an input of check, doc, api-diff, and audit only; to build with it, name it in [dependencies] as { path = \"...\" }",
             ),
             &arguments.input,
             "",
@@ -5970,10 +6010,10 @@ fn watch_main(arguments: &[OsString]) -> ExitCode {
         let _scope = tsuzuri::resident::Scope::enter(&mut resident);
         tsuzuri::watch::Watcher::for_target(
             &parsed.input,
-            // E28 / E44: `--emit tzlib` and `--emit tzmod` read the package without an entry, as `test` does.
+            // E28 / E44 / E45: `--emit tzlib`, `--emit tzmod`, and `--emit tzapi` read the package without an entry, as `test` does.
             parsed.action == Action::Test
                 || (parsed.action == Action::Build
-                    && matches!(parsed.options.emit, Emit::Tzlib | Emit::Tzmod)),
+                    && matches!(parsed.options.emit, Emit::Tzlib | Emit::Tzmod | Emit::Tzapi)),
             TargetProfile::from_target(parsed.options.target, parsed.options.triple),
         )
     };
@@ -8287,7 +8327,7 @@ mod tests {
         for (values, message) in [
             (
                 vec!["build", "A.tz", "--emit", "bindings-ts"],
-                "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, app, tzlib, or tzmod",
+                "emit kind must be exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv, spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py, bindings-cpp, bindings-swift, app, tzlib, tzmod, or tzapi",
             ),
             (
                 vec!["build", "A.tz", "--emit", "bindings-js"],
