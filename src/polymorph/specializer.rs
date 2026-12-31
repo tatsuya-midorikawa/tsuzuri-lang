@@ -3494,6 +3494,7 @@ fn instantiate_body(
         let index_method = function.origin.index_method;
         let arithmetic_method = function.origin.arithmetic_method;
         let const_generic = function.origin.const_generic;
+        let displays_result = function.origin.displays_result;
         function.origin = function.origin.generated(instance);
         function.origin.cpu = cpu;
         function.origin.inline = inline;
@@ -3505,6 +3506,7 @@ fn instantiate_body(
         function.origin.index_method = index_method;
         function.origin.arithmetic_method = arithmetic_method;
         function.origin.const_generic = const_generic;
+        function.origin.displays_result = displays_result;
     }
     for constraint in &function.constraints {
         sink.classes().validate(

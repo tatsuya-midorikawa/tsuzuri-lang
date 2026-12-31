@@ -3128,6 +3128,14 @@ process.exitCode = result.status ?? 1;
     puts: { source: 'IO.puts "42"\n', output: "42\n" },
     gets: { source: "let line = IO.gets ()\nline\n", output: "" },
     code: { source: 'IO.puts "7"\n7i32\n', output: "7\n" },
+    // The conversion that an executable prints the value with would trap here.
+    display: { source: `record Ratio { name: string, count: i64 }
+instance Display<Ratio> {
+    fn display ratio = str (1 / ratio.count)
+}
+IO.puts "42"
+Ratio { name: String.upper "a name that needs a heap buffer", count: 0 }
+`, output: "42\n" },
     exported: { source: "export def twice :: i64 -> i64 = \\n -> n * 2\nIO.puts (twice 21)\n", output: "42\n" },
   };
   for (const [name, { source, output }] of Object.entries(topLevel)) {

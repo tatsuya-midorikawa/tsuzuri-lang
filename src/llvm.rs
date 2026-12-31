@@ -3269,6 +3269,27 @@ fn apply_derived_ord_fast<'a>(module: &'a CheckedModule) -> std::borrow::Cow<'a,
     std::borrow::Cow::Owned(owned)
 }
 
+/// `module` as `entry` runs it. `tsuzuri_main` gives its host no text, so the `$entry` of a library
+/// drops its value where an executable converts it with `Display` to print it (GE34).
+fn drop_undisplayed_result(
+    module: &CheckedModule,
+    entry: Entry,
+) -> std::borrow::Cow<'_, CheckedModule> {
+    let Some(id) = module.entry.filter(|&id| {
+        entry == Entry::Library && host_entry(module) && module.functions[id].origin.displays_result
+    }) else {
+        return std::borrow::Cow::Borrowed(module);
+    };
+    let TypedExprKind::Call(_, arguments) = &module.functions[id].body.kind else {
+        unreachable!("`entry_result` ends the entry with a call")
+    };
+    let body = crate::check::finish_entry(arguments[0].clone(), Builtin::Ignore, Type::Unit);
+    let mut owned = module.clone();
+    owned.functions[id].signature.result = Type::Unit;
+    owned.replace_body(id, body);
+    std::borrow::Cow::Owned(owned)
+}
+
 /// The rounds of simplification and fusion that `lower_std_builders` runs over a module.
 const FUSION_ROUNDS: usize = 12;
 
@@ -3471,8 +3492,9 @@ fn emit_program_tracked_with_reachability_stats(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<(EmittedWithReachability, SpecializationStats), Diagnostic> {
+    let hosted = drop_undisplayed_result(module, entry);
     let (inlined_module, tail_groups) =
-        lower_std_builders(module, instrumentation, wasm, FUSION_ROUNDS);
+        lower_std_builders(&hosted, instrumentation, wasm, FUSION_ROUNDS);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.

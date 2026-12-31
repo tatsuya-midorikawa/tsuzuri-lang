@@ -121,10 +121,11 @@ E40 の前（`2026.12.22+stable.1`）と、現在（`2026.12.30+stable.2`、`ori
   - `src/check.rs`: 結果を `CheckedModule::entry_calls_io` に記録する。`$entry` の `FunctionOrigin::purity` を `io` にする方法は、利用者のモジュールに `io` の関数があるとみなされ、増分検査のディスクスナップショットが使われなくなるので採用しなかった。常駐プロセスの経路（`src/check_incremental.rs`）でも、本体の差し替えの後に求め直す。
   - `src/llvm.rs`: `host_entry`（`tsuzuri_main` を定義するかどうか）を追加し、`src/llvm.rs` の 4 か所と `src/driver.rs` の 3 か所をこの関数に置き換えた。`io_entry`（結果が `IO` のアクションかどうか）は、アクションの実行・終了コード・ネイティブの自動表示・`src/llvm_concurrency.rs`・`src/capabilities.rs` に残した。`src/capabilities.rs` は、ネイティブ実行ファイルの自動表示を報告する箇所なので、変更すると `tsuzuri audit` の報告が減る。
   - `src/llvm_io.rs`: `entry` が、`IO` のアクションで終わらないコードでは、結果を解放して 0 を返す。
+  - `src/llvm.rs` の `drop_undisplayed_result`: `entry_result` は、`Display` を持つ値で終わる `$entry` に、自動表示用の文字列への変換を追加する。ライブラリ出力では、この変換を値の解放に置き換える。置き換えないと、表示しない結果に対して利用者の `display` が実行され、その中のトラップで `tsuzuri_main` が停止する。対象の `$entry` は `FunctionOrigin::displays_result` で判別する。
   - `E2004` の文と、`tsuzuri explain` の `E2004`・`entry_point_missing` のページを変更した。
 - **テスト**:
   - `tests/effects_io.rs` の `top_level_code_that_calls_an_io_def_has_a_host_entry`: `tsuzuri_main` を作る 14 の形と作らない 8 の形について、native と WebAssembly の IR、C ヘッダー、実行ファイルの IR を検査する。
-  - `tests/os.mjs`: `IO.puts` だけ、`IO.gets` の結果で終わるコード、`i32` で終わるコード、`export def` との併用を、`wasm32`・`--wasm-host wasi`・`--emit object`（`--allocator counting`）の `-O0`・`-O3` で実行する。
+  - `tests/os.mjs`: `IO.puts` だけ、`IO.gets` の結果で終わるコード、`i32` で終わるコード、`display` がトラップするレコードで終わるコード、`export def` との併用を、`wasm32`・`--wasm-host wasi`・`--emit object`（`--allocator counting`）の `-O0`・`-O3` で実行する。
   - `tests/wasm64.mjs`: `IO.puts "42"` を `-O0`・`-O3` で実行する。
   - どの追加ケースも、修正前のコンパイラでは失敗する。
 - **検証結果（macOS arm64、Homebrew LLVM 23）**: `cargo nextest run --locked --workspace`（5,552 件通過、4 件はスキップ指定）、`cargo clippy --workspace --all-targets -- -D warnings`、`node tests/features.mjs`（4 シャードすべて）、`os`・`io`・`wasm64`・`debug_info`・`computations`・`tzroutine`・`tzroutine_wasm`・`host_bindings`・`trap_boundary`・`size`・`e2e`・`codegen_units` の各スイートが通過した。修正前のコンパイラでは、`debug_info` が GD59 の手順で失敗した。

@@ -3313,6 +3313,9 @@ pub struct FunctionOrigin {
     pub(crate) computation_builder: bool,
     /// A49: whether this function declared `const` parameters or referenced one as a value.
     pub(crate) const_generic: bool,
+    /// GE34: whether this is an `$entry` whose body `entry_result` ended with the `Display`
+    /// conversion of its value. Only an executable prints the text.
+    pub(crate) displays_result: bool,
 }
 
 /// A set of effect attributes (`crate::syntax::EffectKind`), one bit each (A20).
@@ -3364,6 +3367,7 @@ impl FunctionOrigin {
             user_written_body: true,
             computation_builder: false,
             const_generic: false,
+            displays_result: false,
         }
     }
 
@@ -3382,6 +3386,7 @@ impl FunctionOrigin {
             trusted: None,
             index_method: None,
             arithmetic_method: false,
+            displays_result: false,
             ..self
         }
     }
@@ -11861,7 +11866,8 @@ impl<'a> BodyCheckContext<'a> {
                 }
             }
             if function.name == "$entry" {
-                entry_result(&mut function.body, self.names, self.classes, &self.types);
+                function.origin.displays_result =
+                    entry_result(&mut function.body, self.names, self.classes, &self.types);
                 function.signature.result = function.body.ty.clone();
             }
             function.constraints.extend(checker.constraints.clone());
@@ -12309,8 +12315,8 @@ fn validate_objc_builtins(
 /// M23: the first `T` of an `ObjC.Weak<T>` in `ty` that is not an Objective-C object type: in
 #[path = "check/ffi_objc_com.rs"]
 mod ffi_objc_com;
-pub(crate) use ffi_objc_com::constant_string;
 use ffi_objc_com::*;
+pub(crate) use ffi_objc_com::{constant_string, finish_entry};
 pub(crate) fn is_builtin_class(name: &str) -> bool {
     polymorph::BUILTIN_CLASSES.contains(&name)
 }
