@@ -956,3 +956,286 @@ test "gd58 bigint patterns" =
     );
     run_native_and_wasm(&source, 1);
 }
+
+#[test]
+fn ps22_decision_tree_nested_tuple_and_ref_switch_ir_and_runtime() {
+    let source = r#"
+union Color = Red | Black
+union Tree = Empty | Node of (Color * Tree * i64 * Tree)
+union State = Idle | Running | Done
+union Token = Start | Tick | Stop
+union Tag = A | B | C | D
+
+def balance :: own Color -> own Tree -> own i64 -> own Tree -> Tree = \c l v r ->
+    match (c, l, v, r) with
+    | (Black, Node (Red, Node (Red, a, x, b), y, c2), z, d) ->
+        Node (Red, Node (Black, a, x, b), y, Node (Black, c2, z, d))
+    | (Black, Node (Red, a, x, Node (Red, b, y, c2)), z, d) ->
+        Node (Red, Node (Black, a, x, b), y, Node (Black, c2, z, d))
+    | (Black, a, x, Node (Red, Node (Red, b, y, c2), z, d)) ->
+        Node (Red, Node (Black, a, x, b), y, Node (Black, c2, z, d))
+    | (Black, a, x, Node (Red, b, y, Node (Red, c2, z, d))) ->
+        Node (Red, Node (Black, a, x, b), y, Node (Black, c2, z, d))
+    | (c2, l2, v2, r2) ->
+        Node (c2, l2, v2, r2)
+
+def transition :: own State -> own Token -> i64 = \s t ->
+    match (s, t) with
+    | (Idle, Start) -> 1
+    | (Idle, Tick) -> 2
+    | (Idle, Stop) -> 3
+    | (Running, Start) -> 4
+    | (Running, Tick) -> 5
+    | (Running, Stop) -> 6
+    | (Done, _) -> 7
+
+def ref_table :: ref Tag -> i64 = \t ->
+    match t with
+    | A -> 10
+    | B -> 20
+    | C -> 30
+    | D -> 40
+
+def rec sum_tree :: ref Tree -> i64 = \t ->
+    match t with
+    | Empty -> 0
+    | Node (_, l, v, r) -> v + sum_tree l + sum_tree r
+
+test "ps22 decision tree balance, tuple transition, and ref tag table" =
+    let t1 = balance Black (Node (Red, Node (Red, Empty, 1, Empty), 2, Empty)) 3 Empty
+    let t2 = balance Black (Node (Red, Empty, 1, Node (Red, Empty, 2, Empty))) 3 Empty
+    let t3 = balance Black Empty 1 (Node (Red, Node (Red, Empty, 2, Empty), 3, Empty))
+    let t4 = balance Black Empty 1 (Node (Red, Empty, 2, Node (Red, Empty, 3, Empty)))
+    let t5 = balance Red (Node (Red, Empty, 1, Empty)) 2 Empty
+    Test.is_true (sum_tree (ref t1) == 6)
+    Test.is_true (sum_tree (ref t2) == 6)
+    Test.is_true (sum_tree (ref t3) == 6)
+    Test.is_true (sum_tree (ref t4) == 6)
+    Test.is_true (sum_tree (ref t5) == 3)
+    Test.is_true (transition Idle Start == 1 && transition Idle Tick == 2 && transition Idle Stop == 3)
+    Test.is_true (transition Running Start == 4 && transition Running Tick == 5 && transition Running Stop == 6)
+    Test.is_true (transition Done Start == 7 && transition Done Stop == 7)
+    let a = A
+    let b = B
+    let c = C
+    let d = D
+    Test.is_true (ref_table (ref a) == 10 && ref_table (ref b) == 20 && ref_table (ref c) == 30 && ref_table (ref d) == 40)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir1 = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let ir2 = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(ir1, ir2, "decision-tree IR must be deterministic");
+        assert!(llvm::duplicate_declarations(&ir1).is_empty());
+
+        let transition_fn = extract_function(&ir1, "@tz.fn.Main.transition");
+        assert!(
+            transition_fn.contains("switch i32 "),
+            "transition should use decision-tree switch:\n{transition_fn}"
+        );
+        assert!(
+            !transition_fn.contains("call void @llvm.trap()"),
+            "exhaustive tuple switch should have unreachable default without trap:\n{transition_fn}"
+        );
+        // State is switched once; two inner token switches (Idle, Running) = 3 switches total.
+        assert_eq!(
+            transition_fn.matches("switch i32 ").count(),
+            3,
+            "transition should switch state once and token once per non-wildcard state:\n{transition_fn}"
+        );
+
+        let ref_table_fn = extract_function(&ir1, "@tz.fn.Main.ref_table");
+        assert_eq!(
+            ref_table_fn.matches("switch i32 ").count(),
+            1,
+            "ref union match should emit a single flat switch:\n{ref_table_fn}"
+        );
+        assert!(
+            !ref_table_fn.contains("call void @llvm.trap()"),
+            "exhaustive ref union switch should have unreachable default:\n{ref_table_fn}"
+        );
+
+        let balance_fn = extract_function(&ir1, "@tz.fn.Main.balance");
+        assert!(
+            balance_fn.contains("switch i32 "),
+            "balance should lower nested constructors to switches:\n{balance_fn}"
+        );
+        assert!(
+            !balance_fn.contains("clone"),
+            "balance should move subtrees without cloning:\n{balance_fn}"
+        );
+    }
+    run_native_and_wasm(source, 1);
+}
+
+#[test]
+fn ps22_guard_committed_zero_clone_payload_moves_and_non_copy_fallthrough() {
+    let source = r#"
+union Inner = IEmpty | IVal of [i64]
+union Outer = OEmpty | OPair of ([i64] * [i64]) | OWrap of Inner
+union NonCopyInner = NcEmpty | NcOne of Vec<i64>
+union NonCopyOuter = NcoEmpty | NcoOne of Vec<i64> | NcoPair of (Vec<i64> * Vec<i64>) | NcoWrap of NonCopyInner
+
+def take_pair_guarded :: own Outer -> ([i64] * [i64]) = \u ->
+    match u with
+    | OPair (a, b) when a.length > 0 -> (a, b)
+    | OPair (a, b) -> (b, a)
+    | _ -> ([], [])
+
+def take_nested_guarded :: own Outer -> [i64] = \u ->
+    match u with
+    | OWrap (IVal xs) when xs.length > 1 -> xs
+    | OWrap (IVal xs) -> xs
+    | _ -> []
+
+def take_niche_both :: own Maybe<([i64] * [i64])> -> ([i64] * [i64]) = \m ->
+    match m with
+    | Some (a, b) -> (a, b)
+    | None -> ([], [])
+
+def take_niche_partial :: own Maybe<([i64] * [i64])> -> [i64] = \m ->
+    match m with
+    | Some (a, _) -> a
+    | None -> []
+
+def consume_vec :: own Vec<i64> -> i64 = \v -> Vec.len (ref v)
+
+def guarded_non_copy_one :: own NonCopyOuter -> i64 = \u ->
+    match u with
+    | NcoOne v when Vec.len (ref v) > 2 -> 100 + consume_vec v
+    | NcoOne v -> 10 + consume_vec v
+    | _ -> 0
+
+def guarded_non_copy_pair :: own NonCopyOuter -> i64 = \u ->
+    match u with
+    | NcoPair (a, b) when Vec.len (ref a) > Vec.len (ref b) -> 200 + consume_vec a + consume_vec b
+    | NcoPair (a, b) -> 20 + consume_vec a + consume_vec b
+    | _ -> 0
+
+def guarded_non_copy_nested :: own NonCopyOuter -> i64 = \u ->
+    match u with
+    | NcoWrap (NcOne v) when Vec.len (ref v) == 3 -> 300 + consume_vec v
+    | NcoWrap (NcOne v) -> 30 + consume_vec v
+    | _ -> 0
+
+def make_vec :: i64 -> Vec<i64> = \n ->
+    let mut v = Vec.empty()
+    for i in 0 ..< n do
+        v = Vec.push i v
+    v
+
+test "ps22 zero-clone union payload moves and non-copy guard fallthrough" =
+    let (p1, p2) = take_pair_guarded (OPair ([1, 2], [3, 4, 5]))
+    Test.is_true (p1.length == 2 && p2.length == 3)
+    let (q1, q2) = take_pair_guarded (OPair ([], [9]))
+    Test.is_true (q1.length == 1 && q2.length == 0)
+    let n1 = take_nested_guarded (OWrap (IVal [10, 20]))
+    let n2 = take_nested_guarded (OWrap (IVal [7]))
+    Test.is_true (n1.length == 2 && n2.length == 1)
+    let (b1, b2) = take_niche_both (Some ([1, 2], [3]))
+    Test.is_true (b1.length == 2 && b2.length == 1)
+    let part = take_niche_partial (Some ([4, 5], [6, 7]))
+    Test.is_true (part.length == 2)
+    Test.is_true (guarded_non_copy_one (NcoOne (make_vec 3)) == 103)
+    Test.is_true (guarded_non_copy_one (NcoOne (make_vec 2)) == 12)
+    Test.is_true (guarded_non_copy_pair (NcoPair (make_vec 3, make_vec 1)) == 204)
+    Test.is_true (guarded_non_copy_pair (NcoPair (make_vec 1, make_vec 3)) == 24)
+    Test.is_true (guarded_non_copy_nested (NcoWrap (NcOne (make_vec 3))) == 303)
+    Test.is_true (guarded_non_copy_nested (NcoWrap (NcOne (make_vec 1))) == 31)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        for name in [
+            "@tz.fn.Main.take_pair_guarded",
+            "@tz.fn.Main.take_nested_guarded",
+            "@tz.fn.Main.take_niche_both",
+        ] {
+            let body = extract_function(&ir, name);
+            assert!(
+                !body.contains("@tz.alloc("),
+                "{name} wasm={wasm} must move owned union payloads with zero clones:\n{body}"
+            );
+        }
+    }
+    run_native_and_wasm(source, 1);
+}
+
+#[test]
+fn ps22_multi_element_list_cons_single_chunk_fast_path_ir_and_runtime() {
+    let source = r#"
+def rec build_i64 :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
+    if n == 0 then acc else build_i64 (n - 1) (List.cons n acc)
+
+def rec sum_two :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | [|x|] -> acc + x
+    | a :: b :: rest -> sum_two rest (acc + a + b)
+
+def rec sum_three :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | [|x|] -> acc + x
+    | [|x, y|] -> acc + x + y
+    | a :: b :: c :: rest -> sum_three rest (acc + a + b + c)
+
+def head_pair_ref :: ref [|i64|] -> i64 = \xs ->
+    match xs with
+    | a :: b :: rest -> a * 100 + b * 10 + List.len (ref rest)
+    | [|x|] -> x
+    | [||] -> -1
+
+def rec sum_nested_arrays :: own [|[i64]|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | [|a|] -> acc + a.length
+    | a :: b :: rest -> sum_nested_arrays rest (acc + a.length + b.length)
+
+def rec build_arrays :: own i64 -> own [|[i64]|] -> [|[i64]|] = \n acc ->
+    if n == 0 then acc else build_arrays (n - 1) (List.cons [n, n + 1] acc)
+
+test "ps22 multi-element list cons fast path across chunk boundaries" =
+    for n in [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 33, 64, 65, 100] do
+        let expected = n * (n + 1) / 2
+        Test.is_true (sum_two (build_i64 n [||]) 0 == expected)
+        Test.is_true (sum_three (build_i64 n [||]) 0 == expected)
+        let built = build_i64 n [||]
+        let ref_ans = head_pair_ref (ref built)
+        if n == 0 then Test.is_true (ref_ans == -1)
+        elif n == 1 then Test.is_true (ref_ans == 1)
+        else Test.is_true (ref_ans == 1 * 100 + 2 * 10 + (n - 2))
+        Test.is_true (sum_nested_arrays (build_arrays n [||]) 0 == n * 2)
+"#;
+    let module = analyze(source).unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert!(llvm::duplicate_declarations(&ir).is_empty());
+        for (name, k) in [("@tz.fn.Main.sum_two", 2), ("@tz.fn.Main.sum_three", 3)] {
+            let body = extract_function(&ir, name);
+            assert!(
+                body.contains("switch i64 "),
+                "{name} should dispatch list lengths via single switch:\n{body}"
+            );
+            assert!(
+                body.contains("icmp uge i64 ") && body.contains(&format!(", {k}")),
+                "{name} should emit single-chunk element extraction fast path (rem >= {k}):\n{body}"
+            );
+            assert!(
+                body.contains("icmp ugt i64 "),
+                "{name} should emit single-chunk tail pop fast path (live > {k}):\n{body}"
+            );
+            assert!(
+                !body.contains("@tz.alloc("),
+                "{name} should not allocate:\n{body}"
+            );
+        }
+        let ref_body = extract_function(&ir, "@tz.fn.Main.head_pair_ref");
+        assert!(
+            ref_body.contains("icmp uge i64 ") && ref_body.contains("select i1 "),
+            "head_pair_ref should emit single-chunk fast path with branchless tail view:\n{ref_body}"
+        );
+    }
+    run_native_and_wasm(source, 1);
+}

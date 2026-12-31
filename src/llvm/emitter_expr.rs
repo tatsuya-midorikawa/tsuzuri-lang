@@ -135,6 +135,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             moved_slots: BTreeSet::new(),
             drop_plan: drop_plan::DropPlan::default(),
             written_moves: BTreeMap::new(),
+            match_arm_dead: std::cell::OnceCell::new(),
             audited_moves: BTreeMap::new(),
             auditing: false,
             hands_over: true,
@@ -10098,19 +10099,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if !ty.has_user_drop(&self.module.types())
             && ty.objc_weak_target(&self.module.types()).is_none()
             && !ty.is_objc_block(&self.module.types())
-            && let Type::Record(id, args) = ty
         {
-            let fields = self.module.types().record_fields(*id, args);
-            let mut next = prefix.to_vec();
-            for (index, field) in fields.iter().enumerate() {
-                next.push(index);
-                let needs = self.needs_drop_outside_paths(field, &next, paths);
-                next.pop();
-                if needs {
-                    return true;
+            let fields = match ty {
+                Type::Record(id, args) => Some(self.module.types().record_fields(*id, args)),
+                Type::Tuple(items) => Some(items.clone()),
+                _ => None,
+            };
+            if let Some(fields) = fields {
+                let mut next = prefix.to_vec();
+                for (index, field) in fields.iter().enumerate() {
+                    next.push(index);
+                    let needs = self.needs_drop_outside_paths(field, &next, paths);
+                    next.pop();
+                    if needs {
+                        return true;
+                    }
                 }
+                return false;
             }
-            return false;
         }
         true
     }
@@ -10119,11 +10125,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if path.is_empty() {
             return self.clone_value(ty, value);
         }
-        let Type::Record(id, args) = ty else {
-            return value.to_owned();
-        };
         let field_index = path[0];
-        let field_ty = self.module.types().record_fields(*id, args)[field_index].clone();
+        let field_ty = match ty {
+            Type::Record(id, args) => {
+                self.module.types().record_fields(*id, args)[field_index].clone()
+            }
+            Type::Tuple(items) => items[field_index].clone(),
+            _ => return value.to_owned(),
+        };
         let llvm_ty = self.ty(ty);
         let field_llvm = self.ty(&field_ty);
         let indices = self.record_val_indices(ty, field_index);
@@ -10152,10 +10161,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let mut current_ptr = slot.to_owned();
             let mut current_ty = ty.clone();
             for &field_index in path {
-                let Type::Record(id, args) = &current_ty else {
-                    break;
+                let field_ty = match &current_ty {
+                    Type::Record(id, args) => {
+                        self.module.types().record_fields(*id, args)[field_index].clone()
+                    }
+                    Type::Tuple(items) => items[field_index].clone(),
+                    _ => break,
                 };
-                let field_ty = self.module.types().record_fields(*id, args)[field_index].clone();
                 let indices = self.record_gep_indices(&current_ty, field_index);
                 current_ptr = self.value(format!(
                     "getelementptr inbounds {}, ptr {current_ptr}, {indices}",

@@ -11181,6 +11181,9 @@ struct FunctionEmitter<'a, 'b> {
     /// body written so far has moved.
     drop_plan: drop_plan::DropPlan,
     written_moves: BTreeMap<usize, drop_plan::WrittenMoves>,
+    /// PS22: lazily cached per-function match-arm liveness and borrow eligibility so owned-payload
+    /// zero-clone checks stay linear in functions with many matches.
+    match_arm_dead: std::cell::OnceCell<control::MatchArmDeadCache>,
     /// The slot in which the audit notes the moves of each static local that the body has come to.
     audited_moves: BTreeMap<usize, String>,
     /// PR63: whether a local may take over the slot of another one, and whether the plan has failed

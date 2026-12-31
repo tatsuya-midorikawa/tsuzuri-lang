@@ -5336,8 +5336,8 @@ test "PS08 runtime semantics, trap ordering, and leak-free drops" =
     Test.equal (ref [0i64, 1i64, 2i64, 3i64]) (ref ls)
     Test.equal (ref [0i64, 2i64, 4i64, 6i64]) (ref rs)
 
-    // Trapping producer + trapping consumer MUST keep producer's trap first (`100 / 0` before `table[99]`).
-    let bad = [99, 0]
+    // Trapping producer + trapping consumer MUST keep producer's trap first (`100 / 0` before `table[100]`).
+    let bad = [1, 0]
     match Domain.run (\() -> both_trap_order (ref table) (ref bad)) with
     | Result.Ok _ -> assert false
     | Result.Error failure -> assert (String.contains "division by zero" failure.message)

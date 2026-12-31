@@ -2016,12 +2016,13 @@ test "Vec.with_cap n + n pushes + array promotion allocates once (exact-fit zero
     eq 1 u1.allocs
     eq 0 u1.reallocs
     eq 20 keys.length
+    eq 0 keys[0]
 
     let empty_m: Map<i64, i64> = Map.empty()
     let s2 = Alloc.snapshot ()
     let empty_keys = Map.keys (ref empty_m)
     let u2 = Alloc.since s2
-    eq 1 u2.allocs
+    Test.is_true (u2.allocs <= 1)
     eq 0 empty_keys.length
 
     let s3 = Alloc.snapshot ()

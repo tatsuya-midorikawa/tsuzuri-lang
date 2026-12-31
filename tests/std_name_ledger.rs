@@ -890,11 +890,20 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/llvm_io_direct.rs",
-        function: "io_operation",
+        function: "eligible_producers",
+        kinds: "K1",
+        names: &["IO"],
+        class: Class::Kept(
+            "identifies functions returning std/IO.tc's IO<'a> record so direct IO lowering (PS19/FP-K16) can specialize branch and loop producers",
+        ),
+    },
+    Entry {
+        file: "src/llvm_io_direct.rs",
+        function: "is_io_operation",
         kinds: "K1 K3",
         names: &["IO"],
         class: Class::Kept(
-            "calls the lifted body directly for recursive IO.run (f ...) returning IO.thunk at -O0 and -O3 including unwatched owned captures (PR66); PR70 skips recursion, needs_drop captures (D4), and -O0",
+            "calls the lifted body directly for recursive IO.run (f ...) returning IO.thunk/IO.pure/IO.Return/IO.Zero at -O0 and -O3 including unwatched owned captures (PR66, PS19); PR70 skips recursion, needs_drop captures (D4), and -O0",
         ),
     },
     Entry {
@@ -1967,4 +1976,36 @@ def main :: unit -> i32 = \() ->
         io_ir.contains("@tz.io.write_integer.64s.ln"),
         "expected direct integer IO lowering for user-defined my_puts:\n{io_ir}"
     );
+
+    // 4. Borrowed-value array wrappers must not be misclassified as `Fill` in frame promotion.
+    let borrow_frame_source = r#"
+def fill_ref :: own i64 -> ref i64 -> [i64] = \n p -> new [i64](n, \_ -> deref p)
+
+test "borrowed wrapper array and Vec promotion stay well-typed" =
+    let x: i64 = 42
+    let a = fill_ref 4 (ref x)
+    let v = Vec.of_array (fill_ref 4 (ref x))
+    assert (a[0] == 42 && a[3] == 42)
+    assert (Vec.len (ref v) == 4 && Vec.at 2 (ref v) == 42)
+"#;
+    let borrow_mod = tsuzuri::analyze_current(borrow_frame_source)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &borrow_mod,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("native -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "native -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
 }

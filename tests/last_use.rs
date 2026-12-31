@@ -414,9 +414,19 @@ fn moves_a_payload_out_of_a_temporary() {
 }
 
 #[test]
-fn copies_fields_nested_inside_a_union_payload() {
+fn moves_fields_nested_inside_a_union_payload_and_copies_borrowed() {
+    // PS22 (FP-E14): last-use owned nested union payloads move with zero clones.
     allocations(
         r"def f :: Maybe<([i64] * i64)> -> [i64] = \value ->
+    match value with
+    | Maybe.Some (items, _) -> items
+    | Maybe.None -> []",
+        "f",
+        0,
+    );
+    // Borrowed union inputs still clone the nested array.
+    allocations(
+        r"def f :: ref Maybe<([i64] * i64)> -> [i64] = \value ->
     match value with
     | Maybe.Some (items, _) -> items
     | Maybe.None -> []",
