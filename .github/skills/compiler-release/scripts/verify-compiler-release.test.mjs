@@ -372,6 +372,13 @@ test('compiler version parsing, extension conversion, tag extraction, and same-d
 
 test('release hosts match the five supported toolchain platforms and verifier has no publish subcommand', async () => {
   assert.deepEqual([...Object.keys(platforms), ...Object.keys(mingwChecksums)].sort(), [...hosts]);
+  const vscodeWorkflow = await readFile(path.join(repository, '.github/workflows/vscode.yml'), 'utf8');
+  assert.match(vscodeWorkflow, /^\s+- v\[1-9\]\*\s*$/m, 'vscode.yml must trigger on v[1-9]* compiler release tags');
+  assert.doesNotMatch(
+    vscodeWorkflow,
+    /^\s+- [^\n]*\*\+[^\n]*$/m,
+    'GitHub Actions tag filter patterns treat + as a quantifier and reject *+',
+  );
   const checked = await checkCompilerReleaseVersion(undefined, repository);
   assert.match(checked.compilerVersion, /^\d{4}\.\d{1,2}\.\d{1,2}\+stable\.\d+$/);
   assert.equal(checked.tag, `v${checked.compilerVersion}`);

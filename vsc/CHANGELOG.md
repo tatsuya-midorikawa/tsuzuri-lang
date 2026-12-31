@@ -1,8 +1,8 @@
 # Changelog
 
-## 2027.101.1 - 2027-01-01
+## 2027.101.2 - 2027-01-01
 
-- Bundled compiler: `2027.1.1+stable.1`.
+- Bundled compiler: `2027.1.1+stable.2`.
 
 - Refresh the bundled compiler, standard library, completions, and offline handbook with package distribution (`E42`–`E45`), functional-style optimization waves (`PW33`–`PW35`), and Windows/IDE improvements since `2026.1230.2`:
   - Package distribution: SHA-256 Git repository support (`E42`), deterministic AST and function-reachability sections in `.tzlib` format 2 (`E43`), precompiled target module sidecars `.tzmod` with automatic unit seeding (`E44`), and closed-source `.tzapi` distribution with `@inlinable` and `@opaque` (`E45`).
