@@ -122,11 +122,12 @@ fn copies_a_borrowed_local() {
 
 #[test]
 fn closure_capture_copies_and_the_later_read_moves() {
-    // Native Windows keeps the documented heap fallback for local binding initializers.
+    // PM37: non-escaping local closures keep their environment on the stack on all targets
+    // including native Windows (within the 4,096 B fixed entry-block frame budget).
     allocations_by_target(
         r"def f :: [i64] -> i64 = \xs -> { let g = \i -> xs[i]; let ys = Array.__set 0 9 xs; g 0 + ys[0] }",
         "f",
-        [if cfg!(windows) { 2 } else { 1 }, 1],
+        [1, 1],
     );
 }
 

@@ -317,22 +317,13 @@ fn local_concatenation_uses_a_bounded_buffer() {
         );
         for (name, capacity) in [("f", 128), ("bytes", 256)] {
             let body = function(&ir, name);
-            if cfg!(windows) && !wasm {
-                assert!(!entry(body).contains("alloca [256 x i8]"), "{body}");
-                assert!(!body.contains(".concat_into(ptr"), "{body}");
-                assert!(
-                    body.contains(".append(") || body.contains(".concat("),
-                    "{body}"
-                );
-            } else {
-                assert!(
-                    entry(body).contains("alloca [256 x i8], align 16"),
-                    "{body}"
-                );
-                assert!(body.contains(".concat_into(ptr"), "{body}");
-                assert!(body.contains(&format!("i64 {capacity},")), "{body}");
-                assert!(!body.contains(".append("), "{body}");
-            }
+            assert!(
+                entry(body).contains("alloca [256 x i8], align 16"),
+                "{body}"
+            );
+            assert!(body.contains(".concat_into(ptr"), "{body}");
+            assert!(body.contains(&format!("i64 {capacity},")), "{body}");
+            assert!(!body.contains(".append("), "{body}");
         }
     }
 }
@@ -388,31 +379,21 @@ fn buffer_budget_falls_back_to_the_heap() {
     for wasm in [false, true] {
         let ir = emit(&source, wasm);
         let body = function(&ir, "f");
-        if cfg!(windows) && !wasm {
-            assert_eq!(
-                entry(body).matches("alloca [256 x i8]").count(),
-                0,
-                "{body}"
-            );
-            assert_eq!(body.matches(".concat_into(").count(), 0, "{body}");
-            assert!(
-                body.contains(".append(") || body.contains(".concat("),
-                "{body}"
-            );
-        } else {
-            assert_eq!(
-                entry(body).matches("alloca [256 x i8]").count(),
-                16,
-                "{body}"
-            );
-            assert_eq!(body.matches(".concat_into(").count(), 16, "{body}");
-            assert_eq!(body.matches(".concat(").count(), 1, "{body}");
-        }
+        assert_eq!(
+            entry(body).matches("alloca [256 x i8]").count(),
+            16,
+            "{body}"
+        );
+        assert_eq!(body.matches(".concat_into(").count(), 16, "{body}");
+        assert_eq!(body.matches(".concat(").count(), 1, "{body}");
     }
 }
 
 #[test]
 fn recursive_functions_keep_heap_storage() {
+    // PM37: single-frame local closures and small buffers inside recursive functions use
+    // entry-block allocas within the 512 B per-frame recursive budget, while closures/buffers
+    // passed into recursive calls or exceeding the recursive budget stay on the heap.
     let source = "def rec f :: i64 -> i64
              fn rec f n = {
                  let joined = (if n > 0 then \"ab\" else \"abc\") + \"x\";
@@ -421,17 +402,33 @@ fn recursive_functions_keep_heap_storage() {
                  let add = \\i -> i + a + b;
                  let value = joined.length + joined[0] as i64 + add 0;
                  if n == 0 then value else value + f (n - 1)
+             }
+             def rec pass_cb :: i64 -> (i64 -> i64) -> i64
+             fn rec pass_cb n cb = {
+                 let a = n + 1;
+                 let b = n + 2;
+                 let next = \\i -> i + a + b;
+                 if n == 0 then cb 0 else pass_cb (n - 1) next
              }";
     for wasm in [false, true] {
         let ir = emit(source, wasm);
         let body = function(&ir, "f");
-        assert!(!body.contains(".concat_into"), "{body}");
-        assert!(!entry(body).contains("alloca { i64, i64 }"), "{body}");
+        assert!(body.contains(".concat_into("), "{body}");
+        assert!(
+            entry(body).contains("alloca { i64, i64 }, align 16"),
+            "{body}"
+        );
+        assert!(!body.contains("@tz.alloc("), "{body}");
+        let escaped = function(&ir, "pass_cb");
+        assert!(escaped.contains("@tz.alloc("), "{escaped}");
+        assert!(!entry(escaped).contains("alloca { i64, i64 }"), "{escaped}");
     }
 }
 
 #[test]
 fn tzroutine_bodies_keep_heap_storage() {
+    // PM37: bounded non-escaping local buffers inside `once` / `tzroutine` bodies promote to
+    // entry-block fixed slots within the 4,096 B budget.
     for wasm in [false, true] {
         let ir = emit(
             "def f :: i64 -> i64
@@ -445,7 +442,7 @@ fn tzroutine_bodies_keep_heap_storage() {
             wasm,
         );
         assert!(ir.contains("@tz.fn.$once."));
-        assert!(!ir.contains("call %tz.string @tz.string.concat_into("));
+        assert!(ir.contains("call %tz.string @tz.string.concat_into("));
     }
 }
 
@@ -458,16 +455,11 @@ fn local_closures_use_entry_block_environments() {
                 wasm,
             );
         let body = function(&ir, "f");
-        if cfg!(windows) && !wasm {
-            assert!(!entry(body).contains("alloca { i64, i64 }"), "{body}");
-            assert!(body.contains("@tz.alloc("), "{body}");
-        } else {
-            assert!(
-                entry(body).contains("alloca { i64, i64 }, align 16"),
-                "{body}"
-            );
-            assert!(!body.contains("@tz.alloc"), "{body}");
-        }
+        assert!(
+            entry(body).contains("alloca { i64, i64 }, align 16"),
+            "{body}"
+        );
+        assert!(!body.contains("@tz.alloc"), "{body}");
     }
 }
 
@@ -567,9 +559,13 @@ fn domain_run_and_higher_order_builtin_closures_use_stack_environments() {
         domain_ir.contains("call i32 @tsuzuri_domain_run("),
         "{domain_ir}"
     );
-    // Recursive callers keep heap closure environments to bound stack frames.
+    // PM37: single-frame local closure inside a recursive caller promotes to an entry-block slot.
     let recursive = function(&domain_ir, "run_recursive");
-    assert!(recursive.contains("@tz.alloc("), "{recursive}");
+    assert!(
+        entry(recursive).contains("alloca { i64, i64, i64 }, align 16"),
+        "{recursive}"
+    );
+    assert!(!recursive.contains("@tz.alloc("), "{recursive}");
 
     // Oversized (> 1 KiB) capture environments in `Domain.run` also fall back to the heap.
     let mut oversized = String::from("def run_big :: i64 -> i64\nfn run_big n = {\n");
@@ -591,7 +587,7 @@ fn domain_run_and_higher_order_builtin_closures_use_stack_environments() {
         function(&oversized_ir, "run_big")
     );
 
-    // Local closures passed to synchronous higher-order builtins stay on the stack (on non-Windows / WASM).
+    // Local closures passed to synchronous higher-order builtins stay on the stack on all targets.
     for wasm in [false, true] {
         let local_ir = emit(
             "def branch_update :: bool -> own [i64] -> i64 -> i64 -> i64 -> i64 -> [i64]
@@ -602,15 +598,11 @@ fn domain_run_and_higher_order_builtin_closures_use_stack_environments() {
             wasm,
         );
         let body = function(&local_ir, "branch_update");
-        if cfg!(windows) && !wasm {
-            assert!(body.contains("@tz.alloc("), "{body}");
-        } else {
-            assert!(
-                entry(body).contains("alloca { i64, i64 }, align 16"),
-                "{body}"
-            );
-            assert!(!body.contains("@tz.alloc("), "{body}");
-        }
+        assert!(
+            entry(body).contains("alloca { i64, i64 }, align 16"),
+            "{body}"
+        );
+        assert!(!body.contains("@tz.alloc("), "{body}");
     }
 }
 
@@ -763,13 +755,16 @@ fn negative_buf = {
             "{budget}"
         );
 
+        // PM37: single-frame non-escaping buffer inside a recursive function promotes to an
+        // entry-block fixed slot (never a loop alloca).
         let recursive = function(&ir, "recursive_buf");
         assert!(
-            !entry(recursive).contains("alloca [64 x i8]"),
+            entry(recursive).contains("alloca [64 x i8], align 16"),
             "{recursive}"
         );
+        assert!(!recursive.contains("@tz.alloc("), "{recursive}");
         assert!(
-            recursive.contains("@tz.fn.Array.zero_create"),
+            !recursive.contains("@tz.fn.Array.zero_create"),
             "{recursive}"
         );
 
@@ -782,6 +777,8 @@ fn negative_buf = {
         assert!(negative.contains("@tz.fn.Array.zero_create"), "{negative}");
     }
 
+    // PM37: non-escaping small buffer inside a `once` / `tzroutine` body promotes to an
+    // entry-block fixed slot.
     let routine_ir = emit(
         "def spawn_buf :: i64
          fn spawn_buf = {
@@ -794,8 +791,8 @@ fn negative_buf = {
         false,
     );
     assert!(
-        !routine_ir.contains("alloca [64 x i8]"),
-        "tzroutine body must keep heap storage:\n{routine_ir}"
+        routine_ir.contains("alloca [64 x i8], align 16"),
+        "tzroutine body should promote bounded local buffer:\n{routine_ir}"
     );
 }
 
