@@ -447,7 +447,10 @@ impl<'a> FusionCtx<'a> {
 
     /// `--report fusion` (GE19): E2 keeps the producer `expr`, whose elements have a destructor.
     fn report_drop_elements(&mut self, expr: &TypedExpr, elem_ty: &Type, aliases: &AliasEnv<'_>) {
-        if self.trace.enabled() && self.match_producer(expr, elem_ty, aliases).is_some() {
+        if self.trace.enabled()
+            && !matches!(expr.kind, TypedExprKind::Array(_))
+            && self.match_producer(expr, elem_ty, aliases).is_some()
+        {
             self.trace
                 .refuse(self.inlined, expr.span, FusionCheck::DropElement);
         }
@@ -972,10 +975,13 @@ impl<'a> FusionCtx<'a> {
             result: None,
             delayed_drop: DropTiming::Unaffected,
         };
+        let is_array_literal = producer.is_array_literal();
         let fused =
             self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases);
-        self.trace
-            .finish(self.inlined, source.span, fused.is_some());
+        if !is_array_literal || fused.is_some() {
+            self.trace
+                .finish(self.inlined, source.span, fused.is_some());
+        }
         fused
     }
 
@@ -1012,9 +1018,12 @@ impl<'a> FusionCtx<'a> {
             span,
         };
         let plan = self.find_view_consumer(&t_local, &producer, &[], &read)?;
+        let is_array_literal = producer.is_array_literal();
         let fused =
             self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases);
-        self.trace.finish(self.inlined, base.span, fused.is_some());
+        if !is_array_literal || fused.is_some() {
+            self.trace.finish(self.inlined, base.span, fused.is_some());
+        }
         fused
     }
 
@@ -1194,10 +1203,13 @@ impl<'a> FusionCtx<'a> {
                     self.find_view_consumer(t_local, &producer, after_bindings, &after_res)
                 })
             else {
-                self.report_unconsumed(p_init.span, t_local.id, after_bindings, &after_res);
+                if !producer.is_array_literal() {
+                    self.report_unconsumed(p_init.span, t_local.id, after_bindings, &after_res);
+                }
                 continue;
             };
 
+            let is_array_literal = producer.is_array_literal();
             // Apply E1-E7 and build the fused block.
             let fused = self.try_execute_fusion(
                 outer_prefix,
@@ -1208,8 +1220,10 @@ impl<'a> FusionCtx<'a> {
                 block_span,
                 &local_aliases,
             );
-            self.trace
-                .finish(self.inlined, p_init.span, fused.is_some());
+            if !is_array_literal || fused.is_some() {
+                self.trace
+                    .finish(self.inlined, p_init.span, fused.is_some());
+            }
             if fused.is_some() {
                 return fused;
             }
@@ -1417,9 +1431,12 @@ impl<'a> FusionCtx<'a> {
                     .find_single_consumer(prod_local_id, &producer, &after, &c_res, &local_aliases)
                     .or_else(|| self.find_view_consumer(prod_local, &producer, &after, &c_res))
                 else {
-                    self.report_unconsumed(arg_expr.span, prod_local_id, &after, &c_res);
+                    if !producer.is_array_literal() {
+                        self.report_unconsumed(arg_expr.span, prod_local_id, &after, &c_res);
+                    }
                     continue;
                 };
+                let is_array_literal = producer.is_array_literal();
                 let fused = self.try_execute_fusion(
                     prefix,
                     prod_local,
@@ -1429,8 +1446,10 @@ impl<'a> FusionCtx<'a> {
                     call_span,
                     &local_aliases,
                 );
-                self.trace
-                    .finish(self.inlined, arg_expr.span, fused.is_some());
+                if !is_array_literal || fused.is_some() {
+                    self.trace
+                        .finish(self.inlined, arg_expr.span, fused.is_some());
+                }
                 if fused.is_some() {
                     return fused;
                 }
@@ -1449,9 +1468,12 @@ impl<'a> FusionCtx<'a> {
                     )
                     .or_else(|| self.find_view_consumer(prod_local, &producer, &after, &c_result))
                 else {
-                    self.report_unconsumed(arg_expr.span, prod_local_id, &after, &c_result);
+                    if !producer.is_array_literal() {
+                        self.report_unconsumed(arg_expr.span, prod_local_id, &after, &c_result);
+                    }
                     continue;
                 };
+                let is_array_literal = producer.is_array_literal();
                 let fused = self.try_execute_fusion(
                     prefix,
                     prod_local,
@@ -1461,8 +1483,10 @@ impl<'a> FusionCtx<'a> {
                     call_span,
                     &local_aliases,
                 );
-                self.trace
-                    .finish(self.inlined, arg_expr.span, fused.is_some());
+                if !is_array_literal || fused.is_some() {
+                    self.trace
+                        .finish(self.inlined, arg_expr.span, fused.is_some());
+                }
                 if fused.is_some() {
                     return fused;
                 }
@@ -1756,6 +1780,7 @@ impl<'a> FusionCtx<'a> {
             elem_ty: elem_ty.clone(),
             push_count: 1,
             has_prior_heap_check: false,
+            is_array_literal: false,
             delayed_drop,
             span: site,
         })
@@ -1844,9 +1869,12 @@ impl<'a> FusionCtx<'a> {
             let Some(plan) =
                 self.find_single_consumer(t_id, &producer, &after, &c_result, &local_aliases)
             else {
-                self.report_unconsumed(arg_expr.span, t_id, &after, &c_result);
+                if !producer.is_array_literal() {
+                    self.report_unconsumed(arg_expr.span, t_id, &after, &c_result);
+                }
                 return None;
             };
+            let is_array_literal = producer.is_array_literal();
             let fused = self.try_execute_fusion(
                 &prefix,
                 &t_local,
@@ -1856,8 +1884,10 @@ impl<'a> FusionCtx<'a> {
                 call_span,
                 &local_aliases,
             );
-            self.trace
-                .finish(self.inlined, arg_expr.span, fused.is_some());
+            if !is_array_literal || fused.is_some() {
+                self.trace
+                    .finish(self.inlined, arg_expr.span, fused.is_some());
+            }
             return fused;
         }
 
@@ -1919,11 +1949,14 @@ impl<'a> FusionCtx<'a> {
             result: None,
             delayed_drop: cap_timing,
         };
+        let is_array_literal = producer.is_array_literal();
         let fused = self.try_execute_fusion(
             &prefix, &t_local, producer, plan, result_ty, call_span, aliases,
         );
-        self.trace
-            .finish(self.inlined, arg_expr.span, fused.is_some());
+        if !is_array_literal || fused.is_some() {
+            self.trace
+                .finish(self.inlined, arg_expr.span, fused.is_some());
+        }
         fused
     }
 
@@ -2200,6 +2233,7 @@ impl<'a> FusionCtx<'a> {
             elem_ty: elem_ty.clone(),
             push_count: elems.len(),
             has_prior_heap_check: false,
+            is_array_literal: true,
             delayed_drop,
             span: expr.span,
         })
@@ -2350,6 +2384,7 @@ impl<'a> FusionCtx<'a> {
             elem_ty: elem_ty.clone(),
             push_count,
             has_prior_heap_check,
+            is_array_literal: false,
             delayed_drop,
             span: expr.span,
         })
@@ -2465,6 +2500,7 @@ impl<'a> FusionCtx<'a> {
                 elem_ty: elem_ty.clone(),
                 push_count,
                 has_prior_heap_check,
+                is_array_literal: false,
                 delayed_drop: DropTiming::Unaffected,
                 span: finish_expr.span,
             },
@@ -2648,18 +2684,31 @@ impl<'a> FusionCtx<'a> {
                 && is_length_of(init, t_id)
                 && after_bindings[i + 1..].iter().all(|(_, e)| {
                     !expr_mentions_local(e, local.id)
-                        || is_wasm_heap_fits_call(e, self.module)
-                        || self
-                            .match_consumer(e, t_id, &BTreeSet::from([local.id]), aliases)
-                            .is_some()
+                        || matches!(
+                            match_builtin_call(e, self.module),
+                            Some((Builtin::WasmHeapFits, _, [arg]))
+                                if is_length_of_or_alias(
+                                    arg,
+                                    t_id,
+                                    &BTreeSet::from([local.id]),
+                                )
+                        )
+                        || (consumer_idx.is_none()
+                            && self
+                                .match_consumer(e, t_id, &BTreeSet::from([local.id]), aliases)
+                                .is_some())
                 })
                 && (!expr_mentions_local(result, local.id)
-                    || self
-                        .match_consumer(result, t_id, &BTreeSet::from([local.id]), aliases)
-                        .is_some());
+                    || (consumer_idx.is_none()
+                        && self
+                            .match_consumer(result, t_id, &BTreeSet::from([local.id]), aliases)
+                            .is_some()));
             let is_builder_heap_fits = !allow_len
-                && is_wasm_heap_fits_call(init, self.module)
-                && mentions_only_length(init, t_id);
+                && matches!(
+                    match_builtin_call(init, self.module),
+                    Some((Builtin::WasmHeapFits, _, [arg]))
+                        if is_length_of_or_alias(arg, t_id, &len_aliases)
+                );
             if (allow_len && mentions_only_length(init, t_id))
                 || is_builder_len_alias
                 || is_builder_heap_fits
@@ -2775,6 +2824,12 @@ impl<'a> FusionCtx<'a> {
             }
             inner_plan.result = Some(result.clone());
             inner_plan.delayed_drop = inner_timing;
+            if !allow_len
+                && !len_aliases.is_empty()
+                && !self.builder_len_aliases_safe(&inner_plan, t_id, &len_aliases)
+            {
+                return None;
+            }
             return Some(inner_plan);
         }
         let target_expr = match consumer_idx {
@@ -2811,14 +2866,50 @@ impl<'a> FusionCtx<'a> {
         ) {
             return None;
         }
-        Some(ConsumerPlan {
+        let plan = ConsumerPlan {
             between_bindings: after_bindings[..between_end].to_vec(),
             consumer,
             consumer_binding_local: consumer_idx.map(|i| after_bindings[i].0.clone()),
             tail_bindings,
             result: outer_result.cloned(),
             delayed_drop: cap_timing,
-        })
+        };
+        if !allow_len
+            && !len_aliases.is_empty()
+            && !self.builder_len_aliases_safe(&plan, t_id, &len_aliases)
+        {
+            return None;
+        }
+        Some(plan)
+    }
+
+    /// Ensures every reference to a `Producer::Builder` `len = t.length` alias surviving in
+    /// `between_bindings`, `tail_bindings`, or `result` is strictly either the alias binding
+    /// itself or a direct `WasmHeapFits(_, alias)` call that `try_execute_fusion` strips/rewrites.
+    fn builder_len_aliases_safe(
+        &self,
+        plan: &ConsumerPlan,
+        t_id: usize,
+        len_aliases: &BTreeSet<usize>,
+    ) -> bool {
+        let binding_ok = |(l, e): &(Local, TypedExpr)| -> bool {
+            let mentions_alias = len_aliases.iter().any(|&id| expr_mentions_local(e, id));
+            if !mentions_alias {
+                return true;
+            }
+            (!l.mutable && is_length_of(e, t_id) && len_aliases.contains(&l.id))
+                || matches!(
+                    match_builtin_call(e, self.module),
+                    Some((Builtin::WasmHeapFits, _, [arg]))
+                        if is_length_of_or_alias(arg, t_id, len_aliases)
+                )
+        };
+        plan.between_bindings.iter().all(binding_ok)
+            && plan.tail_bindings.iter().all(binding_ok)
+            && plan
+                .result
+                .as_ref()
+                .is_none_or(|r| !len_aliases.iter().any(|&id| expr_mentions_local(r, id)))
     }
 
     /// Form 1b: when `t_id`'s sole use in `after_bindings` / `result` is as an argument to a
@@ -4607,6 +4698,7 @@ impl<'a> FusionCtx<'a> {
                 elem_ty,
                 push_count: _,
                 has_prior_heap_check,
+                is_array_literal: _,
                 delayed_drop: _,
                 span: p_span,
             } => {
@@ -4626,11 +4718,19 @@ impl<'a> FusionCtx<'a> {
                 }
 
                 // Any `let len = t.length` and `WasmHeapFits(T, t.length | len)` left in
-                // `between_bindings` by an earlier comprehension fusion pass cannot read
-                // `t.length` once builder `t` is eliminated: drop unused length aliases and
-                // drop/defer the `WasmHeapFits` checks against the emitted item counter.
+                // `between_bindings` or `tail_bindings` by an earlier comprehension fusion pass
+                // cannot read `t.length` once builder `t` is eliminated: drop unused length
+                // aliases and drop/defer/rewrite the `WasmHeapFits` checks against the emitted
+                // item counter.
                 let mut builder_len_aliases = BTreeSet::new();
                 plan.between_bindings.retain(|(l, e)| {
+                    if !l.mutable && is_length_of(e, t_id) {
+                        builder_len_aliases.insert(l.id);
+                        return false;
+                    }
+                    true
+                });
+                plan.tail_bindings.retain(|(l, e)| {
                     if !l.mutable && is_length_of(e, t_id) {
                         builder_len_aliases.insert(l.id);
                         return false;
@@ -4647,6 +4747,22 @@ impl<'a> FusionCtx<'a> {
                             && (self.options.wasm_limited_heap || *check_ty != elem_ty)
                         {
                             deferred_len_checks.push((check_ty.clone(), e.span));
+                        }
+                        return false;
+                    }
+                    true
+                });
+                let mut has_tail_len_checks = false;
+                plan.tail_bindings.retain(|(_, e)| {
+                    if let Some((Builtin::WasmHeapFits, check_types, [arg])) =
+                        match_builtin_call(e, self.module)
+                        && is_length_of_or_alias(arg, t_id, &builder_len_aliases)
+                    {
+                        if let Some(check_ty) = check_types.first()
+                            && (self.options.wasm_limited_heap || *check_ty != elem_ty)
+                        {
+                            has_tail_len_checks = true;
+                            return true;
                         }
                         return false;
                     }
@@ -4716,6 +4832,7 @@ impl<'a> FusionCtx<'a> {
                 // deferred `WasmHeapFits(T, t.length)` checks, add a 0-based counter incremented
                 // per emitted item.
                 let needs_counter = !deferred_len_checks.is_empty()
+                    || has_tail_len_checks
                     || matches!(
                         &plan.consumer,
                         Consumer::ForRange {
@@ -4754,6 +4871,22 @@ impl<'a> FusionCtx<'a> {
                             local_at(cnt_local, check_span),
                             check_span,
                         ));
+                    }
+                    if has_tail_len_checks {
+                        for (_, e) in &mut plan.tail_bindings {
+                            if let Some((Builtin::WasmHeapFits, check_types, [arg])) =
+                                match_builtin_call(e, self.module)
+                                && is_length_of_or_alias(arg, t_id, &builder_len_aliases)
+                                && let Some(check_ty) = check_types.first().cloned()
+                            {
+                                let check_span = e.span;
+                                *e = make_wasm_heap_fits_call(
+                                    check_ty,
+                                    local_at(cnt_local, check_span),
+                                    check_span,
+                                );
+                            }
+                        }
                     }
                 }
 
@@ -6185,6 +6318,7 @@ enum Producer {
         elem_ty: Type,
         push_count: usize,
         has_prior_heap_check: bool,
+        is_array_literal: bool,
         delayed_drop: DropTiming,
         span: Span,
     },
@@ -6216,6 +6350,16 @@ impl Producer {
         bindings.append(prefix_bindings);
         *prefix_bindings = bindings;
         *delayed_drop = (*delayed_drop).max(drop);
+    }
+
+    fn is_array_literal(&self) -> bool {
+        matches!(
+            self,
+            Producer::Builder {
+                is_array_literal: true,
+                ..
+            }
+        )
     }
 
     fn delayed_drop(&self) -> DropTiming {

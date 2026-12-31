@@ -167,7 +167,17 @@ fn keeps_owned_temporaries_in_entry_and_drops_on_back_edges() {
                 .split("\n}")
                 .next()
                 .unwrap();
-            assert!(body.contains("call void @tz.free") || body.contains("@tz.fn.Main.length"));
+            if name == "owned" {
+                assert!(body.contains("call void @tz.free") || body.contains("@tz.fn.Main.length"));
+            } else {
+                // PM37 promotes the small temporary array in `temporaries` onto the entry-block
+                // stack frame (`alloca` in entry, 0 heap allocs/frees).
+                assert!(
+                    body.contains("call void @tz.free")
+                        || (!body.contains("@tz.alloc(")
+                            && body.split("loop:").next().unwrap().contains("alloca"))
+                );
+            }
             assert!(!body.split("loop:").nth(1).unwrap().contains("alloca"));
             assert!(!body.contains(&format!("call fastcc i64 @tz.fn.Main.{name}(")));
         }
@@ -498,7 +508,8 @@ fn guarantees_the_results_that_the_language_type_names_and_no_other() {
                 .position(|line| line.contains("musttail call"))
                 .unwrap();
             // The string is freed before the call (with at most the 1-bit SSO inline-skip join
-            // block from PM16 between `@tz.free` and `musttail call`), and never after it.
+            // block from PM16 and the stack-buffer check join block from PM37 between `@tz.free`
+            // and `musttail call`), and never after it.
             let freed = lines[..call]
                 .iter()
                 .rposition(|line| line.contains("call void @tz.free("))
@@ -507,7 +518,7 @@ fn guarantees_the_results_that_the_language_type_names_and_no_other() {
                 .iter()
                 .filter(|line| line.ends_with(':'))
                 .count();
-            assert!(labels_between <= 1, "{ty}\n{body}");
+            assert!(labels_between <= 2, "{ty}\n{body}");
             assert!(
                 !lines[call..]
                     .iter()

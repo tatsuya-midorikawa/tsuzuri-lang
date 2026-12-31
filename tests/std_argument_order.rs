@@ -124,7 +124,7 @@ const MODULES: &[(&str, Kind)] = &[
         "Iter",
         text(
             &["'it", "[]", "utf8string", "string", "Vec"],
-            &["iter", "bytes", "text", "output"],
+            &["iter", "bytes", "text", "output", "items"],
         ),
     ),
     ("Job", subject(&["Job"])),
