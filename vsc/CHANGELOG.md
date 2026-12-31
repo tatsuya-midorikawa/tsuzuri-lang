@@ -1,5 +1,14 @@
 # Changelog
 
+## 2027.101.1 - 2027-01-01
+
+- Bundled compiler: `2027.1.1+stable.1`.
+
+- Refresh the bundled compiler, standard library, completions, and offline handbook with package distribution (`E42`–`E45`), functional-style optimization waves (`PW33`–`PW35`), and Windows/IDE improvements since `2026.1230.2`:
+  - Package distribution: SHA-256 Git repository support (`E42`), deterministic AST and function-reachability sections in `.tzlib` format 2 (`E43`), precompiled target module sidecars `.tzmod` with automatic unit seeding (`E44`), and closed-source `.tzapi` distribution with `@inlinable` and `@opaque` (`E45`).
+  - Functional performance and diagnostics: loop accumulator promotion (`PS01`), self-tail list/array suffix looping (`PS02`, `PS03`), positional view and `List.take` fusion (`PS04`), whole-call closure entries and read callback specialization (`PS05`), ThinLTO helper placement and `-Os`/`-Oz`/`-O0` simplification (`PB57`, `PB58`), `--warn perf` (`W1016`) and `check --report fusion` (`GE19`, `GE20`), main-thread/tzroutine stack reservations (`PM36`), top-level `io def` entry generation (`GE34`), and 8 MiB Windows main-thread stack reservation (`build.rs`).
+  - VS Code extension: terminal and CLI AI tool PATH/MCP setup, bundled Custom Instructions with LF line endings on Windows, and `.tzapi`/`.tzmod` project handling.
+
 ## 2026.1230.2 - 2026-12-30
 
 - Bundled compiler: `2026.12.30+stable.2`.

@@ -432,7 +432,7 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/computation.rs",
-        function: "try_implicit_control_expr",
+        function: "run_implicit_control_trial",
         kinds: "K4",
         names: &["IO"],
         class: Class::Kept(SYNTAX),
@@ -1027,7 +1027,7 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/ownership/checker_body.rs",
-        function: "eval_value",
+        function: "eval_assign",
         kinds: "K1",
         names: &["Arena"],
         class: Class::Kept(RULE),
