@@ -32,7 +32,9 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::optimization_report::{self, Budget};
 use crate::syntax::{BinaryOp, InlineHint, Provenance, Visibility};
 
-use super::{FunctionEmitter, call_specialization, ce_inline, cpu_kernel, escape, traps};
+use super::{
+    FunctionEmitter, call_specialization, ce_inline, cpu_kernel, escape, io_direct, traps,
+};
 use crate::inlined::Inlined;
 
 fn expr_may_jump(expr: &TypedExpr, caught: bool) -> bool {
@@ -165,6 +167,7 @@ const DUPLICATE_ARM_NODES: usize = 32;
 const MAX_DEPTH: usize = 32;
 const MAX_NEW_LAMBDAS: usize = 4_096;
 const MIN_ADDED_NODES_BUDGET: usize = 1_024;
+const MAX_CHOICE_ARMS: usize = 4;
 
 #[derive(Clone, Debug)]
 enum Atom {
@@ -217,13 +220,23 @@ impl Atom {
 #[derive(Clone, Debug)]
 enum KnownArg {
     Atom(Atom),
+    /// PS06 (FP-C08): immutable `Copy` local with `!drop_runs_code` that the closure body only
+    /// reads (`table/let-capture`).
+    ReadOnlyLocal(usize, Type, Span),
+    /// PS06 (FP-C04/FP-C06): immutable local (including a `drop_runs_code` callback parameter)
+    /// captured by a literal `$lambda` passed directly to an inlined HOF (`param_direct`,
+    /// `param_wrapped`); `inline_call` stages `let $cap = Local(id)` in `pre_slots` to preserve
+    /// exact drop timing.
+    ScopedLocal(usize, Type, Span),
     Known(Known),
 }
 
 impl KnownArg {
     fn collect_local_leaves(&self, out: &mut Vec<(usize, Type, Span)>) {
         match self {
-            KnownArg::Atom(Atom::Local(id, ty, span)) => out.push((*id, ty.clone(), *span)),
+            KnownArg::Atom(Atom::Local(id, ty, span))
+            | KnownArg::ReadOnlyLocal(id, ty, span)
+            | KnownArg::ScopedLocal(id, ty, span) => out.push((*id, ty.clone(), *span)),
             KnownArg::Atom(_) => {}
             KnownArg::Known(k) => k.collect_local_leaves(out),
         }
@@ -231,7 +244,9 @@ impl KnownArg {
 
     fn replace_local_leaves(&mut self, map: &BTreeMap<usize, usize>) {
         match self {
-            KnownArg::Atom(Atom::Local(id, _, _)) => {
+            KnownArg::Atom(Atom::Local(id, _, _))
+            | KnownArg::ReadOnlyLocal(id, _, _)
+            | KnownArg::ScopedLocal(id, _, _) => {
                 if let Some(&mapped) = map.get(id) {
                     *id = mapped;
                 }
@@ -244,7 +259,44 @@ impl KnownArg {
     fn mentions_any(&self, locals: &BTreeSet<usize>) -> bool {
         match self {
             KnownArg::Atom(atom) => atom.local_id().is_some_and(|id| locals.contains(&id)),
+            KnownArg::ReadOnlyLocal(id, _, _) | KnownArg::ScopedLocal(id, _, _) => {
+                locals.contains(id)
+            }
             KnownArg::Known(k) => k.mentions_any(locals),
+        }
+    }
+
+    fn has_scoped_local(&self) -> bool {
+        match self {
+            KnownArg::ScopedLocal(..) => true,
+            KnownArg::Known(k) => k.bound.iter().any(Self::has_scoped_local),
+            KnownArg::Atom(_) | KnownArg::ReadOnlyLocal(..) => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct KnownChoice {
+    tag_local: usize,
+    arms: Vec<Known>,
+    ty: Type,
+    span: Span,
+}
+
+impl KnownChoice {
+    fn collect_local_leaves(&self, out: &mut Vec<(usize, Type, Span)>) {
+        out.push((self.tag_local, Type::I64, self.span));
+        for arm in &self.arms {
+            arm.collect_local_leaves(out);
+        }
+    }
+
+    fn replace_local_leaves(&mut self, map: &BTreeMap<usize, usize>) {
+        if let Some(&mapped) = map.get(&self.tag_local) {
+            self.tag_local = mapped;
+        }
+        for arm in &mut self.arms {
+            arm.replace_local_leaves(map);
         }
     }
 }
@@ -322,9 +374,18 @@ type SavedFieldEntry = (FieldPath, Option<Known>);
 struct FnState {
     mutated: BTreeSet<usize>,
     env_known: BTreeMap<usize, Known>,
+    /// PS06 (FP-C05/FP-C22): immutable function locals chosen from 2..=4 known closures via
+    /// `if`/`match`, dispatched directly by `tag_local` without closure allocation or indirect call.
+    env_choice: BTreeMap<usize, KnownChoice>,
     env_ctors: BTreeMap<usize, usize>,
+    /// PS06 (FP-C04): immutable union locals (`Maybe<A -> B>`, `Result<A -> B, E>`, single-fn
+    /// newtype unions) holding a known function payload.
+    env_ctor_known: BTreeMap<usize, (usize, Known)>,
     env_ctor_tails: BTreeSet<usize>,
     env_fields: BTreeMap<(usize, Vec<usize>), Known>,
+    /// PS06 (FP-C06): immutable non-mutated `Record`/`Tuple` locals whose initializer passed
+    /// `is_pure_binding_init`, allowing Rule F to drop dead copies/aliases once fields are resolved.
+    env_pure_agg: BTreeSet<usize>,
     used_fields: BTreeSet<(usize, Vec<usize>)>,
     disable_field_tracking: bool,
     env_subst: BTreeMap<usize, TypedExpr>,
@@ -345,9 +406,12 @@ impl FnState {
         Self {
             mutated,
             env_known: BTreeMap::new(),
+            env_choice: BTreeMap::new(),
             env_ctors: BTreeMap::new(),
+            env_ctor_known: BTreeMap::new(),
             env_ctor_tails: BTreeSet::new(),
             env_fields: BTreeMap::new(),
+            env_pure_agg: BTreeSet::new(),
             used_fields: BTreeSet::new(),
             disable_field_tracking,
             env_subst: BTreeMap::new(),
@@ -391,6 +455,7 @@ pub(super) struct Simplifier<'a, 'g> {
     current_fn: usize,
     body_nodes: Vec<usize>,
     options: Options,
+    watches: bool,
     next_local: usize,
     /// The copies of the module and the ones that this run makes.
     inlined: Inlined,
@@ -406,6 +471,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             .iter()
             .map(|f| count_nodes(&f.body))
             .collect();
+        let watches = io_direct::watches(module);
         let next_local = ce_inline::max_local_id_in_module(module).saturating_add(1);
         Self {
             module,
@@ -416,6 +482,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             current_fn: 0,
             body_nodes,
             options,
+            watches,
             next_local,
             inlined: module.inlined.clone(),
             changed: false,
@@ -570,7 +637,10 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             | TypedExprKind::Function(FunctionRef::User(_)) => true,
             TypedExprKind::Local(id) => {
                 !state.mutated.contains(id)
-                    && (!expr.ty.needs_drop(&types) || state.env_known.contains_key(id))
+                    && (!expr.ty.drop_runs_code(&types)
+                        || state.env_known.contains_key(id)
+                        || state.env_ctor_known.contains_key(id)
+                        || state.env_pure_agg.contains(id))
             }
             TypedExprKind::Closure(id, caps) => {
                 self.is_known_fn_allowed(*id)
@@ -581,14 +651,19 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             | TypedExprKind::ReferenceOperand(inner)
             | TypedExprKind::Cast(inner) => self.is_pure_binding_init(inner, state),
             TypedExprKind::Record(fields) => {
-                !expr.ty.needs_drop(&types)
+                !expr.ty.has_user_drop(&types)
                     && fields
                         .iter()
                         .all(|(_, e)| self.is_pure_binding_init(e, state))
             }
             TypedExprKind::Tuple(items) => {
-                !expr.ty.needs_drop(&types)
-                    && items.iter().all(|e| self.is_pure_binding_init(e, state))
+                items.iter().all(|e| self.is_pure_binding_init(e, state))
+            }
+            TypedExprKind::Construct { payload, .. } => {
+                !expr.ty.has_user_drop(&types)
+                    && payload
+                        .as_deref()
+                        .is_none_or(|p| self.is_pure_binding_init(p, state))
             }
             TypedExprKind::Call(callee, args) => {
                 if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
@@ -687,7 +762,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 let mut bound = Vec::with_capacity(caps.len());
                 for (param, cap) in f.parameters[..caps.len()].iter().zip(caps) {
-                    bound.push(self.extract_known_arg(param, cap, state)?);
+                    bound.push(self.extract_known_arg(param, cap, &f.body, false, state)?);
                 }
                 Some(Known {
                     function: *id,
@@ -710,7 +785,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 let mut bound = Vec::with_capacity(args.len());
                 for (param, arg) in f.parameters[..args.len()].iter().zip(args) {
-                    bound.push(self.extract_known_arg(param, arg, state)?);
+                    bound.push(self.extract_known_arg(param, arg, &f.body, false, state)?);
                 }
                 Some(Known {
                     function: id,
@@ -734,10 +809,83 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
     }
 
+    /// Extracts a `Known` for a direct call argument, additionally allowing a literal `$lambda`
+    /// (including one wrapped in `let $cb = f; \$lambda(...)` generated by edition-2027 `fold` ->
+    /// `foldr` lowering) that captures immutable `Local`s to be staged via `KnownArg::ScopedLocal`
+    /// when the enclosing higher-order call is inlined.
+    fn extract_call_arg_known(
+        &self,
+        expr: &TypedExpr,
+        state: &mut FnState,
+    ) -> Option<(Vec<(Local, TypedExpr)>, Known)> {
+        if let Some(found) = self.extract_known_with_block(expr, state, true) {
+            return Some(found);
+        }
+        let mut alias_map: BTreeMap<usize, (usize, Type, Span)> = BTreeMap::new();
+        let mut target_expr = expr;
+        if let TypedExprKind::Block { bindings, result } = &expr.kind
+            && bindings.iter().all(|(l, init)| {
+                !l.mutable
+                    && matches!(init.kind, TypedExprKind::Local(src_id) if !state.mutated.contains(&src_id))
+            })
+        {
+            for (l, init) in bindings {
+                if let TypedExprKind::Local(src_id) = init.kind {
+                    alias_map.insert(l.id, (src_id, init.ty.clone(), init.span));
+                }
+            }
+            target_expr = result;
+        }
+        let (inner, borrowed, outer_ty, outer_span) = self.peel_known_wrappers(target_expr);
+        if borrowed || !matches!(outer_ty, Type::Function(..)) {
+            return None;
+        }
+        let TypedExprKind::Closure(id, caps) = &inner.kind else {
+            return None;
+        };
+        if !self.is_known_fn_allowed(*id) {
+            return None;
+        }
+        let f = self.func(*id)?;
+        if f.module != "$lambda" || caps.len() != f.capture_count || caps.len() > f.parameters.len()
+        {
+            return None;
+        }
+        let mut bound = Vec::with_capacity(caps.len());
+        for (param, cap) in f.parameters[..caps.len()].iter().zip(caps) {
+            let resolved_cap;
+            let cap_ref = if let TypedExprKind::Local(cap_id) = cap.kind
+                && let Some((src_id, src_ty, src_span)) = alias_map.get(&cap_id)
+            {
+                resolved_cap = TypedExpr {
+                    kind: TypedExprKind::Local(*src_id),
+                    ty: src_ty.clone(),
+                    span: *src_span,
+                };
+                &resolved_cap
+            } else {
+                cap
+            };
+            bound.push(self.extract_known_arg(param, cap_ref, &f.body, true, state)?);
+        }
+        Some((
+            Vec::new(),
+            Known {
+                function: *id,
+                bound,
+                borrowed: false,
+                ty: outer_ty,
+                span: outer_span,
+            },
+        ))
+    }
+
     fn extract_known_arg(
         &self,
         param: &Local,
         arg: &TypedExpr,
+        func_body: &TypedExpr,
+        allow_scoped_local: bool,
         state: &mut FnState,
     ) -> Option<KnownArg> {
         if param.mutable {
@@ -755,7 +903,242 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         {
             return Some(KnownArg::Atom(atom));
         }
+        if let TypedExprKind::Local(id) = arg.kind
+            && !state.mutated.contains(&id)
+            && local_only_read(func_body, param.id)
+        {
+            if arg.ty.is_copy(&types) && !arg.ty.drop_runs_code(&types) {
+                return Some(KnownArg::ReadOnlyLocal(id, arg.ty.clone(), arg.span));
+            }
+            if allow_scoped_local {
+                return Some(KnownArg::ScopedLocal(id, arg.ty.clone(), arg.span));
+            }
+        }
         None
+    }
+
+    /// PS06 (FP-C04): extracts `(case_id, known_payload)` from a union constructor literal or
+    /// tracked immutable local holding a known function payload (`Maybe<A -> B>`, `Result<A -> B, E>`,
+    /// or single-function-payload newtype union).
+    fn extract_ctor_known(&self, expr: &TypedExpr, state: &mut FnState) -> Option<(usize, Known)> {
+        let mut inner = unwrap_empty_block(expr);
+        while let TypedExprKind::Borrow(place, false)
+        | TypedExprKind::BorrowOperand(place)
+        | TypedExprKind::ReferenceOperand(place)
+        | TypedExprKind::Dereference(place) = &inner.kind
+        {
+            inner = unwrap_empty_block(place);
+        }
+        let types = self.types();
+        if inner.ty.has_user_drop(&types) {
+            return None;
+        }
+        match &inner.kind {
+            TypedExprKind::Local(id) => state.env_ctor_known.get(id).cloned(),
+            TypedExprKind::Construct {
+                case_id,
+                payload: Some(payload),
+                ..
+            } => {
+                let known = self.extract_known(payload, state)?;
+                (!known.borrowed && !known.bound.iter().any(KnownArg::has_scoped_local))
+                    .then_some((*case_id, known))
+            }
+            _ => None,
+        }
+    }
+
+    /// PS06 (FP-C05/FP-C22): extracts an `i64` tag selector and 2..=4 known closure arms from an
+    /// `if` or `match` expression whose every branch evaluates to a pure `Known` function value
+    /// using only outer locals.
+    fn extract_choice_source(
+        &self,
+        expr: &TypedExpr,
+        state: &mut FnState,
+    ) -> Option<(TypedExpr, Vec<Known>)> {
+        let inner = unwrap_empty_block(expr);
+        if !matches!(inner.ty, Type::Function(..))
+            || !matches!(
+                inner.kind,
+                TypedExprKind::If { .. } | TypedExprKind::Match(_)
+            )
+            || self.owns_statement_temporary(inner)
+        {
+            return None;
+        }
+        let mut arms = Vec::new();
+        let mut inner_locals = BTreeSet::new();
+        let tag_expr = self.build_choice_tag(inner, &mut inner_locals, &mut arms, state)?;
+        (arms.len() >= 2).then_some((tag_expr, arms))
+    }
+
+    fn build_choice_tag(
+        &self,
+        expr: &TypedExpr,
+        inner_locals: &mut BTreeSet<usize>,
+        arms: &mut Vec<Known>,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        if arms.len() >= MAX_CHOICE_ARMS || expr_may_jump(expr, state.caught) {
+            return None;
+        }
+        let inner = unwrap_empty_block(expr);
+        match &inner.kind {
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                let then_tag = self.build_choice_tag(then_branch, inner_locals, arms, state)?;
+                let else_tag = self.build_choice_tag(else_branch, inner_locals, arms, state)?;
+                Some(TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: condition.clone(),
+                        then_branch: Box::new(then_tag),
+                        else_branch: Box::new(else_tag),
+                    },
+                    ty: Type::I64,
+                    span: inner.span,
+                })
+            }
+            TypedExprKind::Match(matched) => {
+                let mut new_arms = Vec::with_capacity(matched.arms.len());
+                inner_locals.insert(matched.local.id);
+                for arm in &matched.arms {
+                    let mut arm_locals = Vec::new();
+                    for alt in &arm.alternatives {
+                        for step in &alt.steps {
+                            if let PatternStep::Bind(l, _) = step {
+                                if inner_locals.insert(l.id) {
+                                    arm_locals.push(l.id);
+                                }
+                            }
+                        }
+                        for (l, _) in &alt.bindings {
+                            if inner_locals.insert(l.id) {
+                                arm_locals.push(l.id);
+                            }
+                        }
+                    }
+                    let body_tag = self.build_choice_tag(&arm.body, inner_locals, arms, state);
+                    for id in arm_locals {
+                        inner_locals.remove(&id);
+                    }
+                    let body_tag = match body_tag {
+                        Some(tag) => tag,
+                        None => {
+                            inner_locals.remove(&matched.local.id);
+                            return None;
+                        }
+                    };
+                    new_arms.push(TypedMatchArm {
+                        alternatives: arm.alternatives.clone(),
+                        guard: arm.guard.clone(),
+                        body: body_tag,
+                        borrowed: arm.borrowed.clone(),
+                    });
+                }
+                inner_locals.remove(&matched.local.id);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Match(Box::new(TypedMatch {
+                        local: matched.local.clone(),
+                        value: matched.value.clone(),
+                        arms: new_arms,
+                        from_let: matched.from_let,
+                    })),
+                    ty: Type::I64,
+                    span: inner.span,
+                })
+            }
+            _ => {
+                let (hoisted, known) = self.extract_known_with_block(inner, state, false)?;
+                if !hoisted.is_empty()
+                    || known.borrowed
+                    || known.mentions_any(inner_locals)
+                    || known.bound.iter().any(KnownArg::has_scoped_local)
+                    || arms.len() >= MAX_CHOICE_ARMS
+                {
+                    return None;
+                }
+                let index = arms.len();
+                arms.push(known);
+                Some(TypedExpr {
+                    kind: TypedExprKind::Int(index as u128),
+                    ty: Type::I64,
+                    span: inner.span,
+                })
+            }
+        }
+    }
+
+    fn rebuild_choice_from_tag(
+        &self,
+        tag_local: usize,
+        arms: &[Known],
+        ty: &Type,
+        span: Span,
+    ) -> TypedExpr {
+        debug_assert!(arms.len() >= 2);
+        let mut current = self.materialize(&arms[arms.len() - 1].clone().with_outer_ty(
+            ty.clone(),
+            span,
+            false,
+        ));
+        for (idx, arm) in arms[..arms.len() - 1].iter().enumerate().rev() {
+            let cond = TypedExpr {
+                kind: TypedExprKind::Binary(
+                    BinaryOp::Equal,
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(tag_local),
+                        ty: Type::I64,
+                        span,
+                    }),
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Int(idx as u128),
+                        ty: Type::I64,
+                        span,
+                    }),
+                ),
+                ty: Type::Bool,
+                span,
+            };
+            let then_branch = self.materialize(&arm.clone().with_outer_ty(ty.clone(), span, false));
+            current = TypedExpr {
+                kind: TypedExprKind::If {
+                    condition: Box::new(cond),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Box::new(current),
+                },
+                ty: ty.clone(),
+                span,
+            };
+        }
+        current
+    }
+
+    fn arg_has_known_fields(&self, expr: &TypedExpr, state: &mut FnState) -> bool {
+        if state.disable_field_tracking {
+            return false;
+        }
+        let inner = match &expr.kind {
+            TypedExprKind::Borrow(place, false)
+            | TypedExprKind::BorrowOperand(place)
+            | TypedExprKind::ReferenceOperand(place) => place.as_ref(),
+            _ => expr,
+        };
+        let inner = unwrap_empty_block(inner);
+        match &inner.kind {
+            TypedExprKind::Local(id) => state.env_fields.keys().any(|(k, _)| *k == *id),
+            TypedExprKind::Record(fields) => fields.iter().any(|(_, e)| {
+                (is_fn_or_ref_fn(&e.ty) && self.extract_known(e, state).is_some())
+                    || self.arg_has_known_fields(e, state)
+            }),
+            TypedExprKind::Tuple(items) => items.iter().any(|e| {
+                (is_fn_or_ref_fn(&e.ty) && self.extract_known(e, state).is_some())
+                    || self.arg_has_known_fields(e, state)
+            }),
+            _ => false,
+        }
     }
 
     /// Rule B: extracts a `Known` from `expr`, peeking through a `Block` when either:
@@ -878,6 +1261,13 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 .iter()
                 .map(|arg| match arg {
                     KnownArg::Atom(atom) => atom.to_expr(),
+                    KnownArg::ReadOnlyLocal(id, ty, span) | KnownArg::ScopedLocal(id, ty, span) => {
+                        TypedExpr {
+                            kind: TypedExprKind::Local(*id),
+                            ty: ty.clone(),
+                            span: *span,
+                        }
+                    }
                     KnownArg::Known(k) => self.materialize(k),
                 })
                 .collect();
@@ -956,6 +1346,21 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     span: expr.span,
                 }
             }
+            TypedExprKind::ReferenceOperand(inner) => {
+                let rewritten_inner = self.rewrite(*inner, state);
+                if let TypedExprKind::Borrow(ref place, _) = rewritten_inner.kind
+                    && place.ty == expr.ty
+                    && place.is_place()
+                {
+                    state.changed = true;
+                    return (**place).clone();
+                }
+                TypedExpr {
+                    kind: TypedExprKind::ReferenceOperand(Box::new(rewritten_inner)),
+                    ty: expr.ty,
+                    span: expr.span,
+                }
+            }
             TypedExprKind::Assign(place, value) => {
                 let rewritten_place = self.rewrite_place(*place, state);
                 let rewritten_value = self.rewrite(*value, state);
@@ -1020,6 +1425,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     ty: expr.ty,
                     span: expr.span,
                 };
+                let _ = rebuilt.try_for_each_child_mut(&mut |child| {
+                    let placeholder = TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span: child.span,
+                    };
+                    let taken = std::mem::replace(child, placeholder);
+                    state.depth += 1;
+                    *child = self.rewrite(taken, state);
+                    state.depth -= 1;
+                    Ok(())
+                });
                 if !state.disable_field_tracking
                     && let Some((id, path)) = field_place_path(&rebuilt)
                     && !path.is_empty()
@@ -1039,18 +1456,6 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         ));
                     }
                 }
-                let _ = rebuilt.try_for_each_child_mut(&mut |child| {
-                    let placeholder = TypedExpr {
-                        kind: TypedExprKind::Unit,
-                        ty: Type::Unit,
-                        span: child.span,
-                    };
-                    let taken = std::mem::replace(child, placeholder);
-                    state.depth += 1;
-                    *child = self.rewrite(taken, state);
-                    state.depth -= 1;
-                    Ok(())
-                });
                 rebuilt
             }
         }
@@ -1205,10 +1610,14 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         state: &mut FnState,
     ) -> TypedExpr {
         let mut saved_known: Vec<(usize, Option<Known>)> = Vec::new();
+        let mut saved_choice: Vec<(usize, Option<KnownChoice>)> = Vec::new();
         let mut saved_ctors: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut saved_ctor_known: Vec<(usize, Option<(usize, Known)>)> = Vec::new();
         let mut saved_ctor_tails: Vec<(usize, bool)> = Vec::new();
         let mut saved_fields: Vec<SavedFieldEntry> = Vec::new();
+        let mut saved_pure_agg: Vec<(usize, bool)> = Vec::new();
         let mut saved_mut: Vec<usize> = Vec::new();
+        let mut choice_slots: BTreeMap<usize, (Local, TypedExpr, Vec<Known>)> = BTreeMap::new();
         let mut new_bindings: Vec<(Local, TypedExpr)> = Vec::with_capacity(bindings.len());
 
         for (local, init) in bindings {
@@ -1242,6 +1651,31 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     }
                     let prev = state.env_known.insert(local.id, known);
                     saved_known.push((local.id, prev));
+                } else if let Some((tag_expr, arms)) =
+                    self.extract_choice_source(&rewritten_init, state)
+                {
+                    let tag_id = self.fresh_local_id();
+                    let tag_local = Local {
+                        id: tag_id,
+                        ty: Type::I64,
+                        name: format!("$fn_tag_{tag_id}"),
+                        mutable: false,
+                        span: local.span,
+                        provenance: Provenance::Generated,
+                    };
+                    let choice = KnownChoice {
+                        tag_local: tag_id,
+                        arms: arms.clone(),
+                        ty: local.ty.clone(),
+                        span: local.span,
+                    };
+                    let prev = state.env_choice.insert(local.id, choice);
+                    saved_choice.push((local.id, prev));
+                    choice_slots.insert(local.id, (tag_local, tag_expr, arms));
+                }
+                if let Some((case_id, known)) = self.extract_ctor_known(&rewritten_init, state) {
+                    let prev = state.env_ctor_known.insert(local.id, (case_id, known));
+                    saved_ctor_known.push((local.id, prev));
                 }
                 if !local.ty.needs_drop(&self.module.types()) {
                     let init_inner = unwrap_empty_block(&rewritten_init);
@@ -1267,6 +1701,20 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             if !state.disable_field_tracking {
                 self.record_field_knowns(local.id, &rewritten_init, state, &mut saved_fields);
             }
+            if !local.mutable && !state.mutated.contains(&local.id) {
+                let init_inner = unwrap_empty_block(&rewritten_init);
+                let is_pure_agg = match &init_inner.kind {
+                    TypedExprKind::Record(_) | TypedExprKind::Tuple(_) => {
+                        self.is_pure_binding_init(init_inner, state)
+                    }
+                    TypedExprKind::Local(src_id) => state.env_pure_agg.contains(src_id),
+                    _ => false,
+                };
+                if is_pure_agg {
+                    let existed = !state.env_pure_agg.insert(local.id);
+                    saved_pure_agg.push((local.id, existed));
+                }
+            }
             new_bindings.push((local, rewritten_init));
         }
 
@@ -1279,6 +1727,20 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         collect_locals(&rewritten_result, &mut live);
         let mut kept_rev: Vec<(Local, TypedExpr)> = Vec::with_capacity(new_bindings.len());
         for (local, init) in new_bindings.into_iter().rev() {
+            if let Some((tag_local, tag_expr, arms)) = choice_slots.remove(&local.id)
+                && live.contains(&tag_local.id)
+            {
+                state.changed = true;
+                if live.contains(&local.id) {
+                    let rebuilt =
+                        self.rebuild_choice_from_tag(tag_local.id, &arms, &local.ty, local.span);
+                    collect_locals(&rebuilt, &mut live);
+                    kept_rev.push((local, rebuilt));
+                }
+                collect_locals(&tag_expr, &mut live);
+                kept_rev.push((tag_local, tag_expr));
+                continue;
+            }
             if !local.mutable
                 && !live.contains(&local.id)
                 && self.is_pure_binding_init(&init, state)
@@ -1301,6 +1763,16 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 state.env_ctor_tails.remove(&id);
             }
         }
+        for (id, prev) in saved_ctor_known.into_iter().rev() {
+            match prev {
+                Some(entry) => {
+                    state.env_ctor_known.insert(id, entry);
+                }
+                None => {
+                    state.env_ctor_known.remove(&id);
+                }
+            }
+        }
         for (id, prev) in saved_ctors.into_iter().rev() {
             match prev {
                 Some(c) => {
@@ -1308,6 +1780,16 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 None => {
                     state.env_ctors.remove(&id);
+                }
+            }
+        }
+        for (id, prev) in saved_choice.into_iter().rev() {
+            match prev {
+                Some(c) => {
+                    state.env_choice.insert(id, c);
+                }
+                None => {
+                    state.env_choice.remove(&id);
                 }
             }
         }
@@ -1319,6 +1801,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 None => {
                     state.env_known.remove(&id);
                 }
+            }
+        }
+        for (id, existed) in saved_pure_agg.into_iter().rev() {
+            if !existed {
+                state.env_pure_agg.remove(&id);
             }
         }
         for (key, prev) in saved_fields.into_iter().rev() {
@@ -1583,6 +2070,110 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             return simplified;
         }
 
+        // PS06 (FP-C06) / PS19 (FP-K14): known tuple literal or tracked tuple local destructuring.
+        if let Some(simplified) = self.try_rule_g_tuple(&matched, &ty, span, state) {
+            return simplified;
+        }
+
+        // PS06 (FP-C04): known union local holding a known function payload (`Maybe<A -> B>`,
+        // `Result<A -> B, E>`, single-function-payload newtype union), including `ref` scrutinees.
+        let ctor_scrutinee = {
+            let mut e = unwrap_empty_block(&matched.value);
+            while let TypedExprKind::Borrow(place, false)
+            | TypedExprKind::BorrowOperand(place)
+            | TypedExprKind::ReferenceOperand(place)
+            | TypedExprKind::Dereference(place) = &e.kind
+            {
+                e = unwrap_empty_block(place);
+            }
+            if let TypedExprKind::Local(id) = e.kind
+                && !e.ty.has_user_drop(&self.module.types())
+            {
+                Some(id)
+            } else {
+                None
+            }
+        };
+        if let Some(id) = ctor_scrutinee
+            && let Some((case_id, known)) = state.env_ctor_known.get(&id).cloned()
+            && let Some(selected_idx) =
+                select_simple_union_arm(matched.local.id, &matched.arms, case_id)
+        {
+            let m_id = matched.local.id;
+            let arm = &matched.arms[selected_idx];
+            let alt = &arm.alternatives[0];
+            let body_mentions_m = expr_mentions_local(&arm.body, m_id);
+            let leaves = arm.body.ty != ty;
+            if !leaves && alt.bindings.is_empty() && !body_mentions_m {
+                state.changed = true;
+                state.depth += 1;
+                let body = self.rewrite(arm.body.clone(), state);
+                state.depth -= 1;
+                let mut res = self.as_value(body, state);
+                res.ty = ty;
+                return res;
+            }
+            let payload_binding = if !leaves && alt.bindings.len() == 1 && !body_mentions_m {
+                let (binding, proj) = &alt.bindings[0];
+                let proj_inner = match &proj.kind {
+                    TypedExprKind::Borrow(inner, false)
+                    | TypedExprKind::BorrowOperand(inner)
+                    | TypedExprKind::ReferenceOperand(inner) => inner.as_ref(),
+                    _ => proj,
+                };
+                let matches_payload = match &proj_inner.kind {
+                    TypedExprKind::UnionPayload { value, case_id: pc } if *pc == case_id => {
+                        let base = match &value.kind {
+                            TypedExprKind::Dereference(inner)
+                            | TypedExprKind::ReferenceOperand(inner) => inner.as_ref(),
+                            _ => value.as_ref(),
+                        };
+                        matches!(base.kind, TypedExprKind::Local(lid) if lid == m_id)
+                    }
+                    _ => false,
+                };
+                (!binding.mutable && matches_payload).then_some(binding)
+            } else {
+                None
+            };
+            if let Some(binding) = payload_binding {
+                let binding_known = if matches!(binding.ty, Type::Reference(_, false)) {
+                    known.with_outer_ty(binding.ty.clone(), binding.span, true)
+                } else {
+                    known
+                };
+                let prev_known = state.env_known.insert(binding.id, binding_known);
+                state.depth += 1;
+                let body = self.rewrite(arm.body.clone(), state);
+                state.depth -= 1;
+                match prev_known {
+                    Some(k) => {
+                        state.env_known.insert(binding.id, k);
+                    }
+                    None => {
+                        state.env_known.remove(&binding.id);
+                    }
+                }
+                if !expr_mentions_local(&body, binding.id) {
+                    state.changed = true;
+                    let mut res = self.as_value(body, state);
+                    res.ty = ty;
+                    return res;
+                }
+                if matched.arms.len() > 1 {
+                    state.changed = true;
+                    let mut kept_arm = matched.arms.swap_remove(selected_idx);
+                    kept_arm.body = body;
+                    matched.arms = vec![kept_arm];
+                    return TypedExpr {
+                        kind: TypedExprKind::Match(Box::new(matched)),
+                        ty,
+                        span,
+                    };
+                }
+            }
+        }
+
         // Rule G: known constructor local (`!needs_drop`) in scrutinee position.
         if let TypedExprKind::Local(id) = matched.value.kind
             && let Some(&case_id) = state.env_ctors.get(&id)
@@ -1669,6 +2260,145 @@ impl<'a, 'g> Simplifier<'a, 'g> {
     /// unit, or be reordered.
     fn owns_statement_temporary(&self, expr: &TypedExpr) -> bool {
         lends_temporary(self.module, expr, &self.module.types())
+    }
+
+    /// PS06 (FP-C06) / PS19 (FP-K14): collapses single-arm irrefutable destructuring of a known
+    /// tuple literal `(e0, e1, ...)` into direct `let` bindings, or propagates known function
+    /// fields from a tracked tuple local `let pair = (f, g); match pair with | (a, b) -> ...`.
+    fn try_rule_g_tuple(
+        &mut self,
+        matched: &TypedMatch,
+        ty: &Type,
+        span: Span,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        let [arm] = matched.arms.as_slice() else {
+            return None;
+        };
+        if arm.guard.is_some() || arm.body.ty != *ty {
+            return None;
+        }
+        let [alt] = arm.alternatives.as_slice() else {
+            return None;
+        };
+        let m_id = matched.local.id;
+        if expr_mentions_local(&arm.body, m_id) {
+            return None;
+        }
+        let steps_ok = alt.steps.iter().all(|step| {
+            matches!(
+                step,
+                PatternStep::Test(TypedExpr {
+                    kind: TypedExprKind::Binary(BinaryOp::Equal, lhs, rhs),
+                    ..
+                }) if matches!(rhs.kind, TypedExprKind::Unit)
+                    && matches!(
+                        &lhs.kind,
+                        TypedExprKind::Field(base, _)
+                            if matches!(base.kind, TypedExprKind::Local(id) if id == m_id)
+                    )
+            )
+        });
+        if !steps_ok {
+            return None;
+        }
+        let mut by_field: BTreeMap<usize, Local> = BTreeMap::new();
+        for (binding, proj) in &alt.bindings {
+            let TypedExprKind::Field(base, idx) = &proj.kind else {
+                return None;
+            };
+            if !matches!(base.kind, TypedExprKind::Local(id) if id == m_id) {
+                return None;
+            }
+            if by_field.insert(*idx, binding.clone()).is_some() {
+                return None;
+            }
+        }
+        match &matched.value.kind {
+            TypedExprKind::Tuple(elements) => {
+                if elements.iter().any(|e| self.owns_statement_temporary(e)) {
+                    return None;
+                }
+                let types = self.module.types();
+                // Avoid changing drop order when wildcard elements have `drop_runs_code`.
+                for (idx, elem) in elements.iter().enumerate() {
+                    if !by_field.contains_key(&idx) && elem.ty.drop_runs_code(&types) {
+                        return None;
+                    }
+                }
+                let mut bindings = Vec::with_capacity(elements.len());
+                for (idx, elem) in elements.iter().enumerate() {
+                    if let Some(binding) = by_field.remove(&idx) {
+                        bindings.push((binding, elem.clone()));
+                    } else if elem.ty.needs_drop(&types) || !self.is_pure_binding_init(elem, state)
+                    {
+                        let fresh = self.fresh_local_id();
+                        bindings.push((
+                            Local {
+                                id: fresh,
+                                ty: elem.ty.clone(),
+                                name: format!("$tuple_{fresh}"),
+                                mutable: false,
+                                span: elem.span,
+                                provenance: Provenance::Generated,
+                            },
+                            elem.clone(),
+                        ));
+                    }
+                }
+                if !by_field.is_empty() {
+                    return None;
+                }
+                state.changed = true;
+                state.depth += 1;
+                let res =
+                    self.rewrite_block(bindings, arm.body.clone(), ty.clone(), span, false, state);
+                state.depth -= 1;
+                Some(res)
+            }
+            TypedExprKind::Local(src_id)
+                if !state.disable_field_tracking
+                    && !by_field.is_empty()
+                    && by_field.values().all(|l| !l.mutable) =>
+            {
+                let mut field_knowns: Vec<(usize, Known)> = Vec::with_capacity(by_field.len());
+                for (&idx, binding) in &by_field {
+                    let known = state.env_fields.get(&(*src_id, vec![idx]))?.clone();
+                    field_knowns.push((binding.id, known));
+                }
+                let mut saved_known = Vec::with_capacity(field_knowns.len());
+                for (bid, known) in &field_knowns {
+                    saved_known.push((*bid, state.env_known.insert(*bid, known.clone())));
+                }
+                state.depth += 1;
+                let body = self.rewrite(arm.body.clone(), state);
+                state.depth -= 1;
+                for (bid, prev) in saved_known.into_iter().rev() {
+                    match prev {
+                        Some(k) => {
+                            state.env_known.insert(bid, k);
+                        }
+                        None => {
+                            state.env_known.remove(&bid);
+                        }
+                    }
+                }
+                let any_used = field_knowns
+                    .iter()
+                    .any(|(bid, _)| expr_mentions_local(&body, *bid));
+                if !any_used {
+                    for &idx in by_field.keys() {
+                        state.used_fields.insert((*src_id, vec![idx]));
+                    }
+                    state.changed = true;
+                    let mut res = self.as_value(body, state);
+                    res.ty = ty.clone();
+                    return Some(res);
+                }
+                None
+            }
+            _ => None,
+        }
     }
 
     fn try_rule_g_construct(
@@ -2198,6 +2928,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             };
         }
         let mut embedded: Vec<(usize, Known)> = Vec::new();
+        let mut embedded_choices: Vec<(usize, KnownChoice)> = Vec::new();
         let mut kept_caps: Vec<(Local, TypedExpr)> = Vec::new();
         for (param, cap) in orig_lambda.parameters[..caps.len()].iter().zip(&caps) {
             if !param.mutable
@@ -2206,11 +2937,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && param.ty == known.ty
             {
                 embedded.push((param.id, known));
+            } else if !param.mutable
+                && matches!(param.ty, Type::Function(..))
+                && let TypedExprKind::Local(cap_id) = cap.kind
+                && let Some(choice) = state.env_choice.get(&cap_id).cloned()
+                && param.ty == choice.ty
+            {
+                embedded_choices.push((param.id, choice));
             } else {
                 kept_caps.push((param.clone(), cap.clone()));
             }
         }
-        if embedded.is_empty() {
+        if embedded.is_empty() && embedded_choices.is_empty() {
             return TypedExpr {
                 kind: TypedExprKind::Closure(lambda_id, caps),
                 ty,
@@ -2218,18 +2956,29 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             };
         }
 
-        // Collect leaf locals from all embedded known captures in deterministic first-seen order.
+        // Collect leaf locals from all embedded known/choice captures in deterministic order.
         let mut leaf_order: Vec<(usize, Type, Span)> = Vec::new();
         let mut leaf_seen: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut add_leaf =
+            |simplifier: &mut Self, leaf_id: usize, leaf_ty: Type, leaf_span: Span| {
+                if let std::collections::btree_map::Entry::Vacant(e) = leaf_seen.entry(leaf_id) {
+                    let fresh_cap = simplifier.fresh_local_id();
+                    e.insert(fresh_cap);
+                    leaf_order.push((leaf_id, leaf_ty, leaf_span));
+                }
+            };
         for (_, known) in &embedded {
             let mut leaves = Vec::new();
             known.collect_local_leaves(&mut leaves);
             for (leaf_id, leaf_ty, leaf_span) in leaves {
-                if let std::collections::btree_map::Entry::Vacant(e) = leaf_seen.entry(leaf_id) {
-                    let fresh_cap = self.fresh_local_id();
-                    e.insert(fresh_cap);
-                    leaf_order.push((leaf_id, leaf_ty, leaf_span));
-                }
+                add_leaf(self, leaf_id, leaf_ty, leaf_span);
+            }
+        }
+        for (_, choice) in &embedded_choices {
+            let mut leaves = Vec::new();
+            choice.collect_local_leaves(&mut leaves);
+            for (leaf_id, leaf_ty, leaf_span) in leaves {
+                add_leaf(self, leaf_id, leaf_ty, leaf_span);
             }
         }
 
@@ -2302,6 +3051,30 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             ));
         }
 
+        let mut embedded_choice_entries: Vec<(Local, KnownChoice)> =
+            Vec::with_capacity(embedded_choices.len());
+        for (orig_id, mut choice) in embedded_choices {
+            choice.replace_local_leaves(&leaf_seen);
+            let fresh = self.fresh_local_id();
+            remap.insert(orig_id, fresh);
+            let orig_param = orig_lambda
+                .parameters
+                .iter()
+                .find(|p| p.id == orig_id)
+                .unwrap();
+            embedded_choice_entries.push((
+                Local {
+                    id: fresh,
+                    ty: orig_param.ty.clone(),
+                    name: orig_param.name.clone(),
+                    mutable: false,
+                    span: orig_param.span,
+                    provenance: Provenance::Generated,
+                },
+                choice,
+            ));
+        }
+
         let mut body = orig_lambda.body.clone();
         ce_inline::remap_expr(
             &mut body,
@@ -2321,6 +3094,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 .pending_mat
                 .insert(local.id, (known.clone(), false));
         }
+        for (local, choice) in &embedded_choice_entries {
+            lambda_state.env_choice.insert(local.id, choice.clone());
+        }
         let rewritten_body = self.rewrite(body, &mut lambda_state);
 
         // If any embedded capture with non-empty `bound` ended up materialized as a value inside
@@ -2330,7 +3106,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let aborted = embedded_entries.iter().any(|(l, _)| {
             lambda_state.pending_mat.get(&l.id).is_some_and(|(_, u)| *u)
                 || body_locals.contains(&l.id)
-        });
+        }) || embedded_choice_entries
+            .iter()
+            .any(|(l, _)| body_locals.contains(&l.id));
         if aborted
             || (!lambda_state.used_fields.is_empty()
                 && has_field_violation(&rewritten_body, &lambda_state.used_fields))
@@ -2393,6 +3171,17 @@ impl<'a, 'g> Simplifier<'a, 'g> {
 
         let mut done: Vec<TypedExpr> = Vec::new();
         let rewritten_head = self.rewrite_callee_head(head, state);
+        if groups.len() == 1
+            && let Some(rewritten_io) = self.try_rewrite_direct_io_call(
+                &rewritten_head,
+                &groups[0].0,
+                &groups[0].1,
+                groups[0].2,
+                state,
+            )
+        {
+            return rewritten_io;
+        }
         if let Some((head_hoist, known)) =
             self.extract_known_with_block(&rewritten_head, state, true)
         {
@@ -2409,6 +3198,27 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 in_scrutinee,
                 &group_types,
                 head_hoist,
+                &mut done,
+                state,
+            ) {
+                return applied;
+            }
+        } else if let Some((choice_hoist, choice)) =
+            self.extract_choice_callee(&rewritten_head, state)
+        {
+            let mut flat_args: Vec<TypedExpr> = Vec::new();
+            for (g_args, _, _) in &groups {
+                flat_args.extend(g_args.iter().cloned());
+            }
+            let (_, outer_ty, outer_span) = groups.last().unwrap();
+            if let Some(applied) = self.apply_known_choice(
+                choice,
+                flat_args,
+                false,
+                in_scrutinee,
+                outer_ty.clone(),
+                *outer_span,
+                choice_hoist,
                 &mut done,
                 state,
             ) {
@@ -2501,6 +3311,27 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     return applied;
                 }
             }
+        } else if !rhs_may_jump
+            && let Some((choice_hoist, choice)) = self.extract_choice_callee(&rewritten_head, state)
+        {
+            let mut all_args: Vec<TypedExpr> = Vec::new();
+            for (g_args, _, _) in &prefix_groups {
+                all_args.extend(g_args.iter().cloned());
+            }
+            all_args.push(rewritten_lhs.clone());
+            if let Some(applied) = self.apply_known_choice(
+                choice,
+                all_args,
+                true,
+                in_scrutinee,
+                ty.clone(),
+                span,
+                choice_hoist,
+                &mut done,
+                state,
+            ) {
+                return applied;
+            }
         }
 
         // Fallback: finish materializing callee head and rebuild original `Pipe` shape, reusing
@@ -2546,11 +3377,366 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     ..subst
                 };
             }
-            if state.env_known.contains_key(&id) {
+            if state.env_known.contains_key(&id) || state.env_choice.contains_key(&id) {
                 return head;
             }
         }
         self.rewrite(head, state)
+    }
+
+    /// PS06 (FP-C23): rewrites `IO.run (IO.thunk work)` or `IO.run (direct_fn args)` that appear
+    /// after inlining higher-order `IO` combinators directly into `work ()` / `lambda(args..., ())`.
+    fn try_rewrite_direct_io_call(
+        &mut self,
+        head: &TypedExpr,
+        raw_args: &[TypedExpr],
+        ty: &Type,
+        span: Span,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        if self.options.coverage || state.budget_exhausted || state.depth_limit_reached() {
+            return None;
+        }
+        let TypedExprKind::Function(FunctionRef::User(run_id)) = head.kind else {
+            return None;
+        };
+        if !io_direct::is_io_run(self.func(run_id)?) {
+            return None;
+        }
+        if self.watches {
+            let types = self.types();
+            if !self
+                .func(self.current_fn)
+                .is_some_and(|cur| io_direct::drops_unseen(cur, &types, &|_| None))
+            {
+                return None;
+            }
+        }
+        let [raw_action] = raw_args else {
+            return None;
+        };
+        let rewritten_action = self.rewrite(raw_action.clone(), state);
+        let types = self.types();
+        let (hoist_bindings, action_tail) = match rewritten_action.kind {
+            TypedExprKind::Block { bindings, result }
+                if bindings
+                    .iter()
+                    .all(|(l, _)| !l.ty.needs_drop(&self.module.types())) =>
+            {
+                (bindings, *result)
+            }
+            kind => (
+                Vec::new(),
+                TypedExpr {
+                    kind,
+                    ty: rewritten_action.ty,
+                    span: rewritten_action.span,
+                },
+            ),
+        };
+        let action_inner = io_direct::made(&action_tail);
+        let TypedExprKind::Call(inner_callee, inner_args) = &action_inner.kind else {
+            return None;
+        };
+        let TypedExprKind::Function(FunctionRef::User(inner_id)) = inner_callee.kind else {
+            return None;
+        };
+        let inner_func = self.func(inner_id)?;
+        if io_direct::is_io_thunk(inner_func)
+            && let [work] = inner_args.as_slice()
+        {
+            let valid_work = match &work.kind {
+                TypedExprKind::Closure(lid, caps) => {
+                    self.func(*lid)
+                        .is_some_and(|f| !f.is_once && !f.owned_captures)
+                        && (!self.watches
+                            || !caps.iter().any(|c| io_direct::seen_to_drop(&c.ty, &types)))
+                }
+                TypedExprKind::Function(FunctionRef::User(lid)) => self
+                    .func(*lid)
+                    .is_some_and(|f| !f.is_once && !f.owned_captures),
+                _ => false,
+            };
+            if valid_work {
+                state.changed = true;
+                let direct_call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(work.clone()),
+                        vec![TypedExpr {
+                            kind: TypedExprKind::Unit,
+                            ty: Type::Unit,
+                            span,
+                        }],
+                    ),
+                    ty: ty.clone(),
+                    span,
+                };
+                state.depth += 1;
+                let simplified = self.rewrite(direct_call, state);
+                state.depth -= 1;
+                return Some(wrap_bindings(hoist_bindings, simplified, span));
+            }
+        }
+        if inner_id < self.original_len
+            && let Some(direct) = io_direct::direct_io_function(inner_func, self.module)
+        {
+            let types = self.types();
+            let safe = inner_args.len() == direct.arity
+                && (!self.watches
+                    || !direct
+                        .captures
+                        .iter()
+                        .any(|c| io_direct::seen_to_drop(&c.ty, &types)))
+                && inner_args
+                    .iter()
+                    .enumerate()
+                    .all(|(i, a)| direct.sources.contains(&i) || io_direct::is_idle(a, &types));
+            if safe {
+                state.changed = true;
+                let mut passed = Vec::with_capacity(direct.sources.len() + 1);
+                for &source in &direct.sources {
+                    passed.push(inner_args[source].clone());
+                }
+                passed.push(TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Unit,
+                    span,
+                });
+                let direct_call = TypedExpr {
+                    kind: TypedExprKind::Call(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Function(FunctionRef::User(direct.lambda)),
+                            ty: direct.callee,
+                            span: inner_callee.span,
+                        }),
+                        passed,
+                    ),
+                    ty: ty.clone(),
+                    span,
+                };
+                state.depth += 1;
+                let simplified = self.rewrite(direct_call, state);
+                state.depth -= 1;
+                return Some(wrap_bindings(hoist_bindings, simplified, span));
+            }
+        }
+        None
+    }
+
+    fn extract_choice_callee(
+        &mut self,
+        head: &TypedExpr,
+        state: &mut FnState,
+    ) -> Option<(Vec<(Local, TypedExpr)>, KnownChoice)> {
+        if let TypedExprKind::Local(id) = head.kind
+            && let Some(choice) = state.env_choice.get(&id).cloned()
+        {
+            return Some((Vec::new(), choice));
+        }
+        let (tag_expr, arms) = self.extract_choice_source(head, state)?;
+        let tag_id = self.fresh_local_id();
+        let tag_local = Local {
+            id: tag_id,
+            ty: Type::I64,
+            name: format!("$fn_tag_{tag_id}"),
+            mutable: false,
+            span: head.span,
+            provenance: Provenance::Generated,
+        };
+        let choice = KnownChoice {
+            tag_local: tag_id,
+            arms,
+            ty: head.ty.clone(),
+            span: head.span,
+        };
+        Some((vec![(tag_local, tag_expr)], choice))
+    }
+
+    /// PS06 (FP-C05/FP-C22): expands a saturated call to a `KnownChoice` (`tag_local`, 2..=4
+    /// `Known` arms) into a tag comparison cascade with direct/inlined calls in each arm, staging
+    /// arguments once before the branch to preserve exact evaluation order and ownership.
+    #[allow(clippy::too_many_arguments)]
+    fn apply_known_choice(
+        &mut self,
+        choice: KnownChoice,
+        raw_args: Vec<TypedExpr>,
+        is_pipe: bool,
+        in_scrutinee: bool,
+        outer_ty: Type,
+        outer_span: Span,
+        mut head_hoist: Vec<(Local, TypedExpr)>,
+        done: &mut Vec<TypedExpr>,
+        state: &mut FnState,
+    ) -> Option<TypedExpr> {
+        if state.budget_exhausted || state.depth_limit_reached() || choice.arms.len() < 2 {
+            return None;
+        }
+        let mut total_nodes = choice.arms.len() * 4;
+        for arm in &choice.arms {
+            let func = self.func(arm.function)?;
+            if arm.bound.len() + raw_args.len() != func.parameters.len() {
+                return None;
+            }
+            if self.can_inline_function(arm.function, INLINE_BODY_NODES) {
+                total_nodes = total_nodes.saturating_add(self.func_nodes(arm.function));
+            }
+        }
+        if !state.can_add_nodes(total_nodes) {
+            return None;
+        }
+        if !head_hoist.is_empty() && raw_args.iter().any(|a| self.owns_statement_temporary(a)) {
+            return None;
+        }
+
+        let sat_args: Vec<TypedExpr> = if is_pipe {
+            let mut raw = raw_args;
+            let piped = raw.pop()?;
+            let piped = if !head_hoist.is_empty() {
+                self.stage_piped_before_hoist(piped, &mut head_hoist, state)?
+            } else {
+                piped
+            };
+            let mut out: Vec<TypedExpr> = raw.into_iter().map(|a| self.rewrite(a, state)).collect();
+            out.push(piped);
+            out
+        } else {
+            raw_args
+                .into_iter()
+                .map(|a| self.rewrite(a, state))
+                .collect()
+        };
+
+        let mut arg_bindings: Vec<(Local, TypedExpr)> = Vec::new();
+        let mut arg_refs: Vec<TypedExpr> = Vec::with_capacity(sat_args.len());
+        let mut ok = true;
+        for arg in &sat_args {
+            if self.owns_statement_temporary(arg) {
+                ok = false;
+                break;
+            }
+            if self.is_atom(arg, state).is_some() {
+                arg_refs.push(arg.clone());
+                continue;
+            }
+            match &arg.kind {
+                TypedExprKind::Borrow(place, is_mut) if is_field_only_place(place) => {
+                    arg_refs.push(TypedExpr {
+                        kind: TypedExprKind::Borrow(place.clone(), *is_mut),
+                        ty: arg.ty.clone(),
+                        span: arg.span,
+                    });
+                }
+                TypedExprKind::BorrowOperand(inner) if is_field_only_place(inner) => {
+                    arg_refs.push(arg.clone());
+                }
+                TypedExprKind::BorrowOperand(inner) if matches!(&arg.ty, Type::Reference(r, false) if **r == inner.ty) =>
+                {
+                    let tmp_id = self.fresh_local_id();
+                    let tmp_ty = inner.ty.clone();
+                    let tmp_local = Local {
+                        id: tmp_id,
+                        ty: tmp_ty.clone(),
+                        name: format!("$choice_arg_{tmp_id}"),
+                        mutable: false,
+                        span: inner.span,
+                        provenance: Provenance::Generated,
+                    };
+                    arg_bindings.push((tmp_local, (**inner).clone()));
+                    arg_refs.push(TypedExpr {
+                        kind: TypedExprKind::Borrow(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(tmp_id),
+                                ty: tmp_ty,
+                                span: arg.span,
+                            }),
+                            false,
+                        ),
+                        ty: arg.ty.clone(),
+                        span: arg.span,
+                    });
+                }
+                TypedExprKind::BorrowOperand(_) => {
+                    ok = false;
+                    break;
+                }
+                _ => {
+                    let tmp_id = self.fresh_local_id();
+                    let tmp_local = Local {
+                        id: tmp_id,
+                        ty: arg.ty.clone(),
+                        name: format!("$choice_arg_{tmp_id}"),
+                        mutable: false,
+                        span: arg.span,
+                        provenance: Provenance::Generated,
+                    };
+                    arg_bindings.push((tmp_local, arg.clone()));
+                    arg_refs.push(TypedExpr {
+                        kind: TypedExprKind::Local(tmp_id),
+                        ty: arg.ty.clone(),
+                        span: arg.span,
+                    });
+                }
+            }
+        }
+        if !ok {
+            if is_pipe {
+                let mut rest = sat_args;
+                rest.pop();
+                done.extend(rest);
+            } else {
+                done.extend(sat_args);
+            }
+            return None;
+        }
+
+        let group_types = vec![(arg_refs.len(), outer_ty.clone(), outer_span)];
+        let mut arm_exprs: Vec<TypedExpr> = Vec::with_capacity(choice.arms.len());
+        for arm in &choice.arms {
+            let applied = self.apply_already_rewritten(
+                arm.clone(),
+                arg_refs.clone(),
+                false,
+                in_scrutinee,
+                &group_types,
+                Vec::new(),
+                state,
+            )?;
+            arm_exprs.push(applied);
+        }
+
+        state.changed = true;
+        let mut dispatched = arm_exprs.pop().unwrap();
+        for (idx, arm_expr) in arm_exprs.into_iter().enumerate().rev() {
+            let cond = TypedExpr {
+                kind: TypedExprKind::Binary(
+                    BinaryOp::Equal,
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(choice.tag_local),
+                        ty: Type::I64,
+                        span: outer_span,
+                    }),
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Int(idx as u128),
+                        ty: Type::I64,
+                        span: outer_span,
+                    }),
+                ),
+                ty: Type::Bool,
+                span: outer_span,
+            };
+            dispatched = TypedExpr {
+                kind: TypedExprKind::If {
+                    condition: Box::new(cond),
+                    then_branch: Box::new(arm_expr),
+                    else_branch: Box::new(dispatched),
+                },
+                ty: outer_ty.clone(),
+                span: outer_span,
+            };
+        }
+        let mut pre = head_hoist;
+        pre.extend(arg_bindings);
+        Some(wrap_bindings(pre, dispatched, outer_span))
     }
 
     /// Rule C: applies `raw_args` (already rewritten ONLY if `is_pipe` for the last element) to
@@ -3196,7 +4382,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         // Trigger (1): callee is a `$lambda`.
         let trigger_lambda = func.module == "$lambda";
-        // Trigger (2): at least one function-typed parameter receives a known function value.
+        // Trigger (2): at least one function/union-fn/record-fn parameter receives a known value.
         let bound_fn = func.parameters[..known.bound.len()]
             .iter()
             .zip(&known.bound)
@@ -3205,10 +4391,19 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             .iter()
             .zip(args)
             .any(|(p, a)| {
-                !p.mutable
-                    && is_fn_or_ref_fn(&p.ty)
-                    && (self.extract_known(a, state).is_some()
-                        || matches!(&a.kind, TypedExprKind::Block { result, .. } if self.extract_known(result, state).is_some()))
+                if p.mutable {
+                    return false;
+                }
+                if is_fn_or_ref_fn(&p.ty) {
+                    return self.extract_call_arg_known(a, state).is_some()
+                        || matches!(a.kind, TypedExprKind::Local(id) if state.env_choice.contains_key(&id))
+                        || self.extract_choice_source(a, state).is_some()
+                        || matches!(&a.kind, TypedExprKind::Block { result, .. } if self.extract_known(result, state).is_some());
+                }
+                if is_union_or_ref(&p.ty) && self.extract_ctor_known(a, state).is_some() {
+                    return true;
+                }
+                is_record_or_tuple_or_ref(&p.ty) && self.arg_has_known_fields(a, state)
             });
         // Trigger (3): returns a function and result is immediately applied.
         let trigger_over = immediately_applied && is_fn_or_ref_fn(&func.signature.result);
@@ -3360,6 +4555,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
         let mut pre_slots: Vec<Option<(Local, TypedExpr)>> = Vec::new();
         let mut kind1_entries: Vec<(usize, Local, Known, Option<TypedExpr>)> = Vec::new();
+        let mut choice_entries: Vec<(usize, Local, KnownChoice)> = Vec::new();
+        let mut ctor_known_entries: Vec<(usize, (usize, Known))> = Vec::new();
+        let mut field_arg_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut subst_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut drop_binding_count: usize = 0;
         let mut kind5_drop_count: usize = 0;
@@ -3367,7 +4565,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut drop_order_unsafe = false;
         let mut added_mutated: Vec<usize> = Vec::new();
 
-        // Bind already-bound arguments from `known.bound` (all `!needs_drop` or `Known`).
+        // Bind already-bound arguments from `known.bound`.
         for (param, b_arg) in func.parameters[..bound_len].iter().zip(known.bound) {
             let fresh = self.fresh_local_id();
             remap.insert(param.id, fresh);
@@ -3390,6 +4588,41 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                             || !param_is_directly_borrowed(&func.body, param.id)) =>
                 {
                     subst_entries.push((fresh, atom.to_expr()));
+                }
+                KnownArg::ReadOnlyLocal(id, ty, span) if !param.mutable => {
+                    subst_entries.push((
+                        fresh,
+                        TypedExpr {
+                            kind: TypedExprKind::Local(id),
+                            ty,
+                            span,
+                        },
+                    ));
+                }
+                KnownArg::ReadOnlyLocal(id, ty, span) | KnownArg::ScopedLocal(id, ty, span) => {
+                    let local = Local {
+                        id: fresh,
+                        ty: param.ty.clone(),
+                        name: param.name.clone(),
+                        mutable: param.mutable,
+                        span: self.inlined.placed(copy, param.span),
+                        provenance: Provenance::Generated,
+                    };
+                    if param.mutable {
+                        added_mutated.push(fresh);
+                    }
+                    if param.ty.needs_drop(&self.module.types()) {
+                        drop_binding_count += 1;
+                        saw_kind6 = true;
+                    }
+                    pre_slots.push(Some((
+                        local,
+                        TypedExpr {
+                            kind: TypedExprKind::Local(id),
+                            ty,
+                            span,
+                        },
+                    )));
                 }
                 KnownArg::Atom(atom) => {
                     let local = Local {
@@ -3448,7 +4681,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             // Kind 1: known function value into immutable function / shared-ref-to-function param.
             if !param.mutable
                 && is_fn_or_ref_fn(&param.ty)
-                && let Some((hoisted, k)) = self.extract_known_with_block(&arg, state, true)
+                && let Some((hoisted, mut k)) = self.extract_call_arg_known(&arg, state)
                 && hoisted
                     .iter()
                     .all(|(l, _)| !l.ty.needs_drop(&self.module.types()))
@@ -3485,6 +4718,34 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     }
                     pre_slots.push(Some((hl, hi)));
                 }
+                // Stage any `ScopedLocal` captures into `pre_slots` so their drop timing matches
+                // the original call boundary exactly.
+                for b_arg in &mut k.bound {
+                    if let KnownArg::ScopedLocal(cap_id, cap_ty, cap_span) = b_arg {
+                        let staged_id = self.fresh_local_id();
+                        let staged_local = Local {
+                            id: staged_id,
+                            ty: cap_ty.clone(),
+                            name: format!("$cap_{staged_id}"),
+                            mutable: false,
+                            span: *cap_span,
+                            provenance: Provenance::Generated,
+                        };
+                        if cap_ty.needs_drop(&self.module.types()) {
+                            drop_binding_count += 1;
+                            saw_kind6 = true;
+                        }
+                        pre_slots.push(Some((
+                            staged_local,
+                            TypedExpr {
+                                kind: TypedExprKind::Local(*cap_id),
+                                ty: cap_ty.clone(),
+                                span: *cap_span,
+                            },
+                        )));
+                        *b_arg = KnownArg::ReadOnlyLocal(staged_id, cap_ty.clone(), *cap_span);
+                    }
+                }
                 let local = Local {
                     id: fresh,
                     ty: param.ty.clone(),
@@ -3494,6 +4755,27 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     provenance: Provenance::Generated,
                 };
                 kind1_entries.push((pre_slots.len(), local, k, orig_arg));
+                pre_slots.push(None);
+                continue;
+            }
+
+            // Kind 1b (PS06 FP-C05): `KnownChoice` function value into immutable function param.
+            if !param.mutable
+                && matches!(param.ty, Type::Function(..))
+                && let Some((choice_hoist, choice)) = self.extract_choice_callee(&arg, state)
+            {
+                for (hl, hi) in choice_hoist {
+                    pre_slots.push(Some((hl, hi)));
+                }
+                let local = Local {
+                    id: fresh,
+                    ty: param.ty.clone(),
+                    name: param.name.clone(),
+                    mutable: false,
+                    span: self.inlined.placed(copy, param.span),
+                    provenance: Provenance::Generated,
+                };
+                choice_entries.push((pre_slots.len(), local, choice));
                 pre_slots.push(None);
                 continue;
             }
@@ -3587,15 +4869,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 continue;
             }
 
-            // Never bind an unlowered `BorrowOperand` as a value (Kind 6).
-            if matches!(arg.kind, TypedExprKind::BorrowOperand(_)) {
-                return None;
-            }
-
             // Kind 4 (`Borrow` with complex place or mutable param) and Kind 6 (by-value binding).
             // Never place `BorrowOperand` inside a `Block` binding (only valid in call-arg slots).
             if matches!(arg.kind, TypedExprKind::BorrowOperand(_)) {
                 return None;
+            }
+            if !param.mutable {
+                if let Some(ctor_known) = self.extract_ctor_known(&arg, state) {
+                    ctor_known_entries.push((fresh, ctor_known));
+                }
+                if !state.disable_field_tracking && is_record_or_tuple_or_ref(&param.ty) {
+                    field_arg_entries.push((fresh, arg.clone()));
+                }
             }
             let is_kind4 = matches!(arg.kind, TypedExprKind::Borrow(..));
             if !is_kind4 && param.ty.needs_drop(&self.module.types()) {
@@ -3649,6 +4934,50 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 state.pending_mat.insert(local.id, (known.clone(), false)),
             ));
         }
+        let mut saved_choice = Vec::new();
+        for (_, local, choice) in &choice_entries {
+            saved_choice.push((local.id, state.env_choice.insert(local.id, choice.clone())));
+        }
+        let mut saved_ctor_known = Vec::new();
+        for (id, entry) in ctor_known_entries {
+            saved_ctor_known.push((id, state.env_ctor_known.insert(id, entry)));
+        }
+        let mut saved_fields: Vec<SavedFieldEntry> = Vec::new();
+        let mut saved_pure_agg: Vec<(usize, bool)> = Vec::new();
+        for (id, init) in &field_arg_entries {
+            let src_local = match &unwrap_empty_block(init).kind {
+                TypedExprKind::Local(src_id) => Some(*src_id),
+                TypedExprKind::Borrow(inner, false)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::ReferenceOperand(inner) => match inner.kind {
+                    TypedExprKind::Local(src_id) => Some(src_id),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(src_id) = src_local {
+                let copied: Vec<(Vec<usize>, Known)> = state
+                    .env_fields
+                    .iter()
+                    .filter(|&((k_id, _), _)| *k_id == src_id)
+                    .map(|((_, path), k)| (path.clone(), k.clone()))
+                    .collect();
+                for (path, k) in copied {
+                    let prev = state.env_fields.insert((*id, path.clone()), k);
+                    saved_fields.push(((*id, path), prev));
+                }
+                if state.env_pure_agg.contains(&src_id) {
+                    let existed = !state.env_pure_agg.insert(*id);
+                    saved_pure_agg.push((*id, existed));
+                }
+            } else {
+                self.record_field_knowns(*id, init, state, &mut saved_fields);
+                if self.is_pure_binding_init(init, state) {
+                    let existed = !state.env_pure_agg.insert(*id);
+                    saved_pure_agg.push((*id, existed));
+                }
+            }
+        }
         let mut saved_subst = Vec::new();
         for (id, expr) in subst_entries {
             saved_subst.push((id, state.env_subst.insert(id, expr)));
@@ -3677,8 +5006,19 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
         }
         let mut body_locals = BTreeSet::new();
-        if !kind1_entries.is_empty() {
+        if !kind1_entries.is_empty() || !choice_entries.is_empty() {
             collect_locals(&rewritten_body, &mut body_locals);
+        }
+        for (slot_idx, local, choice) in choice_entries.into_iter().rev() {
+            if body_locals.contains(&local.id) {
+                let rebuilt = self.rebuild_choice_from_tag(
+                    choice.tag_local,
+                    &choice.arms,
+                    &local.ty,
+                    local.span,
+                );
+                pre_slots[slot_idx] = Some((local, rebuilt));
+            }
         }
         // Process from highest `slot_idx` to lowest so inserting a staged temporary for a
         // borrowed callback never shifts the saved index of an unprocessed entry.
@@ -3741,6 +5081,41 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     ) {
                         pre_slots[slot_idx] = Some((local, mat));
                     }
+                }
+            }
+        }
+        for (id, existed) in saved_pure_agg.into_iter().rev() {
+            if !existed {
+                state.env_pure_agg.remove(&id);
+            }
+        }
+        for (key, prev) in saved_fields.into_iter().rev() {
+            match prev {
+                Some(k) => {
+                    state.env_fields.insert(key, k);
+                }
+                None => {
+                    state.env_fields.remove(&key);
+                }
+            }
+        }
+        for (id, prev) in saved_ctor_known.into_iter().rev() {
+            match prev {
+                Some(entry) => {
+                    state.env_ctor_known.insert(id, entry);
+                }
+                None => {
+                    state.env_ctor_known.remove(&id);
+                }
+            }
+        }
+        for (id, prev) in saved_choice.into_iter().rev() {
+            match prev {
+                Some(c) => {
+                    state.env_choice.insert(id, c);
+                }
+                None => {
+                    state.env_choice.remove(&id);
                 }
             }
         }
@@ -3818,6 +5193,79 @@ fn is_fn_or_ref_fn(ty: &Type) -> bool {
     }
 }
 
+fn is_union_or_ref(ty: &Type) -> bool {
+    match ty {
+        Type::Union(..) => true,
+        Type::Reference(inner, false) => matches!(inner.as_ref(), Type::Union(..)),
+        _ => false,
+    }
+}
+
+fn is_record_or_tuple_or_ref(ty: &Type) -> bool {
+    match ty {
+        Type::Record(..) | Type::Tuple(..) => true,
+        Type::Reference(inner, false) => {
+            matches!(inner.as_ref(), Type::Record(..) | Type::Tuple(..))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `target` appears in `expr` only in non-consuming read positions (indexing, length,
+/// shared borrow, comparison operand, or callee head of a call).
+fn local_only_read(expr: &TypedExpr, target: usize) -> bool {
+    fn is_place_of(mut expr: &TypedExpr, target: usize) -> bool {
+        loop {
+            match &expr.kind {
+                TypedExprKind::Local(id) => return *id == target,
+                TypedExprKind::Field(inner, _)
+                | TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+                _ => return false,
+            }
+        }
+    }
+    use TypedExprKind::*;
+    match &expr.kind {
+        Local(id) => *id != target,
+        Borrow(inner, false) | BorrowOperand(inner) | ReferenceOperand(inner) => {
+            is_place_of(inner, target) || local_only_read(inner, target)
+        }
+        Length(base) | StringLength(base) | UnionTag(base) => {
+            is_place_of(base, target) || local_only_read(base, target)
+        }
+        Index(base, idx) => {
+            (is_place_of(base, target) || local_only_read(base, target))
+                && local_only_read(idx, target)
+        }
+        Call(callee, args) => {
+            (is_place_of(callee, target) || local_only_read(callee, target))
+                && args.iter().all(|a| local_only_read(a, target))
+        }
+        Binary(
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual,
+            lhs,
+            rhs,
+        ) => {
+            (is_place_of(lhs, target) || local_only_read(lhs, target))
+                && (is_place_of(rhs, target) || local_only_read(rhs, target))
+        }
+        Binary(BinaryOp::Pipe, lhs, rhs) => {
+            (is_place_of(rhs, target) || local_only_read(rhs, target))
+                && local_only_read(lhs, target)
+        }
+        _ => expr
+            .children()
+            .into_iter()
+            .all(|c| local_only_read(c, target)),
+    }
+}
+
 fn fn_type_after(func: &CheckedFunction, bound: usize) -> Type {
     let remaining = &func.signature.parameters[bound..];
     if remaining.is_empty() {
@@ -3880,6 +5328,13 @@ fn field_place_path(mut expr: &TypedExpr) -> Option<(usize, Vec<usize>)> {
             }
             TypedExprKind::Field(inner, field) => {
                 rev.push(*field);
+                expr = inner;
+            }
+            TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Borrow(inner, false)
+                if !rev.is_empty() =>
+            {
                 expr = inner;
             }
             _ => return None,
@@ -4169,7 +5624,11 @@ fn union_tag_test_case(step: &PatternStep, match_local: usize) -> Option<usize> 
     let TypedExprKind::UnionTag(inner) = &lhs.kind else {
         return None;
     };
-    if !matches!(inner.kind, TypedExprKind::Local(id) if id == match_local) {
+    let inner_base = match &inner.kind {
+        TypedExprKind::Dereference(base) | TypedExprKind::ReferenceOperand(base) => base.as_ref(),
+        _ => inner.as_ref(),
+    };
+    if !matches!(inner_base.kind, TypedExprKind::Local(id) if id == match_local) {
         return None;
     }
     let TypedExprKind::Int(k) = rhs.kind else {

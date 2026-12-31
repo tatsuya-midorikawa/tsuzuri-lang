@@ -1858,6 +1858,32 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let target = (!local.mutable)
                 .then(|| call_specialization::target(expression, &self.known_closures, self.module))
                 .flatten();
+            let borrowed_callback_alias = !local.mutable
+                && !self.mutated_locals.contains(&local.id)
+                && matches!(
+                    expression.kind,
+                    TypedExprKind::Local(src_id)
+                        if self.borrowed_locals.contains(&src_id)
+                            && self.known_closures.contains_key(&src_id)
+                );
+            let mut field_targets = Vec::new();
+            if !local.mutable && !self.mutated_locals.contains(&local.id) {
+                self.collect_binding_field_closures(
+                    expression,
+                    &mut Vec::new(),
+                    &mut field_targets,
+                );
+            }
+            if borrowed_callback_alias {
+                let value = self.expression_mode(expression, false);
+                self.borrowed_locals.insert(local.id);
+                self.bind_local(local, &value);
+                if let Some(target) = target {
+                    self.known_closures.insert(local.id, target);
+                }
+                self.emit_early_frees(local.id);
+                continue;
+            }
             let previous = std::mem::replace(
                 &mut self.heap_initializer,
                 !self.staying.contains(&local.id),
@@ -1977,6 +2003,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.drop_scope(&temp_scope);
             if let Some(target) = target {
                 self.known_closures.insert(local.id, target);
+            }
+            for (path, field_target) in field_targets {
+                self.known_field_closures
+                    .insert((local.id, path), field_target);
             }
             self.emit_early_frees(local.id);
         }
@@ -7553,6 +7583,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> String {
         self.globals.closure_wrappers.insert(id);
         let name = self.globals.function_name(id);
+        if environment == "null" {
+            return format!("{{ ptr @tz.desc.{name}.{count}, ptr null }}");
+        }
         let value = self.value(format!(
             "insertvalue %tz.closure zeroinitializer, ptr @tz.desc.{name}.{count}, 0"
         ));
@@ -8116,6 +8149,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(result) = self.try_emit_direct_output(callee, arguments) {
             return result;
         }
+        if let Some(result) = self.try_emit_direct_io_call(callee, arguments) {
+            return result;
+        }
         if let Some(result) = self.try_emit_fused_string_join_call(callee, arguments) {
             return result;
         }
@@ -8483,6 +8519,163 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         value
     }
 
+    /// PS06 (FP-C06): collects known closure targets stored in fields of a record/tuple initializer
+    /// (or copied from an existing local) so passing `ref s` or `s` specializes on its callbacks.
+    fn collect_binding_field_closures(
+        &self,
+        expr: &TypedExpr,
+        path: &mut Vec<usize>,
+        out: &mut Vec<(Vec<usize>, ClosureTarget)>,
+    ) {
+        let mut inner = expr;
+        while let TypedExprKind::Block { bindings, result } = &inner.kind {
+            if !bindings.is_empty() {
+                break;
+            }
+            inner = result;
+        }
+        if path.is_empty()
+            && let TypedExprKind::Local(src_id) = inner.kind
+        {
+            for ((local_id, field_path), &target) in &self.known_field_closures {
+                if *local_id == src_id {
+                    out.push((field_path.clone(), target));
+                }
+            }
+            return;
+        }
+        if path.len() < 8 {
+            match &inner.kind {
+                TypedExprKind::Record(fields) if !inner.ty.has_user_drop(&self.module.types()) => {
+                    for (field_index, field_expr) in fields {
+                        path.push(*field_index);
+                        self.collect_binding_field_closures(field_expr, path, out);
+                        path.pop();
+                    }
+                    return;
+                }
+                TypedExprKind::Tuple(elements) => {
+                    for (index, elem_expr) in elements.iter().enumerate() {
+                        path.push(index);
+                        self.collect_binding_field_closures(elem_expr, path, out);
+                        path.pop();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if !path.is_empty()
+            && matches!(inner.ty, Type::Function(..))
+            && let Some(target) = call_specialization::target_with_fields(
+                inner,
+                &self.known_closures,
+                &self.known_field_closures,
+                self.module,
+            )
+        {
+            out.push((path.clone(), target));
+        }
+    }
+
+    /// PS06 (FP-C23): lowers `IO.run (f args...)` inside specialized higher-order `IO` combinators
+    /// directly to the lifted body of `f`'s `IO.thunk` without building an `IO` closure thunk.
+    fn try_emit_direct_io_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<String> {
+        if self.counted {
+            return None;
+        }
+        let TypedExprKind::Function(FunctionRef::User(run_id)) = callee.kind else {
+            return None;
+        };
+        if !io_direct::is_io_run(&self.module.functions[run_id]) {
+            return None;
+        }
+        let [action] = arguments else {
+            return None;
+        };
+        let (head, target, call_args, eval_order) = call_specialization::chained_closure_call(
+            action,
+            &self.known_closures,
+            &self.known_field_closures,
+            self.module,
+        )?;
+        if matches!(action.kind, TypedExprKind::Binary(BinaryOp::Pipe, ..)) && !self.is_place(head)
+        {
+            return None;
+        }
+        let direct =
+            io_direct::direct_io_function(&self.module.functions[target.function], self.module)?;
+        let types = self.module.types();
+        let watches = !self.globals.consuming_calls;
+        if watches
+            && (direct
+                .captures
+                .iter()
+                .any(|capture| io_direct::seen_to_drop(&capture.ty, &types))
+                || !io_direct::drops_unseen(self.function, &types, &|_| None))
+        {
+            return None;
+        }
+        let arg_ok = call_args.iter().enumerate().all(|(idx, arg)| {
+            direct.sources.contains(&(target.bound + idx)) || io_direct::is_idle(arg, &types)
+        });
+        if !arg_ok {
+            return None;
+        }
+        let env_count = direct
+            .sources
+            .iter()
+            .filter(|&&source| source < target.bound)
+            .count();
+        let lambda_target = ClosureTarget {
+            function: direct.lambda,
+            bound: env_count,
+        };
+        if !self.specializations.can_borrow(lambda_target, self.module)
+            || !self.closure_unaffected_by_iter(head, call_args.iter().copied())
+        {
+            return None;
+        }
+        let symbol = self.reserve_borrowed_symbol(lambda_target)?;
+        let mut borrowed = self.materialize_borrowed_call(head, target, symbol.clone(), &call_args);
+        borrowed.captures = direct.sources[..env_count]
+            .iter()
+            .map(|&source| borrowed.captures[source].clone())
+            .collect();
+        borrowed.target = lambda_target;
+        let mut operand_cleanup = Vec::new();
+        let mut evaluated: Vec<Option<String>> = vec![None; call_args.len()];
+        for &idx in &eval_order {
+            if !direct.sources.contains(&(target.bound + idx)) {
+                continue;
+            }
+            let arg = call_args[idx];
+            let val = if let TypedExprKind::BorrowOperand(operand) = &arg.kind {
+                self.operand_borrow(arg, operand, &mut operand_cleanup)
+            } else {
+                self.expression(arg)
+            };
+            evaluated[idx] = Some(val);
+        }
+        let mut passed_args: Vec<String> = direct.sources[env_count..]
+            .iter()
+            .map(|&source| {
+                evaluated[source - target.bound]
+                    .take()
+                    .expect("direct IO source argument evaluated")
+            })
+            .collect();
+        passed_args.push("0".to_owned());
+        let result = self.emit_borrowed_call(&borrowed, &passed_args);
+        self.release_operands(operand_cleanup);
+        self.finish_borrowed_call(&borrowed);
+        Some(result)
+    }
+
     /// `--report specialization` (GE19): the closure `callback`, which this call of `callee` knows,
     /// keeps its closure call for `reason`.
     fn report_excluded_callback(&self, callee: usize, callback: &TypedExpr, reason: Exclusion) {
@@ -8580,9 +8773,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         self.module,
                     )
                 {
-                    if matches!(cb_expr.kind, TypedExprKind::BorrowOperand(_)) {
-                        continue;
-                    }
                     let later: Vec<&TypedExpr> = trailing
                         .into_iter()
                         .chain(
@@ -9050,6 +9240,41 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 return value;
             }
             return self.expression(expression);
+        }
+        if let TypedExprKind::Tuple(elements) = &expression.kind {
+            let mut tuple = "zeroinitializer".to_owned();
+            for (pos, elem_expr) in elements.iter().enumerate() {
+                let sub: Vec<(Vec<usize>, ClosureTarget)> = active_paths
+                    .iter()
+                    .filter(|(path, _)| path.first() == Some(&pos))
+                    .map(|(path, target)| (path[1..].to_vec(), *target))
+                    .collect();
+                let value = if sub.is_empty() {
+                    self.expression(elem_expr)
+                } else {
+                    let mut child_path = full_path.to_vec();
+                    child_path.push(pos);
+                    let mut sub_later: Vec<&TypedExpr> = elements[pos + 1..].iter().collect();
+                    sub_later.extend_from_slice(later);
+                    self.eval_specialized_arg(
+                        elem_expr,
+                        &sub,
+                        &child_path,
+                        rule1_paths,
+                        &sub_later,
+                        callback_cleanup,
+                        operand_cleanup,
+                        owned_out,
+                        owned_temp_vals,
+                    )
+                };
+                tuple = self.value(format!(
+                    "insertvalue {} {tuple}, {} {value}, {pos}",
+                    self.ty(&expression.ty),
+                    self.ty(&elem_expr.ty)
+                ));
+            }
+            return self.mark_live(&expression.ty, tuple);
         }
         if let TypedExprKind::Record(fields) = &expression.kind {
             let mut record = "zeroinitializer".to_owned();

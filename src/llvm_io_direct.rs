@@ -25,20 +25,28 @@ use crate::check::{
 use crate::syntax::BinaryOp;
 
 /// A function whose body is exactly `IO.thunk` of a closure over its own parameters.
-struct Direct {
+pub(super) struct DirectIo {
     /// The lifted body of the closure, which takes the captures and then the unit argument.
-    lambda: usize,
-    callee: Type,
-    arity: usize,
+    pub(super) lambda: usize,
+    pub(super) callee: Type,
+    pub(super) arity: usize,
     /// The parameter of the function that each capture reads, in increasing order.
-    sources: Vec<usize>,
+    pub(super) sources: Vec<usize>,
     /// The captures as the lifted body declares them.
+    pub(super) captures: Vec<Local>,
+}
+
+struct LambdaInfo {
+    callee: Type,
     captures: Vec<Local>,
 }
 
 struct Plan {
     runs: BTreeSet<usize>,
-    direct: BTreeMap<usize, Direct>,
+    thunks: BTreeSet<usize>,
+    direct: BTreeMap<usize, DirectIo>,
+    /// `$lambda` functions eligible as the work closure of a direct `IO.run (IO.thunk work)`.
+    thunk_lambdas: BTreeMap<usize, LambdaInfo>,
     /// Whether the program has a value whose drop or reference count it can see (`watched`).
     watches: bool,
 }
@@ -84,9 +92,32 @@ impl Plan {
             .enumerate()
             .filter_map(|(id, function)| Some((id, direct(function, &thunks, module)?)))
             .collect();
+        let thunk_lambdas: BTreeMap<_, _> = module
+            .functions
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| {
+                body.module == "$lambda"
+                    && !body.is_once
+                    && !body.owned_captures
+                    && body.parameters.len() == body.capture_count + 1
+                    && body.parameters[body.capture_count].ty == Type::Unit
+            })
+            .map(|(id, body)| {
+                (
+                    id,
+                    LambdaInfo {
+                        callee: body.signature.as_type(),
+                        captures: body.parameters[..body.capture_count].to_vec(),
+                    },
+                )
+            })
+            .collect();
         let mut plan = Self {
             runs,
+            thunks,
             direct,
+            thunk_lambdas,
             watches: false,
         };
         let types = module.types();
@@ -105,14 +136,25 @@ impl Plan {
                     .iter()
                     .any(|capture| seen_to_drop(&capture.ty, &types))
             });
+            plan.thunk_lambdas.retain(|_, info| {
+                !info
+                    .captures
+                    .iter()
+                    .any(|capture| seen_to_drop(&capture.ty, &types))
+            });
         }
-        (!plan.direct.is_empty()).then_some(plan)
+        let has_any = !plan.direct.is_empty()
+            || module
+                .functions
+                .iter()
+                .any(|function| plan.contains_run(&function.body, &types));
+        has_any.then_some(plan)
     }
 
     /// The function whose `IO` value `expression` makes and runs, when its body can be called
     /// instead: `IO.run (f a1 ... an)`, where an argument that the closure does not capture can be
     /// left out.
-    fn run(&self, expression: &TypedExpr, types: &TypeContext<'_>) -> Option<&Direct> {
+    fn run(&self, expression: &TypedExpr, types: &TypeContext<'_>) -> Option<&DirectIo> {
         let (run, [action]) = user_call(expression)? else {
             return None;
         };
@@ -128,8 +170,32 @@ impl Plan {
         .then_some(direct)
     }
 
+    /// Direct `IO.run (IO.thunk work)` where `work` is an eligible `$lambda` closure or function.
+    fn direct_thunk(&self, expression: &TypedExpr) -> Option<(usize, &LambdaInfo)> {
+        let (run, [action]) = user_call(expression)? else {
+            return None;
+        };
+        if !self.runs.contains(&run) {
+            return None;
+        }
+        let (thunk, [work]) = user_call(made(action))? else {
+            return None;
+        };
+        if !self.thunks.contains(&thunk) {
+            return None;
+        }
+        let (lambda, capture_len) = match &work.kind {
+            TypedExprKind::Closure(id, captured) => (*id, captured.len()),
+            TypedExprKind::Function(FunctionRef::User(id)) => (*id, 0),
+            _ => return None,
+        };
+        let info = self.thunk_lambdas.get(&lambda)?;
+        (info.captures.len() == capture_len).then_some((lambda, info))
+    }
+
     fn contains_run(&self, expression: &TypedExpr, types: &TypeContext<'_>) -> bool {
         self.run(expression, types).is_some()
+            || self.direct_thunk(expression).is_some()
             || expression
                 .children()
                 .into_iter()
@@ -147,7 +213,7 @@ impl Plan {
                 ..
             } => self.ends_in_run(then_branch, types) || self.ends_in_run(else_branch, types),
             TypedExprKind::Match(m) => m.arms.iter().any(|arm| self.ends_in_run(&arm.body, types)),
-            _ => self.run(expression, types).is_some(),
+            _ => self.run(expression, types).is_some() || self.direct_thunk(expression).is_some(),
         }
     }
 
@@ -158,11 +224,24 @@ impl Plan {
         expression: &'a TypedExpr,
         types: &TypeContext<'_>,
     ) -> Option<&'a [TypedExpr]> {
-        self.run(expression, types)?;
+        if self.run(expression, types).is_some() {
+            let (_, [action]) = user_call(expression)? else {
+                return None;
+            };
+            return Some(user_call(action)?.1);
+        }
+        self.direct_thunk(expression)?;
         let (_, [action]) = user_call(expression)? else {
             return None;
         };
-        Some(user_call(action)?.1)
+        let (_, [work]) = user_call(made(action))? else {
+            return None;
+        };
+        match &work.kind {
+            TypedExprKind::Closure(_, captured) => Some(captured.as_slice()),
+            TypedExprKind::Function(FunctionRef::User(_)) => Some(&[]),
+            _ => None,
+        }
     }
 
     /// Replaces the calls in `expression`, part of the body of `function`. A call at the end of the
@@ -209,6 +288,59 @@ impl Plan {
             }
         }
         if tail && !jumps {
+            return;
+        }
+        if let Some((lambda, info)) = self.direct_thunk(expression) {
+            let jumping = tail && lambda == function;
+            let TypedExprKind::Call(_, action) =
+                std::mem::replace(&mut expression.kind, TypedExprKind::Unit)
+            else {
+                unreachable!("`direct_thunk` matched a call")
+            };
+            let action = action.into_iter().next().expect("IO.run has one argument");
+            let action = unwrap_made_owned(action);
+            let TypedExprKind::Call(callee, thunk_args) = action.kind else {
+                unreachable!("`direct_thunk` matched IO.thunk call")
+            };
+            let work = thunk_args
+                .into_iter()
+                .next()
+                .expect("IO.thunk has one argument");
+            let captured = match work.kind {
+                TypedExprKind::Closure(_, captured) => captured,
+                TypedExprKind::Function(FunctionRef::User(_)) => Vec::new(),
+                _ => unreachable!("`direct_thunk` matched closure or user function"),
+            };
+            let mut passed = Vec::with_capacity(captured.len() + 1);
+            for (mut argument, capture) in captured.into_iter().zip(&info.captures) {
+                if jumping
+                    && crate::self_tail::forwards_shared_borrow(
+                        &capture.ty,
+                        &argument,
+                        capture,
+                        types,
+                    )
+                {
+                    argument = TypedExpr {
+                        kind: TypedExprKind::Local(capture.id),
+                        ..argument
+                    };
+                }
+                passed.push(argument);
+            }
+            passed.push(TypedExpr {
+                kind: TypedExprKind::Unit,
+                ty: Type::Unit,
+                span: expression.span,
+            });
+            expression.kind = TypedExprKind::Call(
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Function(FunctionRef::User(lambda)),
+                    ty: info.callee.clone(),
+                    span: callee.span,
+                }),
+                passed,
+            );
             return;
         }
         let Some(direct) = self.run(expression, types) else {
@@ -319,17 +451,29 @@ fn unseen<'a>(
         .all(|child| unseen(child, types, unmade))
 }
 
+/// Whether `function` is an instance of `std::IO.run`.
+pub(super) fn is_io_run(function: &CheckedFunction) -> bool {
+    is_io_operation(function, "run")
+}
+
+/// Whether `function` is an instance of `std::IO.thunk`.
+pub(super) fn is_io_thunk(function: &CheckedFunction) -> bool {
+    is_io_operation(function, "thunk")
+}
+
+fn is_io_operation(function: &CheckedFunction, name: &str) -> bool {
+    function.origin.module == ModuleOrigin::Std
+        && function.module == "IO"
+        && function.name.split(".$mono.").next() == Some(name)
+}
+
 /// The instances of `name` in the standard library's `IO`, whatever the program calls `IO`.
 fn io_operation(module: &CheckedModule, name: &str) -> BTreeSet<usize> {
     module
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, function)| {
-            function.origin.module == ModuleOrigin::Std
-                && function.module == "IO"
-                && function.name.split(".$mono.").next() == Some(name)
-        })
+        .filter(|(_, function)| is_io_operation(function, name))
         .map(|(id, _)| id)
         .collect()
 }
@@ -344,17 +488,68 @@ fn user_call(expression: &TypedExpr) -> Option<(usize, &[TypedExpr])> {
     }
 }
 
+/// What a function body makes: the body without the blocks that bind nothing and the match of `()`
+/// that `\() -> ...` turns into.
+pub(super) fn made(body: &TypedExpr) -> &TypedExpr {
+    match &body.kind {
+        TypedExprKind::Block { bindings, result } if bindings.is_empty() => made(result),
+        TypedExprKind::Match(m) if is_unit_match(m) => made(&m.arms[0].body),
+        _ => body,
+    }
+}
+
+fn is_unit_match(m: &TypedMatch) -> bool {
+    let [arm] = m.arms.as_slice() else {
+        return false;
+    };
+    let [alternative] = arm.alternatives.as_slice() else {
+        return false;
+    };
+    matches!(m.value.kind, TypedExprKind::Local(_) | TypedExprKind::Unit)
+        && m.value.ty == Type::Unit
+        && arm.guard.is_none()
+        && alternative.bindings.is_empty()
+        && alternative.steps.iter().all(|step| {
+            matches!(step, PatternStep::Test(TypedExpr { kind: TypedExprKind::Binary(BinaryOp::Equal, left, right), .. })
+                if matches!(left.kind, TypedExprKind::Local(_)) && matches!(right.kind, TypedExprKind::Unit))
+        })
+}
+
+/// Analyzes `function` as a direct `IO` producer whose body is `IO.thunk` of a `$lambda` closure
+/// over its own parameters (PS06 FP-C23: shared by `llvm_io_direct`, `llvm_simplify`, and
+/// `emitter_expr`).
+pub(super) fn direct_io_function(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+) -> Option<DirectIo> {
+    let (thunk, [work]) = user_call(made(&function.body))? else {
+        return None;
+    };
+    if !is_io_thunk(&module.functions[thunk]) {
+        return None;
+    }
+    direct_from_work(function, work, module)
+}
+
 fn direct(
     function: &CheckedFunction,
     thunks: &BTreeSet<usize>,
     module: &CheckedModule,
-) -> Option<Direct> {
+) -> Option<DirectIo> {
     let (thunk, [work]) = user_call(made(&function.body))? else {
         return None;
     };
     if !thunks.contains(&thunk) {
         return None;
     }
+    direct_from_work(function, work, module)
+}
+
+fn direct_from_work(
+    function: &CheckedFunction,
+    work: &TypedExpr,
+    module: &CheckedModule,
+) -> Option<DirectIo> {
     let (lambda, captured) = match &work.kind {
         TypedExprKind::Closure(id, captured) => (*id, captured.as_slice()),
         TypedExprKind::Function(FunctionRef::User(id)) => (*id, &[][..]),
@@ -387,7 +582,7 @@ fn direct(
         }
         sources.push(source);
     }
-    Some(Direct {
+    Some(DirectIo {
         lambda,
         callee: body.signature.as_type(),
         arity: function.parameters.len(),
@@ -396,36 +591,27 @@ fn direct(
     })
 }
 
-/// What a function body makes: the body without the blocks that bind nothing and the match of `()`
-/// that `\() -> ...` turns into.
-fn made(body: &TypedExpr) -> &TypedExpr {
-    match &body.kind {
-        TypedExprKind::Block { bindings, result } if bindings.is_empty() => made(result),
-        TypedExprKind::Match(m) if is_unit_match(m) => made(&m.arms[0].body),
-        _ => body,
+fn unwrap_made_owned(mut body: TypedExpr) -> TypedExpr {
+    loop {
+        body = match body.kind {
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => *result,
+            TypedExprKind::Match(m) if is_unit_match(&m) => {
+                m.arms.into_iter().next().expect("unit match arm").body
+            }
+            kind => {
+                return TypedExpr {
+                    kind,
+                    ty: body.ty,
+                    span: body.span,
+                };
+            }
+        };
     }
-}
-
-fn is_unit_match(m: &TypedMatch) -> bool {
-    let [arm] = m.arms.as_slice() else {
-        return false;
-    };
-    let [alternative] = arm.alternatives.as_slice() else {
-        return false;
-    };
-    matches!(m.value.kind, TypedExprKind::Local(_) | TypedExprKind::Unit)
-        && m.value.ty == Type::Unit
-        && arm.guard.is_none()
-        && alternative.bindings.is_empty()
-        && alternative.steps.iter().all(|step| {
-            matches!(step, PatternStep::Test(TypedExpr { kind: TypedExprKind::Binary(BinaryOp::Equal, left, right), .. })
-                if matches!(left.kind, TypedExprKind::Local(_)) && matches!(right.kind, TypedExprKind::Unit))
-        })
 }
 
 /// Whether leaving out the evaluation of `argument` changes nothing: it has no effect, and dropping
 /// its value does nothing.
-fn is_idle(argument: &TypedExpr, types: &TypeContext<'_>) -> bool {
+pub(super) fn is_idle(argument: &TypedExpr, types: &TypeContext<'_>) -> bool {
     matches!(
         argument.kind,
         TypedExprKind::Unit
