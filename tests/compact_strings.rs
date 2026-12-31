@@ -715,3 +715,42 @@ fn large_interpolation_marks_write_helpers_noinline_and_small_ones_do_not() {
         );
     }
 }
+
+#[test]
+fn ps17_bulk_string_utf8_format_and_integer_ir_are_deterministic_and_masked() {
+    let source = r#"export def shape :: i64 -> i64u -> i64
+fn shape signed_n unsigned_n =
+    let base = "  Hello caf\u00e9 \u3042\uD83D\uDE00  "
+    let trimmed = String.trim base
+    let lowered = String.lower trimmed
+    let uppered = String.upper lowered
+    let replaced = String.replace "ll" "LL" uppered
+    let repeated = String.repeat 5 "ab"
+    let pfx = if String.has_pfx "ab" repeated then 1 else 0
+    let sfx = if String.has_sfx "ab" repeated then 2 else 0
+    let u8_text = Utf8String.repeat 9 u8"a\u{00e9}\u{65e5}\u{1f600}"
+    let u8_cnt = Utf8String.count_chars u8_text
+    let u8_low = Utf8String.lower u8_text
+    let spec = Maybe.get (Format.parse "*^12")
+    let padded = Format.pad spec (strdup "\uD83D\uDE00")
+    let ints = $"{signed_n}|{unsigned_n}|{0i64}"
+    replaced.length + u8_cnt + u8_low.length + padded.length + ints.length + pfx + sfx
+"#;
+    for (wasm, simd) in [(false, false), (true, false), (true, true)] {
+        let ir = emit(source, StringForm::Compact, wasm, simd);
+        let uses = raw_word_uses(&ir);
+        assert!(
+            uses.is_empty(),
+            "wasm={wasm} simd={simd}\n{}",
+            uses.join("\n")
+        );
+        assert!(
+            ir.contains("@tz.integer.pairs"),
+            "integer formatting retains Digits100 pair table (wasm={wasm} simd={simd})"
+        );
+        assert!(
+            ir.contains("call i64 @llvm.ctpop."),
+            "Utf8String.count_chars lowers popcount for SIMD/SWAR continuation counting (wasm={wasm} simd={simd})"
+        );
+    }
+}

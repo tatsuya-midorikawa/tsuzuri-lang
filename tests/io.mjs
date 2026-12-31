@@ -1731,6 +1731,97 @@ def main :: unit -> i32 = \\() ->
   } finally {
     rmSync(pm26Dir, { recursive: true, force: true });
   }
+
+  // PS17 (FP-K17): zero-allocation IO.puts loop (SSO/literals/integers/bool) and concurrent
+  // multi-threaded IO.puts atomicity across short (stack buffer) and long (heap Vec) lines.
+  const ps17Dir = mkdtempSync(join(tmpdir(), "tsuzuri-io-ps17-"));
+  try {
+    const zeroDir = join(ps17Dir, "zero");
+    const concDir = join(ps17Dir, "conc");
+    mkdirSync(zeroDir, { recursive: true });
+    mkdirSync(concDir, { recursive: true });
+    const zeroAllocSrc = join(zeroDir, "Main.tz");
+    writeFileSync(zeroAllocSrc, `def main :: unit -> i32 = \\() ->
+    let s0 = ""
+    let s15 = "0123456789abcde"
+    let s12 = "caf\\u00e9\\u65e5\\u672c"
+    let n_min: i64 = -9223372036854775807il - 1il
+    let n_zero: i64 = 0il
+    let u_max: i64u = 18446744073709551615ul
+    let a0 = Alloc.snapshot ()
+    for _ in 0il ..< 64il do
+        IO.puts s0
+        IO.puts s15
+        IO.puts s12
+        IO.puts "literal"
+        IO.puts n_min
+        IO.puts n_zero
+        IO.puts u_max
+        IO.puts true
+    let d0 = Alloc.since a0
+    let long500 = String.repeat 50 "0123456789"
+    let long1200 = String.repeat 120 "0123456789"
+    let a1 = Alloc.snapshot ()
+    IO.puts long500
+    IO.puts long1200
+    let bad = IO.try_puts "\\uD800"
+    let d1 = Alloc.since a1
+    let bad_ok = match bad with | Result.Error IO.InvalidEncoding -> 1 | _ -> 0
+    IO.eputs $"{d0.allocs},{d0.frees},{d1.allocs - d1.frees},{bad_ok}"
+    0
+`);
+    const concurrentPutsSrc = join(concDir, "Main.tz");
+    writeFileSync(concurrentPutsSrc, `io def worker :: ref i64 -> i64 -> i64 = \\_shared id ->
+    let tag = if id == 0 then "A" elif id == 1 then "B" elif id == 2 then "C" else "D"
+    let short_line = String.repeat 48 tag
+    let long_line = String.repeat 700 tag
+    for i in 0il ..< 250il do
+        if i % 5 == 0 then IO.puts long_line
+        else IO.puts short_line
+    250
+
+def main :: unit -> i32 = \\() ->
+    let shared = 0il
+    let counts = Routine.scope (ref shared) 4 (\\s i -> worker s i)
+    let mut total = 0il
+    for c in counts do total += c
+    IO.eputs total
+    0
+`);
+    for (const opt of ["-O0", "-O3"]) {
+      const zeroExe = join(ps17Dir, `zero${opt}${exeSuffix}`);
+      execute(compiler, ["build", zeroAllocSrc, "--allocator", "counting", opt, "-o", zeroExe]);
+      const zeroRes = execute(zeroExe, []);
+      assert.equal(zeroRes.stderr.trim(), "0,0,0,1", `PS17 IO.puts zero-alloc loop (${opt}): ${zeroRes.stderr}`);
+      const outLines = zeroRes.stdout.split("\n");
+      assert.equal(outLines.length, 64 * 8 + 3, `PS17 IO.puts line count (${opt})`);
+      assert.equal(outLines[1], "0123456789abcde");
+      assert.equal(outLines[2], "café日本");
+      assert.equal(outLines[4], "-9223372036854775808");
+      assert.equal(outLines[6], "18446744073709551615");
+      assert.equal(outLines[64 * 8], "0123456789".repeat(50));
+      assert.equal(outLines[64 * 8 + 1], "0123456789".repeat(120));
+
+      const concExe = join(ps17Dir, `conc${opt}${exeSuffix}`);
+      execute(compiler, ["build", concurrentPutsSrc, opt, "-o", concExe]);
+      const concRes = execute(concExe, []);
+      assert.equal(concRes.stderr.trim(), "1000", `PS17 concurrent IO.puts count (${opt})`);
+      const lines = concRes.stdout.split("\n");
+      assert.equal(lines.at(-1), "", `PS17 concurrent IO.puts trailing newline (${opt})`);
+      lines.pop();
+      assert.equal(lines.length, 1000, `PS17 concurrent IO.puts total lines (${opt})`);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        assert.ok(line.length === 48 || line.length === 700, `PS17 concurrent IO.puts split line #${i} len=${line.length} (${opt})`);
+        const ch = line[0];
+        assert.ok(ch === "A" || ch === "B" || ch === "C" || ch === "D", `PS17 concurrent IO.puts bad char (${opt})`);
+        assert.equal(line, ch.repeat(line.length), `PS17 concurrent IO.puts interleaved line #${i} (${opt})`);
+      }
+    }
+    console.log("IO: PS17 zero-alloc IO.puts loop and concurrent multi-threaded line atomicity passed at -O0 and -O3");
+  } finally {
+    rmSync(ps17Dir, { recursive: true, force: true });
+  }
   console.log("IO: EOF/CRLF/long lines, encoding/errors, ABI guards, composition, interactive prompts, object linking and ASan/UBSan zero-live allocations passed");
 } finally {
   rmSync(root, { recursive: true, force: true });

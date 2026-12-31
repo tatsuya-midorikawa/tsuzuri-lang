@@ -3828,3 +3828,228 @@ test "PM32 balanced allocations across native, wasm32, and wasm64" =
         }
     }
 }
+
+#[test]
+fn ps17_bulk_string_utf8_format_boundaries_and_simd_char_count() {
+    let source = r#"def eq_i64 :: own i64 -> own i64 -> unit = \expected actual ->
+    Test.equal (ref expected) (ref actual)
+
+def eq_str :: ref string -> ref string -> unit = \expected actual ->
+    Test.equal expected actual
+
+def eq_u8 :: ref utf8string -> ref utf8string -> unit = \expected actual ->
+    Test.equal expected actual
+
+def ref_count_chars :: ref utf8string -> i64 = \text ->
+    let mut i = 0i64
+    let mut n = 0i64
+    while i < text.length do
+        match Utf8String.decode_at i text with
+        | (_, next) ->
+            i = next
+            n = n + 1
+    n
+
+test "PS17 Phase 1: String.replace, repeat, trim, has_pfx/has_sfx, lower/upper, Format.pad, and integer formatting boundaries" =
+    // 1. String.replace: 0 matches, 1..32 matches, >32 overflow matches, empty needle, empty replacement,
+    //    Latin-1 (0x80..0xFF), UTF-16 BMP, surrogate pairs, and lone surrogates.
+    eq_str "abcdef" (String.replace "zz" "XX" "abcdef")
+    eq_str "baNANA" (String.replace "na" "NA" "banana")
+    eq_str "ba" (String.replace "na" "" "banana")
+    eq_str "caf\u00e9-caf\u00e9" (String.replace "::" "-" "caf\u00e9::caf\u00e9")
+    eq_str "\u3042[\uD83D\uDE00]\u3044" (String.replace "::" "\uD83D\uDE00" "\u3042[::]\u3044")
+    eq_str "A\uD800B\uD800C" (String.replace "--" "\uD800" "A--B--C")
+    eq_str "A--B" (String.replace "\uD800\uD800" "--" "A\uD800\uD800B")
+    eq_str "-a-b-c-" (String.replace "" "-" "abc")
+    eq_str "abc" (String.replace "" "" "abc")
+    eq_str "xy" (String.replace "" "xy" "")
+    let many_in = String.repeat 45 "ab::"
+    let many_out = String.replace "::" "==" many_in
+    eq_str (String.repeat 45 "ab==") many_out
+    let many_del = String.replace "::" "" many_in
+    eq_str (String.repeat 45 "ab") many_del
+
+    // 2. String.repeat exponential doubling across 0..=100 and all encodings including lone surrogates.
+    eq_str "" (String.repeat 0 "abc")
+    eq_str "" (String.repeat 5 "")
+    eq_str "abc" (String.repeat 1 "abc")
+    eq_str "abcabc" (String.repeat 2 "abc")
+    eq_str "abcabcabc" (String.repeat 3 "abc")
+    eq_str "abababab" (String.repeat 4 "ab")
+    eq_str "zzzzzzz" (String.repeat 7 "z")
+    eq_str "\u00e9\u00e9\u00e9\u00e9\u00e9" (String.repeat 5 "\u00e9")
+    eq_str "\u3042\uD83D\uDE00\u3042\uD83D\uDE00\u3042\uD83D\uDE00" (String.repeat 3 "\u3042\uD83D\uDE00")
+    eq_str "\uD800\uD800\uD800" (String.repeat 3 "\uD800")
+    eq_i64 300 (String.repeat 100 "xyz").length
+
+    // 3. String.trim / trim_start / trim_end: empty, already trimmed, all-whitespace, U+00A0 preserved.
+    eq_str "" (String.trim "")
+    eq_str "" (String.trim " \t\r\n ")
+    eq_str "plain" (String.trim "plain")
+    eq_str "\u00a0hi\u00a0" (String.trim " \t\u00a0hi\u00a0\n ")
+    eq_str "hi  " (String.trim_start "  hi  ")
+    eq_str "hi" (String.trim_start "hi")
+    eq_str "" (String.trim_start "   ")
+    eq_str "  hi" (String.trim_end "  hi  ")
+    eq_str "hi" (String.trim_end "hi")
+    eq_str "" (String.trim_end "   ")
+
+    // 4. String.has_pfx / has_sfx across lengths 0, 1, 2, equal, longer, Latin-1/UTF-16.
+    Test.is_true (String.has_pfx "" "abc")
+    Test.is_true (String.has_pfx "a" "abc")
+    Test.is_true (String.has_pfx "ab" "abc")
+    Test.is_true (String.has_pfx "abc" "abc")
+    Test.is_true (!(String.has_pfx "abcd" "abc"))
+    Test.is_true (!(String.has_pfx "ac" "abc"))
+    Test.is_true (String.has_pfx "caf\u00e9" "caf\u00e9 au lait")
+    Test.is_true (String.has_pfx "\u3042\uD83D\uDE00" "\u3042\uD83D\uDE00!")
+    Test.is_true (String.has_sfx "" "abc")
+    Test.is_true (String.has_sfx "c" "abc")
+    Test.is_true (String.has_sfx "bc" "abc")
+    Test.is_true (String.has_sfx "abc" "abc")
+    Test.is_true (!(String.has_sfx "abcd" "abc"))
+    Test.is_true (String.has_sfx "lait" "caf\u00e9 au lait")
+    Test.is_true (String.has_sfx "\uD83D\uDE00!" "\u3042\uD83D\uDE00!")
+
+    // 5. String.lower / upper across empty, <=15B SSO, >15B SIMD, Latin-1, BMP, surrogate pair, lone surrogate.
+    eq_str "" (String.lower "")
+    eq_str "" (String.upper "")
+    eq_str "hello_123" (String.lower "HeLLo_123")
+    eq_str "HELLO_123" (String.upper "HeLLo_123")
+    eq_str "tsuzuri \u00c4\u00e9\u00ff \u3042\uD83D\uDE00" (String.lower "TSUZURI \u00c4\u00e9\u00ff \u3042\uD83D\uDE00")
+    eq_str "STRA\u00dfE \u00e9\u00ff \u3042\uD83D\uDE00" (String.upper "stra\u00dfe \u00e9\u00ff \u3042\uD83D\uDE00")
+    eq_str "\uD800abc\uDC00" (String.lower "\uD800ABC\uDC00")
+    eq_str "\uD800ABC\uDC00" (String.upper "\uD800abc\uDC00")
+    let long_mix = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz_0123456789_\u00c4\u00e9"
+    eq_str "abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_0123456789_\u00c4\u00e9" (String.lower long_mix)
+    eq_str "ABCDEFGHIJKLMNOPQRSTUVWXYZ_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_\u00c4\u00e9" (String.upper long_mix)
+
+    // 6. Format.pad and integer formatting extremes (i64::MIN, 0, i64::MAX, i64u::MAX, i128::MIN, i128u::MAX).
+    let s_left = Maybe.get (Format.parse ".<6")
+    let s_right = Maybe.get (Format.parse ".>6")
+    let s_center_even = Maybe.get (Format.parse "*^7")
+    let s_center_odd = Maybe.get (Format.parse "*^8")
+    let s_surr = Maybe.get (Format.parse ".^6")
+    eq_str "abc..." (Format.pad s_left "abc")
+    eq_str "...abc" (Format.pad s_right "abc")
+    eq_str "**abc**" (Format.pad s_center_even "abc")
+    eq_str "**abc***" (Format.pad s_center_odd "abc")
+    eq_str "..\uD83D\uDE00\uD83D\uDE00.." (Format.pad s_surr "\uD83D\uDE00\uD83D\uDE00")
+    eq_str "already_wide" (Format.pad s_right "already_wide")
+    let i64_min: i64 = -9223372036854775807il - 1il
+    let i64_max: i64 = 9223372036854775807il
+    let u64_max: i64u = 18446744073709551615ul
+    let z: i64 = 0il
+    let i128_min: i128 = -170141183460469231731687303715884105727q - 1q
+    let u128_max: i128u = 340282366920938463463374607431768211455uq
+    eq_str "-9223372036854775808|0|9223372036854775807|18446744073709551615" $"{i64_min}|{z}|{i64_max}|{u64_max}"
+    eq_str "-170141183460469231731687303715884105728|340282366920938463463374607431768211455" $"{i128_min}|{u128_max}"
+
+test "PS17 Phase 2: Utf8String SIMD/SWAR count_chars, chars, has_pfx/sfx, trim, lower/upper, and repeat" =
+    // 1. Utf8String.count_chars across 8/16/64-byte SIMD/SWAR boundaries with 1-, 2-, 3-, and 4-byte UTF-8 scalars.
+    let samples = [
+        u8"",
+        u8"a",
+        u8"é",
+        u8"日",
+        u8"😀",
+        u8"1234567",
+        u8"12345678",
+        u8"123456789",
+        u8"1234567é",
+        u8"1234567日",
+        u8"1234567😀",
+        u8"0123456789abcde",
+        u8"0123456789abcdef",
+        u8"0123456789abcdefg",
+        u8"0123456789abcdeé",
+        u8"0123456789abcde日",
+        u8"0123456789abcde😀",
+    ]
+    for sample in samples do
+        eq_i64 (ref_count_chars sample) (Utf8String.count_chars sample)
+
+    // Multi-byte chars straddling 8, 16, 32, 64, and 128 byte boundaries.
+    let unit_pattern = u8"aé日😀b"
+    for reps in [0i64, 1, 2, 3, 5, 6, 7, 8, 12, 13, 19, 25] do
+        let repeated = Utf8String.repeat reps unit_pattern
+        eq_i64 (ref_count_chars repeated) (Utf8String.count_chars repeated)
+        eq_i64 (reps * 5) (Utf8String.count_chars repeated)
+        // Offset by 1..=3 ASCII bytes to shift every multi-byte char across all SIMD lane alignments.
+        let p1 = u8$"x{repeated}"
+        let p2 = u8$"xy{repeated}"
+        let p3 = u8$"xyz{repeated}"
+        eq_i64 (reps * 5 + 1) (Utf8String.count_chars p1)
+        eq_i64 (reps * 5 + 2) (Utf8String.count_chars p2)
+        eq_i64 (reps * 5 + 3) (Utf8String.count_chars p3)
+
+    // 2. Utf8String.chars ASCII fast path vs multi-byte path.
+    eq_i64 0 (Utf8String.chars u8"").length
+    let ascii_cs = Utf8String.chars u8"Hello, World! 0123456789"
+    eq_i64 24 ascii_cs.length
+    Test.equal (ref u8'H') (ref ascii_cs[0])
+    Test.equal (ref u8'9') (ref ascii_cs[23])
+    let multi_cs = Utf8String.chars u8"aé日😀"
+    eq_i64 4 multi_cs.length
+    Test.equal (ref u8'é') (ref multi_cs[1])
+    Test.equal (ref u8'😀') (ref multi_cs[3])
+
+    // 3. Utf8String.has_pfx / has_sfx / trim* / lower / upper / repeat.
+    Test.is_true (Utf8String.has_pfx u8"" u8"Tsuzuri")
+    Test.is_true (Utf8String.has_pfx u8"Tsu" u8"Tsuzuri")
+    Test.is_true (!(Utf8String.has_pfx u8"Tsuzuri!" u8"Tsuzuri"))
+    Test.is_true (Utf8String.has_sfx u8"ri" u8"Tsuzuri")
+    Test.is_true (Utf8String.has_sfx u8"é日" u8"café日")
+    Test.is_true (!(Utf8String.has_sfx u8"xé日" u8"café日"))
+    eq_u8 u8"" (Utf8String.trim u8" \t\r\n")
+    eq_u8 u8"hi" (Utf8String.trim u8"hi")
+    eq_u8 u8"hi" (Utf8String.trim u8" \t hi \n")
+    eq_u8 u8"hi " (Utf8String.trim_start u8"  hi ")
+    eq_u8 u8" hi" (Utf8String.trim_end u8" hi  ")
+    let u8_long = u8"ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz_0123456789_Äßé日😀"
+    eq_u8 u8"abcdefghijklmnopqrstuvwxyz_abcdefghijklmnopqrstuvwxyz_0123456789_Äßé日😀" (Utf8String.lower u8_long)
+    eq_u8 u8"ABCDEFGHIJKLMNOPQRSTUVWXYZ_ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789_Äßé日😀" (Utf8String.upper u8_long)
+    eq_u8 u8"abc" (Utf8String.lower u8"ABC")
+    eq_u8 u8"ABC" (Utf8String.upper u8"abc")
+    eq_u8 u8"" (Utf8String.repeat 0 u8"ab")
+    eq_u8 u8"ab" (Utf8String.repeat 1 u8"ab")
+    eq_u8 u8"ababababab" (Utf8String.repeat 5 u8"ab")
+
+    // 4. Leak check: all bulk operations free every temporary buffer.
+    let s0 = Alloc.snapshot ()
+    let _len = (\() ->
+        let r = String.replace "::" "==" (String.repeat 40 "abc::")
+        let l = String.lower r
+        let u = Utf8String.of_str l
+        let c = Utf8String.count_chars u
+        let u2 = Utf8String.upper (Utf8String.repeat 10 u8"abc_Äé日😀")
+        r.length + l.length + c + u2.length
+    ) ()
+    let stats = Alloc.since s0
+    eq_i64 stats.allocs stats.frees
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
