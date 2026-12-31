@@ -41,7 +41,10 @@ mod simplify;
 pub use debug::{with_cfguard, with_codeview};
 pub use drop_plan::{DropPlanMode, ENVIRONMENT_VARIABLE as DROP_PLAN_VARIABLE};
 pub use range_flags::{ENVIRONMENT_VARIABLE as RANGE_FLAGS_VARIABLE, RangeFlags};
-pub use simplify::{ENVIRONMENT_VARIABLE as SIMPLIFY_VARIABLE, SimplifyMode};
+pub use simplify::{
+    ENVIRONMENT_VARIABLE as SIMPLIFY_VARIABLE, Effort as SimplifyEffort,
+    EffortScope as SimplifyEffortScope, SimplifyMode,
+};
 pub use strings::StringForm;
 pub(crate) use strings::compact_replacement;
 pub use tag_facts::{ENVIRONMENT_VARIABLE as TAG_FACTS_VARIABLE, TagFacts};
@@ -1408,7 +1411,7 @@ pub fn emit_units(
     module: &CheckedModule,
     options: EmitOptions,
     modules: &[&str],
-    split_options: split::SplitOptions,
+    split_options: split::SplitOptions<'_>,
     suppress_closure_inlining: bool,
 ) -> Result<Option<Vec<split::Unit>>, Diagnostic> {
     if let Some((sections, _)) =
@@ -3020,7 +3023,8 @@ pub(crate) struct Finish {
     /// without external link inputs (D5).
     pub(crate) partition_numeric_runtime: bool,
     /// PR70: run generic typed-AST simplification (`-O1`..`-O3`; PB57: also with `--trap-info`, `-g`,
-    /// `--overflow-report` and `--coverage`).
+    /// `--overflow-report` and `--coverage`; PB58: also `-Os`, `-Oz` and, with `TSUZURI_SIMPLIFY=light`,
+    /// `-O0` without `-g`, each with the effort of its `SimplifyEffortScope`).
     pub(crate) simplify: bool,
 }
 
@@ -3276,7 +3280,9 @@ const FUSION_ROUNDS: usize = 12;
 /// (GB24), and skips `io_direct`. Simplification and fusion alternate for at most `rounds` rounds
 /// (`FUSION_ROUNDS`), also with trap information, a debugger, the overflow report and coverage
 /// (PB57): `crate::inlined` keeps what those report, and a coverage build leaves the bodies
-/// that it counts as they are (`simplify::Options::keeps`).
+/// that it counts as they are (`simplify::Options::keeps`). The effort of the build
+/// (`simplify::Effort`, PB58) keeps the result at `-Os` and `-Oz` only for the functions with a
+/// fused pipeline (`keep_fused`), and leaves the accumulator buffers (PS01) to `-O1` to `-O3`.
 fn lower_std_builders<'a>(
     module: &'a CheckedModule,
     instrumentation: Instrumentation<'_>,
@@ -3307,49 +3313,108 @@ fn lower_std_builders<'a>(
             memory64: instrumentation.memory64,
             coverage: cover,
             overflow: overflow.is_some(),
+            effort: simplify::Effort::current(),
         };
         // The passes move operands; the report names the operator between the ones of the
         // checked code.
         let operands = overflow.map(|scope| overflow_emit::operands(&current, &scope));
-        for round in 0..rounds {
-            let simplified = match current {
-                std::borrow::Cow::Borrowed(m) => simplify::run(m, opts, &tail_groups),
-                std::borrow::Cow::Owned(m) => match simplify::run(&m, opts, &tail_groups) {
-                    std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
-                    std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
-                },
-            };
-            tail_groups.extend(tail_groups.len()..simplified.functions.len());
-            let (next, fused) = match simplified {
-                std::borrow::Cow::Borrowed(m) => {
-                    let out = fusion_law::run(m, opts);
-                    let changed = matches!(out, std::borrow::Cow::Owned(_));
-                    (out, changed)
+        current = match opts.effort {
+            simplify::Effort::Full => {
+                let (passed, _) = fusion_rounds(current, opts, &mut tail_groups, rounds);
+                accumulate::run(passed, opts)
+            }
+            simplify::Effort::Light => fusion_rounds(current, opts, &mut tail_groups, rounds).0,
+            simplify::Effort::Size => {
+                let checked = current.functions.len();
+                let view = std::borrow::Cow::Borrowed(current.as_ref());
+                let passed = match fusion_rounds(view, opts, &mut tail_groups, rounds) {
+                    (std::borrow::Cow::Owned(passed), fused) if !fused.is_empty() => {
+                        Some((passed, fused))
+                    }
+                    _ => None,
+                };
+                match passed {
+                    Some((passed, fused)) => {
+                        std::borrow::Cow::Owned(keep_fused(current.into_owned(), passed, &fused))
+                    }
+                    None => {
+                        tail_groups.truncate(checked);
+                        current
+                    }
                 }
-                std::borrow::Cow::Owned(m) => match fusion_law::run(&m, opts) {
-                    std::borrow::Cow::Borrowed(_) => (std::borrow::Cow::Owned(m), false),
-                    std::borrow::Cow::Owned(f) => (std::borrow::Cow::Owned(f), true),
-                },
-            };
-            current = next;
-            if !fused {
-                break;
             }
-            if round + 1 == rounds {
-                crate::optimization_report::module_budget(
-                    crate::optimization_report::Budget::FusionRounds,
-                    rounds,
-                );
-            }
-        }
-        current = fusion_law::recover_allocations(current);
-        current = accumulate::run(current, opts);
+        };
         if let (Some(operands), std::borrow::Cow::Owned(changed)) = (operands, &mut current) {
             changed.inlined.keep_operands(operands);
         }
         return (current, Some(tail_groups));
     }
     (current, None)
+}
+
+/// The rounds of simplification and fusion of `lower_std_builders` on `module`, with the allocations
+/// that fusion recovers: the module, and the functions in which a round fused a pipeline.
+/// `tail_groups` grows by the functions that the rounds add.
+fn fusion_rounds<'m>(
+    module: std::borrow::Cow<'m, CheckedModule>,
+    opts: simplify::Options,
+    tail_groups: &mut Vec<usize>,
+    rounds: usize,
+) -> (std::borrow::Cow<'m, CheckedModule>, BTreeSet<usize>) {
+    let mut current = module;
+    let mut fused = BTreeSet::new();
+    for round in 0..rounds {
+        let simplified = match current {
+            std::borrow::Cow::Borrowed(m) => simplify::run(m, opts, tail_groups),
+            std::borrow::Cow::Owned(m) => match simplify::run(&m, opts, tail_groups) {
+                std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
+                std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
+            },
+        };
+        tail_groups.extend(tail_groups.len()..simplified.functions.len());
+        let (next, functions) = match simplified {
+            std::borrow::Cow::Borrowed(m) => fusion_law::run(m, opts),
+            std::borrow::Cow::Owned(m) => match fusion_law::run(&m, opts) {
+                (std::borrow::Cow::Borrowed(_), functions) => {
+                    (std::borrow::Cow::Owned(m), functions)
+                }
+                (std::borrow::Cow::Owned(f), functions) => (std::borrow::Cow::Owned(f), functions),
+            },
+        };
+        current = next;
+        if functions.is_empty() {
+            break;
+        }
+        fused.extend(functions);
+        if round + 1 == rounds {
+            crate::optimization_report::module_budget(
+                crate::optimization_report::Budget::FusionRounds,
+                rounds,
+            );
+        }
+    }
+    (fusion_law::recover_allocations(current), fused)
+}
+
+/// PB58 (`-Os`, `-Oz`): `checked` with the bodies that the passes gave the functions of `fused`, in
+/// which they fused a pipeline, and with the functions that the passes added, which those bodies
+/// use. Every other function keeps the body that it was checked with: a function without such a
+/// pipeline compiles to what it compiled to before the passes ran at these levels, so the passes
+/// cannot make it larger (a lambda that they inline at each of its calls is copied that often).
+fn keep_fused(
+    mut checked: CheckedModule,
+    passed: CheckedModule,
+    fused: &BTreeSet<usize>,
+) -> CheckedModule {
+    checked.inlined = passed.inlined;
+    let mut functions = passed.functions.into_iter();
+    for (id, function) in functions.by_ref().take(checked.functions.len()).enumerate() {
+        if fused.contains(&id) {
+            checked.replace_body(id, function.body);
+        }
+    }
+    checked.functions.extend(functions);
+    checked
 }
 
 pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationStats, Diagnostic> {
@@ -3360,7 +3425,7 @@ pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationSta
         Entry::Library
     };
     let executable = entry == Entry::Console;
-    let simplify = SimplifyMode::from_environment()? == SimplifyMode::On;
+    let simplify = SimplifyMode::from_environment()? != SimplifyMode::Off;
     let result = emit_program_tracked_with_reachability_stats(
         module,
         entry,

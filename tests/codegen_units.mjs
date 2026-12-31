@@ -1782,6 +1782,42 @@ test("PB13 --lto thin", () => {
   assert.ok(crossingRecompiled >= 1, `threshold-crossing recompiled ${crossingRecompiled} unit(s)`);
 });
 
+// PB58: in a `--lto thin` build a small helper that the emitter names after a type (`tz.builtin.List.foldr.<type>`,
+// which calls the lambda it is given) is defined in the unit of its only users, where Clang optimizes both before the
+// link, and the program prints what the build of one module prints.
+test("PB58 --lto thin defines helpers beside their only users", () => {
+  const space = workspace(0, {
+    "Main.tz": [
+      "def total :: ref [|i64|] -> i64 = \\xs ->",
+      "    List.map (\\v -> v * 3 + 1) xs |> List.fold (\\acc v -> acc + v) 0",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      "    let xs = new [|i64|](10, \\i -> i)",
+      "    IO.puts (str (total (ref xs) + Other.twice 4))",
+      "    0",
+      "",
+    ].join("\n"),
+    "Other.tz": "def twice :: i64 -> i64 = \\x -> x * 2\n",
+  });
+  const fullOut = join(space.directory, `full${exeExt}`);
+  execute(compiler, ["build", space.project, "-O3", "--lto", "full", "--no-cache", "-o", fullOut], { env: space.env });
+  const thinOut = join(space.directory, `thin${exeExt}`);
+  const thin = space.captured((capture) => execute(compiler, ["build", space.project, "-O3", "--lto", "thin", "--no-cache", "-o", thinOut], { env: { ...space.env, TSUZURI_TEST_CAPTURE: capture } }));
+  assert.equal(run(thinOut).stdout.trim(), "153");
+  assert.equal(run(thinOut).stdout, run(fullOut).stdout);
+  const defines = (unit, pattern) => unit.split("\n").some((line) => line.startsWith("define ") && pattern.test(line));
+  const users = thin.units.filter((unit) => defines(unit, /@tz\.fn\.Main\.total\(/));
+  assert.equal(users.length, 1, "one unit defines Main.total");
+  for (const helper of [/@tz\.builtin\.List\.mapr\./, /@tz\.builtin\.List\.foldr\./]) {
+    const homes = thin.units.filter((unit) => defines(unit, helper));
+    assert.equal(homes.length, 1, `${helper}: defined once`);
+    assert.equal(homes[0], users[0], `${helper}: defined beside Main.total`);
+  }
+  // The same text from the same sources: the placement depends on the IR alone.
+  const again = space.captured((capture) => execute(compiler, ["build", space.project, "-O3", "--lto", "thin", "--no-cache", "-o", thinOut], { env: { ...space.env, TSUZURI_TEST_CAPTURE: capture } }));
+  assert.deepEqual(again.units, thin.units);
+});
+
 // C21 (PB26): `run -g -O0` builds the program from units and links their objects from the unit cache, as `build
 // --debug-map` does (C19), so dsymutil runs only for the frames of a trap (tests/trap_backtrace.rs compares those frames
 // with the ones of a `.dwarf`): none for a program that does not trap, with its units compiled or read from the unit cache
