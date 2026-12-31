@@ -200,6 +200,9 @@ pub(super) fn run(
             let Some(next) = ctx.rewrite_expr(body.as_ref(), &root_aliases, false) else {
                 break;
             };
+            // PS07 (FP-C21): apply a single lightweight local simplification pass to fused bodies
+            // so known record/tuple projections and known constructor matches collapse immediately.
+            let next = post_fusion_simplify(next, &ctx.types());
             body = Cow::Owned(next);
             fn_changed = true;
             ctx.fn_mutated = collect_mutated(body.as_ref());
@@ -550,10 +553,7 @@ impl<'a> FusionCtx<'a> {
             .get_or_insert_with(|| FusionEffects::of_target(module, wasm_limited_heap, wasm32))
     }
 
-    fn can_expand_fn(&self, id: usize) -> bool {
-        if self.recursive.get(id).copied().unwrap_or(true) {
-            return false;
-        }
+    fn can_expand_fn_ignoring_recursion(&self, id: usize) -> bool {
         let Some(f) = self.module.functions.get(id) else {
             return false;
         };
@@ -580,6 +580,13 @@ impl<'a> FusionCtx<'a> {
             return false;
         }
         !body_blocks_expansion(&f.body)
+    }
+
+    fn can_expand_fn(&self, id: usize) -> bool {
+        if self.recursive.get(id).copied().unwrap_or(true) {
+            return false;
+        }
+        self.can_expand_fn_ignoring_recursion(id)
     }
 
     fn rewrite_expr(
@@ -1257,7 +1264,7 @@ impl<'a> FusionCtx<'a> {
         let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind else {
             return None;
         };
-        if !self.can_expand_fn(fn_id) {
+        if !self.can_expand_fn_ignoring_recursion(fn_id) {
             return None;
         }
         let func = &self.module.functions[fn_id];
@@ -1284,13 +1291,16 @@ impl<'a> FusionCtx<'a> {
                 continue;
             }
 
-            // Expand consumer body (peeling trivial forwarding wrappers).
+            // Expand consumer body (peeling trivial forwarding wrappers, or recognizing a
+            // forward-sequential self-tail-recursive consumer for FP-D14).
             let orig_moved: Vec<bool> = self.module.functions[fn_id]
                 .parameters
                 .iter()
                 .map(|p| !matches!(p.ty, Type::Reference(..)))
                 .collect();
-            let Some((c_body, c_params)) = self.expand_fn_for_fusion(fn_id, call_span) else {
+            let Some((c_body, c_params)) =
+                self.expand_consumer_fn_for_fusion(fn_id, args, param_idx, call_span)
+            else {
                 continue;
             };
             if c_params.len() != args.len() {
@@ -1498,6 +1508,358 @@ impl<'a> FusionCtx<'a> {
     /// The body and the parameters of `fn_id` as a copy in place of the call at `site`. Behind a
     /// forwarding wrapper they are the ones of the function that it calls, a copy in place of the
     /// call in the wrapper.
+    /// Expands a consumer function for fusion: non-recursive functions use `expand_fn_for_fusion`,
+    /// and forward-sequential self-tail-recursive array consumers (`FP-D14`, e.g. user-defined
+    /// `my_fold f acc i xs`) are lowered into an equivalent `ForRange(0 ..< xs.length)` loop.
+    fn expand_consumer_fn_for_fusion(
+        &mut self,
+        fn_id: usize,
+        args: &[TypedExpr],
+        param_idx: usize,
+        site: Span,
+    ) -> Option<(TypedExpr, Vec<Local>)> {
+        if !self.recursive.get(fn_id).copied().unwrap_or(true) {
+            return self.expand_fn_for_fusion(fn_id, site);
+        }
+        self.expand_self_tail_seq_consumer(fn_id, args, param_idx, site)
+    }
+
+    /// PS07 (FP-D14): recognizes a self-tail-recursive function whose sole recursion increments an
+    /// `i64` index from `0` by `1` while reading `xs[i]` until `i >= xs.length`, and synthesizes an
+    /// equivalent non-recursive `ForRange` consumer body over the same parameters.
+    fn expand_self_tail_seq_consumer(
+        &mut self,
+        fn_id: usize,
+        args: &[TypedExpr],
+        param_idx: usize,
+        site: Span,
+    ) -> Option<(TypedExpr, Vec<Local>)> {
+        if !self.can_expand_fn_ignoring_recursion(fn_id) {
+            return None;
+        }
+        let func = &self.module.functions[fn_id];
+        if func.parameters.len() != args.len() {
+            return None;
+        }
+        let xs_param = &func.parameters[param_idx];
+        let is_array_param = match &xs_param.ty {
+            Type::Array(_) => true,
+            Type::Reference(inner, false) => matches!(inner.as_ref(), Type::Array(_)),
+            _ => false,
+        };
+        if xs_param.mutable || !is_array_param {
+            return None;
+        }
+        let types = self.types();
+        let plan = crate::self_tail::plan(fn_id, func, &types)?;
+        if !plan.has_jumps()
+            || plan.has_non_jump_self()
+            || plan.param_role(param_idx) != crate::self_tail::ParamRole::Invariant
+        {
+            return None;
+        }
+
+        let mut root_body = &func.body;
+        while let TypedExprKind::Block { bindings, result } = &root_body.kind
+            && bindings.is_empty()
+        {
+            root_body = result.as_ref();
+        }
+        let TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } = &root_body.kind
+        else {
+            return None;
+        };
+
+        let (idx_pos, len_expr, exit_in_then) =
+            match_seq_bound_cond(condition, xs_param.id, &func.parameters, &plan, args)?;
+        let idx_param = &func.parameters[idx_pos];
+        let (exit_branch, step_branch) = if exit_in_then {
+            (then_branch.as_ref(), else_branch.as_ref())
+        } else {
+            (else_branch.as_ref(), then_branch.as_ref())
+        };
+
+        if plan.has_jump_in(exit_branch)
+            || expr_has_outer_break_or_return(exit_branch, false)
+            || expr_mentions_local(exit_branch, xs_param.id)
+            || expr_mentions_local(exit_branch, idx_param.id)
+            || expr_has_outer_break_or_return(step_branch, false)
+        {
+            return None;
+        }
+
+        let mut carried_indices = Vec::new();
+        for (i, param) in func.parameters.iter().enumerate() {
+            if i == idx_pos {
+                continue;
+            }
+            if plan.param_role(i) == crate::self_tail::ParamRole::Carried {
+                if param.mutable || param.ty.carries_loans(&types) {
+                    return None;
+                }
+                carried_indices.push(i);
+            }
+        }
+
+        let mut state_locals = Vec::with_capacity(carried_indices.len());
+        let mut state_bindings = Vec::with_capacity(carried_indices.len() + 1);
+        let mut state_map = BTreeMap::new();
+        for &k in &carried_indices {
+            let p = &func.parameters[k];
+            let state =
+                self.fresh_local(&format!("$fuse_st_{}", p.name), p.ty.clone(), true, p.span);
+            state_map.insert(p.id, local_at(&state, p.span));
+            state_bindings.push((state.clone(), local_at(p, p.span)));
+            state_locals.push(state);
+        }
+
+        let loop_idx = self.fresh_local(
+            &format!("$fuse_idx_{}", idx_param.name),
+            Type::I64,
+            false,
+            idx_param.span,
+        );
+        let mut loop_body = self.rewrite_self_tail_step(
+            step_branch,
+            &plan,
+            func,
+            xs_param.id,
+            idx_pos,
+            idx_param.id,
+            &carried_indices,
+            &state_locals,
+        )?;
+
+        for (&param_id, replacement) in &state_map {
+            substitute_local(&mut loop_body, param_id, replacement);
+        }
+        substitute_local(
+            &mut loop_body,
+            idx_param.id,
+            &local_at(&loop_idx, idx_param.span),
+        );
+
+        let mut exit_expr = exit_branch.clone();
+        for (&param_id, replacement) in &state_map {
+            substitute_local(&mut exit_expr, param_id, replacement);
+        }
+
+        let loop_span = root_body.span;
+        let loop_expr = TypedExpr {
+            kind: TypedExprKind::ForRange(Box::new(TypedForRange {
+                local: loop_idx,
+                start: Box::new(int_lit(0, loop_span)),
+                finish: Box::new(len_expr.clone()),
+                step: Box::new(int_lit(1, loop_span)),
+                exclusive: true,
+                descending: false,
+                start_open: false,
+                body: Box::new(loop_body),
+            })),
+            ty: Type::Unit,
+            span: loop_span,
+        };
+        let loop_unit = self.fresh_local("$fuse_rec_loop", Type::Unit, false, loop_span);
+        state_bindings.push((loop_unit, loop_expr));
+
+        let mut body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: state_bindings,
+                result: Box::new(exit_expr),
+            },
+            ty: func.body.ty.clone(),
+            span: func.body.span,
+        };
+        let copy = self
+            .inlined
+            .copy(fn_id, traps::inherits_position(func), site);
+        self.inlined.place(copy, &mut body);
+        Some((body, func.parameters.clone()))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rewrite_self_tail_step(
+        &mut self,
+        expr: &TypedExpr,
+        plan: &crate::self_tail::Plan,
+        func: &CheckedFunction,
+        xs_id: usize,
+        idx_pos: usize,
+        idx_id: usize,
+        carried_indices: &[usize],
+        state_locals: &[Local],
+    ) -> Option<TypedExpr> {
+        if let Some(call_plan) = plan.call(expr)
+            && call_plan.is_jump()
+        {
+            let TypedExprKind::Call(_, call_args) = &expr.kind else {
+                return None;
+            };
+            if call_args.len() != func.parameters.len() {
+                return None;
+            }
+            if !is_idx_plus_one(&call_args[idx_pos], idx_id) {
+                return None;
+            }
+            for i in 0..func.parameters.len() {
+                if plan.param_role(i) == crate::self_tail::ParamRole::Invariant
+                    && !call_plan.forwards(i)
+                {
+                    return None;
+                }
+            }
+            for &k in carried_indices {
+                let mut only_indexed = true;
+                let mut idx_outside = false;
+                inspect_indexed_uses(
+                    &call_args[k],
+                    xs_id,
+                    idx_id,
+                    &mut only_indexed,
+                    &mut idx_outside,
+                );
+                if !only_indexed || borrow_may_escape_iteration(&call_args[k], None, self.module) {
+                    return None;
+                }
+            }
+            if carried_indices.is_empty() {
+                return Some(unit_at(expr.span));
+            }
+            if carried_indices.len() == 1 {
+                let next_val = call_args[carried_indices[0]].clone();
+                return Some(TypedExpr {
+                    kind: TypedExprKind::Assign(
+                        Box::new(local_at(&state_locals[0], expr.span)),
+                        Box::new(next_val),
+                    ),
+                    ty: Type::Unit,
+                    span: expr.span,
+                });
+            }
+            let mut bindings = Vec::with_capacity(carried_indices.len() * 2);
+            let mut temps = Vec::with_capacity(carried_indices.len());
+            for (&k, state) in carried_indices.iter().zip(state_locals.iter()) {
+                let next_val = call_args[k].clone();
+                let tmp = self.fresh_local(
+                    &format!("$fuse_next_{}", state.name),
+                    state.ty.clone(),
+                    false,
+                    next_val.span,
+                );
+                bindings.push((tmp.clone(), next_val));
+                temps.push(tmp);
+            }
+            for (state, tmp) in state_locals.iter().zip(temps.iter()) {
+                let assign = TypedExpr {
+                    kind: TypedExprKind::Assign(
+                        Box::new(local_at(state, expr.span)),
+                        Box::new(local_at(tmp, expr.span)),
+                    ),
+                    ty: Type::Unit,
+                    span: expr.span,
+                };
+                let u = self.fresh_local("$fuse_upd", Type::Unit, false, expr.span);
+                bindings.push((u, assign));
+            }
+            return Some(TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings,
+                    result: Box::new(unit_at(expr.span)),
+                },
+                ty: Type::Unit,
+                span: expr.span,
+            });
+        }
+        match &expr.kind {
+            TypedExprKind::Block { bindings, result } => {
+                for (_, init) in bindings {
+                    if plan.has_jump_in(init) {
+                        return None;
+                    }
+                    let mut only_indexed = true;
+                    let mut idx_outside = false;
+                    inspect_indexed_uses(init, xs_id, idx_id, &mut only_indexed, &mut idx_outside);
+                    if !only_indexed || borrow_may_escape_iteration(init, None, self.module) {
+                        return None;
+                    }
+                }
+                let next_res = self.rewrite_self_tail_step(
+                    result,
+                    plan,
+                    func,
+                    xs_id,
+                    idx_pos,
+                    idx_id,
+                    carried_indices,
+                    state_locals,
+                )?;
+                Some(TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings: bindings.clone(),
+                        result: Box::new(next_res),
+                    },
+                    ty: Type::Unit,
+                    span: expr.span,
+                })
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                if plan.has_jump_in(condition) {
+                    return None;
+                }
+                let mut only_indexed = true;
+                let mut idx_outside = false;
+                inspect_indexed_uses(
+                    condition,
+                    xs_id,
+                    idx_id,
+                    &mut only_indexed,
+                    &mut idx_outside,
+                );
+                if !only_indexed || borrow_may_escape_iteration(condition, None, self.module) {
+                    return None;
+                }
+                let then_step = self.rewrite_self_tail_step(
+                    then_branch,
+                    plan,
+                    func,
+                    xs_id,
+                    idx_pos,
+                    idx_id,
+                    carried_indices,
+                    state_locals,
+                )?;
+                let else_step = self.rewrite_self_tail_step(
+                    else_branch,
+                    plan,
+                    func,
+                    xs_id,
+                    idx_pos,
+                    idx_id,
+                    carried_indices,
+                    state_locals,
+                )?;
+                Some(TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: condition.clone(),
+                        then_branch: Box::new(then_step),
+                        else_branch: Box::new(else_step),
+                    },
+                    ty: Type::Unit,
+                    span: expr.span,
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn expand_fn_for_fusion(
         &mut self,
         mut fn_id: usize,
@@ -3240,7 +3602,8 @@ impl<'a> FusionCtx<'a> {
             .iter()
             .map(|p| !matches!(p.ty, Type::Reference(..)))
             .collect();
-        let (c_body, c_params) = self.expand_fn_for_fusion(fn_id, site)?;
+        let (c_body, c_params) =
+            self.expand_consumer_fn_for_fusion(fn_id, args, param_idx, site)?;
         if c_params.len() != args.len() || orig_moved.len() != args.len() {
             return None;
         }
@@ -3696,11 +4059,13 @@ impl<'a> FusionCtx<'a> {
         // PB58: a build for size fuses only what runs in one loop, with one copy of the element
         // and of `K`: a copy at each exit or read can cost more than the array it saves.
         let one_copy = self.options.effort == simplify::Effort::Size;
-        // E5 duplication limit for multi-push builders.
+        // E5 duplication limit for multi-push builders (total duplicated AST nodes, matching the
+        // residual/view duplication bounds below so multi-element literals do not unroll large
+        // consumers and bloat code).
         let k_body_nodes = plan.consumer.body_nodes();
         if let Producer::Builder { push_count, .. } = &producer
             && *push_count > 1
-            && (one_copy || k_body_nodes > DUPLICATE_BODY_NODES)
+            && (one_copy || (*push_count).saturating_mul(k_body_nodes) > DUPLICATE_BODY_NODES)
         {
             return None;
         }
@@ -7451,6 +7816,259 @@ fn inline_aliases_of(
         substitute_local(&mut out_res, alias_id, rep);
     }
     (out, out_res)
+}
+
+/// PS07 (FP-D14): matches a forward array-length termination guard (`i >= xs.length`,
+/// `i == xs.length`, `i < xs.length`, `i != xs.length`, or their commuted forms) where `i` is a
+/// carried `i64` parameter initialized to `0` at the call site.
+fn match_seq_bound_cond<'a>(
+    cond: &'a TypedExpr,
+    xs_id: usize,
+    params: &[Local],
+    plan: &crate::self_tail::Plan,
+    args: &[TypedExpr],
+) -> Option<(usize, &'a TypedExpr, bool)> {
+    let TypedExprKind::Binary(op, lhs, rhs) = &cond.kind else {
+        return None;
+    };
+    let find_idx = |expr: &TypedExpr| -> Option<usize> {
+        let TypedExprKind::Local(id) = expr.kind else {
+            return None;
+        };
+        let pos = params.iter().position(|p| p.id == id)?;
+        if params[pos].mutable
+            || params[pos].ty != Type::I64
+            || plan.param_role(pos) != crate::self_tail::ParamRole::Carried
+            || !is_int_lit(&args[pos], 0)
+        {
+            return None;
+        }
+        Some(pos)
+    };
+    let (idx_pos, len_expr, idx_on_left) = if let Some(pos) = find_idx(lhs)
+        && is_length_of(rhs, xs_id)
+    {
+        (pos, rhs.as_ref(), true)
+    } else if let Some(pos) = find_idx(rhs)
+        && is_length_of(lhs, xs_id)
+    {
+        (pos, lhs.as_ref(), false)
+    } else {
+        return None;
+    };
+    let exit_in_then = match (op, idx_on_left) {
+        (BinaryOp::GreaterEqual | BinaryOp::Equal, true)
+        | (BinaryOp::LessEqual | BinaryOp::Equal, false) => true,
+        (BinaryOp::Less | BinaryOp::NotEqual, true)
+        | (BinaryOp::Greater | BinaryOp::NotEqual, false) => false,
+        _ => return None,
+    };
+    Some((idx_pos, len_expr, exit_in_then))
+}
+
+fn is_idx_plus_one(expr: &TypedExpr, idx_id: usize) -> bool {
+    let TypedExprKind::Binary(BinaryOp::Add, lhs, rhs) = &expr.kind else {
+        return false;
+    };
+    (matches!(lhs.kind, TypedExprKind::Local(id) if id == idx_id) && is_int_lit(rhs, 1))
+        || (is_int_lit(lhs, 1) && matches!(rhs.kind, TypedExprKind::Local(id) if id == idx_id))
+}
+
+fn is_post_fusion_pure(expr: &TypedExpr, types: &TypeContext<'_>) -> bool {
+    if expr.ty.needs_drop(types) {
+        return false;
+    }
+    match &expr.kind {
+        TypedExprKind::Int(_)
+        | TypedExprKind::Float(_)
+        | TypedExprKind::Bool(_)
+        | TypedExprKind::Unit
+        | TypedExprKind::Local(_)
+        | TypedExprKind::Function(_) => true,
+        TypedExprKind::Construct { payload, .. } => payload
+            .as_deref()
+            .is_none_or(|p| is_post_fusion_pure(p, types)),
+        TypedExprKind::Tuple(items) => items.iter().all(|e| is_post_fusion_pure(e, types)),
+        TypedExprKind::Record(fields) => fields.iter().all(|(_, e)| is_post_fusion_pure(e, types)),
+        _ => false,
+    }
+}
+
+/// PS07 (FP-C21): single-pass lightweight local cleanup on a function body after fusion:
+/// eliminates known tuple/record projections, known constructor matches (`Maybe.Some`, etc.),
+/// empty non-drop wrapper blocks, and dead pure immutable bindings.
+fn post_fusion_simplify(mut expr: TypedExpr, types: &TypeContext<'_>) -> TypedExpr {
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        let taken = std::mem::replace(child, unit_at(child.span));
+        *child = post_fusion_simplify(taken, types);
+        Ok(())
+    });
+    match expr.kind {
+        TypedExprKind::Field(base, idx) => match base.kind {
+            TypedExprKind::Tuple(mut items)
+                if idx < items.len()
+                    && items
+                        .iter()
+                        .enumerate()
+                        .all(|(i, e)| i == idx || is_post_fusion_pure(e, types)) =>
+            {
+                items.swap_remove(idx)
+            }
+            TypedExprKind::Record(mut fields)
+                if fields
+                    .iter()
+                    .all(|(f_idx, e)| *f_idx == idx || is_post_fusion_pure(e, types)) =>
+            {
+                if let Some(pos) = fields.iter().position(|(f_idx, _)| *f_idx == idx) {
+                    fields.swap_remove(pos).1
+                } else {
+                    TypedExpr {
+                        kind: TypedExprKind::Field(
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Record(fields),
+                                ty: base.ty,
+                                span: base.span,
+                            }),
+                            idx,
+                        ),
+                        ty: expr.ty,
+                        span: expr.span,
+                    }
+                }
+            }
+            other => TypedExpr {
+                kind: TypedExprKind::Field(
+                    Box::new(TypedExpr {
+                        kind: other,
+                        ty: base.ty,
+                        span: base.span,
+                    }),
+                    idx,
+                ),
+                ty: expr.ty,
+                span: expr.span,
+            },
+        },
+        TypedExprKind::Match(m) => {
+            if let TypedExprKind::Construct {
+                case_id,
+                ref payload,
+                ..
+            } = m.value.kind
+                && !m.value.ty.has_user_drop(types)
+                && m.arms.iter().all(|a| a.guard.is_none())
+            {
+                let mut selected: Option<usize> = None;
+                let mut decidable = true;
+                for (arm_idx, arm) in m.arms.iter().enumerate() {
+                    if arm.alternatives.len() != 1 {
+                        decidable = false;
+                        break;
+                    }
+                    let alt = &arm.alternatives[0];
+                    if alt.steps.is_empty() {
+                        selected = Some(arm_idx);
+                        break;
+                    }
+                    if alt.steps.len() == 1
+                        && let crate::check::PatternStep::Test(test) = &alt.steps[0]
+                        && let TypedExprKind::Binary(BinaryOp::Equal, lhs, rhs) = &test.kind
+                        && let TypedExprKind::UnionTag(inner) = &lhs.kind
+                        && is_local_ref(inner, m.local.id)
+                        && let TypedExprKind::Int(tag) = rhs.kind
+                    {
+                        if tag == case_id as u128 {
+                            selected = Some(arm_idx);
+                            break;
+                        }
+                        continue;
+                    }
+                    decidable = false;
+                    break;
+                }
+                if decidable && let Some(arm_idx) = selected {
+                    let arm = &m.arms[arm_idx];
+                    let alt = &arm.alternatives[0];
+                    let bindings_ok = if alt.bindings.is_empty() {
+                        payload
+                            .as_deref()
+                            .is_none_or(|p| is_post_fusion_pure(p, types))
+                    } else if alt.bindings.len() == 1 {
+                        let (b, proj) = &alt.bindings[0];
+                        !arm.borrowed.contains(&b.id)
+                            && payload.is_some()
+                            && matches!(
+                                &proj.kind,
+                                TypedExprKind::UnionPayload { value, case_id: cid }
+                                    if *cid == case_id && is_local_ref(value, m.local.id)
+                            )
+                    } else {
+                        false
+                    };
+                    if bindings_ok && !expr_mentions_local(&arm.body, m.local.id) {
+                        let m_unboxed = *m;
+                        let mut arm = m_unboxed.arms.into_iter().nth(arm_idx).unwrap();
+                        let mut alt = arm.alternatives.pop().unwrap();
+                        if let Some((b, _)) = alt.bindings.pop()
+                            && let TypedExprKind::Construct {
+                                payload: Some(p), ..
+                            } = m_unboxed.value.kind
+                        {
+                            return TypedExpr {
+                                kind: TypedExprKind::Block {
+                                    bindings: vec![(b, *p)],
+                                    result: Box::new(arm.body),
+                                },
+                                ty: expr.ty,
+                                span: expr.span,
+                            };
+                        }
+                        return arm.body;
+                    }
+                }
+            }
+            TypedExpr {
+                kind: TypedExprKind::Match(m),
+                ty: expr.ty,
+                span: expr.span,
+            }
+        }
+        TypedExprKind::Block {
+            mut bindings,
+            result,
+        } => {
+            if !bindings.is_empty() {
+                let mut used = BTreeSet::new();
+                collect_locals(&result, &mut used);
+                let mut kept = Vec::with_capacity(bindings.len());
+                for (local, init) in bindings.drain(..).rev() {
+                    if !local.mutable
+                        && !used.contains(&local.id)
+                        && is_post_fusion_pure(&init, types)
+                    {
+                        continue;
+                    }
+                    collect_locals(&init, &mut used);
+                    kept.push((local, init));
+                }
+                kept.reverse();
+                bindings = kept;
+            }
+            if bindings.is_empty() && !result.ty.needs_drop(types) {
+                return *result;
+            }
+            TypedExpr {
+                kind: TypedExprKind::Block { bindings, result },
+                ty: expr.ty,
+                span: expr.span,
+            }
+        }
+        other => TypedExpr {
+            kind: other,
+            ty: expr.ty,
+            span: expr.span,
+        },
+    }
 }
 
 fn count_mentions(expr: &TypedExpr, target: usize) -> usize {

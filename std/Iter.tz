@@ -252,6 +252,10 @@ instance Iterator<DrainBack<'a>, 'a> {
 
 instance Iterator<Unfold<'state, 'a>, 'a> {
     fn next self = self.step (ref mut self.state)
+    fn __step self =
+        match self.step (ref mut self.state) with
+        | Maybe.Some item -> Step.Yield item
+        | Maybe.None -> Step.Done
 }
 
 instance Iterator<ByteLines, ref [ubyte]> {

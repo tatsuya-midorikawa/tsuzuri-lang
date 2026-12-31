@@ -13,12 +13,191 @@ use crate::syntax::BinaryOp;
 /// A position of the typed body, the key of the analyses that the emitter asks while it writes.
 pub(crate) type SpanKey = (Option<usize>, usize, usize);
 type ReadKey = (SpanKey, usize);
-type Live = BTreeSet<usize>;
 /// The most expressions that an analysis of one body visits; a larger body gets no results. The emitter analyses a body
 /// with `consuming_calls` and `copies::sites` without it, and the emitter must not give up where `copies::sites` does
 /// not: it would copy reads that the inventory lists as moves. So the analysis with `consuming_calls` never counts more
 /// visits than the other, and what only it does (`Analysis::lend`) counts none.
 pub(crate) const BUDGET: usize = 100_000;
+
+/// PS07 (FP-M08): compact dense mapping from AST local IDs to `0..n` bit positions so liveness
+/// sets use flat `Vec<u64>` bitsets instead of `BTreeSet<usize>` allocations on every branch.
+struct LocalIndex {
+    ids: Vec<usize>,
+    flat: Option<(usize, Vec<u32>)>,
+}
+
+impl LocalIndex {
+    fn from_function(function: &CheckedFunction) -> Self {
+        let mut ids: Vec<usize> = function.parameters.iter().map(|p| p.id).collect();
+        collect_expr_local_ids(&function.body, &mut ids);
+        Self::from_ids(ids)
+    }
+
+    fn from_ids(mut ids: Vec<usize>) -> Self {
+        ids.sort_unstable();
+        ids.dedup();
+        let flat = if let (Some(&min_id), Some(&max_id)) = (ids.first(), ids.last())
+            && max_id - min_id <= 65_536
+        {
+            let mut table = vec![u32::MAX; max_id - min_id + 1];
+            for (slot, &id) in ids.iter().enumerate() {
+                table[id - min_id] = slot as u32;
+            }
+            Some((min_id, table))
+        } else {
+            None
+        };
+        Self { ids, flat }
+    }
+
+    #[inline]
+    fn slot(&self, id: usize) -> Option<usize> {
+        if let Some((min_id, table)) = &self.flat {
+            let offset = id.checked_sub(*min_id)?;
+            let entry = *table.get(offset)?;
+            (entry != u32::MAX).then_some(entry as usize)
+        } else {
+            self.ids.binary_search(&id).ok()
+        }
+    }
+
+    #[inline]
+    fn word_count(&self) -> usize {
+        (self.ids.len() * 2).div_ceil(64)
+    }
+
+    #[inline]
+    fn empty_live(&self) -> Live {
+        Live {
+            words: vec![0u64; self.word_count()],
+        }
+    }
+
+    #[inline]
+    fn held_bit(&self, slot: usize) -> usize {
+        self.ids.len() + slot
+    }
+}
+
+fn collect_expr_local_ids(root_expr: &TypedExpr, ids: &mut Vec<usize>) {
+    let mut stack = vec![root_expr];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Local(id) => ids.push(*id),
+            TypedExprKind::Block { bindings, .. } => {
+                ids.extend(bindings.iter().map(|(l, _)| l.id));
+            }
+            TypedExprKind::ForEach(fe) => {
+                ids.push(fe.owner.id);
+                ids.push(fe.local.id);
+            }
+            TypedExprKind::ForRange(fr) => {
+                ids.push(fr.local.id);
+            }
+            TypedExprKind::Match(m) => {
+                ids.push(m.local.id);
+                for arm in &m.arms {
+                    for alt in &arm.alternatives {
+                        ids.extend(alt.bindings.iter().map(|(b, _)| b.id));
+                        for step in &alt.steps {
+                            if let PatternStep::Bind(local, _) = step {
+                                ids.push(local.id);
+                            }
+                        }
+                    }
+                }
+            }
+            TypedExprKind::Lambda(lam) => {
+                ids.extend(lam.captures.iter().map(|l| l.id));
+                ids.extend(lam.parameters.iter().map(|l| l.id));
+            }
+            _ => {}
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+}
+
+/// Compact bitset over `2 * num_locals` bits: `0..n` tracks live locals and `n..2*n` tracks
+/// `held(local)` (a call has read its function value from the local and has not applied it yet).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Live {
+    words: Vec<u64>,
+}
+
+impl Live {
+    #[inline]
+    fn set_bit(&mut self, bit: usize) {
+        self.words[bit >> 6] |= 1u64 << (bit & 63);
+    }
+
+    #[inline]
+    fn clear_bit(&mut self, bit: usize) {
+        self.words[bit >> 6] &= !(1u64 << (bit & 63));
+    }
+
+    #[inline]
+    fn test_bit(&self, bit: usize) -> bool {
+        (self.words[bit >> 6] >> (bit & 63)) & 1 != 0
+    }
+
+    #[inline]
+    fn insert(&mut self, id: usize, index: &LocalIndex) {
+        if let Some(slot) = index.slot(id) {
+            self.set_bit(slot);
+        }
+    }
+
+    #[inline]
+    fn insert_held(&mut self, id: usize, index: &LocalIndex) -> bool {
+        let Some(slot) = index.slot(id) else {
+            return false;
+        };
+        let bit = index.held_bit(slot);
+        let was_set = self.test_bit(bit);
+        self.set_bit(bit);
+        !was_set
+    }
+
+    #[inline]
+    fn remove(&mut self, id: usize, index: &LocalIndex) {
+        if let Some(slot) = index.slot(id) {
+            self.clear_bit(slot);
+        }
+    }
+
+    #[inline]
+    fn remove_held(&mut self, id: usize, index: &LocalIndex) {
+        if let Some(slot) = index.slot(id) {
+            self.clear_bit(index.held_bit(slot));
+        }
+    }
+
+    #[inline]
+    fn unread(&self, id: usize, index: &LocalIndex) -> bool {
+        match index.slot(id) {
+            Some(slot) => !self.test_bit(slot) && !self.test_bit(index.held_bit(slot)),
+            None => true,
+        }
+    }
+
+    #[inline]
+    fn union_with(&mut self, other: &Self) {
+        for (dst, &src) in self.words.iter_mut().zip(&other.words) {
+            *dst |= src;
+        }
+    }
+
+    #[inline]
+    fn is_subset_of(&self, other: &Self) -> bool {
+        self.words
+            .iter()
+            .zip(&other.words)
+            .all(|(&a, &b)| (a & !b) == 0)
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct LastUses {
@@ -50,7 +229,7 @@ impl LastUses {
     ) -> Self {
         Self::with_budget(function, module, consuming_calls, BUDGET).unwrap_or_else(|| {
             optimization_report::budget(module, function, Budget::LastUse, BUDGET, None);
-            Self::default()
+            Self::analyze_partitioned(function, module, consuming_calls, BUDGET)
         })
     }
 
@@ -61,16 +240,20 @@ impl LastUses {
         consuming_calls: bool,
         budget: usize,
     ) -> Option<Self> {
+        let index = LocalIndex::from_function(function);
+        let return_live = index.empty_live();
         let mut analysis = Analysis {
             module,
+            index: &index,
             consuming_calls,
             applies_locals: false,
             lent: Vec::new(),
             excluded: BTreeSet::new(),
             b3_roots: BTreeMap::new(),
+            b3_roots_bits: BTreeMap::new(),
             call_borrowed_roots: BTreeMap::new(),
             loops: Vec::new(),
-            return_live: Live::new(),
+            return_live,
             recording: true,
             reads: BTreeMap::new(),
             borrow_reads: BTreeMap::new(),
@@ -86,47 +269,90 @@ impl LastUses {
                     .map(|local| local.id),
             );
         }
-        if !analysis.classify_borrows(function) {
+        if !analysis.classify_borrows(function, &function.body) {
             return None;
         }
-        analysis.visit(&function.body, &mut Live::new(), 0);
+        let mut live = index.empty_live();
+        analysis.visit(&function.body, &mut live, 0);
         if analysis.exhausted {
             return None;
         }
-        let mut bindings: BTreeSet<SpanKey> = analysis
-            .bindings
-            .into_iter()
-            .filter_map(|(k, last)| last.then_some(k))
-            .collect();
-        let mut readonly_views = collect_readonly_copy_views(function, module, &bindings);
-        for (tail_span, candidate) in analysis.tail_candidates {
-            let Some((tail_id, siblings)) = candidate else {
-                continue;
-            };
-            if readonly_views.contains(&tail_id) {
-                continue;
-            }
-            bindings.insert(tail_span);
-            for sibling_id in siblings {
-                readonly_views.remove(&sibling_id);
-            }
-        }
-        Some(Self {
+        Some(finalize_last_uses(
+            function,
+            module,
             consuming_calls,
-            called_in_place: BTreeSet::new(),
-            reads: analysis
-                .reads
-                .into_iter()
-                .filter_map(|(k, last)| last.then_some(k))
-                .collect(),
-            borrow_last_uses: analysis
-                .borrow_reads
-                .into_iter()
-                .filter_map(|(k, last)| last.then_some(k))
-                .collect(),
-            bindings,
-            readonly_views,
-        })
+            analysis.reads,
+            analysis.borrow_reads,
+            analysis.bindings,
+            analysis.tail_candidates,
+        ))
+    }
+
+    /// PS07 (FP-M08): partitioned local fallback when whole-function `with_budget` exhausts
+    /// `BUDGET` (e.g. a very large function or a function containing a deeply nested loop).
+    /// Analyzes independent top-level statements / `match` arms / `if` branches individually with
+    /// conservative outer liveness and vetoes spans from any sub-unit that still exceeds `budget`.
+    fn analyze_partitioned(
+        function: &CheckedFunction,
+        module: &CheckedModule,
+        consuming_calls: bool,
+        unit_budget: usize,
+    ) -> Self {
+        if expr_has_contract_result(&function.body) {
+            return Self::default();
+        }
+        let index = LocalIndex::from_function(function);
+        let mut outer_excluded: BTreeSet<usize> = BTreeSet::new();
+        if function.owned_captures {
+            outer_excluded.extend(
+                function.parameters[..function.capture_count]
+                    .iter()
+                    .map(|local| local.id),
+            );
+        }
+        collect_conservative_outer_excluded(&function.body, &mut outer_excluded);
+
+        let mut merged_reads: BTreeMap<ReadKey, bool> = BTreeMap::new();
+        let mut merged_borrow_reads: BTreeMap<ReadKey, bool> = BTreeMap::new();
+        let mut merged_bindings: BTreeMap<SpanKey, bool> = BTreeMap::new();
+        let mut merged_tail_candidates: BTreeMap<SpanKey, Option<(usize, Vec<usize>)>> =
+            BTreeMap::new();
+        let mut vetoed_spans: BTreeSet<SpanKey> = BTreeSet::new();
+
+        let empty_live = index.empty_live();
+        partition_and_analyze(
+            function,
+            module,
+            &index,
+            &function.body,
+            &empty_live,
+            &outer_excluded,
+            consuming_calls,
+            unit_budget,
+            0,
+            &mut merged_reads,
+            &mut merged_borrow_reads,
+            &mut merged_bindings,
+            &mut merged_tail_candidates,
+            &mut vetoed_spans,
+        );
+
+        for span in &vetoed_spans {
+            merged_reads.retain(|(s, _), _| s != span);
+            merged_borrow_reads.retain(|(s, _), _| s != span);
+            merged_bindings.remove(span);
+            merged_tail_candidates.remove(span);
+        }
+
+        finalize_last_uses(
+            function,
+            module,
+            consuming_calls,
+            merged_reads,
+            merged_borrow_reads,
+            merged_bindings,
+            merged_tail_candidates,
+        )
     }
 
     /// Whether `expression` reads a local for the last time: all of it, or the function value in a
@@ -159,6 +385,402 @@ impl LastUses {
     }
 }
 
+fn finalize_last_uses(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    consuming_calls: bool,
+    reads: BTreeMap<ReadKey, bool>,
+    borrow_reads: BTreeMap<ReadKey, bool>,
+    bindings_map: BTreeMap<SpanKey, bool>,
+    tail_candidates: BTreeMap<SpanKey, Option<(usize, Vec<usize>)>>,
+) -> LastUses {
+    let mut bindings: BTreeSet<SpanKey> = bindings_map
+        .into_iter()
+        .filter_map(|(k, last)| last.then_some(k))
+        .collect();
+    let mut readonly_views = collect_readonly_copy_views(function, module, &bindings);
+    for (tail_span, candidate) in tail_candidates {
+        let Some((tail_id, siblings)) = candidate else {
+            continue;
+        };
+        if readonly_views.contains(&tail_id) {
+            continue;
+        }
+        bindings.insert(tail_span);
+        for sibling_id in siblings {
+            readonly_views.remove(&sibling_id);
+        }
+    }
+    LastUses {
+        consuming_calls,
+        called_in_place: BTreeSet::new(),
+        reads: reads
+            .into_iter()
+            .filter_map(|(k, last)| last.then_some(k))
+            .collect(),
+        borrow_last_uses: borrow_reads
+            .into_iter()
+            .filter_map(|(k, last)| last.then_some(k))
+            .collect(),
+        bindings,
+        readonly_views,
+    }
+}
+
+fn expr_has_contract_result(root_expr: &TypedExpr) -> bool {
+    let mut stack = vec![root_expr];
+    while let Some(expr) = stack.pop() {
+        if let TypedExprKind::Block { bindings, .. } = &expr.kind
+            && bindings.iter().any(|(l, _)| {
+                l.name == "$contract.result" && l.provenance == crate::syntax::Provenance::Generated
+            })
+        {
+            return true;
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    false
+}
+
+fn collect_conservative_outer_excluded(root_expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    let mut stack = vec![root_expr];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Slice { value: inner, .. } => {
+                if let Some(id) = root(inner) {
+                    out.insert(id);
+                }
+            }
+            TypedExprKind::ForEach(fe) => {
+                out.extend([fe.owner.id, fe.local.id]);
+                if let Some(id) = root(&fe.source) {
+                    out.insert(id);
+                }
+            }
+            TypedExprKind::ForRange(fr) => {
+                out.insert(fr.local.id);
+            }
+            TypedExprKind::Lambda(lam) => {
+                out.extend(lam.captures.iter().map(|l| l.id));
+            }
+            _ => {}
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+}
+
+fn collect_declared_locals(root_expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    let mut stack = vec![root_expr];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Block { bindings, .. } => {
+                out.extend(bindings.iter().map(|(l, _)| l.id));
+            }
+            TypedExprKind::ForEach(fe) => {
+                out.extend([fe.owner.id, fe.local.id]);
+            }
+            TypedExprKind::ForRange(fr) => {
+                out.insert(fr.local.id);
+            }
+            TypedExprKind::Match(m) => {
+                out.insert(m.local.id);
+                for arm in &m.arms {
+                    for alt in &arm.alternatives {
+                        out.extend(alt.bindings.iter().map(|(b, _)| b.id));
+                        for step in &alt.steps {
+                            if let PatternStep::Bind(local, _) = step {
+                                out.insert(local.id);
+                            }
+                        }
+                    }
+                }
+            }
+            TypedExprKind::Lambda(lam) => {
+                out.extend(lam.parameters.iter().map(|l| l.id));
+            }
+            _ => {}
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+}
+
+fn collect_expr_mentions(root_expr: &TypedExpr, index: &LocalIndex, out: &mut Live) {
+    let mut stack = vec![root_expr];
+    while let Some(expr) = stack.pop() {
+        if let TypedExprKind::Local(id) = expr.kind {
+            out.insert(id, index);
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+}
+
+fn collect_expr_spans(root_expr: &TypedExpr, out: &mut BTreeSet<SpanKey>) {
+    let mut stack = vec![root_expr];
+    while let Some(expr) = stack.pop() {
+        out.insert(key(expr.span));
+        if let TypedExprKind::Match(m) = &expr.kind {
+            for arm in &m.arms {
+                for alt in &arm.alternatives {
+                    for (binding, _) in &alt.bindings {
+                        out.insert(key(binding.span));
+                    }
+                }
+            }
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn partition_and_analyze(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    index: &LocalIndex,
+    expr: &TypedExpr,
+    live_out: &Live,
+    outer_excluded: &BTreeSet<usize>,
+    consuming_calls: bool,
+    unit_budget: usize,
+    partition_depth: usize,
+    merged_reads: &mut BTreeMap<ReadKey, bool>,
+    merged_borrow_reads: &mut BTreeMap<ReadKey, bool>,
+    merged_bindings: &mut BTreeMap<SpanKey, bool>,
+    merged_tail_candidates: &mut BTreeMap<SpanKey, Option<(usize, Vec<usize>)>>,
+    vetoed_spans: &mut BTreeSet<SpanKey>,
+) {
+    // At depth > 0, first try analyzing this sub-unit as a whole within `unit_budget`.
+    if partition_depth > 0 {
+        let mut unit_declared = BTreeSet::new();
+        collect_declared_locals(expr, &mut unit_declared);
+        let mut analysis = Analysis {
+            module,
+            index,
+            consuming_calls,
+            applies_locals: false,
+            lent: Vec::new(),
+            excluded: outer_excluded
+                .iter()
+                .copied()
+                .filter(|id| !unit_declared.contains(id))
+                .collect(),
+            b3_roots: BTreeMap::new(),
+            b3_roots_bits: BTreeMap::new(),
+            call_borrowed_roots: BTreeMap::new(),
+            loops: Vec::new(),
+            return_live: index.empty_live(),
+            recording: true,
+            reads: BTreeMap::new(),
+            borrow_reads: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            tail_candidates: BTreeMap::new(),
+            budget: unit_budget,
+            exhausted: false,
+        };
+        if analysis.classify_borrows(function, expr) {
+            let mut live = live_out.clone();
+            analysis.visit(expr, &mut live, 0);
+            if !analysis.exhausted {
+                for (k, v) in analysis.reads {
+                    merged_reads
+                        .entry(k)
+                        .and_modify(|old| *old &= v)
+                        .or_insert(v);
+                }
+                for (k, v) in analysis.borrow_reads {
+                    merged_borrow_reads
+                        .entry(k)
+                        .and_modify(|old| *old &= v)
+                        .or_insert(v);
+                }
+                for (k, v) in analysis.bindings {
+                    merged_bindings
+                        .entry(k)
+                        .and_modify(|old| *old &= v)
+                        .or_insert(v);
+                }
+                for (k, v) in analysis.tail_candidates {
+                    merged_tail_candidates
+                        .entry(k)
+                        .and_modify(|slot| {
+                            if slot != &v {
+                                *slot = None;
+                            }
+                        })
+                        .or_insert(v);
+                }
+                return;
+            }
+        }
+    }
+
+    if partition_depth >= 3 {
+        collect_expr_spans(expr, vetoed_spans);
+        return;
+    }
+
+    match &expr.kind {
+        TypedExprKind::Block { bindings, result } => {
+            let mut live_after = live_out.clone();
+            partition_and_analyze(
+                function,
+                module,
+                index,
+                result,
+                &live_after,
+                outer_excluded,
+                consuming_calls,
+                unit_budget,
+                partition_depth + 1,
+                merged_reads,
+                merged_borrow_reads,
+                merged_bindings,
+                merged_tail_candidates,
+                vetoed_spans,
+            );
+            collect_expr_mentions(result, index, &mut live_after);
+            for (local, init) in bindings.iter().rev() {
+                live_after.remove(local.id, index);
+                partition_and_analyze(
+                    function,
+                    module,
+                    index,
+                    init,
+                    &live_after,
+                    outer_excluded,
+                    consuming_calls,
+                    unit_budget,
+                    partition_depth + 1,
+                    merged_reads,
+                    merged_borrow_reads,
+                    merged_bindings,
+                    merged_tail_candidates,
+                    vetoed_spans,
+                );
+                collect_expr_mentions(init, index, &mut live_after);
+            }
+        }
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            partition_and_analyze(
+                function,
+                module,
+                index,
+                then_branch,
+                live_out,
+                outer_excluded,
+                consuming_calls,
+                unit_budget,
+                partition_depth + 1,
+                merged_reads,
+                merged_borrow_reads,
+                merged_bindings,
+                merged_tail_candidates,
+                vetoed_spans,
+            );
+            partition_and_analyze(
+                function,
+                module,
+                index,
+                else_branch,
+                live_out,
+                outer_excluded,
+                consuming_calls,
+                unit_budget,
+                partition_depth + 1,
+                merged_reads,
+                merged_borrow_reads,
+                merged_bindings,
+                merged_tail_candidates,
+                vetoed_spans,
+            );
+            let mut cond_live = live_out.clone();
+            collect_expr_mentions(then_branch, index, &mut cond_live);
+            collect_expr_mentions(else_branch, index, &mut cond_live);
+            partition_and_analyze(
+                function,
+                module,
+                index,
+                condition,
+                &cond_live,
+                outer_excluded,
+                consuming_calls,
+                unit_budget,
+                partition_depth + 1,
+                merged_reads,
+                merged_borrow_reads,
+                merged_bindings,
+                merged_tail_candidates,
+                vetoed_spans,
+            );
+        }
+        TypedExprKind::Match(m) => {
+            // Conservatively veto pattern bindings of a partitioned match while still analyzing
+            // each arm body independently.
+            collect_expr_spans(&m.value, vetoed_spans);
+            for arm in &m.arms {
+                if let Some(guard) = &arm.guard {
+                    collect_expr_spans(guard, vetoed_spans);
+                }
+                for alt in &arm.alternatives {
+                    for (binding, proj) in &alt.bindings {
+                        vetoed_spans.insert(key(binding.span));
+                        collect_expr_spans(proj, vetoed_spans);
+                    }
+                    for step in &alt.steps {
+                        collect_expr_spans(step.expression(), vetoed_spans);
+                    }
+                }
+                let mut arm_excluded = outer_excluded.clone();
+                arm_excluded.insert(m.local.id);
+                for alt in &arm.alternatives {
+                    for (binding, _) in &alt.bindings {
+                        arm_excluded.insert(binding.id);
+                    }
+                }
+                partition_and_analyze(
+                    function,
+                    module,
+                    index,
+                    &arm.body,
+                    live_out,
+                    &arm_excluded,
+                    consuming_calls,
+                    unit_budget,
+                    partition_depth + 1,
+                    merged_reads,
+                    merged_borrow_reads,
+                    merged_bindings,
+                    merged_tail_candidates,
+                    vetoed_spans,
+                );
+            }
+        }
+        _ => {
+            collect_expr_spans(expr, vetoed_spans);
+        }
+    }
+}
+
 fn root(mut expression: &TypedExpr) -> Option<usize> {
     loop {
         use TypedExprKind::*;
@@ -170,17 +792,6 @@ fn root(mut expression: &TypedExpr) -> Option<usize> {
             _ => return None,
         }
     }
-}
-
-/// In a `Live` set: a call has read its function from the local and has not applied it yet. A path that
-/// leaves the call has no such entry.
-fn held(local: usize) -> usize {
-    usize::MAX - local
-}
-
-/// Whether nothing after this point reads the local or what a call has read from it.
-fn unread(live: &Live, local: usize) -> bool {
-    !live.contains(&local) && !live.contains(&held(local))
 }
 
 fn expr_addr(expression: &TypedExpr) -> usize {
@@ -348,14 +959,16 @@ struct LoopContext {
 
 struct Analysis<'a> {
     module: &'a CheckedModule,
+    index: &'a LocalIndex,
     consuming_calls: bool,
     /// Whether some call applies a function value that a local holds.
     applies_locals: bool,
     /// The locals of which a call around this point may use a part where it is, after this argument. If
     /// a call here took a function out of one, that call would have to copy the part before.
     lent: Vec<usize>,
-    excluded: Live,
-    b3_roots: BTreeMap<usize, Live>,
+    excluded: BTreeSet<usize>,
+    b3_roots: BTreeMap<usize, BTreeSet<usize>>,
+    b3_roots_bits: BTreeMap<usize, Live>,
     call_borrowed_roots: BTreeMap<usize, Live>,
     loops: Vec<LoopContext>,
     return_live: Live,
@@ -380,9 +993,9 @@ impl Analysis<'_> {
     }
 
     fn mark_live(&self, live: &mut Live, id: usize) {
-        live.insert(id);
-        if let Some(roots) = self.b3_roots.get(&id) {
-            live.extend(roots);
+        live.insert(id, self.index);
+        if let Some(roots) = self.b3_roots_bits.get(&id) {
+            live.union_with(roots);
         }
     }
 
@@ -439,8 +1052,8 @@ impl Analysis<'_> {
         count
     }
 
-    /// PM10 Phase 2: classifies every borrow in `function.body` under rules B1–B4 (within budget B5).
-    fn classify_borrows(&mut self, function: &CheckedFunction) -> bool {
+    /// PM10 Phase 2: classifies every borrow in `root_expr` under rules B1–B4 (within budget B5).
+    fn classify_borrows(&mut self, function: &CheckedFunction, root_expr: &TypedExpr) -> bool {
         let types = self.module.types();
         let immut_params: BTreeSet<usize> = if function.capture_count == 0 {
             function.parameters[function.capture_count..]
@@ -464,7 +1077,7 @@ impl Analysis<'_> {
         let mut calls: Vec<(&TypedExpr, usize)> = Vec::new();
         let mut b3_bindings: Vec<(usize, &Type, &TypedExpr, usize)> = Vec::new();
 
-        let mut pending = vec![(&function.body, 0usize)];
+        let mut pending = vec![(root_expr, 0usize)];
         while let Some((expression, depth)) = pending.pop() {
             if !self.spend(depth) {
                 return false;
@@ -680,7 +1293,7 @@ impl Analysis<'_> {
             if !all_borrow_args_ok || candidate_args.is_empty() {
                 continue;
             }
-            let mut roots_set = Live::new();
+            let mut roots_set = BTreeSet::new();
             for (arg, r_id, chain) in &candidate_args {
                 approved_borrows.extend(chain.iter().copied());
                 roots_set.insert(*r_id);
@@ -705,7 +1318,7 @@ impl Analysis<'_> {
             let mut changed = false;
             for &k in &b3_keys {
                 let current: Vec<usize> = self.b3_roots[&k].iter().copied().collect();
-                let mut extra = Live::new();
+                let mut extra: BTreeSet<usize> = BTreeSet::new();
                 for r in current {
                     if let Some(sub) = self.b3_roots.get(&r) {
                         extra.extend(sub);
@@ -722,6 +1335,13 @@ impl Analysis<'_> {
                 break;
             }
         }
+        for (&local_id, roots) in &self.b3_roots {
+            let mut bits = self.index.empty_live();
+            for &r_id in roots {
+                bits.insert(r_id, self.index);
+            }
+            self.b3_roots_bits.insert(local_id, bits);
+        }
 
         // B4: any borrow expression not approved by B1 or B3 excludes its root (and transitive B3
         // backing roots) across the whole function.
@@ -736,11 +1356,11 @@ impl Analysis<'_> {
 
         // B2: record the roots (and transitive B3 backing roots) live at each call execution point.
         for (call_addr, raw_roots) in call_b1_args {
-            let mut expanded = Live::new();
+            let mut expanded = self.index.empty_live();
             for r_id in raw_roots {
-                expanded.insert(r_id);
-                if let Some(backing) = self.b3_roots.get(&r_id) {
-                    expanded.extend(backing);
+                expanded.insert(r_id, self.index);
+                if let Some(backing) = self.b3_roots_bits.get(&r_id) {
+                    expanded.union_with(backing);
                 }
             }
             self.call_borrowed_roots.insert(call_addr, expanded);
@@ -797,7 +1417,7 @@ impl Analysis<'_> {
             }
             false
         });
-        let last = unread(live, id)
+        let last = live.unread(id, self.index)
             && !self.lent.contains(&id)
             && !self.excluded.contains(&id)
             && !used_in_others;
@@ -837,12 +1457,12 @@ impl Analysis<'_> {
                 }
                 TypedExprKind::Break | TypedExprKind::Continue => {
                     if let Some(context) = self.loops.last() {
-                        live.extend(&context.exit);
-                        live.extend(&context.head);
+                        live.union_with(&context.exit);
+                        live.union_with(&context.head);
                     }
                 }
                 TypedExprKind::Return(_) => {
-                    live.extend(&self.return_live);
+                    live.union_with(&self.return_live);
                 }
                 _ => {}
             }
@@ -871,7 +1491,11 @@ impl Analysis<'_> {
         if self.consuming_calls
             && let Some((id, _)) = field_root(callee)
         {
-            self.record(callee, id, unread(live, id) && !self.lent.contains(&id));
+            self.record(
+                callee,
+                id,
+                live.unread(id, self.index) && !self.lent.contains(&id),
+            );
             match &callee.kind {
                 TypedExprKind::Field(record, _) => self.opaque(record, live, depth),
                 _ => self.mark_live(live, id),
@@ -943,7 +1567,7 @@ impl Analysis<'_> {
             | Error
             | Construct { payload: None, .. } => {}
             Local(id) => {
-                self.record(expression, *id, unread(live, *id));
+                self.record(expression, *id, live.unread(*id, self.index));
                 self.mark_live(live, *id);
             }
             Unary(_, value)
@@ -968,13 +1592,13 @@ impl Analysis<'_> {
             Binary(BinaryOp::And | BinaryOp::Or, a, b) => {
                 let mut conditional = live.clone();
                 self.visit(b, &mut conditional, depth + 1);
-                live.extend(conditional);
+                live.union_with(&conditional);
                 self.visit(a, live, depth + 1);
             }
             Binary(BinaryOp::Pipe, argument, callee) => {
                 self.record_borrow_last_use(argument, live, &[callee]);
                 if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
-                    live.extend(roots);
+                    live.union_with(roots);
                 }
                 let outer = self.lent.len();
                 if self.consuming_calls && self.applies_locals {
@@ -1010,7 +1634,7 @@ impl Analysis<'_> {
                     self.record_borrow_last_use(last_arg, live, &others);
                 }
                 if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
-                    live.extend(roots);
+                    live.union_with(roots);
                 }
                 let outer = self.lent.len();
                 let lent_after = self.lend(callee, arguments);
@@ -1024,15 +1648,16 @@ impl Analysis<'_> {
                 if let Some(first) = arguments.first() {
                     // The call applies its function after this argument. Where an argument may change what
                     // holds the function, the call works on a copy (`FunctionEmitter::borrows_callee`).
-                    let function = root(callee).map(held).filter(|_| {
+                    let function = root(callee).filter(|_| {
                         !arguments
                             .iter()
                             .any(|argument| may_change(callee, argument, self.module))
                     });
-                    let entered = function.is_some_and(|function| live.insert(function));
+                    let entered =
+                        function.is_some_and(|function| live.insert_held(function, self.index));
                     self.visit(first, live, depth + 1);
                     if entered && let Some(function) = function {
-                        live.remove(&function);
+                        live.remove_held(function, self.index);
                     }
                 }
                 self.callee(callee, live, depth + 1);
@@ -1049,7 +1674,7 @@ impl Analysis<'_> {
             }
             Assign(place, value) => {
                 if let Local(id) = place.kind {
-                    live.remove(&id);
+                    live.remove(id, self.index);
                 } else {
                     self.opaque(place, live, depth + 1);
                 }
@@ -1058,7 +1683,7 @@ impl Analysis<'_> {
             Block { bindings, result } => {
                 self.visit(result, live, depth + 1);
                 for (local, value) in bindings.iter().rev() {
-                    live.remove(&local.id);
+                    live.remove(local.id, self.index);
                     if local.name == "$contract.result"
                         && local.provenance == crate::syntax::Provenance::Generated
                     {
@@ -1078,7 +1703,7 @@ impl Analysis<'_> {
                 let mut other = live.clone();
                 self.visit(then_branch, live, depth + 1);
                 self.visit(else_branch, &mut other, depth + 1);
-                live.extend(other);
+                live.union_with(&other);
                 self.visit(condition, live, depth + 1);
             }
             While { condition, body } => {
@@ -1121,23 +1746,23 @@ impl Analysis<'_> {
                     })
                     .collect();
                 let outer = std::mem::replace(&mut self.recording, false);
-                let mut fall = Live::new();
+                let mut fall = self.index.empty_live();
                 loop {
                     let next = self.match_headers(arms, &bodies, &fall, depth);
-                    if next.is_subset(&fall) || self.exhausted {
+                    if next.is_subset_of(&fall) || self.exhausted {
                         break;
                     }
-                    fall.extend(next);
+                    fall.union_with(&next);
                 }
                 self.recording = outer;
                 *live = self.match_headers(arms, &bodies, &fall, depth);
-                live.remove(&local.id);
+                live.remove(local.id, self.index);
                 if self.recording {
                     let owned: Vec<bool> = bodies
                         .iter()
                         .map(|body| {
                             !value.is_place()
-                                || matches!(value.kind, Local(id) if unread(body, id) && !self.excluded.contains(&id))
+                                || matches!(value.kind, Local(id) if body.unread(id, self.index) && !self.excluded.contains(&id))
                         })
                         .collect();
                     self.record_bindings(local.id, arms, &owned);
@@ -1163,13 +1788,13 @@ impl Analysis<'_> {
     ) {
         let exit = live.clone();
         let outer = std::mem::replace(&mut self.recording, false);
-        let mut head = Live::new();
+        let mut head = self.index.empty_live();
         loop {
             let next = self.loop_round(condition, body, killed, &exit, &head, depth);
-            if next.is_subset(&head) || self.exhausted {
+            if next.is_subset_of(&head) || self.exhausted {
                 break;
             }
-            head.extend(next);
+            head.union_with(&next);
         }
         self.recording = outer;
         self.loop_round(condition, body, killed, &exit, &head, depth);
@@ -1193,10 +1818,10 @@ impl Analysis<'_> {
         self.visit(body, &mut live, depth + 1);
         // A jump in the condition leaves the loop around this one.
         self.loops.pop();
-        for id in killed {
-            live.remove(id);
+        for &id in killed {
+            live.remove(id, self.index);
         }
-        live.extend(exit);
+        live.union_with(exit);
         if let Some(condition) = condition {
             self.visit(condition, &mut live, depth + 1);
         }
@@ -1210,11 +1835,11 @@ impl Analysis<'_> {
         fall: &Live,
         depth: usize,
     ) -> Live {
-        let mut entries = Live::new();
+        let mut entries = self.index.empty_live();
         for (arm, body) in arms.iter().zip(bodies) {
             let mut body = body.clone();
             if let Some(guard) = &arm.guard {
-                body.extend(fall);
+                body.union_with(fall);
                 // Bindings still alias the subject here. An explicit consuming read of its
                 // root must not move storage needed by the pending binding materialization.
                 self.opaque(guard, &mut body, depth + 1);
@@ -1222,22 +1847,22 @@ impl Analysis<'_> {
             for alternative in &arm.alternatives {
                 let mut entry = body.clone();
                 for (binding, projection) in alternative.bindings.iter().rev() {
-                    entry.remove(&binding.id);
+                    entry.remove(binding.id, self.index);
                     self.opaque(projection, &mut entry, depth + 1);
                 }
                 for step in alternative.steps.iter().rev() {
                     match step {
                         PatternStep::Bind(local, value) => {
-                            entry.remove(&local.id);
+                            entry.remove(local.id, self.index);
                             self.opaque(value, &mut entry, depth + 1);
                         }
                         PatternStep::Test(value) => {
-                            entry.extend(fall);
+                            entry.union_with(fall);
                             self.opaque(value, &mut entry, depth + 1);
                         }
                     }
                 }
-                entries.extend(entry);
+                entries.union_with(&entry);
             }
         }
         entries

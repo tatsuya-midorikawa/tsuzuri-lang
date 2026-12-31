@@ -4663,10 +4663,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "poison".into()
             }
             TypedExprKind::While { condition, body } => {
+                self.specializations.enter_loop();
                 self.while_loop(condition, body);
+                self.specializations.leave_loop();
                 "0".into()
             }
             TypedExprKind::ForRange(fr) => {
+                self.specializations.enter_loop();
                 self.range_loop(
                     &fr.local,
                     &fr.start,
@@ -4677,15 +4680,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     fr.exclusive,
                     fr.start_open,
                 );
+                self.specializations.leave_loop();
                 "0".into()
             }
             TypedExprKind::ForEach(fe) => {
+                self.specializations.enter_loop();
                 if !self.try_emit_split_for_each(&fe.local, &fe.source, &fe.body)
                     && !self.try_emit_rev_list_for_each(&fe.local, &fe.source, &fe.body)
                     && !self.try_emit_zip_list_for_each(&fe.local, &fe.source, &fe.body)
                 {
                     self.for_each(&fe.local, &fe.source, &fe.body);
                 }
+                self.specializations.leave_loop();
                 "0".into()
             }
             TypedExprKind::If { .. } | TypedExprKind::Match(_)

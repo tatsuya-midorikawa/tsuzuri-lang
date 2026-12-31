@@ -165,13 +165,14 @@ impl Options {
 
 const INLINE_BODY_NODES: usize = 256;
 const SMALL_BODY_NODES: usize = 64;
-const SCRUTINEE_BODY_NODES: usize = 128;
+const SCRUTINEE_BODY_NODES: usize = 192;
 const DUPLICATE_ARM_NODES: usize = 32;
 const LOOP_DUPLICATE_ARM_NODES: usize = 96;
 const MAX_DEPTH: usize = 48;
 const MAX_NEW_LAMBDAS: usize = 4_096;
 const MIN_ADDED_NODES_BUDGET: usize = 2_048;
 const MAX_CHOICE_ARMS: usize = 4;
+const MAX_SIMPLIFY_ROUNDS: usize = 4;
 
 #[derive(Clone, Debug)]
 enum Atom {
@@ -351,6 +352,9 @@ impl Known {
 }
 
 /// Simplifies `module` when any rule applies; returns `Cow::Borrowed(module)` otherwise.
+///
+/// PS07 (FP-C21): runs a change-flag-driven dirty-only fixpoint so newly exposed calls, known
+/// closures, or shrunken helpers simplify completely without re-scanning unchanged functions.
 pub(super) fn run<'a>(
     module: &'a CheckedModule,
     options: Options,
@@ -362,8 +366,16 @@ pub(super) fn run<'a>(
     debug_assert_eq!(tail_groups.len(), module.functions.len());
     let mut simplifier = Simplifier::new(module, options, tail_groups);
     let mut new_bodies: Vec<Option<TypedExpr>> = Vec::with_capacity(module.functions.len());
+    let mut dirty: BTreeSet<usize> = BTreeSet::new();
+    let mut exhausted: BTreeSet<usize> = BTreeSet::new();
     for id in 0..module.functions.len() {
-        let rewritten = simplifier.simplify_function(id);
+        let (rewritten, hit_budget) = simplifier.simplify_function_tracked(id);
+        if hit_budget {
+            exhausted.insert(id);
+        }
+        if rewritten.is_some() {
+            dirty.insert(id);
+        }
         new_bodies.push(rewritten);
     }
     if simplifier.new_lambdas.len() >= MAX_NEW_LAMBDAS {
@@ -374,13 +386,119 @@ pub(super) fn run<'a>(
     }
     let mut cloned = module.clone();
     cloned.inlined = simplifier.inlined;
+    let prev_len = cloned.functions.len();
     for (id, body) in new_bodies.into_iter().enumerate() {
         if let Some(body) = body {
             cloned.replace_body(id, body);
         }
     }
     cloned.functions.extend(simplifier.new_lambdas);
+    for id in prev_len..cloned.functions.len() {
+        dirty.insert(id);
+    }
+
+    let mut local_tail_groups = tail_groups.to_vec();
+    local_tail_groups.extend(local_tail_groups.len()..cloned.functions.len());
+    let mut callers_of: Option<Vec<Vec<usize>>> = None;
+
+    for _round in 1..MAX_SIMPLIFY_ROUNDS {
+        if dirty.is_empty() {
+            break;
+        }
+        let mut worklist: BTreeSet<usize> = BTreeSet::new();
+        for &id in &dirty {
+            if !exhausted.contains(&id) {
+                worklist.insert(id);
+            }
+        }
+        // Only build the direct-caller index when a small changed helper may unlock new inlining
+        // in functions that were visited before it in the previous pass.
+        let small_dirty: Vec<usize> = dirty
+            .iter()
+            .copied()
+            .filter(|&id| {
+                id < cloned.functions.len()
+                    && count_nodes(&cloned.functions[id].body) <= INLINE_BODY_NODES
+            })
+            .collect();
+        if !small_dirty.is_empty() {
+            let callers = callers_of.get_or_insert_with(|| build_direct_callers(&cloned));
+            for callee in small_dirty {
+                if let Some(list) = callers.get(callee) {
+                    for &caller in list {
+                        if !exhausted.contains(&caller) {
+                            worklist.insert(caller);
+                        }
+                    }
+                }
+            }
+        }
+        if worklist.is_empty() {
+            break;
+        }
+        let (updates, next_dirty, next_inlined, next_lambdas) = {
+            let mut next_simplifier = Simplifier::new(&cloned, options, &local_tail_groups);
+            let mut updates: Vec<(usize, TypedExpr)> = Vec::new();
+            let mut next_dirty: BTreeSet<usize> = BTreeSet::new();
+            for id in worklist {
+                let (rewritten, hit_budget) = next_simplifier.simplify_function_tracked(id);
+                if hit_budget {
+                    exhausted.insert(id);
+                }
+                if let Some(body) = rewritten {
+                    updates.push((id, body));
+                    next_dirty.insert(id);
+                }
+            }
+            if next_simplifier.new_lambdas.len() >= MAX_NEW_LAMBDAS {
+                optimization_report::module_budget(Budget::SimplifyLambdas, MAX_NEW_LAMBDAS);
+            }
+            (
+                updates,
+                next_dirty,
+                next_simplifier.inlined,
+                next_simplifier.new_lambdas,
+            )
+        };
+        if updates.is_empty() && next_lambdas.is_empty() {
+            break;
+        }
+        cloned.inlined = next_inlined;
+        let old_len = cloned.functions.len();
+        for (id, body) in updates {
+            cloned.replace_body(id, body);
+        }
+        cloned.functions.extend(next_lambdas);
+        local_tail_groups.extend(local_tail_groups.len()..cloned.functions.len());
+        let mut next_dirty = next_dirty;
+        for id in old_len..cloned.functions.len() {
+            next_dirty.insert(id);
+        }
+        callers_of = None;
+        dirty = next_dirty;
+    }
+
     Cow::Owned(cloned)
+}
+
+fn build_direct_callers(module: &CheckedModule) -> Vec<Vec<usize>> {
+    let mut callers = vec![Vec::new(); module.functions.len()];
+    let mut seen = BTreeSet::new();
+    for (caller_id, func) in module.functions.iter().enumerate() {
+        seen.clear();
+        let mut stack = vec![&func.body];
+        while let Some(expr) = stack.pop() {
+            if let TypedExprKind::Function(FunctionRef::User(callee)) = expr.kind
+                && callee < callers.len()
+                && callee != caller_id
+                && seen.insert(callee)
+            {
+                callers[callee].push(caller_id);
+            }
+            stack.extend(expr.children());
+        }
+    }
+    callers
 }
 
 type FieldPath = (usize, Vec<usize>);
@@ -549,11 +667,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
     }
 
-    fn simplify_function(&mut self, id: usize) -> Option<TypedExpr> {
+    fn simplify_function_tracked(&mut self, id: usize) -> (Option<TypedExpr>, bool) {
         self.current_fn = id;
         let func = &self.module.functions[id];
         if self.options.keeps(func) || func.precompiled.is_some() {
-            return None;
+            return (None, false);
         }
         let budget = self.options.effort.added_nodes(self.body_nodes[id]);
         let saved_lambdas = self.new_lambdas.len();
@@ -577,9 +695,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
             if retry_state.changed {
                 self.changed = true;
-                return Some(retried);
+                return (Some(retried), retry_state.budget_exhausted);
             }
-            return None;
+            return (None, retry_state.budget_exhausted);
         }
         if !self.options.coverage && self.options.effort != Effort::Size && !state.budget_exhausted
         {
@@ -587,9 +705,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         if state.changed {
             self.changed = true;
-            Some(body)
+            (Some(body), state.budget_exhausted)
         } else {
-            None
+            (None, state.budget_exhausted)
         }
     }
 
@@ -1155,7 +1273,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             return false;
         }
         let inner = match &expr.kind {
-            TypedExprKind::Borrow(place, false)
+            TypedExprKind::Borrow(place, _)
             | TypedExprKind::BorrowOperand(place)
             | TypedExprKind::ReferenceOperand(place) => place.as_ref(),
             _ => expr,
@@ -3132,11 +3250,65 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             root_local: usize,
             expr: &TypedExpr,
             path: &mut Vec<usize>,
+            forbidden: &BTreeSet<usize>,
             state: &mut FnState,
             saved_fields: &mut Vec<SavedFieldEntry>,
         ) {
             let expr = unwrap_empty_block(expr);
             match &expr.kind {
+                TypedExprKind::Block { bindings, result } => {
+                    let mut inner_known: Vec<(usize, Option<Known>)> = Vec::new();
+                    let mut inner_fields: Vec<SavedFieldEntry> = Vec::new();
+                    let mut inner_forbidden = forbidden.clone();
+                    for (local, b_init) in bindings {
+                        inner_forbidden.insert(local.id);
+                        if !local.mutable && !state.mutated.contains(&local.id) {
+                            if let Some(known) = simplifier.extract_known(b_init, state) {
+                                let prev = state.env_known.insert(local.id, known);
+                                inner_known.push((local.id, prev));
+                            }
+                            let mut sub_path = Vec::new();
+                            walk(
+                                simplifier,
+                                local.id,
+                                b_init,
+                                &mut sub_path,
+                                forbidden,
+                                state,
+                                &mut inner_fields,
+                            );
+                        }
+                    }
+                    walk(
+                        simplifier,
+                        root_local,
+                        result,
+                        path,
+                        &inner_forbidden,
+                        state,
+                        saved_fields,
+                    );
+                    for (key, prev) in inner_fields.into_iter().rev() {
+                        match prev {
+                            Some(k) => {
+                                state.env_fields.insert(key, k);
+                            }
+                            None => {
+                                state.env_fields.remove(&key);
+                            }
+                        }
+                    }
+                    for (id, prev) in inner_known.into_iter().rev() {
+                        match prev {
+                            Some(k) => {
+                                state.env_known.insert(id, k);
+                            }
+                            None => {
+                                state.env_known.remove(&id);
+                            }
+                        }
+                    }
+                }
                 TypedExprKind::Record(fields) => {
                     for (idx, field_expr) in fields {
                         path.push(*idx);
@@ -3145,6 +3317,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                             root_local,
                             field_expr,
                             path,
+                            forbidden,
                             state,
                             saved_fields,
                         );
@@ -3154,12 +3327,86 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 TypedExprKind::Tuple(items) => {
                     for (idx, item_expr) in items.iter().enumerate() {
                         path.push(idx);
-                        walk(simplifier, root_local, item_expr, path, state, saved_fields);
+                        walk(
+                            simplifier,
+                            root_local,
+                            item_expr,
+                            path,
+                            forbidden,
+                            state,
+                            saved_fields,
+                        );
                         path.pop();
                     }
                 }
+                TypedExprKind::Borrow(inner, false)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::ReferenceOperand(inner) => {
+                    walk(
+                        simplifier,
+                        root_local,
+                        inner,
+                        path,
+                        forbidden,
+                        state,
+                        saved_fields,
+                    );
+                }
+                TypedExprKind::Local(src_id) if !state.mutated.contains(src_id) => {
+                    let copied: Vec<(Vec<usize>, Known)> = state
+                        .env_fields
+                        .iter()
+                        .filter(|&((k_id, _), k)| {
+                            *k_id == *src_id && (forbidden.is_empty() || !k.mentions_any(forbidden))
+                        })
+                        .map(|((_, suffix), k)| (suffix.clone(), k.clone()))
+                        .collect();
+                    for (suffix, known) in copied {
+                        let mut full = path.clone();
+                        full.extend(suffix);
+                        let key = (root_local, full);
+                        let prev = state.env_fields.insert(key.clone(), known);
+                        saved_fields.push((key, prev));
+                    }
+                    if !path.is_empty()
+                        && is_fn_or_ref_fn(&expr.ty)
+                        && let Some(known) = simplifier.extract_known(expr, state)
+                        && (forbidden.is_empty() || !known.mentions_any(forbidden))
+                    {
+                        let key = (root_local, path.clone());
+                        let prev = state.env_fields.insert(key.clone(), known);
+                        saved_fields.push((key, prev));
+                    }
+                }
+                TypedExprKind::Field(..) => {
+                    if let Some((src_id, src_path)) = field_place_path(expr)
+                        && !state.mutated.contains(&src_id)
+                    {
+                        let copied: Vec<(Vec<usize>, Known)> = state
+                            .env_fields
+                            .iter()
+                            .filter(|&((k_id, suffix), k)| {
+                                *k_id == src_id
+                                    && suffix.starts_with(&src_path)
+                                    && (forbidden.is_empty() || !k.mentions_any(forbidden))
+                            })
+                            .map(|((_, suffix), k)| (suffix[src_path.len()..].to_vec(), k.clone()))
+                            .collect();
+                        for (rem, known) in copied {
+                            let mut full = path.clone();
+                            full.extend(rem);
+                            if !full.is_empty() {
+                                let key = (root_local, full);
+                                let prev = state.env_fields.insert(key.clone(), known);
+                                saved_fields.push((key, prev));
+                            }
+                        }
+                    }
+                }
                 _ if !path.is_empty() && is_fn_or_ref_fn(&expr.ty) => {
-                    if let Some(known) = simplifier.extract_known(expr, state) {
+                    if let Some(known) = simplifier.extract_known(expr, state)
+                        && (forbidden.is_empty() || !known.mentions_any(forbidden))
+                    {
                         let key = (root_local, path.clone());
                         let prev = state.env_fields.insert(key.clone(), known);
                         saved_fields.push((key, prev));
@@ -3169,7 +3416,16 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
         }
         let mut path = Vec::new();
-        walk(self, root_local, init, &mut path, state, saved_fields);
+        let forbidden = BTreeSet::new();
+        walk(
+            self,
+            root_local,
+            init,
+            &mut path,
+            &forbidden,
+            state,
+            saved_fields,
+        );
     }
 
     /// Rule E: embeds known function captures into a cloned `$lambda` function.
@@ -6224,7 +6480,10 @@ fn apply_subst_only(mut expr: TypedExpr, env_subst: &BTreeMap<usize, TypedExpr>)
     if let TypedExprKind::Local(id) = expr.kind
         && let Some(rep) = env_subst.get(&id)
     {
-        return rep.clone();
+        return TypedExpr {
+            span: expr.span,
+            ..rep.clone()
+        };
     }
     let _ = expr.try_for_each_child_mut(&mut |child| {
         let taken = std::mem::replace(

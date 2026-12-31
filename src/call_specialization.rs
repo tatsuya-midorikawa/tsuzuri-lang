@@ -2,6 +2,12 @@ use super::*;
 
 pub(crate) const MAX_SPECIALIZATIONS: usize = 16_384;
 pub(crate) const MAX_SPECIALIZATIONS_PER_BODY: usize = 256;
+/// PS07 (FP-C12): AST node unit for specialization cost weighting. Small combinators up to this
+/// size cost 1 budget unit; larger callees cost proportionally more to curb code bloat.
+const SMALL_SPEC_NODES: usize = 32;
+/// PS07 (FP-C12): tiny 1-3 line combinators inside hot loops receive bounded extra per-body
+/// headroom so cold specializations do not starve hot loops.
+const TINY_COMBINATOR_NODES: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -94,13 +100,15 @@ pub(super) enum Drain {
 pub(super) struct SavedBody {
     body: usize,
     body_keys: BTreeSet<Specialization>,
+    body_cost: usize,
     reserved_body: usize,
+    loop_depth: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RoomReservation {
-    body: bool,
-    program: bool,
+    body: usize,
+    program: usize,
 }
 
 pub(super) struct Specializations {
@@ -109,11 +117,16 @@ pub(super) struct Specializations {
     /// (with no earlier-dropped `drop_runs_code` value after it), or only tail-calls another
     /// `keeps_last` function with no remaining `drop_runs_code` values.
     pub keeps_last: std::sync::Arc<Vec<BTreeSet<CallbackSlot>>>,
+    /// PS07 (FP-C12): per-function AST node count for weighted specialization cost.
+    callee_nodes: std::sync::Arc<Vec<usize>>,
     limits: Limits,
     body: usize,
     body_keys: BTreeSet<Specialization>,
+    body_cost: usize,
+    program_cost: usize,
     reserved_body: usize,
     reserved_program: usize,
+    loop_depth: usize,
     pub requests: Vec<Specialization>,
     keys: BTreeMap<Specialization, usize>,
     readable: BTreeMap<ClosureTarget, bool>,
@@ -126,6 +139,19 @@ pub(super) struct Specializations {
     /// have been put there.
     pending: Vec<usize>,
     scheduled: usize,
+}
+
+fn count_expr_nodes(root: &TypedExpr) -> usize {
+    let mut count = 0usize;
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        count = count.saturating_add(1);
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    count
 }
 
 struct SlotCollectContext<'a> {
@@ -236,14 +262,23 @@ impl Specializations {
             }
         }
         let keeps_last = compute_keeps_last(module, &eligible);
+        let callee_nodes: Vec<usize> = module
+            .functions
+            .iter()
+            .map(|function| count_expr_nodes(&function.body))
+            .collect();
         Self {
             eligible: std::sync::Arc::new(eligible),
             keeps_last: std::sync::Arc::new(keeps_last),
+            callee_nodes: std::sync::Arc::new(callee_nodes),
             limits,
             body: 0,
             body_keys: BTreeSet::new(),
+            body_cost: 0,
+            program_cost: 0,
             reserved_body: 0,
             reserved_program: 0,
+            loop_depth: 0,
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
@@ -259,11 +294,15 @@ impl Specializations {
         Self {
             eligible: std::sync::Arc::clone(&self.eligible),
             keeps_last: std::sync::Arc::clone(&self.keeps_last),
+            callee_nodes: std::sync::Arc::clone(&self.callee_nodes),
             limits: self.limits,
             body: 0,
             body_keys: BTreeSet::new(),
+            body_cost: 0,
+            program_cost: 0,
             reserved_body: 0,
             reserved_program: 0,
+            loop_depth: 0,
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
@@ -279,14 +318,69 @@ impl Specializations {
         SavedBody {
             body: std::mem::replace(&mut self.body, function),
             body_keys: std::mem::take(&mut self.body_keys),
+            body_cost: std::mem::take(&mut self.body_cost),
             reserved_body: std::mem::take(&mut self.reserved_body),
+            loop_depth: std::mem::take(&mut self.loop_depth),
         }
     }
 
     pub fn restore_body(&mut self, saved: SavedBody) {
         self.body = saved.body;
         self.body_keys = saved.body_keys;
+        self.body_cost = saved.body_cost;
         self.reserved_body = saved.reserved_body;
+        self.loop_depth = saved.loop_depth;
+    }
+
+    pub fn enter_loop(&mut self) {
+        self.loop_depth = self.loop_depth.saturating_add(1);
+    }
+
+    pub fn leave_loop(&mut self) {
+        self.loop_depth = self.loop_depth.saturating_sub(1);
+    }
+
+    fn base_cost(&self, function: usize) -> usize {
+        let nodes = self.callee_nodes.get(function).copied().unwrap_or(1);
+        if nodes <= SMALL_SPEC_NODES {
+            1
+        } else {
+            (nodes - 1) / SMALL_SPEC_NODES + 1
+        }
+    }
+
+    /// Program-level cost depends only on callee AST size (independent of caller loop depth) so
+    /// sequential and parallel emission always agree deterministically.
+    fn program_cost_of(&self, key: &Specialization) -> usize {
+        self.base_cost(key.function)
+    }
+
+    /// Per-body cost discounts specializations inside hot loops (`loop_depth > 0`).
+    fn body_cost_of(&self, key: &Specialization) -> usize {
+        let base = self.base_cost(key.function);
+        if self.loop_depth == 0 {
+            base
+        } else {
+            (base >> self.loop_depth.min(2)).max(1)
+        }
+    }
+
+    /// Grants bounded hot-loop headroom for tiny 1-3 line combinators when using the default (or
+    /// larger) per-body budget, while preserving exact ceilings for explicit small test `Limits`.
+    fn effective_body_limit(&self, key: &Specialization) -> usize {
+        if self.loop_depth > 0
+            && self.limits.per_body >= MAX_SPECIALIZATIONS_PER_BODY
+            && self
+                .callee_nodes
+                .get(key.function)
+                .copied()
+                .unwrap_or(usize::MAX)
+                <= TINY_COMBINATOR_NODES
+        {
+            self.limits.per_body.saturating_mul(2)
+        } else {
+            self.limits.per_body
+        }
     }
 
     pub fn can_borrow(&mut self, target: ClosureTarget, module: &CheckedModule) -> bool {
@@ -315,7 +409,13 @@ impl Specializations {
         if let Some(id) = self.keys.get(&key) {
             return Some(*id);
         }
-        if self.requests.len() + self.reserved_program >= self.limits.program {
+        let cost = self.program_cost_of(&key);
+        if self
+            .program_cost
+            .saturating_add(self.reserved_program)
+            .saturating_add(cost)
+            > self.limits.program
+        {
             // This is an optimization budget, not a limit on valid source programs.
             self.refused = true;
             return None;
@@ -323,6 +423,7 @@ impl Specializations {
         let id = self.requests.len();
         self.requests.push(key.clone());
         self.keys.insert(key, id);
+        self.program_cost = self.program_cost.saturating_add(cost);
         Some(id)
     }
 
@@ -340,8 +441,18 @@ impl Specializations {
         key: &Specialization,
         need_new: bool,
     ) -> Option<RoomReservation> {
-        let need_body = need_new || !self.body_keys.contains(key);
-        if need_body && self.body_keys.len() + self.reserved_body >= self.limits.per_body {
+        let need_body = if need_new || !self.body_keys.contains(key) {
+            self.body_cost_of(key)
+        } else {
+            0
+        };
+        if need_body > 0
+            && self
+                .body_cost
+                .saturating_add(self.reserved_body)
+                .saturating_add(need_body)
+                > self.effective_body_limit(key)
+        {
             self.refusals.push(Refusal {
                 caller: self.body,
                 callee: key.function,
@@ -349,8 +460,18 @@ impl Specializations {
             });
             return None;
         }
-        let need_program = !has_deferred && (need_new || !self.keys.contains_key(key));
-        if need_program && self.requests.len() + self.reserved_program >= self.limits.program {
+        let need_program = if !has_deferred && (need_new || !self.keys.contains_key(key)) {
+            self.program_cost_of(key)
+        } else {
+            0
+        };
+        if need_program > 0
+            && self
+                .program_cost
+                .saturating_add(self.reserved_program)
+                .saturating_add(need_program)
+                > self.limits.program
+        {
             self.refused = true;
             self.refusals.push(Refusal {
                 caller: self.body,
@@ -359,8 +480,8 @@ impl Specializations {
             });
             return None;
         }
-        self.reserved_body += usize::from(need_body);
-        self.reserved_program += usize::from(need_program);
+        self.reserved_body = self.reserved_body.saturating_add(need_body);
+        self.reserved_program = self.reserved_program.saturating_add(need_program);
         Some(RoomReservation {
             body: need_body,
             program: need_program,
@@ -368,23 +489,36 @@ impl Specializations {
     }
 
     pub fn release_room(&mut self, reservation: RoomReservation) {
-        self.reserved_body -= usize::from(reservation.body);
-        self.reserved_program -= usize::from(reservation.program);
+        self.reserved_body -= reservation.body;
+        self.reserved_program -= reservation.program;
     }
 
     pub fn request_symbol(&mut self, globals: &mut Globals, key: Specialization) -> Option<String> {
-        if !self.body_keys.contains(&key) {
-            if self.body_keys.len() + self.reserved_body >= self.limits.per_body {
-                self.refusals.push(Refusal {
-                    caller: self.body,
-                    callee: key.function,
-                    limit: RefusalLimit::Body,
-                });
-                return None;
-            }
-            self.body_keys.insert(key.clone());
+        let new_in_body = !self.body_keys.contains(&key);
+        let b_cost = if new_in_body {
+            self.body_cost_of(&key)
+        } else {
+            0
+        };
+        if new_in_body
+            && self
+                .body_cost
+                .saturating_add(self.reserved_body)
+                .saturating_add(b_cost)
+                > self.effective_body_limit(&key)
+        {
+            self.refusals.push(Refusal {
+                caller: self.body,
+                callee: key.function,
+                limit: RefusalLimit::Body,
+            });
+            return None;
         }
         if let Some(deferred) = &mut globals.deferred {
+            if new_in_body {
+                self.body_keys.insert(key.clone());
+                self.body_cost = self.body_cost.saturating_add(b_cost);
+            }
             let slot = deferred.push(DeferredOp::Specialization(key));
             return Some(format!("@tz.specialized.\x1f{slot}\x1f"));
         }
@@ -396,6 +530,10 @@ impl Specializations {
             });
             return None;
         };
+        if new_in_body {
+            self.body_keys.insert(key);
+            self.body_cost = self.body_cost.saturating_add(b_cost);
+        }
         Some(format!("@tz.specialized.{id}"))
     }
 
