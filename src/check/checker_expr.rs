@@ -693,6 +693,7 @@ impl<'a> Checker<'a> {
             | ExprKind::For { .. }
             | ExprKind::Match { .. }
             | ExprKind::IfLet(..) => self.control_expression(expression, expected, soft),
+            ExprKind::If { .. } => self.if_expression_with_soft(expression, expected, soft),
             ExprKind::Binary(..) => self.binary_expression_with_soft(expression, expected, soft),
             ExprKind::ArenaCyclic(ref cyclic) => {
                 self.arena_cyclic_expression(cyclic, expression.span, expected, soft)
@@ -935,6 +936,7 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[inline(never)]
     pub(in crate::check) fn composed_expression_with_soft(
         &mut self,
         expression: &Expr,
@@ -2053,6 +2055,7 @@ impl<'a> Checker<'a> {
         diag
     }
 
+    #[inline(never)]
     pub(in crate::check) fn binary_expression_with_soft(
         &mut self,
         expression: &Expr,
@@ -2079,70 +2082,84 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
         outer_soft: Option<usize>,
     ) -> Result<TypedExpr, Diagnostic> {
-        let ExprKind::Binary(operator, left_ast, right_ast) = &expression.kind else {
+        let ExprKind::Binary(operator, _, _) = &expression.kind else {
             unreachable!("binary expressions only")
         };
         if matches!(operator, BinaryOp::ShiftLeft | BinaryOp::ShiftRight) {
-            let mark = self.begin_watermark();
-            let normal_res =
-                self.binary_expression_same_type_with_soft(expression, expected, outer_soft);
-            let failed_shift_same_type = match &normal_res {
-                Err(e) => matches!(e.code, "E1003" | "E1005" | "E1009"),
-                Ok(_) => {
-                    self.recovered.len() > mark.recovered_len
-                        && self.recovered[mark.recovered_len..]
-                            .iter()
-                            .any(|e| matches!(e.code, "E1003" | "E1005" | "E1009"))
-                }
-            };
-            let dead_ref = normal_res.is_ok()
-                && self.recovered.len() == mark.recovered_len
-                && self.has_dead_ref_constraint(mark.constraints_len);
-            if !failed_shift_same_type && !dead_ref {
-                self.commit_watermark(mark);
-                return normal_res;
-            }
-            self.rollback_watermark(mark);
-
-            let flex_mark = self.begin_watermark();
-            let saved_recovering = flex_mark.recovering;
-            self.recovering = false;
-            self.inference.set_quiet(true);
-            let flex_res = (|| -> Result<TypedExpr, Diagnostic> {
-                let resolved_expected = expected.map(|ty| self.inference.resolve(ty));
-                let left = self.expression(left_ast, resolved_expected.as_ref())?;
-                let marked = self.operand_results(right_ast);
-                let right_res = self.expression(right_ast, None);
-                self.operand.truncate(marked);
-                let right = right_res?;
-                let result = self.validate_flexible_shift_types(
-                    &left.ty,
-                    &right.ty,
-                    left.span,
-                    right.span,
-                    expression.span,
-                )?;
-                self.finish_binary_with_soft(
-                    *operator,
-                    left,
-                    right,
-                    result,
-                    resolved_expected.as_ref(),
-                    outer_soft,
-                    expression.span,
-                )
-            })();
-            if let Ok(flex_expr) = flex_res
-                && self.recovered.len() == flex_mark.recovered_len
-                && !self.has_dead_ref_constraint(flex_mark.constraints_len)
-                && !self.has_unsatisfied_trial_constraint(flex_mark.constraints_len)
-            {
-                self.recovering = saved_recovering;
-                self.commit_watermark(flex_mark);
-                return Ok(flex_expr);
-            }
-            self.rollback_watermark(flex_mark);
+            return self.shift_binary_expression_with_soft(expression, expected, outer_soft);
         }
+        self.binary_expression_same_type_with_soft(expression, expected, outer_soft)
+    }
+
+    #[inline(never)]
+    fn shift_binary_expression_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        outer_soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::Binary(operator, left_ast, right_ast) = &expression.kind else {
+            unreachable!("binary expressions only")
+        };
+        let mark = self.begin_watermark();
+        let normal_res =
+            self.binary_expression_same_type_with_soft(expression, expected, outer_soft);
+        let failed_shift_same_type = match &normal_res {
+            Err(e) => matches!(e.code, "E1003" | "E1005" | "E1009"),
+            Ok(_) => {
+                self.recovered.len() > mark.recovered_len
+                    && self.recovered[mark.recovered_len..]
+                        .iter()
+                        .any(|e| matches!(e.code, "E1003" | "E1005" | "E1009"))
+            }
+        };
+        let dead_ref = normal_res.is_ok()
+            && self.recovered.len() == mark.recovered_len
+            && self.has_dead_ref_constraint(mark.constraints_len);
+        if !failed_shift_same_type && !dead_ref {
+            self.commit_watermark(mark);
+            return normal_res;
+        }
+        self.rollback_watermark(mark);
+
+        let flex_mark = self.begin_watermark();
+        let saved_recovering = flex_mark.recovering;
+        self.recovering = false;
+        self.inference.set_quiet(true);
+        let flex_res = (|| -> Result<TypedExpr, Diagnostic> {
+            let resolved_expected = expected.map(|ty| self.inference.resolve(ty));
+            let left = self.expression(left_ast, resolved_expected.as_ref())?;
+            let marked = self.operand_results(right_ast);
+            let right_res = self.expression(right_ast, None);
+            self.operand.truncate(marked);
+            let right = right_res?;
+            let result = self.validate_flexible_shift_types(
+                &left.ty,
+                &right.ty,
+                left.span,
+                right.span,
+                expression.span,
+            )?;
+            self.finish_binary_with_soft(
+                *operator,
+                left,
+                right,
+                result,
+                resolved_expected.as_ref(),
+                outer_soft,
+                expression.span,
+            )
+        })();
+        if let Ok(flex_expr) = flex_res
+            && self.recovered.len() == flex_mark.recovered_len
+            && !self.has_dead_ref_constraint(flex_mark.constraints_len)
+            && !self.has_unsatisfied_trial_constraint(flex_mark.constraints_len)
+        {
+            self.recovering = saved_recovering;
+            self.commit_watermark(flex_mark);
+            return Ok(flex_expr);
+        }
+        self.rollback_watermark(flex_mark);
         self.binary_expression_same_type_with_soft(expression, expected, outer_soft)
     }
 
@@ -2548,6 +2565,76 @@ impl<'a> Checker<'a> {
         self.finish_expression_with_soft(kind, result, expected, soft, span)
     }
 
+    #[inline(never)]
+    pub(in crate::check) fn if_expression_with_soft(
+        &mut self,
+        expression: &Expr,
+        expected: Option<&Type>,
+        soft: Option<usize>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } = &expression.kind
+        else {
+            unreachable!("if expressions only")
+        };
+        let expected = expected.map(|ty| self.inference.resolve(ty));
+        let expected = expected.as_ref();
+        let condition = self.expression(condition, Some(&Type::Bool))?;
+        let expected_is_infer =
+            expected.is_some_and(|ty| matches!(self.inference.resolve(ty), Type::Infer(_)));
+        let else_has_float_group = Self::untyped_numeric_tree(then_branch)
+            && !Self::tree_has_float_literal(then_branch)
+            && Self::branch_is_untyped_numeric(else_branch)
+            && Self::branch_has_float_literal(else_branch);
+        let (kind, ty) = if (expected.is_none()
+            && Self::untyped_numeric_tree(then_branch)
+            && !Self::branch_is_untyped_numeric(else_branch))
+            || ((expected.is_none() || expected_is_infer) && else_has_float_group)
+        {
+            self.soft_hint_class = soft;
+            let else_expected = if else_has_float_group { expected } else { None };
+            let else_branch = self.expression(else_branch, else_expected)?;
+            let (then_branch, ty) = if self.can_guide_numeric(&else_branch.ty) {
+                let branch_expected = self.sibling_hint(&else_branch.ty, else_expected);
+                let then_branch = self.expression(then_branch, branch_expected)?;
+                let ty = else_branch.ty.clone();
+                (then_branch, ty)
+            } else {
+                let then_branch = self.expression(then_branch, else_expected)?;
+                self.same(&else_branch.ty, &then_branch.ty, else_branch.span)?;
+                let ty = then_branch.ty.clone();
+                (then_branch, ty)
+            };
+            (
+                TypedExprKind::If {
+                    condition: Box::new(condition),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Box::new(else_branch),
+                },
+                ty,
+            )
+        } else {
+            self.soft_hint_class = soft;
+            let then_branch = self.expression(then_branch, expected)?;
+            let branch_expected = self.sibling_hint(&then_branch.ty, expected);
+            let else_branch = self.expression(else_branch, branch_expected)?;
+            let ty = then_branch.ty.clone();
+            (
+                TypedExprKind::If {
+                    condition: Box::new(condition),
+                    then_branch: Box::new(then_branch),
+                    else_branch: Box::new(else_branch),
+                },
+                ty,
+            )
+        };
+        self.finish_expression_with_soft(kind, ty, expected, soft, expression.span)
+    }
+
+    #[inline(never)]
     pub(in crate::check) fn value_expression_with_soft(
         &mut self,
         expression: &Expr,
@@ -2840,61 +2927,7 @@ impl<'a> Checker<'a> {
                     expression.span,
                 );
             }
-            ExprKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                let condition = self.expression(condition, Some(&Type::Bool))?;
-                let expected_is_infer =
-                    expected.is_some_and(|ty| matches!(self.inference.resolve(ty), Type::Infer(_)));
-                let else_has_float_group = Self::untyped_numeric_tree(then_branch)
-                    && !Self::tree_has_float_literal(then_branch)
-                    && Self::branch_is_untyped_numeric(else_branch)
-                    && Self::branch_has_float_literal(else_branch);
-                if (expected.is_none()
-                    && Self::untyped_numeric_tree(then_branch)
-                    && !Self::branch_is_untyped_numeric(else_branch))
-                    || ((expected.is_none() || expected_is_infer) && else_has_float_group)
-                {
-                    self.soft_hint_class = soft;
-                    let else_expected = if else_has_float_group { expected } else { None };
-                    let else_branch = self.expression(else_branch, else_expected)?;
-                    let (then_branch, ty) = if self.can_guide_numeric(&else_branch.ty) {
-                        let branch_expected = self.sibling_hint(&else_branch.ty, else_expected);
-                        let then_branch = self.expression(then_branch, branch_expected)?;
-                        let ty = else_branch.ty.clone();
-                        (then_branch, ty)
-                    } else {
-                        let then_branch = self.expression(then_branch, else_expected)?;
-                        self.same(&else_branch.ty, &then_branch.ty, else_branch.span)?;
-                        let ty = then_branch.ty.clone();
-                        (then_branch, ty)
-                    };
-                    (
-                        TypedExprKind::If {
-                            condition: Box::new(condition),
-                            then_branch: Box::new(then_branch),
-                            else_branch: Box::new(else_branch),
-                        },
-                        ty,
-                    )
-                } else {
-                    self.soft_hint_class = soft;
-                    let then_branch = self.expression(then_branch, expected)?;
-                    let branch_expected = self.sibling_hint(&then_branch.ty, expected);
-                    let else_branch = self.expression(else_branch, branch_expected)?;
-                    let ty = then_branch.ty.clone();
-                    (
-                        TypedExprKind::If {
-                            condition: Box::new(condition),
-                            then_branch: Box::new(then_branch),
-                            else_branch: Box::new(else_branch),
-                        },
-                        ty,
-                    )
-                }
-            }
+            ExprKind::If { .. } => unreachable!("if expressions use their own checker"),
             ExprKind::Record { name, fields } => {
                 self.record_literal(name, fields, expected, expression.span)?
             }
@@ -15531,6 +15564,7 @@ impl<'a> Checker<'a> {
         Ok((expr.kind, out_ty))
     }
 
+    #[inline(never)]
     pub(in crate::check) fn arena_cyclic_expression(
         &mut self,
         cyclic: &ArenaCyclicExpr,
@@ -16038,6 +16072,7 @@ impl<'a> Checker<'a> {
         call_args.iter().any(has_temp_borrow)
     }
 
+    #[inline(never)]
     fn binary_pipe_expression(
         &mut self,
         left: &Expr,
@@ -16047,22 +16082,12 @@ impl<'a> Checker<'a> {
         outer_soft: Option<usize>,
         span: Span,
     ) -> Result<TypedExpr, Diagnostic> {
-        if let ExprKind::Lambda(names, body) = &left.kind
+        if let ExprKind::Lambda(names, _) = &left.kind
             && names.len() >= 2
             && self.names_owned_function(right)
         {
-            let Some((tuple_param, desugared_body)) =
-                self.desugar_owned_lambda_params(names, body, left.span)?
-            else {
-                unreachable!("names.len() >= 2")
-            };
-            let desugared_left = Expr {
-                kind: ExprKind::Lambda(vec![(tuple_param, false)], Box::new(desugared_body)),
-                span: left.span,
-                depth: left.depth + 2,
-            };
-            return self.binary_pipe_expression(
-                &desugared_left,
+            return self.binary_pipe_multi_param_owned(
+                left,
                 right,
                 expected,
                 allow_ref_result,
@@ -16071,75 +16096,7 @@ impl<'a> Checker<'a> {
             );
         }
         let (left, right) = if Self::untyped_numeric_tree(left) {
-            if Self::tree_has_float_literal(left) {
-                let mark = self.begin_watermark();
-                match self.pipe_left_first(left, right, expected, allow_ref_result, span) {
-                    Ok(pair)
-                        if self.recovered.len() == mark.recovered_len
-                            && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
-                    {
-                        self.commit_watermark(mark);
-                        pair
-                    }
-                    Err(err) if err.code == "E1009" => {
-                        self.commit_watermark(mark);
-                        return Err(err);
-                    }
-                    _ => {
-                        self.rollback_watermark(mark);
-                        let mark2 = self.begin_watermark();
-                        match self.pipe_right_first(left, right, expected, allow_ref_result, span) {
-                            Ok(pair)
-                                if self.recovered.len() == mark2.recovered_len
-                                    && !self.has_unsatisfied_trial_constraint(
-                                        mark2.constraints_len,
-                                    ) =>
-                            {
-                                self.commit_watermark(mark2);
-                                pair
-                            }
-                            Err(err) if err.code == "E1009" => {
-                                self.commit_watermark(mark2);
-                                return Err(err);
-                            }
-                            _ => {
-                                self.rollback_watermark(mark2);
-                                self.pipe_left_first(left, right, expected, allow_ref_result, span)?
-                            }
-                        }
-                    }
-                }
-            } else {
-                let mark = self.begin_watermark();
-                match self.pipe_right_first(left, right, expected, allow_ref_result, span) {
-                    Ok(pair)
-                        if self.recovered.len() == mark.recovered_len
-                            && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
-                    {
-                        self.commit_watermark(mark);
-                        pair
-                    }
-                    Err(err) if err.code == "E1009" => {
-                        self.commit_watermark(mark);
-                        return Err(err);
-                    }
-                    _ => {
-                        self.rollback_watermark(mark);
-                        let mark2 = self.begin_watermark();
-                        if let Ok(pair) =
-                            self.pipe_left_first(left, right, expected, allow_ref_result, span)
-                            && self.recovered.len() == mark2.recovered_len
-                            && !self.has_unsatisfied_trial_constraint(mark2.constraints_len)
-                        {
-                            self.commit_watermark(mark2);
-                            pair
-                        } else {
-                            self.rollback_watermark(mark2);
-                            self.pipe_right_first(left, right, expected, allow_ref_result, span)?
-                        }
-                    }
-                }
-            }
+            self.untyped_numeric_pipe_operands(left, right, expected, allow_ref_result, span)?
         } else {
             self.pipe_left_first(left, right, expected, allow_ref_result, span)?
         };
@@ -16166,6 +16123,118 @@ impl<'a> Checker<'a> {
             outer_soft,
             span,
         )
+    }
+
+    #[inline(never)]
+    fn binary_pipe_multi_param_owned(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+        allow_ref_result: bool,
+        outer_soft: Option<usize>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let ExprKind::Lambda(names, body) = &left.kind else {
+            unreachable!("lambda required for multi-parameter pipe desugaring")
+        };
+        let Some((tuple_param, desugared_body)) =
+            self.desugar_owned_lambda_params(names, body, left.span)?
+        else {
+            unreachable!("names.len() >= 2")
+        };
+        let desugared_left = Expr {
+            kind: ExprKind::Lambda(vec![(tuple_param, false)], Box::new(desugared_body)),
+            span: left.span,
+            depth: left.depth + 2,
+        };
+        self.binary_pipe_expression(
+            &desugared_left,
+            right,
+            expected,
+            allow_ref_result,
+            outer_soft,
+            span,
+        )
+    }
+
+    #[inline(never)]
+    fn untyped_numeric_pipe_operands(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+        allow_ref_result: bool,
+        span: Span,
+    ) -> Result<(TypedExpr, TypedExpr), Diagnostic> {
+        if Self::tree_has_float_literal(left) {
+            let mark = self.begin_watermark();
+            match self.pipe_left_first(left, right, expected, allow_ref_result, span) {
+                Ok(pair)
+                    if self.recovered.len() == mark.recovered_len
+                        && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
+                {
+                    self.commit_watermark(mark);
+                    Ok(pair)
+                }
+                Err(err) if err.code == "E1009" => {
+                    self.commit_watermark(mark);
+                    Err(err)
+                }
+                _ => {
+                    self.rollback_watermark(mark);
+                    let mark2 = self.begin_watermark();
+                    match self.pipe_right_first(left, right, expected, allow_ref_result, span) {
+                        Ok(pair)
+                            if self.recovered.len() == mark2.recovered_len
+                                && !self
+                                    .has_unsatisfied_trial_constraint(mark2.constraints_len) =>
+                        {
+                            self.commit_watermark(mark2);
+                            Ok(pair)
+                        }
+                        Err(err) if err.code == "E1009" => {
+                            self.commit_watermark(mark2);
+                            Err(err)
+                        }
+                        _ => {
+                            self.rollback_watermark(mark2);
+                            self.pipe_left_first(left, right, expected, allow_ref_result, span)
+                        }
+                    }
+                }
+            }
+        } else {
+            let mark = self.begin_watermark();
+            match self.pipe_right_first(left, right, expected, allow_ref_result, span) {
+                Ok(pair)
+                    if self.recovered.len() == mark.recovered_len
+                        && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
+                {
+                    self.commit_watermark(mark);
+                    Ok(pair)
+                }
+                Err(err) if err.code == "E1009" => {
+                    self.commit_watermark(mark);
+                    Err(err)
+                }
+                _ => {
+                    self.rollback_watermark(mark);
+                    let mark2 = self.begin_watermark();
+                    if let Ok(pair) =
+                        self.pipe_left_first(left, right, expected, allow_ref_result, span)
+                        && self.recovered.len() == mark2.recovered_len
+                        && !self.has_unsatisfied_trial_constraint(mark2.constraints_len)
+                    {
+                        self.commit_watermark(mark2);
+                        Ok(pair)
+                    } else {
+                        self.rollback_watermark(mark2);
+                        self.pipe_right_first(left, right, expected, allow_ref_result, span)
+                    }
+                }
+            }
+        }
     }
 
     fn pipe_left_first(

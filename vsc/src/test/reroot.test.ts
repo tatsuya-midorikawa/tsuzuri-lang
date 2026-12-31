@@ -453,6 +453,81 @@ test('a discovery failure without stderr reports the project root and exit code 
 	} finally { await stubbed.dispose(); }
 });
 
+test('discovery formats JSON Lines diagnostics cleanly, keeps raw stderr for publishDiagnostics, and suppresses background output spam', async () => {
+	const stubbed = await host();
+	const { app, controller, compiled, timers } = stubbed;
+	try {
+		const testing = await stubbed.testing();
+		const project = testing.roots.get(app)!;
+		const jsonl = `${JSON.stringify({
+			severity: 'error',
+			code: 'E1013',
+			message: "temporary value borrowed with 'ref' does not live beyond this statement",
+			path: '\\\\?\\C:\\Users\\taz\\akari\\Runtime\\Focus.tz',
+			span: { start: 10, end: 20, line: 633, column: 9, end_line: 633, end_column: 18 },
+			help: "bind the temporary value with 'let' first",
+		})}\n`;
+		const expectedFormatted = "C:\\Users\\taz\\akari\\Runtime\\Focus.tz:633:9: error[E1013]: temporary value borrowed with 'ref' does not live beyond this statement\n  help: bind the temporary value with 'let' first";
+
+		// Direct discovery formats message/project.error while keeping raw JSONL on error.stderr.
+		const direct = stubbed.holdCompiler();
+		const directRun = testing.discover(app);
+		direct.resolve({ code: 1, signal: null, stdout: '', stderr: jsonl });
+		await assert.rejects(directRun, (error: unknown) => {
+			assert.ok(error instanceof Error);
+			assert.equal(error.name, 'DiscoveryError');
+			assert.equal(error.message, expectedFormatted);
+			assert.equal((error as { stderr?: string }).stderr, jsonl);
+			assert.equal((error as { diagnosticOnly?: boolean }).diagnosticOnly, true);
+			return true;
+		});
+		assert.equal(project.error, `DiscoveryError: ${expectedFormatted}`);
+		assert.deepEqual(stubbed.output, []);
+
+		// Background watcher save with diagnostic-only failure updates project.error without spamming Output.
+		const bgSave = stubbed.holdCompiler();
+		stubbed.save(stubbed.file);
+		await settle();
+		stubbed.runTimers();
+		await settle();
+		bgSave.resolve({ code: 1, signal: null, stdout: '', stderr: jsonl });
+		await settle();
+		assert.equal(project.error, `DiscoveryError: ${expectedFormatted}`);
+		assert.deepEqual(stubbed.output, []);
+
+		// Background resolveHandler also suppresses Output spam for diagnostic-only failures.
+		const bgResolve = stubbed.holdCompiler();
+		const resolved = controller.resolveHandler(project);
+		await settle();
+		bgResolve.resolve({ code: 1, signal: null, stdout: '', stderr: jsonl });
+		await resolved;
+		assert.equal(project.error, `DiscoveryError: ${expectedFormatted}`);
+		assert.deepEqual(stubbed.output, []);
+
+		// Background compiler crashes (stack overflow / non-1 exit code) are still logged to Output.
+		const crash = stubbed.holdCompiler();
+		stubbed.save(stubbed.file);
+		await settle();
+		stubbed.runTimers();
+		await settle();
+		crash.resolve({ code: 3221225725, signal: null, stdout: '', stderr: "\nthread 'main' (6604) has overflowed its stack\n" });
+		await settle();
+		assert.equal(stubbed.output.length, 1);
+		assert.match(stubbed.output[0], /has overflowed its stack/);
+
+		// Watcher saves under excluded dot-directories do not schedule background discovery.
+		const countBefore = compiled.length;
+		const timersBefore = timers.length;
+		stubbed.save(path.join(app, '.tsuzuri', 'test', 'runner.tz'));
+		stubbed.save(path.join(app, '.git', 'info.toml'));
+		await settle();
+		stubbed.runTimers();
+		await settle();
+		assert.equal(timers.length, timersBefore);
+		assert.equal(compiled.length, countBefore);
+	} finally { await stubbed.dispose(); }
+});
+
 test('a root that was read before a change cleared the cache is not added to the Test Explorer after the re-rooting', async t => {
 	// The three places that add the root of a lookup: a refresh of the roots, an opened document, and Test Project.
 	for (const entry of ['refresh', 'open', 'command'] as const) {

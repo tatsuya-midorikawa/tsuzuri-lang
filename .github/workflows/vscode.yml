@@ -2,8 +2,8 @@ name: Tsuzuri IDE
 
 # The extension and its toolchain bundle on the five supported hosts. They run after every merge to main that changes what the bundle
 # or the extension is made of (vsc/scripts/toolchain.mjs copies docs/, _features/, std/, examples/ and README.md into the
-# offline handbook, and the Rust tests that Clippy checks embed benchmarks/), on a `vsc-v*` tag (paths do not filter tags) and, on a
-# pull request, with the label `ci:full` (ci.yml is the gate of every pull request).
+# offline handbook, and the Rust tests that Clippy checks embed benchmarks/), on a `vsc-v*` or `v*+stable.*` release tag (paths do
+# not filter tags) and, on a pull request, with the label `ci:vscode` or `ci:full` (ci.yml is the gate of every pull request).
 
 on:
   workflow_dispatch:
@@ -23,6 +23,7 @@ on:
       - main
     tags:
       - vsc-v*
+      - v[1-9]*+stable.*
     paths:
       - vsc/**
       - src/**
@@ -37,6 +38,7 @@ on:
       - _features/**
       - README.md
       - Cargo.*
+      - build.rs
       - LICENSE
       - .github/actions/release-compiler/**
       - .github/actions/windows-bundle-checks/**
@@ -141,6 +143,9 @@ jobs:
       - name: Release extension language-feature parity
         if: ${{ startsWith(github.ref, 'refs/tags/vsc-v') }}
         run: node ../.claude/skills/vscode-publish/scripts/verify-release.mjs check-parity
+      - name: Standalone compiler release version
+        if: ${{ startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/vsc-v') }}
+        run: node ../.claude/skills/compiler-release/scripts/verify-compiler-release.mjs check-version "${GITHUB_REF_NAME#v}"
       - name: Supported IDE and distribution platforms
         run: |
           node ../tests/platforms.mjs
@@ -157,20 +162,20 @@ jobs:
       # benchmarks/lsp/client.mjs, examples/, tests/fixtures/), and this file. Only the exact key restores them: there are no
       # restore-keys, so a binary of other inputs is never used. On a hit `npm run toolchain` copies the two binaries instead
       # of running `scripts/build-pgo.mjs` and the launcher's `rustc`; the handbook, the licenses, the prebuilt runtime, the
-      # bundle and its verification are made on every run. A `vsc-v*` tag builds both from source with PGO.
+      # bundle and its verification are made on every run. A `vsc-v*` or `v*+stable.*` release tag builds both from source with PGO.
       # GE13: a pull request without a hit takes the plain release compiler of .github/actions/release-compiler, which it shares with
       # targets.yml, instead of the instrumented build, the training and the second build of PGO (about 30 minutes on Windows and
       # macOS). Its bundle is only tested, never published: PGO changes the speed of the compiler, not what it accepts or writes.
-      # `main`, a `vsc-v*` tag and a workflow_dispatch build with PGO, so every bundle that is published or measured has it, and only
-      # they save the cache of the PGO compiler.
+      # `main`, a release tag and a workflow_dispatch build with PGO, so every bundle that is published or measured has it, and only
+      # `main` and `workflow_dispatch` save the cache of the PGO compiler.
       - name: Rust toolchain and runner image identity
         id: rust-id
-        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           printf 'hash=%s\n' "$({ rustc -vV; printf '%s\n' "${RUSTFLAGS:-}" "${ImageOS:-} ${ImageVersion:-}"; } | node -e "process.stdin.pipe(require('node:crypto').createHash('sha256').setEncoding('hex')).pipe(process.stdout)")" >> "$GITHUB_OUTPUT"
       - name: Prebuilt compiler and launcher
         id: prebuilt
-        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/cache/restore@v6
         with:
           path: target/vsc-prebuilt
@@ -199,12 +204,12 @@ jobs:
       # Saved here, after the bundle passed its smoke test and before the integration suites, so that a failure of a
       # later step does not cost the next run its build.
       - name: Compiler and launcher for the cache
-        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
         run: |
           mkdir -p ../target/vsc-prebuilt
           cp "../target/release/tsuzuri${{ runner.os == 'Windows' && '.exe' || '' }}" "toolchain/bin/tsuzuri-clang${{ runner.os == 'Windows' && '.exe' || '' }}" ../target/vsc-prebuilt/
       - uses: actions/cache/save@v6
-        if: ${{ !startsWith(github.ref, 'refs/tags/vsc-v') && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
+        if: ${{ !startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request' && steps.prebuilt.outputs.cache-hit != 'true' }}
         with:
           path: target/vsc-prebuilt
           key: ${{ steps.prebuilt.outputs.cache-primary-key }}
@@ -322,7 +327,7 @@ jobs:
       # it shares: here they made win32-x64 the longest job by twenty minutes. A tag and a manual run start only this file, and
       # their packages may be published (vsc/Publishing.md), so their bundle is checked here.
       - name: Windows bundle checks, for a release
-        if: ${{ !cancelled() && runner.os == 'Windows' && (startsWith(github.ref, 'refs/tags/vsc-v') || github.event_name == 'workflow_dispatch') }}
+        if: ${{ !cancelled() && runner.os == 'Windows' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') }}
         uses: ./.github/actions/windows-bundle-checks
         with:
           toolchain: vsc/toolchain

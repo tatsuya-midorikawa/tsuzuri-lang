@@ -4785,126 +4785,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.short_circuit(operator, left, right)
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
-                if self.overflow_counted
-                    && let Some(result) = self.fixed_overflow_builtin_call(expression, false)
-                {
-                    return result;
-                }
-                if let Some(result) = self.try_emit_fused_string_join_pipe(argument, callee) {
-                    return result;
-                }
-                if let Some(result) = self.try_emit_array_sort_pipe(argument, callee) {
-                    return result;
-                }
-                if matches!(callee.kind, TypedExprKind::Function(_)) {
-                    return self.call(callee, std::slice::from_ref(argument.as_ref()));
-                }
-                if let TypedExprKind::Call(inner, partial) = &callee.kind
-                    && let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind
-                    && let Some(instance) =
-                        call_specialization::builtin_wrapper(&self.module.functions[id])
-                    && call_specialization::is_inline_higher_order_builtin(instance.builtin)
-                    && partial.len() + 1 == self.module.functions[id].parameters.len()
-                {
-                    return self.higher_order_builtin_pipe(instance, &inner.ty, argument, partial);
-                }
-                if let Some(sat) =
-                    call_specialization::as_saturated_direct_call(expression, self.module)
-                    && call_specialization::can_emit_saturated_direct_call(
-                        self.module,
-                        sat.function,
-                    )
-                {
-                    if !self.globals.wasm
-                        && sat.arguments.len() == 2
-                        && let TypedExprKind::Call(inner, _) = &callee.kind
-                        && let Some((builtin, vector)) =
-                            Self::simd_compare_target(self.module, inner, 2)
-                    {
-                        let right = self.expression(sat.arguments[1]);
-                        let left = self.expression(sat.arguments[0]);
-                        let value = self.simd_compare(builtin, vector, &left, &right);
-                        self.cover_call(sat.function);
-                        return value;
-                    }
-                    return self.emit_saturated_direct_call(&sat);
-                }
-                if let Some((head, target, args, eval_order)) =
-                    call_specialization::chained_closure_call(
-                        expression,
-                        &self.known_closures,
-                        &self.known_field_closures,
-                        self.module,
-                    )
-                    && self.specializations.can_borrow(target, self.module)
-                    && self.closure_unaffected_by_iter(
-                        head,
-                        eval_order[1..].iter().map(|&idx| args[idx]),
-                    )
-                    && let Some(result) =
-                        self.borrowed_call_ordered(head, target, &args, &eval_order, true)
-                {
-                    return result;
-                }
-                if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
-                    // `temp |> f` borrows the temporary until `f` returns.
-                    let mut cleanup = Vec::new();
-                    let value = self.operand_borrow(argument, operand, &mut cleanup);
-                    let borrowed = self.borrows_callee(callee, &[], 0);
-                    let function = self.expression_mode(callee, !borrowed);
-                    let result = self
-                        .apply_value(
-                            &function,
-                            &callee.ty,
-                            Some((&argument.ty, &value)),
-                            borrowed,
-                        )
-                        .0;
-                    self.release_operands(cleanup);
-                    return result;
-                }
-                let value = self.expression(argument);
-                if let Some(call) = self.prepare_known_call(callee, 1) {
-                    let result = self.emit_borrowed_call(&call, &[value]);
-                    self.finish_borrowed_call(&call);
-                    return result;
-                }
-                // PS05: `x |> g a` passes `a` and `x` to a function value `g` that is not known as
-                // `g a x` does. A named function or a call in the place of `g`, which `call` may
-                // resolve, and a partial argument that borrows a temporary keep the old path.
-                if let TypedExprKind::Call(inner, partial) = &callee.kind
-                    && !matches!(
-                        inner.kind,
-                        TypedExprKind::Function(_) | TypedExprKind::Call(..)
-                    )
-                    && !partial
-                        .iter()
-                        .any(|next| matches!(next.kind, TypedExprKind::BorrowOperand(_)))
-                    && self.applies_all(&inner.ty, partial.len() + 1, partial.iter().skip(1))
-                {
-                    let borrowed = self.borrows_callee(inner, partial, 1);
-                    if self.lends_through(inner, partial, borrowed) {
-                        let function = self.expression_mode(inner, !borrowed);
-                        let count = partial.len() + 1;
-                        return self
-                            .apply_all(&function, &inner.ty, borrowed, count, |emitter, index| {
-                                match partial.get(index) {
-                                    Some(next) => (next.ty.clone(), emitter.expression(next)),
-                                    None => (argument.ty.clone(), value.clone()),
-                                }
-                            })
-                            .0;
-                    }
-                }
-                let borrowed = self.borrows_callee(callee, &[], 0);
-                let function = self.expression_mode(callee, !borrowed);
-                self.apply_value(
-                    &function,
-                    &callee.ty,
-                    Some((&argument.ty, &value)),
-                    borrowed,
-                )
-                .0
+                self.binary_pipe(expression, argument, callee)
             }
             TypedExprKind::Binary(operator, left, right) => self.binary(*operator, left, right),
             TypedExprKind::StructuralCompare(operator, arguments) => {
@@ -5287,6 +5168,127 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::Length(array) => self.emit_array_length(array),
             TypedExprKind::StringLength(string) => self.emit_string_length(string),
         }
+    }
+
+    #[inline(never)]
+    fn binary_pipe(
+        &mut self,
+        expression: &TypedExpr,
+        argument: &TypedExpr,
+        callee: &TypedExpr,
+    ) -> String {
+        if self.overflow_counted
+            && let Some(result) = self.fixed_overflow_builtin_call(expression, false)
+        {
+            return result;
+        }
+        if let Some(result) = self.try_emit_fused_string_join_pipe(argument, callee) {
+            return result;
+        }
+        if let Some(result) = self.try_emit_array_sort_pipe(argument, callee) {
+            return result;
+        }
+        if matches!(callee.kind, TypedExprKind::Function(_)) {
+            return self.call(callee, std::slice::from_ref(argument));
+        }
+        if let TypedExprKind::Call(inner, partial) = &callee.kind
+            && let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind
+            && let Some(instance) = call_specialization::builtin_wrapper(&self.module.functions[id])
+            && call_specialization::is_inline_higher_order_builtin(instance.builtin)
+            && partial.len() + 1 == self.module.functions[id].parameters.len()
+        {
+            return self.higher_order_builtin_pipe(instance, &inner.ty, argument, partial);
+        }
+        if let Some(sat) = call_specialization::as_saturated_direct_call(expression, self.module)
+            && call_specialization::can_emit_saturated_direct_call(self.module, sat.function)
+        {
+            if !self.globals.wasm
+                && sat.arguments.len() == 2
+                && let TypedExprKind::Call(inner, _) = &callee.kind
+                && let Some((builtin, vector)) = Self::simd_compare_target(self.module, inner, 2)
+            {
+                let right = self.expression(sat.arguments[1]);
+                let left = self.expression(sat.arguments[0]);
+                let value = self.simd_compare(builtin, vector, &left, &right);
+                self.cover_call(sat.function);
+                return value;
+            }
+            return self.emit_saturated_direct_call(&sat);
+        }
+        if let Some((head, target, args, eval_order)) = call_specialization::chained_closure_call(
+            expression,
+            &self.known_closures,
+            &self.known_field_closures,
+            self.module,
+        ) && self.specializations.can_borrow(target, self.module)
+            && self.closure_unaffected_by_iter(head, eval_order[1..].iter().map(|&idx| args[idx]))
+            && let Some(result) = self.borrowed_call_ordered(head, target, &args, &eval_order, true)
+        {
+            return result;
+        }
+        if let TypedExprKind::BorrowOperand(operand) = &argument.kind {
+            // `temp |> f` borrows the temporary until `f` returns.
+            let mut cleanup = Vec::new();
+            let value = self.operand_borrow(argument, operand, &mut cleanup);
+            let borrowed = self.borrows_callee(callee, &[], 0);
+            let function = self.expression_mode(callee, !borrowed);
+            let result = self
+                .apply_value(
+                    &function,
+                    &callee.ty,
+                    Some((&argument.ty, &value)),
+                    borrowed,
+                )
+                .0;
+            self.release_operands(cleanup);
+            return result;
+        }
+        let value = self.expression(argument);
+        if let Some(call) = self.prepare_known_call(callee, 1) {
+            let result = self.emit_borrowed_call(&call, &[value]);
+            self.finish_borrowed_call(&call);
+            return result;
+        }
+        // PS05: `x |> g a` passes `a` and `x` to a function value `g` that is not known as
+        // `g a x` does. A named function or a call in the place of `g`, which `call` may
+        // resolve, and a partial argument that borrows a temporary keep the old path.
+        if let TypedExprKind::Call(inner, partial) = &callee.kind
+            && !matches!(
+                inner.kind,
+                TypedExprKind::Function(_) | TypedExprKind::Call(..)
+            )
+            && !partial
+                .iter()
+                .any(|next| matches!(next.kind, TypedExprKind::BorrowOperand(_)))
+            && self.applies_all(&inner.ty, partial.len() + 1, partial.iter().skip(1))
+        {
+            let borrowed = self.borrows_callee(inner, partial, 1);
+            if self.lends_through(inner, partial, borrowed) {
+                let function = self.expression_mode(inner, !borrowed);
+                let count = partial.len() + 1;
+                return self
+                    .apply_all(
+                        &function,
+                        &inner.ty,
+                        borrowed,
+                        count,
+                        |emitter, index| match partial.get(index) {
+                            Some(next) => (next.ty.clone(), emitter.expression(next)),
+                            None => (argument.ty.clone(), value.clone()),
+                        },
+                    )
+                    .0;
+            }
+        }
+        let borrowed = self.borrows_callee(callee, &[], 0);
+        let function = self.expression_mode(callee, !borrowed);
+        self.apply_value(
+            &function,
+            &callee.ty,
+            Some((&argument.ty, &value)),
+            borrowed,
+        )
+        .0
     }
 
     fn emit_array_length(&mut self, array: &TypedExpr) -> String {
@@ -8052,6 +8054,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    #[inline(never)]
     pub(in crate::llvm) fn call(&mut self, callee: &TypedExpr, arguments: &[TypedExpr]) -> String {
         // E12 D9 / W01 / W24: callback externs and extern views have no function body and lower inline.
         if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
@@ -10530,6 +10533,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.value(format!("load {}, ptr {output}", self.ty(to)))
     }
 
+    #[inline(never)]
     pub(in crate::llvm) fn short_circuit(
         &mut self,
         operator: BinaryOp,
@@ -11397,6 +11401,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         (res, ovf)
     }
 
+    #[inline(never)]
     pub(in crate::llvm) fn binary(
         &mut self,
         operator: BinaryOp,

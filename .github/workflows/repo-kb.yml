@@ -38,3 +38,5 @@ jobs:
       # It audits this repository too: the next free ID of every ticket series has the shape that the knowledge base reads.
       - name: Tests of the development velocity audit
         run: node --test .claude/skills/dev-velocity-audit/scripts/audit-velocity.test.mjs
+      - name: Tests of the compiler release verifier
+        run: node --test .claude/skills/compiler-release/scripts/verify-compiler-release.test.mjs

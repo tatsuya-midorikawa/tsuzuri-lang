@@ -1181,6 +1181,7 @@ impl<'a> Checker<'a, '_> {
         Err(limit())
     }
 
+    #[inline(never)]
     pub(super) fn eval_control(
         &mut self,
         expression: &TypedExpr,

@@ -23,8 +23,9 @@ pub const THREADS_VARIABLE: &str = "TSUZURI_THREADS";
 pub const MAX_THREADS: usize = 32;
 /// The most threads that automatic selection uses.
 pub const AUTOMATIC_THREADS: usize = 8;
-/// The stack of a worker, what the main thread has by default on macOS and Linux (and eight times
-/// what Windows gives it): a worker must not overflow on a program that the main thread accepts.
+/// The stack of a worker, matching the default main-thread stack on macOS and Linux and the
+/// Windows binary stack configured by `build.rs`: a worker must not overflow on a program that
+/// the main thread accepts.
 pub const WORKER_STACK_BYTES: usize = 8 << 20;
 
 /// How many threads the frontend may use.

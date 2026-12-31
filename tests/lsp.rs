@@ -6992,3 +6992,135 @@ def main :: unit -> i32 = \\() ->
         responses[6]
     );
 }
+
+#[test]
+fn deep_expressions_fit_within_1_mib_stack_in_editor_and_cli_analysis() {
+    use serde_json::json;
+
+    let plus_chain = (0..127)
+        .map(|i| format!("\"line-{i}\\n\""))
+        .collect::<Vec<_>>()
+        .join(" +\n    ");
+    let elif_chain = (0..120)
+        .map(|i| {
+            let kw = if i == 0 { "if" } else { "elif" };
+            format!("{kw} x == {i} then {i}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n    ");
+    let pipe_chain = format!("0{}", " |> step".repeat(126));
+    let source = format!(
+        "pure def step :: i64 -> i64 = \\x -> x + 1\n\
+         pure def big_shader :: string =\n    {plus_chain}\n\
+         pure def big_branch :: i64 -> i64 = \\x ->\n    {elif_chain}\n    else 999\n\
+         pure def big_pipe :: i64 =\n    {pipe_chain}\n\
+         test \"deep\" =\n    assert (String.len (ref (big_shader())) > 0 && big_branch 5 == 5 && big_pipe() == 126)\n"
+    );
+
+    // Run inside an explicit 1 MiB stack (the default Windows PE main-thread stack) so any LTO
+    // frame bloat in `Checker::expression` surfaces on every host.
+    let handle = std::thread::Builder::new()
+        .name("lsp-deep-1mib".into())
+        .stack_size(1 << 20)
+        .spawn(move || {
+            let (responses, ids) = session(&[("Main.tz", source.as_str())], "utf-16", |uri| {
+                let main = uri("Main.tz");
+                vec![
+                    json!({
+                        "id": 1,
+                        "method": "textDocument/hover",
+                        "params": {
+                            "textDocument": {"uri": main},
+                            "position": position(&source, "big_pipe ::", "utf-16"),
+                        }
+                    }),
+                    json!({
+                        "id": 2,
+                        "method": "textDocument/semanticTokens/full",
+                        "params": {"textDocument": {"uri": main}}
+                    }),
+                    json!({
+                        "id": 3,
+                        "method": "textDocument/inlayHint",
+                        "params": {
+                            "textDocument": {"uri": main},
+                            "range": range(0, 0, 10),
+                        }
+                    }),
+                ]
+            });
+            assert_eq!(ids, vec![json!(1), json!(2), json!(3)]);
+            for message in &responses {
+                if message.get("method").and_then(|m| m.as_str())
+                    == Some("textDocument/publishDiagnostics")
+                {
+                    let diags = message["params"]["diagnostics"].as_array().unwrap();
+                    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+                }
+            }
+            let hover = responses
+                .iter()
+                .find(|m| m.get("id") == Some(&json!(1)))
+                .unwrap();
+            let hover_text = hover["result"]["contents"]["value"].as_str().unwrap();
+            assert!(hover_text.contains("big_pipe"), "{hover_text}");
+            let tokens = responses
+                .iter()
+                .find(|m| m.get("id") == Some(&json!(2)))
+                .unwrap();
+            assert!(!tokens["result"]["data"].as_array().unwrap().is_empty());
+
+            // Also verify sequential library analysis directly on the same 1 MiB stack.
+            let checked = analyze_modules_with_semantics(&[("Main.tz", source.as_str())]);
+            assert!(
+                checked.is_ok(),
+                "sequential analysis failed: {:?}",
+                checked.err()
+            );
+        })
+        .expect("spawn 1 MiB stack thread");
+    handle.join().expect("1 MiB stack thread panicked");
+}
+
+fn pe32_plus_stack_reserve(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_offset = usize::try_from(u32::from_le_bytes(bytes[0x3c..0x40].try_into().ok()?)).ok()?;
+    let opt_offset = pe_offset.checked_add(24)?;
+    let reserve_offset = opt_offset.checked_add(72)?;
+    let end = reserve_offset.checked_add(8)?;
+    if end > bytes.len() || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0" {
+        return None;
+    }
+    let magic = u16::from_le_bytes(bytes[opt_offset..opt_offset + 2].try_into().ok()?);
+    if magic != 0x020b {
+        return None;
+    }
+    Some(u64::from_le_bytes(
+        bytes[reserve_offset..end].try_into().ok()?,
+    ))
+}
+
+#[test]
+fn windows_pe_header_reserves_worker_stack_for_compiler_binary() {
+    let mut synthetic = vec![0u8; 0x100];
+    synthetic[0..2].copy_from_slice(b"MZ");
+    synthetic[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+    synthetic[0x40..0x44].copy_from_slice(b"PE\0\0");
+    synthetic[0x40 + 24..0x40 + 26].copy_from_slice(&0x020bu16.to_le_bytes());
+    let expected = tsuzuri::parallel::WORKER_STACK_BYTES as u64;
+    synthetic[0x40 + 24 + 72..0x40 + 24 + 80].copy_from_slice(&expected.to_le_bytes());
+    assert_eq!(pe32_plus_stack_reserve(&synthetic), Some(expected));
+    assert_eq!(pe32_plus_stack_reserve(b"not a pe"), None);
+
+    #[cfg(windows)]
+    {
+        let binary = std::fs::read(env!("CARGO_BIN_EXE_tsuzuri")).expect("read tsuzuri.exe");
+        assert_eq!(
+            pe32_plus_stack_reserve(&binary),
+            Some(expected),
+            "tsuzuri.exe must reserve at least WORKER_STACK_BYTES (8 MiB) on its main thread"
+        );
+    }
+}
