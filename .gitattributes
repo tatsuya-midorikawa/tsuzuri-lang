@@ -1,1 +1,4 @@
 tests/fixtures/windows_resources/** -text
+# The extension bundles this file and its tests compare it with the copies for the other agents.
+tsuzuri.instructions.md text eol=lf
+.claude/rules/tsuzuri.md text eol=lf
