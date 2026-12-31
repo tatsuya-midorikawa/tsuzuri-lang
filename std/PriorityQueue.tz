@@ -15,35 +15,53 @@ record PriorityQueue<'element, 'priority> { items: Vec<Entry<'element, 'priority
 /// any priority that differs from itself (NaN, or a composite containing NaN) before every
 /// self-equal priority without breaking heap invariants. When `NAN` is `false` (or when the
 /// priority type cannot hold NaN), specialization removes the self-equality checks.
+@inline
 private def precedes<const NAN: bool> :: Ord<'priority> => ref 'priority -> ref 'priority -> bool = \left right ->
     if !NAN then Ord.lt left right
     elif Ord.lt left right then Eq.eq right right
     else !(Eq.eq left left) && Eq.eq right right
 
-/// 4-ary sift-up on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries.
-private def sift_up<const NAN: bool> :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
-    if start > 0 && start < view.length then
-        let mut index = start
-        while index > 0 do
-            let parent = (index - 1) >>> 2
-            if precedes::<NAN> view[index].priority view[parent].priority then
-                Array.swap_in index parent view
-                index = parent
-            else
-                break
+/// 4-ary 2-phase sift-up insert for arbitrary (possibly non-`Copy` / `Drop`) entries: climbs from
+/// `index` with read-only comparisons while packing 2-bit child offsets into an `i64u` (max depth <= 32),
+/// rotates ancestors down one level via `Array.replace_in`, and writes the displaced entry at `index`.
+private def sift_up_insert<const NAN: bool> :: Ord<'priority> => ref mut Vec<Entry<'element, 'priority>> -> own i64 -> own Entry<'element, 'priority> -> unit = \items index entry ->
+    let mut curr = index
+    let mut path: i64u = 0
+    let mut depth = 0
+    while curr > 0 do
+        let parent = (curr - 1) >>> 2
+        if parent < Vec.len items && precedes::<NAN> entry.priority items[parent].priority then
+            path = (path <<< 2) ||| (((curr - 1) &&& 3) as i64u)
+            depth = depth + 1
+            curr = parent
+        else
+            break
+    let mut cursor = curr
+    let mut carry = entry
+    while depth > 0 do
+        carry = Array.replace_in cursor carry (Vec.as_mut_slice items)
+        let offset = (path &&& 3) as i64
+        path = path >>> 2
+        cursor = (cursor <<< 2) + 1 + offset
+        depth = depth - 1
+    if index < Vec.len items then
+        Array.write index carry (Vec.as_mut_slice items)
+    else
+        Vec.__push_mut carry items
 
 @inline(never)
-private def sift_up_nan :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> unit = \view start ->
-    sift_up::<true> view start
+private def sift_up_nan :: Ord<'priority> => ref mut Vec<Entry<'element, 'priority>> -> own i64 -> own Entry<'element, 'priority> -> unit = \items index entry ->
+    sift_up_insert::<true> items index entry
 
-/// 4-ary sift-down on a mutable slice for arbitrary (possibly non-`Copy` / `Drop`) entries,
-/// using a 2-stage tournament comparison on full 4-child internal nodes.
-private def sift_down<const NAN: bool> :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit = \view start count ->
+/// Finds the final slot below `start` for `priority` via Floyd's bottom-up 4-ary search:
+/// descends along minimum children (3 comparisons per full 4-child node via 2-stage tournament)
+/// and climbs back up until the node does not follow `priority`.
+private def find_target<const NAN: bool> :: Ord<'priority> => ref [Entry<'element, 'priority>] -> own i64 -> own i64 -> ref 'priority -> i64 = \view start count priority ->
     if count > 1 && count <= view.length && start >= 0 && start < count then
-        let mut index = start
+        let mut node = start
         let mut going = true
         while going do
-            let first = (index <<< 2) + 1
+            let first = (node <<< 2) + 1
             if first >= 0 && first < count then
                 let mut best = first
                 let c3 = first + 3
@@ -62,53 +80,52 @@ private def sift_down<const NAN: bool> :: Ord<'priority> => ref mut [Entry<'elem
                 else
                     for child in first + 1 ..< count do
                         if precedes::<NAN> view[child].priority view[best].priority then best = child
-                if precedes::<NAN> view[best].priority view[index].priority then
-                    Array.swap_in index best view
-                    index = best
-                else
-                    going = false
+                node = best
             else
                 going = false
+        while node > start && precedes::<NAN> priority view[node].priority do
+            node = (node - 1) >>> 2
+        node
+    else
+        start
+
+/// 4-ary Floyd sift-down for arbitrary (possibly non-`Copy` / `Drop`) entries: places `moved` at
+/// its final slot below root `0`, promotes each ancestor via `Array.replace_in` (1 store per level),
+/// and returns the updated buffer with the displaced root entry.
+private def sift_down_replace<const NAN: bool> :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> own i64 -> own Entry<'element, 'priority> -> (Vec<Entry<'element, 'priority>> * Entry<'element, 'priority>) = \items count moved ->
+    let mut owned = items
+    let target = find_target::<NAN> (ref (Vec.as_slice owned)[0 ..< count]) 0 count moved.priority
+    let mut cursor = target
+    let mut carry = moved
+    while cursor > 0 do
+        carry = Array.replace_in cursor carry (Vec.as_mut_slice owned)
+        cursor = (cursor - 1) >>> 2
+    let top = Array.replace_in 0 carry (Vec.as_mut_slice owned)
+    (owned, top)
 
 @inline(never)
-private def sift_down_nan :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit = \view start count ->
-    sift_down::<true> view start count
+private def sift_down_nan :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> own i64 -> own Entry<'element, 'priority> -> (Vec<Entry<'element, 'priority>> * Entry<'element, 'priority>) = \items count moved ->
+    sift_down_replace::<true> items count moved
 
-/// Single-store 4-ary hole sifting down for `Copy` entries: moves one child per level into the hole
-/// using a 2-stage tournament comparison on full 4-child nodes, and writes `moved` once at its final slot.
+/// Floyd 4-ary sift-down used by bottom-up `heapify` on an in-place slice.
+private def sift_down_heapify :: Ord<'priority> => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> unit = \view start count ->
+    let target = find_target::<true> (ref view[0 ..< count]) start count view[start].priority
+    let mut cursor = target
+    while cursor > start do
+        Array.swap_in start cursor view
+        cursor = (cursor - 1) >>> 2
+
+/// Single-store 4-ary Floyd sift-down for `Copy` entries: finds the final slot via read-only
+/// bottom-up search (3 comparisons per full level) and shifts along the path with 1 store per level.
 private def sift_down_hole<const NAN: bool> :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> own Entry<'element, 'priority> -> unit = \view start count moved ->
     if count > 0 && count <= view.length && start >= 0 && start < count then
-        let mut hole = start
-        let mut going = true
-        while going do
-            let first = (hole <<< 2) + 1
-            if first >= 0 && first < count then
-                let mut best = first
-                let c3 = first + 3
-                if c3 >= 3 && c3 < count then
-                    let c1 = c3 - 2
-                    let c2 = c3 - 1
-                    let best01 =
-                        if precedes::<NAN> view[c1].priority view[first].priority then c1
-                        else first
-                    let best23 =
-                        if precedes::<NAN> view[c3].priority view[c2].priority then c3
-                        else c2
-                    best =
-                        if precedes::<NAN> view[best23].priority view[best01].priority then best23
-                        else best01
-                else
-                    for child in first + 1 ..< count do
-                        if precedes::<NAN> view[child].priority view[best].priority then best = child
-                if precedes::<NAN> view[best].priority moved.priority then
-                    let promoted = view[best]
-                    Array.write hole promoted view
-                    hole = best
-                else
-                    going = false
-            else
-                going = false
-        Array.write hole moved view
+        let target = find_target::<NAN> (ref view[0 ..< count]) start count moved.priority
+        let mut cursor = target
+        let mut carry = moved
+        while cursor > start do
+            carry = Array.replace_in cursor carry view
+            cursor = (cursor - 1) >>> 2
+        Array.write start carry view
 
 @inline(never)
 private def sift_down_hole_nan :: (Ord<'priority>, Copy<'element>, Copy<'priority>) => ref mut [Entry<'element, 'priority>..] -> own i64 -> own i64 -> own Entry<'element, 'priority> -> unit = \view start count moved ->
@@ -122,7 +139,7 @@ private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> 
         let view = Vec.as_mut_slice owned
         let mut start = (count - 2) >>> 2
         while start >= 0 do
-            sift_down::<true> view start count
+            sift_down_heapify view start count
             start = start - 1
     PriorityQueue { items: owned, count: count }
 
@@ -136,6 +153,8 @@ private def heapify :: Ord<'priority> => own Vec<Entry<'element, 'priority>> -> 
 /// let queue: PriorityQueue<string, i64> = PriorityQueue.empty()
 /// PriorityQueue.len queue
 /// ```
+@no_alloc
+@inline
 def empty :: PriorityQueue<'element, 'priority> = PriorityQueue { items: Vec.empty(), count: 0 }
 
 /// An empty priority queue with room for `capacity` elements; traps when `capacity` is negative.
@@ -198,6 +217,8 @@ def of_seq :: Ord<'priority> => own Seq<('element * 'priority)> -> PriorityQueue
 /// ```tsuzuri run=2
 /// PriorityQueue.empty() |> PriorityQueue.push "a" 2 |> PriorityQueue.push "b" 1 |> PriorityQueue.len
 /// ```
+@no_alloc
+@inline
 def len :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> queue.count
 
 /// The number of elements the backing buffer can hold without reallocating.
@@ -208,6 +229,8 @@ def len :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> queue.count
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.with_cap 8
 /// PriorityQueue.cap queue
 /// ```
+@no_alloc
+@inline
 def cap :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.cap queue.items
 
 /// Whether the queue holds no elements.
@@ -218,6 +241,8 @@ def cap :: ref PriorityQueue<'element, 'priority> -> i64 = \queue -> Vec.cap que
 /// let queue: PriorityQueue<i64, i64> = PriorityQueue.empty()
 /// PriorityQueue.is_empty queue
 /// ```
+@no_alloc
+@inline
 def is_empty :: ref PriorityQueue<'element, 'priority> -> bool = \queue -> queue.count == 0
 
 /// Borrows the minimal `(element, priority)` pair without removing it, or `None` when empty.
@@ -230,6 +255,8 @@ def is_empty :: ref PriorityQueue<'element, 'priority> -> bool = \queue -> queue
 /// | Maybe.Some (element, priority) -> $"{element}:{deref priority}"
 /// | Maybe.None -> "empty"
 /// ```
+@no_alloc
+@inline
 def peek :: ref PriorityQueue<'element, 'priority> -> Maybe<(ref 'element * ref 'priority)> = \queue ->
     if queue.count == 0 then Maybe.None
     else Maybe.Some (ref queue.items[0].element, ref queue.items[0].priority)
@@ -258,6 +285,8 @@ instance Iterator<Iter<'element, 'priority>, (ref 'element * ref 'priority)> {
 /// for (_element, priority) in PriorityQueue.iter queue do total = total + deref priority
 /// total
 /// ```
+@no_alloc
+@inline
 def iter { r } :: ref { r } PriorityQueue<'element, 'priority> -> Iter<'element, 'priority> { r } = \queue -> Iter { queue, index: 0 }
 
 // ---- Updates ----
@@ -279,16 +308,19 @@ def push_mut :: Ord<'priority> => own 'element -> own 'priority -> ref mut Prior
     let index = queue.count
     let not_nan = Eq.eq priority priority
     let entry = Entry { element: element, priority: priority }
-    if index < Vec.len queue.items then
-        Array.write index entry (Vec.as_mut_slice queue.items)
-    else
-        Vec.__push_mut entry queue.items
-    queue.count = index + 1
-    if index > 0 then
-        if not_nan && Eq.eq queue.items[0].priority queue.items[0].priority then
-            sift_up::<false> (Vec.as_mut_slice queue.items) index
+    if index == 0 then
+        if Vec.len queue.items > 0 then
+            Array.write 0 entry (Vec.as_mut_slice queue.items)
         else
-            sift_up_nan (Vec.as_mut_slice queue.items) index
+            Vec.__push_mut entry queue.items
+    else
+        let root_p = ref queue.items[0].priority
+        let root_ok = Eq.eq root_p root_p
+        if not_nan && root_ok then
+            sift_up_insert::<false> queue.items index entry
+        else
+            sift_up_nan queue.items index entry
+    queue.count = index + 1
 
 /// Inserts `element` with `priority` and returns the updated queue.
 ///
@@ -306,15 +338,18 @@ def push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQueue
     let not_nan = Eq.eq priority priority
     let entry = Entry { element: element, priority: priority }
     let mut items = queue.items
-    if index < Vec.len items then
-        Array.write index entry (Vec.as_mut_slice items)
-    else
-        items = Vec.push_owned entry items
-    if index > 0 then
-        if not_nan && Eq.eq items[0].priority items[0].priority then
-            sift_up::<false> (Vec.as_mut_slice items) index
+    if index == 0 then
+        if Vec.len items > 0 then
+            Array.write 0 entry (Vec.as_mut_slice items)
         else
-            sift_up_nan (Vec.as_mut_slice items) index
+            items = Vec.push_owned entry items
+    else
+        let root_p = ref items[0].priority
+        let root_ok = Eq.eq root_p root_p
+        if not_nan && root_ok then
+            sift_up_insert::<false> items index entry
+        else
+            sift_up_nan items index entry
     PriorityQueue { items: items, count: index + 1 }
 
 /// Removes and returns the minimal `(element, priority)` pair, or `None` when empty.
@@ -340,14 +375,16 @@ def pop :: Ord<'priority> => own PriorityQueue<'element, 'priority> -> (Priority
                 (PriorityQueue { items: items, count: 0 }, Maybe.Some (top.element, top.priority))
             | Maybe.None -> unreachable ()
         else
-            Array.swap_in 0 (count - 1) (Vec.as_mut_slice items)
             match Vec.pop_mut items with
-            | Maybe.Some top ->
-                if Eq.eq top.priority top.priority then
-                    sift_down::<false> (Vec.as_mut_slice items) 0 (count - 1)
-                else
-                    sift_down_nan (Vec.as_mut_slice items) 0 (count - 1)
-                (PriorityQueue { items: items, count: count - 1 }, Maybe.Some (top.element, top.priority))
+            | Maybe.Some moved ->
+                let root_p = ref items[0].priority
+                let root_ok = Eq.eq root_p root_p
+                let (next_items, top) =
+                    if root_ok then
+                        sift_down_replace::<false> items (count - 1) moved
+                    else
+                        sift_down_nan items (count - 1) moved
+                (PriorityQueue { items: next_items, count: count - 1 }, Maybe.Some (top.element, top.priority))
             | Maybe.None -> unreachable ()
 
 /// Removes and returns the minimal `(element, priority)` pair in place using single-store 4-ary hole sifting,
@@ -400,26 +437,17 @@ def pop_push :: Ord<'priority> => own 'element -> own 'priority -> own PriorityQ
         if Vec.len items > count then Vec.truncate_mut count items
         let entry = Entry { element: element, priority: priority }
         if count == 1 then
-            match Vec.pop_mut items with
-            | Maybe.Some top ->
-                Vec.push_mut entry items
-                (PriorityQueue { items: items, count: 1 }, Maybe.Some (top.element, top.priority))
-            | Maybe.None -> unreachable ()
+            let top = Array.replace_in 0 entry (Vec.as_mut_slice items)
+            (PriorityQueue { items: items, count: 1 }, Maybe.Some (top.element, top.priority))
         else
-            let last = count - 1
-            Array.swap_in 0 last (Vec.as_mut_slice items)
-            match Vec.pop_mut items with
-            | Maybe.Some top ->
-                if Eq.eq top.priority top.priority && Eq.eq entry.priority entry.priority then
-                    Vec.push_mut entry items
-                    Array.swap_in 0 last (Vec.as_mut_slice items)
-                    sift_down::<false> (Vec.as_mut_slice items) 0 count
+            let root_p = ref items[0].priority
+            let root_ok = Eq.eq root_p root_p
+            let (next_items, top) =
+                if root_ok && Eq.eq entry.priority entry.priority then
+                    sift_down_replace::<false> items count entry
                 else
-                    Vec.push_mut entry items
-                    Array.swap_in 0 last (Vec.as_mut_slice items)
-                    sift_down_nan (Vec.as_mut_slice items) 0 count
-                (PriorityQueue { items: items, count: count }, Maybe.Some (top.element, top.priority))
-            | Maybe.None -> unreachable ()
+                    sift_down_nan items count entry
+            (PriorityQueue { items: next_items, count: count }, Maybe.Some (top.element, top.priority))
 
 /// In-place `pop_push` with single-store 4-ary hole sifting and no reallocation when non-empty.
 ///

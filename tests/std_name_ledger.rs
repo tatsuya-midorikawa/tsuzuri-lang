@@ -875,16 +875,6 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(SEMANTICS),
     },
     Entry {
-        file: "src/llvm_frame.rs",
-        function: "promoted_array",
-        kinds: "K1 K3",
-        names: &["Array", "create", "init", "replicate", "zero_create"],
-        class: Class::Performance {
-            owners: &[],
-            path: "promotes constant-length arrays returned by std Array constructors to the stack",
-        },
-    },
-    Entry {
         file: "src/llvm_imports.rs",
         function: "data_symbol",
         kinds: "K6",
@@ -893,30 +883,10 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/llvm_io.rs",
-        function: "find_result_get",
-        kinds: "K1 K3",
-        names: &["Result", "get"],
-        class: Class::Performance {
-            owners: &[],
-            path: "writes IO.run (IO.puts value) in a single output operation (PM24)",
-        },
-    },
-    Entry {
-        file: "src/llvm_io.rs",
         function: "io_output_result_layout",
         kinds: "K6",
         names: &["Error", "Ok"],
         class: Class::Kept(CASES),
-    },
-    Entry {
-        file: "src/llvm_io.rs",
-        function: "std_io_name",
-        kinds: "K1 K3",
-        names: &["IO"],
-        class: Class::Performance {
-            owners: &[],
-            path: "writes IO.run (IO.puts value) in a single output operation (PM24)",
-        },
     },
     Entry {
         file: "src/llvm_io_direct.rs",
@@ -1233,16 +1203,6 @@ const LEDGER: &[Entry] = &[
         kinds: "K1",
         names: &["IO"],
         class: Class::Kept(RULE),
-    },
-    Entry {
-        file: "src/ranges.rs",
-        function: "is_collection_length_callee",
-        kinds: "K2 K3",
-        names: &["Array", "String", "Utf8String", "len"],
-        class: Class::Performance {
-            owners: &[],
-            path: "treats std Array, String and Utf8String len results as range-fact lengths",
-        },
     },
     Entry {
         file: "src/ranges.rs",
@@ -1927,4 +1887,84 @@ mod tests {
     );
     assert!(!findings.contains_key(&("src/sample.rs".to_owned(), "ignored_fn".to_owned())));
     assert!(!findings.contains_key(&("src/sample.rs".to_owned(), "inside_test".to_owned())));
+}
+
+#[test]
+fn ps18_performance_ledger_count_reduced_and_user_helpers_get_generalized_optimizations() {
+    let perf_count = LEDGER
+        .iter()
+        .filter(|entry| matches!(entry.class, Class::Performance { .. }))
+        .count();
+    assert!(
+        perf_count <= 6,
+        "expected at most 6 Performance entries after PS18 generalization, found {perf_count}"
+    );
+
+    // 1. User-defined length wrapper gets range-fact bounds check elimination (`src/ranges.rs`).
+    let len_source = r#"
+@inline(never)
+def my_len :: ref [i64] -> i64 = \xs -> xs.length
+
+@inline(never)
+export def sum_user_len :: ref [i64] -> i64 = \xs ->
+    let n = my_len xs
+    let mut total = 0
+    for i in 0 ..< n do
+        total = total + xs[i]
+    total
+"#;
+    let len_mod = tsuzuri::analyze(len_source).unwrap();
+    let len_ir =
+        tsuzuri::llvm::emit_target(&len_mod, tsuzuri::llvm::Entry::Library, false).unwrap();
+    let sum_fn = len_ir
+        .split("define ")
+        .find(|block| block.contains("sum_user_len"))
+        .expect("sum_user_len present in IR");
+    assert!(
+        !sum_fn.contains("@llvm.trap"),
+        "expected 0 bounds-check traps when using user-defined my_len:\n{sum_fn}"
+    );
+
+    // 2. User-defined array constructors get stack promotion (`src/llvm_frame.rs`).
+    let frame_source = r#"
+def my_zeros :: own i64 -> [i64] = \n -> new [i64](n, \_i -> 0)
+def my_fill :: own i64 -> own i64 -> [i64] = \n v -> new [i64](n, \_i -> v)
+def my_init :: own i64 -> own (i64 -> i64) -> [i64] = \n f -> new [i64](n, f)
+
+export def sum_stack :: own i64 -> i64 = \v ->
+    let a = my_zeros 4
+    let b = my_fill 4 v
+    let c = my_init 4 (\i -> i + 1)
+    a[0] + b[3] + c[2]
+"#;
+    let frame_mod = tsuzuri::analyze(frame_source).unwrap();
+    let frame_ir =
+        tsuzuri::llvm::emit_target(&frame_mod, tsuzuri::llvm::Entry::Library, false).unwrap();
+    let stack_fn = frame_ir
+        .split("define ")
+        .find(|block| block.contains("sum_stack"))
+        .expect("sum_stack present in IR");
+    assert!(
+        stack_fn.contains("alloca [4 x i64]"),
+        "expected stack promotion for user-defined array constructors:\n{stack_fn}"
+    );
+    assert!(
+        !stack_fn.contains("@tz.alloc"),
+        "expected zero heap allocations in sum_stack:\n{stack_fn}"
+    );
+
+    // 3. User-defined IO wrapper gets direct integer output lowering (`src/llvm_io.rs`).
+    let io_source = r#"
+io def my_puts :: i64 -> unit = \x -> IO.puts x
+
+def main :: unit -> i32 = \() ->
+    my_puts 42
+    0i32
+"#;
+    let io_mod = tsuzuri::analyze(io_source).unwrap();
+    let io_ir = tsuzuri::llvm::emit_target(&io_mod, tsuzuri::llvm::Entry::Console, false).unwrap();
+    assert!(
+        io_ir.contains("@tz.io.write_integer.64s.ln"),
+        "expected direct integer IO lowering for user-defined my_puts:\n{io_ir}"
+    );
 }
