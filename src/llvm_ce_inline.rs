@@ -34,9 +34,40 @@ enum SyncOp {
     BindReturn,
     Bind2,
     Combine,
+    For,
+    While,
     Return,
     ReturnFrom,
     Zero,
+}
+
+enum ChainFrame {
+    Block {
+        bindings: Vec<(Local, TypedExpr)>,
+        ty: Type,
+        span: Span,
+    },
+    Staged {
+        bindings: Vec<(Local, TypedExpr)>,
+        span: Span,
+    },
+    Bind {
+        builder: SyncBuilder,
+        src: TypedExpr,
+        outer: Vec<(Local, TypedExpr)>,
+        ok_local: Local,
+        result_ty: Type,
+        span: Span,
+        wrap_return: Option<(usize, usize)>,
+    },
+    Combine {
+        builder: SyncBuilder,
+        first: TypedExpr,
+        outer: Vec<(Local, TypedExpr)>,
+        ok_param_span: Span,
+        result_ty: Type,
+        span: Span,
+    },
 }
 
 fn std_sync_op(module: &CheckedModule, callee: &TypedExpr) -> Option<(SyncBuilder, SyncOp)> {
@@ -64,6 +95,8 @@ fn std_sync_op(module: &CheckedModule, callee: &TypedExpr) -> Option<(SyncBuilde
         "BindReturn" => SyncOp::BindReturn,
         "Bind2" => SyncOp::Bind2,
         "Combine" => SyncOp::Combine,
+        "For" => SyncOp::For,
+        "While" => SyncOp::While,
         "Return" => SyncOp::Return,
         "ReturnFrom" => SyncOp::ReturnFrom,
         "Zero" => SyncOp::Zero,
@@ -78,7 +111,13 @@ fn module_uses_std_sync_ce(module: &CheckedModule) -> bool {
             && let Some((_, op)) = std_sync_op(module, callee)
             && matches!(
                 op,
-                SyncOp::Run | SyncOp::Bind | SyncOp::BindReturn | SyncOp::Bind2 | SyncOp::Combine
+                SyncOp::Run
+                    | SyncOp::Bind
+                    | SyncOp::BindReturn
+                    | SyncOp::Bind2
+                    | SyncOp::Combine
+                    | SyncOp::For
+                    | SyncOp::While
             )
             && !args.is_empty()
         {
@@ -268,15 +307,14 @@ impl<'a> InlineCtx<'a> {
         (pre_bindings, remap)
     }
 
-    fn inline_closure_with_remap(
+    fn prepare_closure_body(
         &mut self,
         lambda_id: usize,
         capture_count: usize,
         mut pre_bindings: Vec<(Local, TypedExpr)>,
         mut remap: BTreeMap<usize, usize>,
         arg_exprs: Vec<TypedExpr>,
-        call_span: Span,
-    ) -> TypedExpr {
+    ) -> (Vec<(Local, TypedExpr)>, TypedExpr) {
         self.inlined_lambdas.insert(lambda_id);
         let lambda = &self.module.functions[lambda_id];
         for (param, arg_expr) in lambda.parameters[capture_count..].iter().zip(arg_exprs) {
@@ -323,43 +361,26 @@ impl<'a> InlineCtx<'a> {
         }
         let mut body = lambda.body.clone();
         self.remap_expr(&mut body, &mut remap);
+        (pre_bindings, body)
+    }
+
+    fn inline_closure_with_remap(
+        &mut self,
+        lambda_id: usize,
+        capture_count: usize,
+        pre_bindings: Vec<(Local, TypedExpr)>,
+        remap: BTreeMap<usize, usize>,
+        arg_exprs: Vec<TypedExpr>,
+        call_span: Span,
+    ) -> TypedExpr {
+        let (pre_bindings, body) =
+            self.prepare_closure_body(lambda_id, capture_count, pre_bindings, remap, arg_exprs);
         let prev_in_ce = std::mem::replace(&mut self.in_ce, true);
         self.depth += 1;
         let rewritten_body = self.rewrite(body);
         self.depth -= 1;
         self.in_ce = prev_in_ce;
-        if pre_bindings.is_empty() {
-            rewritten_body
-        } else {
-            let result_ty = rewritten_body.ty.clone();
-            TypedExpr {
-                kind: TypedExprKind::Block {
-                    bindings: pre_bindings,
-                    result: Box::new(rewritten_body),
-                },
-                ty: result_ty,
-                span: call_span,
-            }
-        }
-    }
-
-    fn inline_closure(
-        &mut self,
-        lambda_id: usize,
-        captures: Vec<TypedExpr>,
-        arg_exprs: Vec<TypedExpr>,
-        call_span: Span,
-    ) -> TypedExpr {
-        let capture_count = captures.len();
-        let (pre_bindings, remap) = self.stage_closure_captures(lambda_id, captures);
-        self.inline_closure_with_remap(
-            lambda_id,
-            capture_count,
-            pre_bindings,
-            remap,
-            arg_exprs,
-            call_span,
-        )
+        Self::wrap_staged_bindings(pre_bindings, rewritten_body, call_span)
     }
 
     fn wrap_staged_bindings(
@@ -384,14 +405,14 @@ impl<'a> InlineCtx<'a> {
         }
     }
 
-    fn build_bind_match(
+    fn build_bind_match_with_local(
         &mut self,
         builder: SyncBuilder,
         src: TypedExpr,
         result_ty: Type,
-        ok_param_span: Span,
+        ok_local: Local,
+        ok_body: TypedExpr,
         call_span: Span,
-        make_ok_body: impl FnOnce(&mut Self, Local) -> TypedExpr,
     ) -> Option<TypedExpr> {
         let (_, src_ok_case, src_err_case, src_ok_ty, src_err_ty) =
             self.union_cases(&src.ty, builder)?;
@@ -430,24 +451,14 @@ impl<'a> InlineCtx<'a> {
             span: call_span,
         };
 
-        let ok_local_id = self.fresh_local_id();
-        let ok_local = Local {
-            id: ok_local_id,
-            ty: src_ok_ty.clone(),
-            name: "$ce_ok".into(),
-            mutable: false,
-            span: ok_param_span,
-            provenance: Provenance::Generated,
-        };
         let ok_payload = TypedExpr {
             kind: TypedExprKind::UnionPayload {
                 value: Box::new(scrutinee_ref.clone()),
                 case_id: src_ok_case,
             },
             ty: src_ok_ty,
-            span: ok_param_span,
+            span: ok_local.span,
         };
-        let ok_body = make_ok_body(self, ok_local.clone());
         let ok_arm = TypedMatchArm {
             alternatives: vec![PatternAlternative {
                 steps: vec![PatternStep::Test(make_tag_test(src_ok_case))],
@@ -534,28 +545,786 @@ impl<'a> InlineCtx<'a> {
         })
     }
 
+    fn build_bind_match(
+        &mut self,
+        builder: SyncBuilder,
+        src: TypedExpr,
+        result_ty: Type,
+        ok_param_span: Span,
+        call_span: Span,
+        make_ok_body: impl FnOnce(&mut Self, Local) -> TypedExpr,
+    ) -> Option<TypedExpr> {
+        let (_, _, _, src_ok_ty, _) = self.union_cases(&src.ty, builder)?;
+        let ok_local = Local {
+            id: self.fresh_local_id(),
+            ty: src_ok_ty,
+            name: "$ce_ok".into(),
+            mutable: false,
+            span: ok_param_span,
+            provenance: Provenance::Generated,
+        };
+        let ok_body = make_ok_body(self, ok_local.clone());
+        self.build_bind_match_with_local(builder, src, result_ty, ok_local, ok_body, call_span)
+    }
+
+    fn stage_source_and_captures(
+        &mut self,
+        src: TypedExpr,
+        cap_bindings: Vec<(Local, TypedExpr)>,
+        name: &str,
+        span: Span,
+    ) -> (Vec<(Local, TypedExpr)>, TypedExpr) {
+        if cap_bindings.is_empty() {
+            return (Vec::new(), src);
+        }
+        let src_ty = src.ty.clone();
+        let src_id = self.fresh_local_id();
+        let src_local = Local {
+            id: src_id,
+            ty: src_ty.clone(),
+            name: name.into(),
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        };
+        let src_ref = TypedExpr {
+            kind: TypedExprKind::Local(src_id),
+            ty: src_ty,
+            span,
+        };
+        let mut outer = Vec::with_capacity(1 + cap_bindings.len());
+        outer.push((src_local, src));
+        outer.extend(cap_bindings);
+        (outer, src_ref)
+    }
+
+    fn is_direct_readable_array(&self, expr: &TypedExpr, elem_ty: &Type) -> bool {
+        let types = self.module.types();
+        if elem_ty.needs_drop(&types) {
+            return false;
+        }
+        match &expr.kind {
+            TypedExprKind::Local(id) => !self.caller_mutated.contains(id),
+            TypedExprKind::Dereference(inner) if matches!(inner.ty, Type::Reference(_, false)) => {
+                matches!(inner.kind, TypedExprKind::Local(id) if !self.caller_mutated.contains(&id))
+            }
+            _ => false,
+        }
+    }
+
+    /// PS19 (FP-K13): lowers `Maybe.For` / `Result.For` directly into an index `while` loop
+    /// with early `break` on `None` / `Error` without allocating a body closure or cloning a
+    /// directly readable immutable array source.
+    fn lower_sync_for(
+        &mut self,
+        builder: SyncBuilder,
+        values_arg: &TypedExpr,
+        body_arg: &TypedExpr,
+        ty: &Type,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let (lambda_id, captures) = self.extract_inlineable_closure(body_arg, 1)?;
+        let lambda = &self.module.functions[lambda_id];
+        if lambda.is_once || lambda.owned_captures {
+            return None;
+        }
+        let (union_id, ok_case, err_case, _, _) = self.union_cases(ty, builder)?;
+        let Type::Array(elem_ty) = values_arg.ty.clone() else {
+            return None;
+        };
+        self.depth += 1;
+        let values = self.rewrite(values_arg.clone());
+        self.depth -= 1;
+        let capture_count = captures.len();
+        let (cap_bindings, cap_remap) = self.stage_closure_captures(lambda_id, captures);
+
+        let mut outer_bindings = Vec::new();
+        let base_expr = if self.is_direct_readable_array(&values, &elem_ty) {
+            values
+        } else {
+            let values_id = self.fresh_local_id();
+            let values_ty = values.ty.clone();
+            outer_bindings.push((
+                Local {
+                    id: values_id,
+                    ty: values_ty.clone(),
+                    name: "$ce_values".into(),
+                    mutable: false,
+                    span,
+                    provenance: Provenance::Generated,
+                },
+                values,
+            ));
+            TypedExpr {
+                kind: TypedExprKind::Local(values_id),
+                ty: values_ty,
+                span,
+            }
+        };
+        outer_bindings.extend(cap_bindings);
+
+        let len_id = self.fresh_local_id();
+        outer_bindings.push((
+            Local {
+                id: len_id,
+                ty: Type::I64,
+                name: "$ce_len".into(),
+                mutable: false,
+                span,
+                provenance: Provenance::Generated,
+            },
+            TypedExpr {
+                kind: TypedExprKind::Length(Box::new(base_expr.clone())),
+                ty: Type::I64,
+                span,
+            },
+        ));
+
+        let idx_id = self.fresh_local_id();
+        self.caller_mutated.insert(idx_id);
+        outer_bindings.push((
+            Local {
+                id: idx_id,
+                ty: Type::I64,
+                name: "$ce_idx".into(),
+                mutable: true,
+                span,
+                provenance: Provenance::Generated,
+            },
+            TypedExpr {
+                kind: TypedExprKind::Int(0),
+                ty: Type::I64,
+                span,
+            },
+        ));
+
+        let res_id = self.fresh_local_id();
+        self.caller_mutated.insert(res_id);
+        outer_bindings.push((
+            Local {
+                id: res_id,
+                ty: ty.clone(),
+                name: "$ce_res".into(),
+                mutable: true,
+                span,
+                provenance: Provenance::Generated,
+            },
+            TypedExpr {
+                kind: TypedExprKind::Construct {
+                    union_id,
+                    case_id: ok_case,
+                    payload: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span,
+                    })),
+                },
+                ty: ty.clone(),
+                span,
+            },
+        ));
+
+        let elem_id = self.fresh_local_id();
+        let elem_local = Local {
+            id: elem_id,
+            ty: (*elem_ty).clone(),
+            name: "$ce_elem".into(),
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        };
+        let elem_ref = TypedExpr {
+            kind: TypedExprKind::Local(elem_id),
+            ty: (*elem_ty).clone(),
+            span,
+        };
+        let step_expr = self.inline_closure_with_remap(
+            lambda_id,
+            capture_count,
+            Vec::new(),
+            cap_remap,
+            vec![elem_ref],
+            span,
+        );
+
+        let idx_ref = TypedExpr {
+            kind: TypedExprKind::Local(idx_id),
+            ty: Type::I64,
+            span,
+        };
+        let res_ref = TypedExpr {
+            kind: TypedExprKind::Local(res_id),
+            ty: ty.clone(),
+            span,
+        };
+        let tag_ty = Type::Integer(32, true);
+        let assign_res_id = self.fresh_local_id();
+        let loop_body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: vec![
+                    (
+                        elem_local,
+                        TypedExpr {
+                            kind: TypedExprKind::Index(
+                                Box::new(base_expr),
+                                Box::new(idx_ref.clone()),
+                            ),
+                            ty: *elem_ty,
+                            span,
+                        },
+                    ),
+                    (
+                        Local {
+                            id: assign_res_id,
+                            ty: Type::Unit,
+                            name: "$ce_step".into(),
+                            mutable: false,
+                            span,
+                            provenance: Provenance::Generated,
+                        },
+                        TypedExpr {
+                            kind: TypedExprKind::Assign(
+                                Box::new(res_ref.clone()),
+                                Box::new(step_expr),
+                            ),
+                            ty: Type::Unit,
+                            span,
+                        },
+                    ),
+                ],
+                result: Box::new(TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: Box::new(TypedExpr {
+                            kind: TypedExprKind::Binary(
+                                BinaryOp::Equal,
+                                Box::new(TypedExpr {
+                                    kind: TypedExprKind::UnionTag(Box::new(res_ref.clone())),
+                                    ty: tag_ty.clone(),
+                                    span,
+                                }),
+                                Box::new(TypedExpr {
+                                    kind: TypedExprKind::Int(err_case as u128),
+                                    ty: tag_ty,
+                                    span,
+                                }),
+                            ),
+                            ty: Type::Bool,
+                            span,
+                        }),
+                        then_branch: Box::new(TypedExpr {
+                            kind: TypedExprKind::Break,
+                            ty: Type::Unit,
+                            span,
+                        }),
+                        else_branch: Box::new(TypedExpr {
+                            kind: TypedExprKind::Assign(
+                                Box::new(idx_ref.clone()),
+                                Box::new(TypedExpr {
+                                    kind: TypedExprKind::Binary(
+                                        BinaryOp::Add,
+                                        Box::new(idx_ref.clone()),
+                                        Box::new(TypedExpr {
+                                            kind: TypedExprKind::Int(1),
+                                            ty: Type::I64,
+                                            span,
+                                        }),
+                                    ),
+                                    ty: Type::I64,
+                                    span,
+                                }),
+                            ),
+                            ty: Type::Unit,
+                            span,
+                        }),
+                    },
+                    ty: Type::Unit,
+                    span,
+                }),
+            },
+            ty: Type::Unit,
+            span,
+        };
+
+        let while_id = self.fresh_local_id();
+        outer_bindings.push((
+            Local {
+                id: while_id,
+                ty: Type::Unit,
+                name: "$ce_loop".into(),
+                mutable: false,
+                span,
+                provenance: Provenance::Generated,
+            },
+            TypedExpr {
+                kind: TypedExprKind::While {
+                    condition: Box::new(TypedExpr {
+                        kind: TypedExprKind::Binary(
+                            BinaryOp::Less,
+                            Box::new(idx_ref),
+                            Box::new(TypedExpr {
+                                kind: TypedExprKind::Local(len_id),
+                                ty: Type::I64,
+                                span,
+                            }),
+                        ),
+                        ty: Type::Bool,
+                        span,
+                    }),
+                    body: Box::new(loop_body),
+                },
+                ty: Type::Unit,
+                span,
+            },
+        ));
+        Some(Self::wrap_staged_bindings(outer_bindings, res_ref, span))
+    }
+
+    /// PS19 (FP-K13): lowers `Maybe.While` / `Result.While` directly into a `while` loop with
+    /// early `break` on `None` / `Error` without allocating guard or body closures.
+    fn lower_sync_while(
+        &mut self,
+        builder: SyncBuilder,
+        guard_arg: &TypedExpr,
+        body_arg: &TypedExpr,
+        ty: &Type,
+        span: Span,
+    ) -> Option<TypedExpr> {
+        let (guard_id, guard_caps) = self.extract_inlineable_closure(guard_arg, 1)?;
+        let body_unwrapped = self.peel_delay(builder, body_arg.clone());
+        let (body_id, body_caps) = self.extract_inlineable_closure(&body_unwrapped, 1)?;
+        if guard_id == body_id {
+            return None;
+        }
+        let guard_fn = &self.module.functions[guard_id];
+        let body_fn = &self.module.functions[body_id];
+        if guard_fn.is_once || guard_fn.owned_captures || body_fn.is_once || body_fn.owned_captures
+        {
+            return None;
+        }
+        let (union_id, ok_case, err_case, _, _) = self.union_cases(ty, builder)?;
+        let guard_cap_count = guard_caps.len();
+        let body_cap_count = body_caps.len();
+        let (guard_bindings, guard_remap) = self.stage_closure_captures(guard_id, guard_caps);
+        let (body_bindings, body_remap) = self.stage_closure_captures(body_id, body_caps);
+
+        let mut outer_bindings = Vec::with_capacity(guard_bindings.len() + body_bindings.len() + 2);
+        outer_bindings.extend(guard_bindings);
+        outer_bindings.extend(body_bindings);
+
+        let res_id = self.fresh_local_id();
+        self.caller_mutated.insert(res_id);
+        outer_bindings.push((
+            Local {
+                id: res_id,
+                ty: ty.clone(),
+                name: "$ce_res".into(),
+                mutable: true,
+                span,
+                provenance: Provenance::Generated,
+            },
+            TypedExpr {
+                kind: TypedExprKind::Construct {
+                    union_id,
+                    case_id: ok_case,
+                    payload: Some(Box::new(TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span,
+                    })),
+                },
+                ty: ty.clone(),
+                span,
+            },
+        ));
+
+        let unit = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::Unit,
+            span,
+        };
+        let cond_expr = self.inline_closure_with_remap(
+            guard_id,
+            guard_cap_count,
+            Vec::new(),
+            guard_remap,
+            vec![unit.clone()],
+            span,
+        );
+        let step_expr = self.inline_closure_with_remap(
+            body_id,
+            body_cap_count,
+            Vec::new(),
+            body_remap,
+            vec![unit.clone()],
+            span,
+        );
+
+        let res_ref = TypedExpr {
+            kind: TypedExprKind::Local(res_id),
+            ty: ty.clone(),
+            span,
+        };
+        let tag_ty = Type::Integer(32, true);
+        let assign_res_id = self.fresh_local_id();
+        let loop_body = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: vec![(
+                    Local {
+                        id: assign_res_id,
+                        ty: Type::Unit,
+                        name: "$ce_step".into(),
+                        mutable: false,
+                        span,
+                        provenance: Provenance::Generated,
+                    },
+                    TypedExpr {
+                        kind: TypedExprKind::Assign(Box::new(res_ref.clone()), Box::new(step_expr)),
+                        ty: Type::Unit,
+                        span,
+                    },
+                )],
+                result: Box::new(TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: Box::new(TypedExpr {
+                            kind: TypedExprKind::Binary(
+                                BinaryOp::Equal,
+                                Box::new(TypedExpr {
+                                    kind: TypedExprKind::UnionTag(Box::new(res_ref.clone())),
+                                    ty: tag_ty.clone(),
+                                    span,
+                                }),
+                                Box::new(TypedExpr {
+                                    kind: TypedExprKind::Int(err_case as u128),
+                                    ty: tag_ty,
+                                    span,
+                                }),
+                            ),
+                            ty: Type::Bool,
+                            span,
+                        }),
+                        then_branch: Box::new(TypedExpr {
+                            kind: TypedExprKind::Break,
+                            ty: Type::Unit,
+                            span,
+                        }),
+                        else_branch: Box::new(unit),
+                    },
+                    ty: Type::Unit,
+                    span,
+                }),
+            },
+            ty: Type::Unit,
+            span,
+        };
+
+        let while_id = self.fresh_local_id();
+        outer_bindings.push((
+            Local {
+                id: while_id,
+                ty: Type::Unit,
+                name: "$ce_loop".into(),
+                mutable: false,
+                span,
+                provenance: Provenance::Generated,
+            },
+            TypedExpr {
+                kind: TypedExprKind::While {
+                    condition: Box::new(cond_expr),
+                    body: Box::new(loop_body),
+                },
+                ty: Type::Unit,
+                span,
+            },
+        ));
+        Some(Self::wrap_staged_bindings(outer_bindings, res_ref, span))
+    }
+
+    /// PS19 (FP-K12): iteratively flattens linear `Run` / `Bind` / `BindReturn` / `Combine` /
+    /// `Block` continuation chains with O(1) Rust stack depth so deep `let!` sequences inline
+    /// completely without hitting a recursion cutoff.
     fn rewrite(&mut self, expr: TypedExpr) -> TypedExpr {
-        if self.depth > 64 {
+        if self.depth > 256 {
             return expr;
         }
+        let prev_in_ce = self.in_ce;
+        let mut frames: Vec<ChainFrame> = Vec::new();
+        let mut current = expr;
+
+        loop {
+            let span = current.span;
+            let ty = current.ty.clone();
+            match current.kind {
+                TypedExprKind::Block { bindings, result } => {
+                    let mut rewritten_bindings = Vec::with_capacity(bindings.len());
+                    for (local, init) in bindings {
+                        self.depth += 1;
+                        let init = self.rewrite(init);
+                        self.depth -= 1;
+                        rewritten_bindings.push((local, init));
+                    }
+                    frames.push(ChainFrame::Block {
+                        bindings: rewritten_bindings,
+                        ty,
+                        span,
+                    });
+                    current = *result;
+                    continue;
+                }
+                TypedExprKind::Call(callee, args) => {
+                    if let Some((builder, op)) = std_sync_op(self.module, &callee) {
+                        match op {
+                            SyncOp::Run if args.len() == 1 => {
+                                let inner = self.peel_delay(builder, args[0].clone());
+                                if let Some((lambda_id, captures)) =
+                                    self.extract_inlineable_closure(&inner, 1)
+                                {
+                                    let capture_count = captures.len();
+                                    let (cap_bindings, cap_remap) =
+                                        self.stage_closure_captures(lambda_id, captures);
+                                    let unit = TypedExpr {
+                                        kind: TypedExprKind::Unit,
+                                        ty: Type::Unit,
+                                        span,
+                                    };
+                                    let (pre_bindings, next_body) = self.prepare_closure_body(
+                                        lambda_id,
+                                        capture_count,
+                                        cap_bindings,
+                                        cap_remap,
+                                        vec![unit],
+                                    );
+                                    if !pre_bindings.is_empty() {
+                                        frames.push(ChainFrame::Staged {
+                                            bindings: pre_bindings,
+                                            span,
+                                        });
+                                    }
+                                    self.in_ce = true;
+                                    current = next_body;
+                                    continue;
+                                }
+                            }
+                            SyncOp::Bind | SyncOp::BindReturn if args.len() == 2 => {
+                                let wrap_return = if op == SyncOp::BindReturn {
+                                    self.union_cases(&ty, builder)
+                                        .map(|(uid, ok_case, _, _, _)| (uid, ok_case))
+                                } else {
+                                    None
+                                };
+                                if (op == SyncOp::Bind || wrap_return.is_some())
+                                    && let Some((lambda_id, captures)) =
+                                        self.extract_inlineable_closure(&args[1], 1)
+                                    && let Some((_, _, _, src_ok_ty, _)) =
+                                        self.union_cases(&args[0].ty, builder)
+                                    && self.union_cases(&ty, builder).is_some()
+                                {
+                                    let capture_count = captures.len();
+                                    let ok_param_span = self.module.functions[lambda_id].parameters
+                                        [capture_count]
+                                        .span;
+                                    self.depth += 1;
+                                    let src = self.rewrite(args[0].clone());
+                                    self.depth -= 1;
+                                    let (cap_bindings, cap_remap) =
+                                        self.stage_closure_captures(lambda_id, captures);
+                                    let (outer, src_for_match) = self.stage_source_and_captures(
+                                        src,
+                                        cap_bindings,
+                                        "$ce_src",
+                                        span,
+                                    );
+                                    let ok_local = Local {
+                                        id: self.fresh_local_id(),
+                                        ty: src_ok_ty,
+                                        name: "$ce_ok".into(),
+                                        mutable: false,
+                                        span: ok_param_span,
+                                        provenance: Provenance::Generated,
+                                    };
+                                    let ok_arg = TypedExpr {
+                                        kind: TypedExprKind::Local(ok_local.id),
+                                        ty: ok_local.ty.clone(),
+                                        span: ok_local.span,
+                                    };
+                                    let (body_pre, next_body) = self.prepare_closure_body(
+                                        lambda_id,
+                                        capture_count,
+                                        Vec::new(),
+                                        cap_remap,
+                                        vec![ok_arg],
+                                    );
+                                    frames.push(ChainFrame::Bind {
+                                        builder,
+                                        src: src_for_match,
+                                        outer,
+                                        ok_local,
+                                        result_ty: ty,
+                                        span,
+                                        wrap_return,
+                                    });
+                                    if !body_pre.is_empty() {
+                                        frames.push(ChainFrame::Staged {
+                                            bindings: body_pre,
+                                            span,
+                                        });
+                                    }
+                                    self.in_ce = true;
+                                    current = next_body;
+                                    continue;
+                                }
+                            }
+                            SyncOp::Combine if args.len() == 2 => {
+                                let rest = self.peel_delay(builder, args[1].clone());
+                                if let Some((lambda_id, captures)) =
+                                    self.extract_inlineable_closure(&rest, 1)
+                                    && self.union_cases(&args[0].ty, builder).is_some()
+                                    && self.union_cases(&ty, builder).is_some()
+                                {
+                                    let capture_count = captures.len();
+                                    let ok_param_span = self.module.functions[lambda_id].parameters
+                                        [capture_count]
+                                        .span;
+                                    self.depth += 1;
+                                    let first = self.rewrite(args[0].clone());
+                                    self.depth -= 1;
+                                    let (cap_bindings, cap_remap) =
+                                        self.stage_closure_captures(lambda_id, captures);
+                                    let (outer, first_for_match) = self.stage_source_and_captures(
+                                        first,
+                                        cap_bindings,
+                                        "$ce_first",
+                                        span,
+                                    );
+                                    let unit = TypedExpr {
+                                        kind: TypedExprKind::Unit,
+                                        ty: Type::Unit,
+                                        span,
+                                    };
+                                    let (body_pre, next_body) = self.prepare_closure_body(
+                                        lambda_id,
+                                        capture_count,
+                                        Vec::new(),
+                                        cap_remap,
+                                        vec![unit],
+                                    );
+                                    frames.push(ChainFrame::Combine {
+                                        builder,
+                                        first: first_for_match,
+                                        outer,
+                                        ok_param_span,
+                                        result_ty: ty,
+                                        span,
+                                    });
+                                    if !body_pre.is_empty() {
+                                        frames.push(ChainFrame::Staged {
+                                            bindings: body_pre,
+                                            span,
+                                        });
+                                    }
+                                    self.in_ce = true;
+                                    current = next_body;
+                                    continue;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    current = TypedExpr {
+                        kind: TypedExprKind::Call(callee, args),
+                        ty,
+                        span,
+                    };
+                    break;
+                }
+                kind => {
+                    current = TypedExpr { kind, ty, span };
+                    break;
+                }
+            }
+        }
+
+        let mut result = self.rewrite_leaf(current);
+        self.in_ce = prev_in_ce;
+
+        for frame in frames.into_iter().rev() {
+            result = match frame {
+                ChainFrame::Block { bindings, ty, span } => TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings,
+                        result: Box::new(result),
+                    },
+                    ty,
+                    span,
+                },
+                ChainFrame::Staged { bindings, span } => {
+                    Self::wrap_staged_bindings(bindings, result, span)
+                }
+                ChainFrame::Bind {
+                    builder,
+                    src,
+                    outer,
+                    ok_local,
+                    result_ty,
+                    span,
+                    wrap_return,
+                } => {
+                    let ok_body = if let Some((union_id, ok_case)) = wrap_return {
+                        TypedExpr {
+                            kind: TypedExprKind::Construct {
+                                union_id,
+                                case_id: ok_case,
+                                payload: Some(Box::new(result)),
+                            },
+                            ty: result_ty.clone(),
+                            span,
+                        }
+                    } else {
+                        result
+                    };
+                    let matched = self
+                        .build_bind_match_with_local(
+                            builder, src, result_ty, ok_local, ok_body, span,
+                        )
+                        .expect("Bind union cases already validated");
+                    Self::wrap_staged_bindings(outer, matched, span)
+                }
+                ChainFrame::Combine {
+                    builder,
+                    first,
+                    outer,
+                    ok_param_span,
+                    result_ty,
+                    span,
+                } => {
+                    let (_, _, _, src_ok_ty, _) = self
+                        .union_cases(&first.ty, builder)
+                        .expect("Combine union cases already validated");
+                    let ok_local = Local {
+                        id: self.fresh_local_id(),
+                        ty: src_ok_ty,
+                        name: "$ce_ok".into(),
+                        mutable: false,
+                        span: ok_param_span,
+                        provenance: Provenance::Generated,
+                    };
+                    let matched = self
+                        .build_bind_match_with_local(
+                            builder, first, result_ty, ok_local, result, span,
+                        )
+                        .expect("Combine union cases already validated");
+                    Self::wrap_staged_bindings(outer, matched, span)
+                }
+            };
+        }
+        result
+    }
+
+    fn rewrite_leaf(&mut self, expr: TypedExpr) -> TypedExpr {
         let span = expr.span;
         let ty = expr.ty.clone();
         if let TypedExprKind::Call(callee, args) = expr.kind {
             if let Some((builder, op)) = std_sync_op(self.module, &callee) {
                 match op {
-                    SyncOp::Run if args.len() == 1 => {
-                        let inner = self.peel_delay(builder, args[0].clone());
-                        if let Some((lambda_id, captures)) =
-                            self.extract_inlineable_closure(&inner, 1)
-                        {
-                            let unit = TypedExpr {
-                                kind: TypedExprKind::Unit,
-                                ty: Type::Unit,
-                                span,
-                            };
-                            return self.inline_closure(lambda_id, captures, vec![unit], span);
-                        }
-                    }
                     SyncOp::Return if self.in_ce && args.len() == 1 => {
                         if let Some((union_id, ok_case, _, _, _)) = self.union_cases(&ty, builder) {
                             let val = self.rewrite(args[0].clone());
@@ -590,186 +1359,18 @@ impl<'a> InlineCtx<'a> {
                             };
                         }
                     }
-                    SyncOp::Bind if args.len() == 2 => {
-                        if let Some((lambda_id, captures)) =
-                            self.extract_inlineable_closure(&args[1], 1)
+                    SyncOp::For if args.len() == 2 => {
+                        if let Some(lowered) =
+                            self.lower_sync_for(builder, &args[0], &args[1], &ty, span)
                         {
-                            let capture_count = captures.len();
-                            let ok_param_span =
-                                self.module.functions[lambda_id].parameters[capture_count].span;
-                            let src = self.rewrite(args[0].clone());
-                            let (cap_bindings, cap_remap) =
-                                self.stage_closure_captures(lambda_id, captures);
-                            if cap_bindings.is_empty() {
-                                if let Some(matched) = self.build_bind_match(
-                                    builder,
-                                    src,
-                                    ty.clone(),
-                                    ok_param_span,
-                                    span,
-                                    |ctx, ok_local| {
-                                        let arg = TypedExpr {
-                                            kind: TypedExprKind::Local(ok_local.id),
-                                            ty: ok_local.ty,
-                                            span: ok_local.span,
-                                        };
-                                        ctx.inline_closure_with_remap(
-                                            lambda_id,
-                                            capture_count,
-                                            Vec::new(),
-                                            cap_remap,
-                                            vec![arg],
-                                            span,
-                                        )
-                                    },
-                                ) {
-                                    return matched;
-                                }
-                            } else {
-                                let src_ty = src.ty.clone();
-                                let src_id = self.fresh_local_id();
-                                let src_local = Local {
-                                    id: src_id,
-                                    ty: src_ty.clone(),
-                                    name: "$ce_src".into(),
-                                    mutable: false,
-                                    span,
-                                    provenance: Provenance::Generated,
-                                };
-                                let src_ref = TypedExpr {
-                                    kind: TypedExprKind::Local(src_id),
-                                    ty: src_ty,
-                                    span,
-                                };
-                                if let Some(matched) = self.build_bind_match(
-                                    builder,
-                                    src_ref,
-                                    ty.clone(),
-                                    ok_param_span,
-                                    span,
-                                    |ctx, ok_local| {
-                                        let arg = TypedExpr {
-                                            kind: TypedExprKind::Local(ok_local.id),
-                                            ty: ok_local.ty,
-                                            span: ok_local.span,
-                                        };
-                                        ctx.inline_closure_with_remap(
-                                            lambda_id,
-                                            capture_count,
-                                            Vec::new(),
-                                            cap_remap,
-                                            vec![arg],
-                                            span,
-                                        )
-                                    },
-                                ) {
-                                    let mut outer = Vec::with_capacity(1 + cap_bindings.len());
-                                    outer.push((src_local, src));
-                                    outer.extend(cap_bindings);
-                                    return Self::wrap_staged_bindings(outer, matched, span);
-                                }
-                            }
+                            return lowered;
                         }
                     }
-                    SyncOp::BindReturn if args.len() == 2 => {
-                        if let Some((lambda_id, captures)) =
-                            self.extract_inlineable_closure(&args[1], 1)
-                            && let Some((res_union_id, res_ok_case, _, _, _)) =
-                                self.union_cases(&ty, builder)
+                    SyncOp::While if args.len() == 2 => {
+                        if let Some(lowered) =
+                            self.lower_sync_while(builder, &args[0], &args[1], &ty, span)
                         {
-                            let capture_count = captures.len();
-                            let ok_param_span =
-                                self.module.functions[lambda_id].parameters[capture_count].span;
-                            let src = self.rewrite(args[0].clone());
-                            let (cap_bindings, cap_remap) =
-                                self.stage_closure_captures(lambda_id, captures);
-                            if cap_bindings.is_empty() {
-                                if let Some(matched) = self.build_bind_match(
-                                    builder,
-                                    src,
-                                    ty.clone(),
-                                    ok_param_span,
-                                    span,
-                                    |ctx, ok_local| {
-                                        let arg = TypedExpr {
-                                            kind: TypedExprKind::Local(ok_local.id),
-                                            ty: ok_local.ty,
-                                            span: ok_local.span,
-                                        };
-                                        let inner = ctx.inline_closure_with_remap(
-                                            lambda_id,
-                                            capture_count,
-                                            Vec::new(),
-                                            cap_remap,
-                                            vec![arg],
-                                            span,
-                                        );
-                                        TypedExpr {
-                                            kind: TypedExprKind::Construct {
-                                                union_id: res_union_id,
-                                                case_id: res_ok_case,
-                                                payload: Some(Box::new(inner)),
-                                            },
-                                            ty: ty.clone(),
-                                            span,
-                                        }
-                                    },
-                                ) {
-                                    return matched;
-                                }
-                            } else {
-                                let src_ty = src.ty.clone();
-                                let src_id = self.fresh_local_id();
-                                let src_local = Local {
-                                    id: src_id,
-                                    ty: src_ty.clone(),
-                                    name: "$ce_src".into(),
-                                    mutable: false,
-                                    span,
-                                    provenance: Provenance::Generated,
-                                };
-                                let src_ref = TypedExpr {
-                                    kind: TypedExprKind::Local(src_id),
-                                    ty: src_ty,
-                                    span,
-                                };
-                                if let Some(matched) = self.build_bind_match(
-                                    builder,
-                                    src_ref,
-                                    ty.clone(),
-                                    ok_param_span,
-                                    span,
-                                    |ctx, ok_local| {
-                                        let arg = TypedExpr {
-                                            kind: TypedExprKind::Local(ok_local.id),
-                                            ty: ok_local.ty,
-                                            span: ok_local.span,
-                                        };
-                                        let inner = ctx.inline_closure_with_remap(
-                                            lambda_id,
-                                            capture_count,
-                                            Vec::new(),
-                                            cap_remap,
-                                            vec![arg],
-                                            span,
-                                        );
-                                        TypedExpr {
-                                            kind: TypedExprKind::Construct {
-                                                union_id: res_union_id,
-                                                case_id: res_ok_case,
-                                                payload: Some(Box::new(inner)),
-                                            },
-                                            ty: ty.clone(),
-                                            span,
-                                        }
-                                    },
-                                ) {
-                                    let mut outer = Vec::with_capacity(1 + cap_bindings.len());
-                                    outer.push((src_local, src));
-                                    outer.extend(cap_bindings);
-                                    return Self::wrap_staged_bindings(outer, matched, span);
-                                }
-                            }
+                            return lowered;
                         }
                     }
                     SyncOp::Bind2 if args.len() == 3 => {
@@ -905,88 +1506,6 @@ impl<'a> InlineCtx<'a> {
                                 outer.push((right_local, right));
                                 outer.extend(cap_bindings);
                                 return Self::wrap_staged_bindings(outer, matched, span);
-                            }
-                        }
-                    }
-                    SyncOp::Combine if args.len() == 2 => {
-                        let rest = self.peel_delay(builder, args[1].clone());
-                        if let Some((lambda_id, captures)) =
-                            self.extract_inlineable_closure(&rest, 1)
-                        {
-                            let capture_count = captures.len();
-                            let ok_param_span =
-                                self.module.functions[lambda_id].parameters[capture_count].span;
-                            let first = self.rewrite(args[0].clone());
-                            let (cap_bindings, cap_remap) =
-                                self.stage_closure_captures(lambda_id, captures);
-                            if cap_bindings.is_empty() {
-                                if let Some(matched) = self.build_bind_match(
-                                    builder,
-                                    first,
-                                    ty.clone(),
-                                    ok_param_span,
-                                    span,
-                                    |ctx, _| {
-                                        let unit = TypedExpr {
-                                            kind: TypedExprKind::Unit,
-                                            ty: Type::Unit,
-                                            span,
-                                        };
-                                        ctx.inline_closure_with_remap(
-                                            lambda_id,
-                                            capture_count,
-                                            Vec::new(),
-                                            cap_remap,
-                                            vec![unit],
-                                            span,
-                                        )
-                                    },
-                                ) {
-                                    return matched;
-                                }
-                            } else {
-                                let first_ty = first.ty.clone();
-                                let first_id = self.fresh_local_id();
-                                let first_local = Local {
-                                    id: first_id,
-                                    ty: first_ty.clone(),
-                                    name: "$ce_first".into(),
-                                    mutable: false,
-                                    span,
-                                    provenance: Provenance::Generated,
-                                };
-                                let first_ref = TypedExpr {
-                                    kind: TypedExprKind::Local(first_id),
-                                    ty: first_ty,
-                                    span,
-                                };
-                                if let Some(matched) = self.build_bind_match(
-                                    builder,
-                                    first_ref,
-                                    ty.clone(),
-                                    ok_param_span,
-                                    span,
-                                    |ctx, _| {
-                                        let unit = TypedExpr {
-                                            kind: TypedExprKind::Unit,
-                                            ty: Type::Unit,
-                                            span,
-                                        };
-                                        ctx.inline_closure_with_remap(
-                                            lambda_id,
-                                            capture_count,
-                                            Vec::new(),
-                                            cap_remap,
-                                            vec![unit],
-                                            span,
-                                        )
-                                    },
-                                ) {
-                                    let mut outer = Vec::with_capacity(1 + cap_bindings.len());
-                                    outer.push((first_local, first));
-                                    outer.extend(cap_bindings);
-                                    return Self::wrap_staged_bindings(outer, matched, span);
-                                }
                             }
                         }
                     }

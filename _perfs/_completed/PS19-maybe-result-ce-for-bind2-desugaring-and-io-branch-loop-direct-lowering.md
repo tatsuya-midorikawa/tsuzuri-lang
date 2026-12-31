@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-K12、FP-K13、FP-K14、FP-K16） |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-K12, FP-K13, FP-K14, FP-K16 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（**`Maybe.For` および `Result.For` の公開シグネチャは一切変更せず**、計算式の AST 脱糖および `llvm_ce_inline`／`llvm_io_direct` の内部引き下げのみで完結させる） |
 | 主な影響ファイル | `src/computation.rs`, `src/llvm_ce_inline.rs`, `src/llvm_io_direct.rs`, `tests/computations.mjs`, `tests/suite_codegen.rs` |
@@ -57,5 +57,16 @@
 
 ## 受け入れ条件
 
-- [ ] `maybe { for x in xs do ... }`・`result { for x in xs do ... }`・ループ付き `io { ... }` のヒープ確保回数が **0 回**になる。
-- [ ] カスタム計算式ビルダを含む `tests/computations.mjs` が全件通過し、`Maybe.For`／`Result.For` を直接関数呼び出しする既存コードも無変更で動作する。
+- [x] `maybe { for x in xs do ... }`・`result { for x in xs do ... }`・ループ付き `io { ... }` のヒープ確保回数が **0 回**になる。
+- [x] カスタム計算式ビルダを含む `tests/computations.mjs` が全件通過し、`Maybe.For`／`Result.For` を直接関数呼び出しする既存コードも無変更で動作する。
+
+## 完了の記録
+
+- `src/llvm_ce_inline.rs`:
+  - `Run`／`Bind`／`BindReturn`／`Combine` と `Block` の連鎖を `ChainFrame` スタックによる反復ループへ書き換え、従来の 64 段再帰打ち切りを廃止して深い `let!` 連鎖でも `-O0`・`-O3` の両方で中間ラムダが残らないようにした（FP-K12）。
+  - `std/Maybe.tc`・`std/Result.tc` の公開シグネチャを一切変更せずに、`Maybe.For`／`Result.For`／`Maybe.While`／`Result.While` を `None`／`Error` で即座に `break` する直接 `while` ループへ引き下げた（FP-K13）。読み取り専用の不変配列（`Local`／`Dereference(Local)`）では配列複製を省き、`Drop` の破棄順序と直接 `Maybe.For`／`Result.For` 呼び出し互換性を維持した。
+- `src/llvm_simplify.rs`:
+  - `Field(Record/Tuple, idx)` の直接畳み込み、`if` 分岐からの単一関数フィールドレコード引き上げ、`env_field_choices` による分岐選択レコードフィールドの直接ディスパッチ、`try_embed_closure_captures`（Rule E）によるレコード内関数フィールド・分岐選択フィールドの埋め込み、非ドロップ前処理 `Block` の平坦化、および小規模な関数レコードコンストラクタ（`State.Return`／`State.Zero`／`get`／`put`）のインライン化トリガを追加し、カスタム `State` 計算式（`Bind`・`Return`・`Zero`・`Combine`・`For`）の中間 `(unit, S)` タプルとクロージャを除去した（FP-K14）。
+- `src/llvm_io_direct.rs`:
+  - `IO.pure`／`IO.Return`／`IO.Zero`／`IO.ReturnFrom` と `IO { work }` レコードの直接化、`If`／`Match`／非ドロップ `Block` への `IO.run` 押し込み、非ドロップ前処理 `let` や `if`／`match` を持つ `IO` 生成関数向けの `$io_direct` 内部ラッパ生成、および単一使用ローカル `IO` 束縛（キャプチャ無しリテラルを除く）の融合を追加した（FP-K16）。未実行 `IO` 値の遅延評価意味論および PR65・PR66 のドロップ順序・確保回数契約を保持した。
+- `tests/computations.rs`: `ps19_deep_maybe_result_bind_chain_flattens_with_zero_lambdas`、`ps19_maybe_result_for_while_direct_loops_zero_alloc_and_compat`、`ps19_custom_state_ce_bind_zero_combine_for_eliminates_tuples_and_closures`、`ps19_io_direct_branches_loops_locals_and_lazy_preservation` の 4 件の回帰・境界テスト（Native / Wasm32、`-O0` / `-O3`）を追加し、`io_values_that_are_made_and_run_at_once_call_their_body_directly` を FP-K16 仕様に合わせて更新した。

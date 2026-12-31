@@ -2227,8 +2227,8 @@ fn run_all items n =
         }
         // An instance of a generic function that is only run at once is not made at all.
         assert!(!ir.contains("@tz.fn.Main.pair"), "wasm={wasm}\n{ir}");
-        // `IO.pure ()` is not an `IO { ... }` block, so its run stays a call of `IO.run`.
-        assert_eq!(caller.matches("@tz.fn.IO.run.").count(), 1, "{caller}");
+        // PS19 (FP-K16): `IO.pure ()` is also lowered directly with zero `IO.run` calls.
+        assert_eq!(caller.matches("@tz.fn.IO.run.").count(), 0, "{caller}");
         assert!(
             !caller.contains("@tz.alloc") && !caller.contains("@tz.apply."),
             "wasm={wasm}\n{caller}"
@@ -2246,9 +2246,39 @@ fn run_all items n =
         }
     }
 
-    // An `IO` value that is kept in a variable, chosen between two blocks or made after a binding
-    // runs through `IO.run`, and so does a call with an argument that has an effect but that the
-    // block does not use.
+    // PS19 (FP-K16): branch-selecting and non-drop prelude `IO` producers lower directly via
+    // synthesized `$io_direct` wrappers with zero `IO.run` calls and zero thunk allocations.
+    for (source, direct_prefix) in [
+        (
+            "def choose :: bool -> IO<i64> = \\flag -> if flag then IO { return 1 } else IO { return 2 }
+io def twice :: i64 -> i64
+fn twice n =
+    let! value = choose (n > 0)
+    value",
+            "@tz.fn.Main.choose.$io_direct.",
+        ),
+        (
+            "def prepared :: i64 -> IO<i64>
+fn prepared n =
+    let start = n * 3
+    IO { return start }
+io def twice :: i64 -> i64
+fn twice n =
+    let! value = prepared n
+    value",
+            "@tz.fn.Main.prepared.$io_direct.",
+        ),
+    ] {
+        let module = analyze_modules(&[("Main.tz", source)]).unwrap();
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+        let body = ir_definition(&ir, "@tz.fn.Main.twice");
+        assert!(body.contains(direct_prefix), "{source}\n{body}");
+        assert_eq!(body.matches("@tz.fn.IO.run.").count(), 0, "{source}\n{body}");
+        assert!(!body.contains("@tz.alloc"), "{source}\n{body}");
+    }
+
+    // An `IO` value that is reused across two runs, made after a `needs_drop` prelude (PR65), or
+    // called with an unused argument that has an effect stays on `IO.run`.
     for (source, made, runs) in [
         (
             "def add :: i64 -> i64 -> IO<i64> = \\a b -> IO { return a * 100 + b }
@@ -2262,24 +2292,15 @@ fn twice n =
             2,
         ),
         (
-            "def choose :: bool -> IO<i64> = \\flag -> if flag then IO { return 1 } else IO { return 2 }
+            "def prepared_drop :: i64 -> IO<i64>
+fn prepared_drop n =
+    let items = Vec.push_owned n (Vec.with_cap 4)
+    IO { return Vec.len (ref items) }
 io def twice :: i64 -> i64
 fn twice n =
-    let! value = choose (n > 0)
+    let! value = prepared_drop n
     value",
-            "@tz.fn.Main.choose(",
-            1,
-        ),
-        (
-            "def prepared :: i64 -> IO<i64>
-fn prepared n =
-    let start = n * 3
-    IO { return start }
-io def twice :: i64 -> i64
-fn twice n =
-    let! value = prepared n
-    value",
-            "@tz.fn.Main.prepared(",
+            "@tz.fn.Main.prepared_drop(",
             1,
         ),
         (
@@ -4324,4 +4345,525 @@ def main :: unit -> i32 = \\() ->
         )
     });
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn assert_fn_no_indirect_or_alloc(ir: &str, symbol: &str) {
+    let fn_body = ir_definition(ir, symbol);
+    for line in fn_body.lines().filter(|line| line.contains("call ")) {
+        if line.contains("@llvm.") {
+            continue;
+        }
+        let (_, call) = line.split_once("call ").unwrap();
+        let (_, target) = call
+            .split_once('@')
+            .unwrap_or_else(|| panic!("indirect call in {symbol}: {line}\n{fn_body}"));
+        let target = target.split('(').next().unwrap();
+        assert_ne!(
+            target, "tz.alloc",
+            "heap alloc in {symbol}: {line}\n{fn_body}"
+        );
+        assert_ne!(
+            target, "tz.closure.clone",
+            "closure clone in {symbol}: {line}\n{fn_body}"
+        );
+    }
+}
+
+#[test]
+fn ps19_deep_maybe_result_bind_chain_flattens_with_zero_lambdas() {
+    let build_binds = |count: usize, start_var: &str, prefix: &str, is_result: bool| {
+        let mut out = String::new();
+        for i in 0..count {
+            let prev = if i == 0 {
+                start_var.to_string()
+            } else {
+                format!("{prefix}{i}")
+            };
+            let next = format!("{prefix}{}", i + 1);
+            if is_result {
+                out.push_str(&format!(
+                    "    let! {next} = if {prev} < stop then Ok ({prev} + 1) else Error {i}\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "    let! {next} = if {prev} < stop then Some ({prev} + 1) else None\n"
+                ));
+            }
+            if i % 10 == 5 {
+                out.push_str(&format!("    let _mark_{prefix}_{i} = {next} * 2\n"));
+            }
+        }
+        out
+    };
+    let maybe_a = build_binds(40, "seed", "a", false);
+    let maybe_b = build_binds(40, "a40", "b", false);
+    let result_a = build_binds(40, "seed", "a", true);
+    let result_b = build_binds(40, "a40", "b", true);
+    let source = format!(
+        r#"
+def deep_maybe_inner :: own i64 -> own i64 -> Maybe<i64> = \a40 stop -> Maybe {{
+{maybe_b}    return b40
+}}
+
+def deep_maybe :: own i64 -> own i64 -> Maybe<i64> = \seed stop -> Maybe {{
+{maybe_a}    return! deep_maybe_inner a40 stop
+}}
+
+def deep_result_inner :: own i64 -> own i64 -> Result<i64, i64> = \a40 stop -> Result {{
+{result_b}    return b40
+}}
+
+def deep_result :: own i64 -> own i64 -> Result<i64, i64> = \seed stop -> Result {{
+{result_a}    return! deep_result_inner a40 stop
+}}
+
+test "ps19 deep maybe and result bind chains" =
+    let start = Alloc.snapshot ()
+    assert (Maybe.or (-1) (deep_maybe 0 100) == 80)
+    assert (Maybe.or (-1) (deep_maybe 0 42) == -1)
+    assert (Result.or (-1) (deep_result 0 100) == 80)
+    let err_val = match deep_result 0 70 with
+        | Ok v -> v
+        | Error code -> -code
+    assert (err_val == -30)
+    let used = Alloc.since start
+    assert (used.allocs == 0)
+    assert (used.frees == 0)
+"#
+    );
+    let module =
+        tsuzuri::analyze_current(&source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir_o0 = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir_o3 = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_eq!(
+            ir_o0,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert_eq!(ir_o3, llvm::emit_simplified(&module, emit_opts).unwrap());
+        for (label, ir) in [("O0", &ir_o0), ("O3", &ir_o3)] {
+            for sym in ["@tz.fn.Main.deep_maybe", "@tz.fn.Main.deep_result"] {
+                let fn_body = ir_definition(ir, sym);
+                assert!(
+                    !fn_body.contains("@tz.fn.$lambda.")
+                        && !fn_body.contains("@tz.fn.Maybe.Bind")
+                        && !fn_body.contains("@tz.fn.Result.Bind")
+                        && !fn_body.contains("@tz.alloc")
+                        && !fn_body.contains("@tz.apply."),
+                    "{label} wasm={wasm} {sym}\n{fn_body}"
+                );
+            }
+        }
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn ps19_maybe_result_for_while_direct_loops_zero_alloc_and_compat() {
+    let source = r#"
+record Guard { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Guard> {
+    fn drop g =
+        let prev = Atomic.load (Arc.get (ref g.log))
+        Atomic.store (Arc.get (ref g.log)) (prev * 10 + g.id)
+}
+
+def check_maybe_for :: ref [i64] -> own i64 -> Maybe<i64> = \xs limit -> Maybe {
+    for x in deref xs do
+        if x > limit then return! None
+    return xs.length
+}
+
+def check_result_for :: ref [i64] -> own i64 -> Result<i64, i64> = \xs limit -> Result {
+    for x in deref xs do
+        if x > limit then return! Error x
+    return xs.length
+}
+
+def check_result_for_drop :: ref [i64] -> ref Arc<Atomic<i64>> -> Result<unit, i64> = \xs log -> Result {
+    for x in deref xs do
+        use _g = Guard { id: x, log: Arc.share log }
+        if x == 2 then return! Error x
+}
+
+def check_maybe_while :: ref Arc<Atomic<i64>> -> own i64 -> Maybe<unit> = \counter stop -> Maybe {
+    while Atomic.load (Arc.get counter) < 5 do
+        let cur = Atomic.load (Arc.get counter)
+        Atomic.store (Arc.get counter) (cur + 1)
+        if cur == stop then return! None
+}
+
+def check_result_while :: ref Arc<Atomic<i64>> -> own i64 -> Result<unit, i64> = \counter stop -> Result {
+    while Atomic.load (Arc.get counter) < 5 do
+        let cur = Atomic.load (Arc.get counter)
+        Atomic.store (Arc.get counter) (cur + 1)
+        if cur == stop then return! Error cur
+}
+
+// Verify direct calls to public `Maybe.For` and `Result.For` remain compatible unchanged.
+def direct_maybe_for_compat :: own [i64] -> own (i64 -> Maybe<unit>) -> Maybe<unit> = \xs f ->
+    Maybe.For xs f
+
+def direct_result_for_compat :: own [i64] -> own (i64 -> Result<unit, i64>) -> Result<unit, i64> = \xs f ->
+    Result.For xs f
+
+test "ps19 maybe and result for/while direct loops and public signature compat" =
+    let xs = [1, 2, 3, 4]
+    let start = Alloc.snapshot ()
+    assert (Maybe.or (-1) (check_maybe_for (ref xs) 10) == 4)
+    assert (Maybe.or (-1) (check_maybe_for (ref xs) 2) == -1)
+    assert (Result.or (-1) (check_result_for (ref xs) 10) == 4)
+    let err_elem = match check_result_for (ref xs) 2 with
+        | Ok v -> v
+        | Error e -> -e
+    assert (err_elem == -3)
+    let used = Alloc.since start
+    assert (used.allocs == 0)
+    assert (used.frees == 0)
+
+    // Drop cleanup order on early Error exit inside Result { for ... }.
+    let log = Arc.new (Atomic.create 0)
+    let drop_res = check_result_for_drop (ref xs) (ref log)
+    assert (match drop_res with | Error 2 -> true | _ -> false)
+    assert (Atomic.load (Arc.get (ref log)) == 12)
+
+    // While loops with zero-alloc check around the loop itself.
+    let c1 = Arc.new (Atomic.create 0)
+    let c2 = Arc.new (Atomic.create 0)
+    let c3 = Arc.new (Atomic.create 0)
+    let c4 = Arc.new (Atomic.create 0)
+    let wstart = Alloc.snapshot ()
+    assert (Maybe.is_some (check_maybe_while (ref c1) 99))
+    assert (Atomic.load (Arc.get (ref c1)) == 5)
+    assert (Maybe.is_none (check_maybe_while (ref c2) 2))
+    assert (Atomic.load (Arc.get (ref c2)) == 3)
+    assert (Result.is_ok (check_result_while (ref c3) 99))
+    assert (Atomic.load (Arc.get (ref c3)) == 5)
+    assert (match check_result_while (ref c4) 1 with | Error 1 -> true | _ -> false)
+    assert (Atomic.load (Arc.get (ref c4)) == 2)
+    let wused = Alloc.since wstart
+    assert (wused.allocs == 0)
+    assert (wused.frees == 0)
+
+    // Direct public Maybe.For / Result.For calls remain intact.
+    assert (Maybe.is_some (direct_maybe_for_compat [1, 2, 3] (\x -> if x > 0 then Some () else None)))
+    assert (Maybe.is_none (direct_maybe_for_compat [1, -2, 3] (\x -> if x > 0 then Some () else None)))
+    assert (Result.is_ok (direct_result_for_compat [1, 2, 3] (\x -> if x > 0 then Ok () else Error x)))
+    assert (match direct_result_for_compat [1, -2, 3] (\x -> if x > 0 then Ok () else Error x) with | Error e -> e == -2 | _ -> false)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir_o0 = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir_o3 = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_eq!(
+            ir_o0,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert_eq!(ir_o3, llvm::emit_simplified(&module, emit_opts).unwrap());
+        for (label, ir) in [("O0", &ir_o0), ("O3", &ir_o3)] {
+            for sym in [
+                "@tz.fn.Main.check_maybe_for",
+                "@tz.fn.Main.check_result_for",
+                "@tz.fn.Main.check_maybe_while",
+                "@tz.fn.Main.check_result_while",
+            ] {
+                let fn_body = ir_definition(ir, sym);
+                assert!(
+                    !fn_body.contains("@tz.fn.Maybe.For")
+                        && !fn_body.contains("@tz.fn.Result.For")
+                        && !fn_body.contains("@tz.fn.Maybe.While")
+                        && !fn_body.contains("@tz.fn.Result.While")
+                        && !fn_body.contains("@tz.fn.$lambda.")
+                        && !fn_body.contains("@tz.alloc")
+                        && !fn_body.contains("@tz.apply."),
+                    "{label} wasm={wasm} {sym}\n{fn_body}"
+                );
+            }
+        }
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn ps19_custom_state_ce_bind_zero_combine_for_eliminates_tuples_and_closures() {
+    let state_builder = r#"
+record State<'a> { run: i64 -> ('a * i64) }
+
+def Return :: own 'a -> State<'a> = \value -> State { run: \s -> (value, s) }
+
+def Bind :: own State<'a> -> own ('a -> State<'b>) -> State<'b> = \m next -> State { run: \s ->
+    let (a, s1) = m.run s
+    (next a).run s1
+}
+
+def Zero :: State<unit> = State { run: \s -> ((), s) }
+
+def Delay :: own (unit -> State<'a>) -> (unit -> State<'a>) = \f -> f
+
+def Run :: own (unit -> State<'a>) -> State<'a> = \f -> f ()
+
+def Combine :: own State<unit> -> own (unit -> State<'a>) -> State<'a> = \first rest -> State { run: \s ->
+    let (_, s1) = first.run s
+    (rest ()).run s1
+}
+
+def For :: ref [i64] -> own (i64 -> State<unit>) -> State<unit> = \xs body -> State { run: \s ->
+    let mut st = s
+    let mut i = 0
+    while i < xs.length do
+        let (_, next_st) = (body xs[i]).run st
+        st = next_st
+        i = i + 1
+    ((), st)
+}
+"#;
+    let main_src = r#"
+def get :: State<i64> = State { run: \s -> (s, s) }
+def put :: own i64 -> State<unit> = \v -> State { run: \_s -> ((), v) }
+
+def run_state_for :: ref [i64] -> own i64 -> i64 = \xs init ->
+    let action = State {
+        for x in xs do
+            let! s = get()
+            do! put (s * 3 + x)
+        let! final_s = get()
+        return final_s + 1
+    }
+    let (out, s_end) = action.run init
+    out + s_end
+
+def run_state_combine :: own i64 -> own i64 -> i64 = \a init ->
+    let action = State {
+        if a > 0 then
+            let! s = get()
+            do! put (s + a)
+        let! s2 = get()
+        do! put (s2 * 2)
+        let! s3 = get()
+        return s3
+    }
+    let (out, _) = action.run init
+    out
+
+test "ps19 custom state ce bind zero combine for" =
+    let xs = [1, 2, 3, 4]
+    let start = Alloc.snapshot ()
+    // init=2 -> 2*3+1=7 -> 7*3+2=23 -> 23*3+3=72 -> 72*3+4=220; out=221, out+s_end=441
+    assert (run_state_for (ref xs) 2 == 441)
+    assert (run_state_combine 5 10 == 30)
+    assert (run_state_combine (-1) 10 == 20)
+    let used = Alloc.since start
+    assert (used.allocs == used.frees)
+"#;
+    let module = analyze_modules(&[("State.tc", state_builder), ("Main.tz", main_src)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_eq!(ir, llvm::emit_simplified(&module, emit_opts).unwrap());
+        assert_fn_no_indirect_or_alloc(&ir, "@tz.fn.Main.run_state_for");
+        assert_fn_no_indirect_or_alloc(&ir, "@tz.fn.Main.run_state_combine");
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn ps19_io_direct_branches_loops_locals_and_lazy_preservation() {
+    let source = r#"
+def step_prelude :: own i64 -> IO<i64> = \n ->
+    let doubled = n * 2
+    if doubled > 10 then IO { return doubled + 1 } else IO.pure (doubled + 3)
+
+def step_match :: own i64 -> IO<i64> = \n ->
+    match n % 3 with
+    | 0 -> IO { return n + 10 }
+    | 1 -> IO.pure (n + 20)
+    | _ -> step_prelude n
+
+def bump :: ref Arc<Atomic<i64>> -> own i64 -> IO<unit> = \acc delta -> IO {
+    let cur = Atomic.load (Arc.get acc)
+    Atomic.store (Arc.get acc) (cur + delta)
+}
+
+io def run_io_loops_and_branches :: ref [i64] -> ref Arc<Atomic<i64>> -> i64 = \xs acc ->
+    let mut total = 0
+    for x in xs do
+        let! a = if x % 2 == 0 then step_prelude x else step_match x
+        let local_act = match x % 2 with
+            | 0 -> IO { return a + 1 }
+            | _ -> IO.pure (a + 2)
+        let! b = local_act
+        do! if b > 20 then bump acc 1 else IO.pure ()
+        total = total + b
+    let mut i = 0
+    while i < 4 do
+        let! w = { let k = i * 3; IO { return k + 1 } }
+        do! bump acc w
+        total = total + w
+        i = i + 1
+    total
+
+def unexecuted_io_must_stay_lazy :: ref Arc<Atomic<i64>> -> i64 = \flag ->
+    let _unused = IO {
+        Atomic.store (Arc.get flag) 1
+        return 99
+    }
+    42
+
+test "ps19 io direct branches loops locals and lazy preservation" =
+    let xs = [1, 2, 3, 4, 5, 6]
+    let acc = Arc.new (Atomic.create 0)
+    let start = Alloc.snapshot ()
+    let total = run_io_loops_and_branches (ref xs) (ref acc)
+    let used = Alloc.since start
+    assert (used.allocs == 0)
+    assert (used.frees == 0)
+    // x=1: step_match(1)=21 -> b=23 (acc+1); x=2: step_prelude(2)=7 -> b=8;
+    // x=3: step_match(3)=13 -> b=15; x=4: step_prelude(4)=11 -> b=12;
+    // x=5: step_match(5)=step_prelude(5)=13 -> b=15; x=6: step_prelude(6)=13 -> b=14;
+    // for sum = 23+8+15+12+15+14 = 87, while w = 1+4+7+10 = 22 -> total = 109; acc = 1 + 22 = 23
+    assert (total == 109)
+    assert (Atomic.load (Arc.get (ref acc)) == 23)
+
+    let flag = Arc.new (Atomic.create 0)
+    assert (unexecuted_io_must_stay_lazy (ref flag) == 42)
+    assert (Atomic.load (Arc.get (ref flag)) == 0)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir_o0 = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        let emit_opts = llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let ir_o3 = llvm::emit_simplified(&module, emit_opts).unwrap();
+        assert_eq!(
+            ir_o0,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        assert_eq!(ir_o3, llvm::emit_simplified(&module, emit_opts).unwrap());
+        for (label, ir) in [("O0", &ir_o0), ("O3", &ir_o3)] {
+            let fn_body = ir_definition(ir, "@tz.fn.Main.run_io_loops_and_branches");
+            assert!(
+                !fn_body.contains("@tz.fn.IO.run.")
+                    && !fn_body.contains("@tz.alloc")
+                    && !fn_body.contains("@tz.apply."),
+                "{label} wasm={wasm}\n{fn_body}"
+            );
+        }
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
 }

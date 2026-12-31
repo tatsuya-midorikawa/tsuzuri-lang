@@ -370,6 +370,7 @@ pub(super) fn run<'a>(
 
 type FieldPath = (usize, Vec<usize>);
 type SavedFieldEntry = (FieldPath, Option<Known>);
+type EmbeddedFieldList<T> = Vec<(usize, usize, Vec<(Vec<usize>, T)>)>;
 
 struct FnState {
     mutated: BTreeSet<usize>,
@@ -383,6 +384,9 @@ struct FnState {
     env_ctor_known: BTreeMap<usize, (usize, Known)>,
     env_ctor_tails: BTreeSet<usize>,
     env_fields: BTreeMap<(usize, Vec<usize>), Known>,
+    /// PS19 (FP-K14): immutable single-field record locals whose function field was chosen via
+    /// `if`/`match` (`State { run: if cond then f else g }`), dispatched directly by `tag_local`.
+    env_field_choices: BTreeMap<FieldPath, KnownChoice>,
     /// PS06 (FP-C06): immutable non-mutated `Record`/`Tuple` locals whose initializer passed
     /// `is_pure_binding_init`, allowing Rule F to drop dead copies/aliases once fields are resolved.
     env_pure_agg: BTreeSet<usize>,
@@ -411,6 +415,7 @@ impl FnState {
             env_ctor_known: BTreeMap::new(),
             env_ctor_tails: BTreeSet::new(),
             env_fields: BTreeMap::new(),
+            env_field_choices: BTreeMap::new(),
             env_pure_agg: BTreeSet::new(),
             used_fields: BTreeSet::new(),
             disable_field_tracking,
@@ -1128,9 +1133,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         };
         let inner = unwrap_empty_block(inner);
         match &inner.kind {
+            TypedExprKind::Block { bindings, result }
+                if bindings
+                    .iter()
+                    .all(|(l, _)| !l.ty.needs_drop(&self.module.types())) =>
+            {
+                self.arg_has_known_fields(result, state)
+            }
             TypedExprKind::Local(id) => state.env_fields.keys().any(|(k, _)| *k == *id),
             TypedExprKind::Record(fields) => fields.iter().any(|(_, e)| {
-                (is_fn_or_ref_fn(&e.ty) && self.extract_known(e, state).is_some())
+                (is_fn_or_ref_fn(&e.ty)
+                    && (self.extract_known(e, state).is_some()
+                        || self.extract_choice_source(e, state).is_some()))
                     || self.arg_has_known_fields(e, state)
             }),
             TypedExprKind::Tuple(items) => items.iter().any(|e| {
@@ -1419,6 +1433,152 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     span: expr.span,
                 }
             }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                state.depth += 1;
+                let condition = self.rewrite(*condition, state);
+                let then_branch = self.rewrite(*then_branch, state);
+                let else_branch = self.rewrite(*else_branch, state);
+                state.depth -= 1;
+                let types = self.types();
+                // PS19 (FP-K14): lift single-field function-wrapper records out of `if` branches
+                // (`if c then State { run: f } else State { run: g }` ->
+                // `State { run: if c then f else g }`) so `KnownChoice` handles them directly.
+                if !expr.ty.has_user_drop(&types)
+                    && let TypedExprKind::Record(then_fields) = &then_branch.kind
+                    && let TypedExprKind::Record(else_fields) = &else_branch.kind
+                    && then_fields.len() == 1
+                    && else_fields.len() == 1
+                    && then_fields[0].0 == else_fields[0].0
+                    && matches!(then_fields[0].1.ty, Type::Function(..))
+                    && then_fields[0].1.ty == else_fields[0].1.ty
+                {
+                    let field_idx = then_fields[0].0;
+                    let field_ty = then_fields[0].1.ty.clone();
+                    let TypedExprKind::Record(mut tf) = then_branch.kind else {
+                        unreachable!()
+                    };
+                    let TypedExprKind::Record(mut ef) = else_branch.kind else {
+                        unreachable!()
+                    };
+                    let then_fn = tf.pop().unwrap().1;
+                    let else_fn = ef.pop().unwrap().1;
+                    state.changed = true;
+                    return TypedExpr {
+                        kind: TypedExprKind::Record(vec![(
+                            field_idx,
+                            TypedExpr {
+                                kind: TypedExprKind::If {
+                                    condition: Box::new(condition),
+                                    then_branch: Box::new(then_fn),
+                                    else_branch: Box::new(else_fn),
+                                },
+                                ty: field_ty,
+                                span: expr.span,
+                            },
+                        )]),
+                        ty: expr.ty,
+                        span: expr.span,
+                    };
+                }
+                TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: Box::new(condition),
+                        then_branch: Box::new(then_branch),
+                        else_branch: Box::new(else_branch),
+                    },
+                    ty: expr.ty,
+                    span: expr.span,
+                }
+            }
+            TypedExprKind::Field(base, idx) => {
+                state.depth += 1;
+                let rewritten_base = self.rewrite(*base, state);
+                state.depth -= 1;
+                let types = self.types();
+                let (hoisted, base_inner) = match rewritten_base.kind {
+                    TypedExprKind::Block { bindings, result }
+                        if bindings.iter().all(|(l, _)| !l.ty.needs_drop(&types)) =>
+                    {
+                        (bindings, *result)
+                    }
+                    kind => (
+                        Vec::new(),
+                        TypedExpr {
+                            kind,
+                            ty: rewritten_base.ty,
+                            span: rewritten_base.span,
+                        },
+                    ),
+                };
+                match base_inner.kind {
+                    TypedExprKind::Record(fields)
+                        if !base_inner.ty.has_user_drop(&types)
+                            && fields.iter().all(|(fi, fe)| {
+                                *fi == idx
+                                    || (!fe.ty.needs_drop(&types)
+                                        && self.is_pure_binding_init(fe, state))
+                            }) =>
+                    {
+                        if let Some((_, selected)) = fields.into_iter().find(|(fi, _)| *fi == idx) {
+                            state.changed = true;
+                            return wrap_bindings(hoisted, selected, expr.span);
+                        }
+                        unreachable!("typed Record field index must exist")
+                    }
+                    TypedExprKind::Tuple(items)
+                        if idx < items.len()
+                            && items.iter().enumerate().all(|(ii, ie)| {
+                                ii == idx
+                                    || (!ie.ty.needs_drop(&types)
+                                        && self.is_pure_binding_init(ie, state))
+                            }) =>
+                    {
+                        let selected = items.into_iter().nth(idx).unwrap();
+                        state.changed = true;
+                        wrap_bindings(hoisted, selected, expr.span)
+                    }
+                    kind => {
+                        let rebuilt_base = wrap_bindings(
+                            hoisted,
+                            TypedExpr {
+                                kind,
+                                ty: base_inner.ty,
+                                span: base_inner.span,
+                            },
+                            expr.span,
+                        );
+                        let rebuilt = TypedExpr {
+                            kind: TypedExprKind::Field(Box::new(rebuilt_base), idx),
+                            ty: expr.ty,
+                            span: expr.span,
+                        };
+                        if !state.disable_field_tracking
+                            && let Some((id, path)) = field_place_path(&rebuilt)
+                            && !path.is_empty()
+                            && let Some(known) = state.env_fields.get(&(id, path.clone())).cloned()
+                        {
+                            state.used_fields.insert((id, path));
+                            if known.bound.is_empty()
+                                && !known.borrowed
+                                && !matches!(known.ty, Type::Reference(_, false))
+                                && !matches!(rebuilt.ty, Type::Reference(_, false))
+                            {
+                                state.changed = true;
+                                return self.materialize(&known.with_outer_ty(
+                                    rebuilt.ty,
+                                    rebuilt.span,
+                                    false,
+                                ));
+                            }
+                        }
+                        rebuilt
+                    }
+                }
+            }
             _ => {
                 let mut rebuilt = TypedExpr {
                     kind: expr.kind,
@@ -1615,9 +1775,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut saved_ctor_known: Vec<(usize, Option<(usize, Known)>)> = Vec::new();
         let mut saved_ctor_tails: Vec<(usize, bool)> = Vec::new();
         let mut saved_fields: Vec<SavedFieldEntry> = Vec::new();
+        let mut saved_field_choices: Vec<(FieldPath, Option<KnownChoice>)> = Vec::new();
         let mut saved_pure_agg: Vec<(usize, bool)> = Vec::new();
         let mut saved_mut: Vec<usize> = Vec::new();
         let mut choice_slots: BTreeMap<usize, (Local, TypedExpr, Vec<Known>)> = BTreeMap::new();
+        let mut field_choice_slots: BTreeMap<usize, (Local, TypedExpr, usize, Type, Vec<Known>)> =
+            BTreeMap::new();
         let mut new_bindings: Vec<(Local, TypedExpr)> = Vec::with_capacity(bindings.len());
 
         for (local, init) in bindings {
@@ -1629,6 +1792,52 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 let allow_hoist = !(local.provenance == crate::syntax::Provenance::Generated
                     && local.name == "$contract.result"
                     && ce_inline::expr_contains_return(&rewritten_init));
+                // PS19 (FP-K14): flatten non-drop prelude blocks out of immutable `Record`/`Tuple`
+                // initializers (`let m = { let v = ...; State { run: ... } }`) so field tracking
+                // and Rule E see the record literal directly.
+                if allow_hoist
+                    && is_record_or_tuple_or_ref(&local.ty)
+                    && matches!(rewritten_init.kind, TypedExprKind::Block { .. })
+                {
+                    let types = self.types();
+                    while let TypedExprKind::Block {
+                        ref bindings,
+                        ref result,
+                    } = rewritten_init.kind
+                        && bindings.iter().all(|(l, init)| {
+                            !l.ty.needs_drop(&types) && !self.owns_statement_temporary(init)
+                        })
+                        && !self.owns_statement_temporary(result)
+                    {
+                        let TypedExprKind::Block { bindings, result } = rewritten_init.kind else {
+                            unreachable!()
+                        };
+                        if !bindings.is_empty() {
+                            state.changed = true;
+                        }
+                        for (h_local, h_init) in bindings {
+                            if h_local.mutable && state.mutated.insert(h_local.id) {
+                                saved_mut.push(h_local.id);
+                            }
+                            if !h_local.mutable && !state.mutated.contains(&h_local.id) {
+                                if let Some(hk) = self.extract_known(&h_init, state) {
+                                    let prev = state.env_known.insert(h_local.id, hk);
+                                    saved_known.push((h_local.id, prev));
+                                }
+                                if !state.disable_field_tracking {
+                                    self.record_field_knowns(
+                                        h_local.id,
+                                        &h_init,
+                                        state,
+                                        &mut saved_fields,
+                                    );
+                                }
+                            }
+                            new_bindings.push((h_local, h_init));
+                        }
+                        rewritten_init = *result;
+                    }
+                }
                 if let Some((hoisted, known)) =
                     self.extract_known_with_block(&rewritten_init, state, allow_hoist)
                 {
@@ -1700,6 +1909,38 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
             if !state.disable_field_tracking {
                 self.record_field_knowns(local.id, &rewritten_init, state, &mut saved_fields);
+                if !local.mutable
+                    && !state.mutated.contains(&local.id)
+                    && !local.ty.has_user_drop(&self.module.types())
+                    && let TypedExprKind::Record(fields) = &unwrap_empty_block(&rewritten_init).kind
+                    && fields.len() == 1
+                    && let (field_idx, field_expr) = &fields[0]
+                    && matches!(field_expr.ty, Type::Function(..))
+                    && let Some((tag_expr, arms)) = self.extract_choice_source(field_expr, state)
+                {
+                    let tag_id = self.fresh_local_id();
+                    let tag_local = Local {
+                        id: tag_id,
+                        ty: Type::I64,
+                        name: format!("$fn_tag_{tag_id}"),
+                        mutable: false,
+                        span: local.span,
+                        provenance: Provenance::Generated,
+                    };
+                    let choice = KnownChoice {
+                        tag_local: tag_id,
+                        arms: arms.clone(),
+                        ty: field_expr.ty.clone(),
+                        span: local.span,
+                    };
+                    let key = (local.id, vec![*field_idx]);
+                    let prev = state.env_field_choices.insert(key.clone(), choice);
+                    saved_field_choices.push((key, prev));
+                    field_choice_slots.insert(
+                        local.id,
+                        (tag_local, tag_expr, *field_idx, field_expr.ty.clone(), arms),
+                    );
+                }
             }
             if !local.mutable && !state.mutated.contains(&local.id) {
                 let init_inner = unwrap_empty_block(&rewritten_init);
@@ -1734,6 +1975,26 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 if live.contains(&local.id) {
                     let rebuilt =
                         self.rebuild_choice_from_tag(tag_local.id, &arms, &local.ty, local.span);
+                    collect_locals(&rebuilt, &mut live);
+                    kept_rev.push((local, rebuilt));
+                }
+                collect_locals(&tag_expr, &mut live);
+                kept_rev.push((tag_local, tag_expr));
+                continue;
+            }
+            if let Some((tag_local, tag_expr, field_idx, field_ty, arms)) =
+                field_choice_slots.remove(&local.id)
+                && live.contains(&tag_local.id)
+            {
+                state.changed = true;
+                if live.contains(&local.id) {
+                    let rebuilt_fn =
+                        self.rebuild_choice_from_tag(tag_local.id, &arms, &field_ty, local.span);
+                    let rebuilt = TypedExpr {
+                        kind: TypedExprKind::Record(vec![(field_idx, rebuilt_fn)]),
+                        ty: local.ty.clone(),
+                        span: local.span,
+                    };
                     collect_locals(&rebuilt, &mut live);
                     kept_rev.push((local, rebuilt));
                 }
@@ -1780,6 +2041,16 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 None => {
                     state.env_ctors.remove(&id);
+                }
+            }
+        }
+        for (key, prev) in saved_field_choices.into_iter().rev() {
+            match prev {
+                Some(c) => {
+                    state.env_field_choices.insert(key, c);
+                }
+                None => {
+                    state.env_field_choices.remove(&key);
                 }
             }
         }
@@ -2929,6 +3200,8 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         let mut embedded: Vec<(usize, Known)> = Vec::new();
         let mut embedded_choices: Vec<(usize, KnownChoice)> = Vec::new();
+        let mut embedded_fields: EmbeddedFieldList<Known> = Vec::new();
+        let mut embedded_field_choices: EmbeddedFieldList<KnownChoice> = Vec::new();
         let mut kept_caps: Vec<(Local, TypedExpr)> = Vec::new();
         for (param, cap) in orig_lambda.parameters[..caps.len()].iter().zip(&caps) {
             if !param.mutable
@@ -2944,11 +3217,54 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && param.ty == choice.ty
             {
                 embedded_choices.push((param.id, choice));
+            } else if !param.mutable
+                && !state.disable_field_tracking
+                && is_record_or_tuple_or_ref(&param.ty)
+                && !param.ty.has_user_drop(&self.module.types())
+                && let Some(cap_id) = match &unwrap_empty_block(cap).kind {
+                    TypedExprKind::Local(id) => Some(*id),
+                    TypedExprKind::Borrow(inner, false)
+                    | TypedExprKind::BorrowOperand(inner)
+                    | TypedExprKind::ReferenceOperand(inner) => match inner.kind {
+                        TypedExprKind::Local(id) => Some(id),
+                        _ => None,
+                    },
+                    _ => None,
+                }
+                && !state.mutated.contains(&cap_id)
+            {
+                let fields: Vec<(Vec<usize>, Known)> = state
+                    .env_fields
+                    .iter()
+                    .filter(|&((k_id, _), _)| *k_id == cap_id)
+                    .map(|((_, path), k)| (path.clone(), k.clone()))
+                    .collect();
+                let field_choices: Vec<(Vec<usize>, KnownChoice)> = state
+                    .env_field_choices
+                    .iter()
+                    .filter(|&((k_id, _), _)| *k_id == cap_id)
+                    .map(|((_, path), c)| (path.clone(), c.clone()))
+                    .collect();
+                if !fields.is_empty()
+                    && fields
+                        .iter()
+                        .all(|(_, k)| !k.bound.iter().any(KnownArg::has_scoped_local))
+                {
+                    embedded_fields.push((param.id, cap_id, fields));
+                } else if !field_choices.is_empty() {
+                    embedded_field_choices.push((param.id, cap_id, field_choices));
+                } else {
+                    kept_caps.push((param.clone(), cap.clone()));
+                }
             } else {
                 kept_caps.push((param.clone(), cap.clone()));
             }
         }
-        if embedded.is_empty() && embedded_choices.is_empty() {
+        if embedded.is_empty()
+            && embedded_choices.is_empty()
+            && embedded_fields.is_empty()
+            && embedded_field_choices.is_empty()
+        {
             return TypedExpr {
                 kind: TypedExprKind::Closure(lambda_id, caps),
                 ty,
@@ -2956,7 +3272,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             };
         }
 
-        // Collect leaf locals from all embedded known/choice captures in deterministic order.
+        // Collect leaf locals from all embedded known/choice/field captures in deterministic order.
         let mut leaf_order: Vec<(usize, Type, Span)> = Vec::new();
         let mut leaf_seen: BTreeMap<usize, usize> = BTreeMap::new();
         let mut add_leaf =
@@ -2979,6 +3295,24 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             choice.collect_local_leaves(&mut leaves);
             for (leaf_id, leaf_ty, leaf_span) in leaves {
                 add_leaf(self, leaf_id, leaf_ty, leaf_span);
+            }
+        }
+        for (_, _, fields) in &embedded_fields {
+            for (_, known) in fields {
+                let mut leaves = Vec::new();
+                known.collect_local_leaves(&mut leaves);
+                for (leaf_id, leaf_ty, leaf_span) in leaves {
+                    add_leaf(self, leaf_id, leaf_ty, leaf_span);
+                }
+            }
+        }
+        for (_, _, field_choices) in &embedded_field_choices {
+            for (_, choice) in field_choices {
+                let mut leaves = Vec::new();
+                choice.collect_local_leaves(&mut leaves);
+                for (leaf_id, leaf_ty, leaf_span) in leaves {
+                    add_leaf(self, leaf_id, leaf_ty, leaf_span);
+                }
             }
         }
 
@@ -3075,6 +3409,28 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             ));
         }
 
+        let mut embedded_field_entries: EmbeddedFieldList<Known> =
+            Vec::with_capacity(embedded_fields.len());
+        for (orig_id, cap_id, mut fields) in embedded_fields {
+            for (_, known) in &mut fields {
+                known.replace_local_leaves(&leaf_seen);
+            }
+            let fresh = self.fresh_local_id();
+            remap.insert(orig_id, fresh);
+            embedded_field_entries.push((fresh, cap_id, fields));
+        }
+
+        let mut embedded_field_choice_entries: EmbeddedFieldList<KnownChoice> =
+            Vec::with_capacity(embedded_field_choices.len());
+        for (orig_id, cap_id, mut field_choices) in embedded_field_choices {
+            for (_, choice) in &mut field_choices {
+                choice.replace_local_leaves(&leaf_seen);
+            }
+            let fresh = self.fresh_local_id();
+            remap.insert(orig_id, fresh);
+            embedded_field_choice_entries.push((fresh, cap_id, field_choices));
+        }
+
         let mut body = orig_lambda.body.clone();
         ce_inline::remap_expr(
             &mut body,
@@ -3097,6 +3453,20 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         for (local, choice) in &embedded_choice_entries {
             lambda_state.env_choice.insert(local.id, choice.clone());
         }
+        for (fresh, _, fields) in &embedded_field_entries {
+            for (path, known) in fields {
+                lambda_state
+                    .env_fields
+                    .insert((*fresh, path.clone()), known.clone());
+            }
+        }
+        for (fresh, _, field_choices) in &embedded_field_choice_entries {
+            for (path, choice) in field_choices {
+                lambda_state
+                    .env_field_choices
+                    .insert((*fresh, path.clone()), choice.clone());
+            }
+        }
         let rewritten_body = self.rewrite(body, &mut lambda_state);
 
         // If any embedded capture with non-empty `bound` ended up materialized as a value inside
@@ -3108,7 +3478,13 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 || body_locals.contains(&l.id)
         }) || embedded_choice_entries
             .iter()
-            .any(|(l, _)| body_locals.contains(&l.id));
+            .any(|(l, _)| body_locals.contains(&l.id))
+            || embedded_field_entries
+                .iter()
+                .any(|(fresh, _, _)| body_locals.contains(fresh))
+            || embedded_field_choice_entries
+                .iter()
+                .any(|(fresh, _, _)| body_locals.contains(fresh));
         if aborted
             || (!lambda_state.used_fields.is_empty()
                 && has_field_violation(&rewritten_body, &lambda_state.used_fields))
@@ -3120,6 +3496,16 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 ty,
                 span,
             };
+        }
+        for (_, cap_id, fields) in &embedded_field_entries {
+            for (path, _) in fields {
+                state.used_fields.insert((*cap_id, path.clone()));
+            }
+        }
+        for (_, cap_id, field_choices) in &embedded_field_choice_entries {
+            for (path, _) in field_choices {
+                state.used_fields.insert((*cap_id, path.clone()));
+            }
         }
 
         let new_id = self.original_len + self.new_lambdas.len();
@@ -3531,6 +3917,14 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         if let TypedExprKind::Local(id) = head.kind
             && let Some(choice) = state.env_choice.get(&id).cloned()
         {
+            return Some((Vec::new(), choice));
+        }
+        if !state.disable_field_tracking
+            && let Some((id, path)) = field_place_path(head)
+            && !path.is_empty()
+            && let Some(choice) = state.env_field_choices.get(&(id, path.clone())).cloned()
+        {
+            state.used_fields.insert((id, path));
             return Some((Vec::new(), choice));
         }
         let (tag_expr, arms) = self.extract_choice_source(head, state)?;
@@ -4413,6 +4807,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             return state.can_add_nodes(self.func_nodes(func_id));
         }
 
+        // PS19 (FP-K14): small constructor helper returning a `Record`/`Tuple` with a known
+        // closure/function field (e.g., `State.Return`, `State.Zero`, `get`, `put`).
+        let trigger_fn_record = is_record_or_tuple_or_ref(&func.signature.result)
+            && expr_constructs_fn_aggregate(&func.body);
+
         // Phase 2 triggers (4) & (5): require smaller body cap (`SMALL_BODY_NODES`).
         let trigger_4 = in_scrutinee;
         let trigger_5 = if let TypedExprKind::Match(ref m) = unwrap_empty_block(&func.body).kind
@@ -4430,7 +4829,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         } else {
             false
         };
-        if (trigger_4 || trigger_5) && self.can_inline_function(func_id, SMALL_BODY_NODES) {
+        if (trigger_fn_record || trigger_4 || trigger_5)
+            && self.can_inline_function(func_id, SMALL_BODY_NODES)
+        {
             return state.can_add_nodes(self.func_nodes(func_id));
         }
         false
@@ -4556,6 +4957,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut pre_slots: Vec<Option<(Local, TypedExpr)>> = Vec::new();
         let mut kind1_entries: Vec<(usize, Local, Known, Option<TypedExpr>)> = Vec::new();
         let mut choice_entries: Vec<(usize, Local, KnownChoice)> = Vec::new();
+        let mut field_choice_entries: Vec<(usize, Local, usize, KnownChoice)> = Vec::new();
         let mut ctor_known_entries: Vec<(usize, (usize, Known))> = Vec::new();
         let mut field_arg_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut subst_entries: Vec<(usize, TypedExpr)> = Vec::new();
@@ -4874,6 +5276,69 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             if matches!(arg.kind, TypedExprKind::BorrowOperand(_)) {
                 return None;
             }
+            let mut arg = arg;
+            if !param.mutable && is_record_or_tuple_or_ref(&param.ty) {
+                let types = self.types();
+                while let TypedExprKind::Block {
+                    ref bindings,
+                    ref result,
+                } = arg.kind
+                    && bindings.iter().all(|(l, init)| {
+                        !l.ty.needs_drop(&types) && !self.owns_statement_temporary(init)
+                    })
+                    && !self.owns_statement_temporary(result)
+                {
+                    let TypedExprKind::Block { bindings, result } = arg.kind else {
+                        unreachable!()
+                    };
+                    for (hl, hi) in bindings {
+                        if hl.mutable {
+                            added_mutated.push(hl.id);
+                        }
+                        pre_slots.push(Some((hl, hi)));
+                    }
+                    arg = *result;
+                }
+            }
+            // Kind 4b (PS19 FP-K14): single-field record whose function field is a `KnownChoice`.
+            if !param.mutable
+                && !state.disable_field_tracking
+                && matches!(param.ty, Type::Record(..))
+                && !param.ty.has_user_drop(&self.module.types())
+                && let TypedExprKind::Record(fields) = &unwrap_empty_block(&arg).kind
+                && fields.len() == 1
+                && let (field_idx, field_expr) = &fields[0]
+                && matches!(field_expr.ty, Type::Function(..))
+                && let Some((tag_expr, arms)) = self.extract_choice_source(field_expr, state)
+            {
+                let tag_id = self.fresh_local_id();
+                let tag_local = Local {
+                    id: tag_id,
+                    ty: Type::I64,
+                    name: format!("$fn_tag_{tag_id}"),
+                    mutable: false,
+                    span: arg.span,
+                    provenance: Provenance::Generated,
+                };
+                pre_slots.push(Some((tag_local, tag_expr)));
+                let choice = KnownChoice {
+                    tag_local: tag_id,
+                    arms,
+                    ty: field_expr.ty.clone(),
+                    span: arg.span,
+                };
+                let local = Local {
+                    id: fresh,
+                    ty: param.ty.clone(),
+                    name: param.name.clone(),
+                    mutable: false,
+                    span: self.inlined.placed(copy, param.span),
+                    provenance: Provenance::Generated,
+                };
+                field_choice_entries.push((pre_slots.len(), local, *field_idx, choice));
+                pre_slots.push(None);
+                continue;
+            }
             if !param.mutable {
                 if let Some(ctor_known) = self.extract_ctor_known(&arg, state) {
                     ctor_known_entries.push((fresh, ctor_known));
@@ -4937,6 +5402,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut saved_choice = Vec::new();
         for (_, local, choice) in &choice_entries {
             saved_choice.push((local.id, state.env_choice.insert(local.id, choice.clone())));
+        }
+        let mut saved_field_choices: Vec<(FieldPath, Option<KnownChoice>)> = Vec::new();
+        for (_, local, field_idx, choice) in &field_choice_entries {
+            let key = (local.id, vec![*field_idx]);
+            let prev = state.env_field_choices.insert(key.clone(), choice.clone());
+            saved_field_choices.push((key, prev));
         }
         let mut saved_ctor_known = Vec::new();
         for (id, entry) in ctor_known_entries {
@@ -5006,8 +5477,27 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             }
         }
         let mut body_locals = BTreeSet::new();
-        if !kind1_entries.is_empty() || !choice_entries.is_empty() {
+        if !kind1_entries.is_empty()
+            || !choice_entries.is_empty()
+            || !field_choice_entries.is_empty()
+        {
             collect_locals(&rewritten_body, &mut body_locals);
+        }
+        for (slot_idx, local, field_idx, choice) in field_choice_entries.into_iter().rev() {
+            if body_locals.contains(&local.id) {
+                let rebuilt_fn = self.rebuild_choice_from_tag(
+                    choice.tag_local,
+                    &choice.arms,
+                    &choice.ty,
+                    local.span,
+                );
+                let rebuilt = TypedExpr {
+                    kind: TypedExprKind::Record(vec![(field_idx, rebuilt_fn)]),
+                    ty: local.ty.clone(),
+                    span: local.span,
+                };
+                pre_slots[slot_idx] = Some((local, rebuilt));
+            }
         }
         for (slot_idx, local, choice) in choice_entries.into_iter().rev() {
             if body_locals.contains(&local.id) {
@@ -5109,6 +5599,16 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
             }
         }
+        for (key, prev) in saved_field_choices.into_iter().rev() {
+            match prev {
+                Some(c) => {
+                    state.env_field_choices.insert(key, c);
+                }
+                None => {
+                    state.env_field_choices.remove(&key);
+                }
+            }
+        }
         for (id, prev) in saved_choice.into_iter().rev() {
             match prev {
                 Some(c) => {
@@ -5207,6 +5707,29 @@ fn is_record_or_tuple_or_ref(ty: &Type) -> bool {
         Type::Reference(inner, false) => {
             matches!(inner.as_ref(), Type::Record(..) | Type::Tuple(..))
         }
+        _ => false,
+    }
+}
+
+fn expr_constructs_fn_aggregate(expr: &TypedExpr) -> bool {
+    let inner = unwrap_empty_block(expr);
+    match &inner.kind {
+        TypedExprKind::Record(fields) => fields.iter().any(|(_, e)| {
+            (is_fn_or_ref_fn(&e.ty)
+                && matches!(
+                    unwrap_empty_block(e).kind,
+                    TypedExprKind::Closure(..) | TypedExprKind::Function(FunctionRef::User(_))
+                ))
+                || expr_constructs_fn_aggregate(e)
+        }),
+        TypedExprKind::Tuple(items) => items.iter().any(|e| {
+            (is_fn_or_ref_fn(&e.ty)
+                && matches!(
+                    unwrap_empty_block(e).kind,
+                    TypedExprKind::Closure(..) | TypedExprKind::Function(FunctionRef::User(_))
+                ))
+                || expr_constructs_fn_aggregate(e)
+        }),
         _ => false,
     }
 }
