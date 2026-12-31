@@ -7,9 +7,9 @@
 | 優先度 | P0（`push-append/fold-append` の **1,367〜1,430 倍**、`format-fold/fold-interp` の **72.8〜75.0 倍**、および手続き型を含む Mach-O 1 MiB 超の文字列連結 $O(N^2)$ 劣化を一挙に線形時間へ解消する最重要項目） |
 | 規模 | L |
 | 依存 | ([PS12](../PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)) |
-| 後続 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A01、FP-A02、FP-L06、FP-H04 のアキュムレータ変換部）・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md) |
-| 親 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A01, FP-A02, FP-L06, FP-H04（ループ内 `List.cons`＋出口 `List.rev` 変換部） |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

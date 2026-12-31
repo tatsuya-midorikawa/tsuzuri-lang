@@ -601,7 +601,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 
 | GB37 | [ホストのスレッドが共有の `Anchor` か `MainThread.post` を通して終わらせる待ちが、デッドロックと判定され、プロセスがトラップで終わる](_completed/GB37-false-deadlock-while-host-thread-will-wake.md) | P1 | M | – | done |
 | GB38 | [`--wasm-feature threads` で、`DataChannel` で受け渡しをする 2 つのチャンクのほかに、Worker の数以上のチャンクがあると、デッドロックと判定されてトラップする](_completed/GB38-wasm-threads-false-deadlock-help-rule.md) | P1 | M | – | done |
-| GB39 | [`@cpu ["avx2"]` の関数が `mask8x32` を関数に渡すか受け取ると、AVX2 のある x86-64 で値が壊れ、借りただけの配列が書き換わるか SIGSEGV で終わる](GB39-mask8x32-crosses-cpu-version-boundary.md) | P1 | S | – | done |
+| GB39 | [`@cpu ["avx2"]` の関数が `mask8x32` を関数に渡すか受け取ると、AVX2 のある x86-64 で値が壊れ、借りただけの配列が書き換わるか SIGSEGV で終わる](_completed/GB39-mask8x32-crosses-cpu-version-boundary.md) | P1 | S | – | done |
 
 | GB40 | [行ごとに大きさが違う正則行列で、`Linalg.det` が 0、`Linalg.slogdet` が `-inf` を返し、`Linalg.solve`・`Linalg.inv` が `SingularMatrix` を返す](_completed/GB40-linalg-pivot-tolerance-false-singular.md) | P1 | S | – | done |
 | GB41 | [`Linalg.svdvals [[4, 5], [2, 0], [6, 2]]` や、39 点を通る直線の `Polynomial.fit 1` が、収束しているのに `DidNotConverge` を返す](_completed/GB41-svd-rotation-threshold-never-settles.md) | P1 | S | – | done |
@@ -696,7 +696,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GC29 | [新しい tzroutine の 1 回目の `select` は、すぐにできるアームが複数あると、ほとんどが同じアームを選ぶ](_completed/GC29-select-first-choice-of-new-tzroutines-is-not-random.md) | P2 | S | – | done（2026-12-27、PW22） |
 | GC30 | [有理数の `Monoids.Sum` を `Parallel.fold` で畳み込むと、`Array.fold_monoid` が値を返す入力でトラップすることがあり、逆もあるのに、仕様は「トラップすること自体は同じ」と約束し、`--report parallel` も置き換えを勧める](_completed/GC30-parallel-fold-partial-combine-trap-contract.md) | P2 | S | – | done |
 | GC31 | [`new [T; N] (count, initializer)` と書くと、`E1005` を報告せずに、コンパイラと言語サーバーがパニックして終わる](_completed/GC31-new-fixed-array-reports-e1005.md) | P2 | S | – | done |
-| GC32 | [`[ubyte; 1000]` のような値を関数値に渡すと、WebAssembly の build は成功するのに、引数が 1,000 個を超える関数ができて、モジュールをロードできない](GC32-wasm-more-than-1000-parameters.md) | P2 | M | – | done（2026-12-27、PW21） |
+| GC32 | [`[ubyte; 1000]` のような値を関数値に渡すと、WebAssembly の build は成功するのに、引数が 1,000 個を超える関数ができて、モジュールをロードできない](_completed/GC32-wasm-more-than-1000-parameters.md) | P2 | M | – | done（2026-12-27、PW21） |
 | GC33 | [型の中の定数式で、期待する型がある呼び出し、選ばれない分岐のゼロ除算、別のモジュールの定数が、正しいプログラムでも拒否される](_completed/GC33-type-level-constant-expressions-rejected.md) | P2 | M | – | done |
 | GC34 | [利用者の型の `a + b` の結果がオペランドへの参照を残しても受理され、一時値のオペランドは破棄された後に読まれて異常終了し、変数のオペランドは後の代入で結果を変える](_completed/GC34-operator-result-drops-operand-borrows.md) | P0 | M | – | done（2026-12-25。PW13 で算術演算子結果へオペランド借用を維持） |
 | GC35 | [関数値やチャネルの中に残った値の `Drop` が数えられず、それを捨てる関数が `@no_trap`・`@no_alloc`・`@terminates` の検査で受理され、ループの融合が `Drop` をトラップより先に実行する](_completed/GC35-hidden-drops-in-effect-checks-and-fusion.md) | P2 | M | GC36, GB89 | done（2026-12-26、PW20） |
@@ -891,10 +891,26 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE14 | [Windows の CI の最長ジョブを、単体テスト・同梱ツールチェーンの検査・検査の後半に分けて短縮する](_completed/GE14-split-windows-ci-jobs.md) | P1 | M | GE13 | done（2026-12-28。`windows-host.yml` が単体テスト・統合テストのスライス・検査の後半・同梱ツールチェーンの検査を別ジョブで実行し、PR の `vscode.yml` は `windows.yml` と重複する Windows の検査を持たない） |
 | GE15 | [Windows の `Net.send_file` が、短い送信でも相手が読むまで戻らず、相手が読まなければ 1 回に 1 秒かかる](_completed/GE15-windows-send-file-waits-for-the-reader.md) | P1 | S | – | done（2026-12-28。Windows の 64 KiB 以下の送信は、`TransmitFile` ではなくスタックのバッファと `send` で送る） |
 | GE16 | [PR #408 の標準ライブラリ整理で生じた `Iter.to_vec`・`SmallVec.to_array`・`List.list_of` の借用デグレと `Dir.tz` ホスト参照数台帳の不一致を解消する](_completed/GE16-stdlib-borrow-and-capability-ledger-regressions-after-slop-audit.md) | P1 | S | – | done（2026-12-30、Wave 32） |
-| GE17 | [単一 LLVM IR および全分割 CGU 先頭への `target datalayout` 出力による `wasm32` ポインタ整列 UB の修正と全ターゲット整列情報の適正化](GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | P0 | S | – | todo |
-| GE18 | [パイプライン適用 `x \|> f a` と通常の関数呼び出し `f a x` における `@no_alloc` エフェクト判定の完全一致化](GE18-pipeline-function-call-no-alloc-effect-parity.md) | P2 | S | – | todo |
-| GE19 | [`tsuzuri check --report fusion` によるストリーム融合成立・不成立理由レポートと大関数最適化上限到達レポートの追加](GE19-fusion-and-optimization-budget-diagnostic-reports.md) | P1 | M | – | todo |
-| GE20 | [ループ内 2 乗時間累積パターンのコンパイラ警告と関数型スタイル性能ガイド・標準ライブラリ計算量注記の整備](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | P2 | M | – | todo |
+| GE17 | [単一 LLVM IR および全分割 CGU 先頭への `target datalayout` 出力による `wasm32` ポインタ整列 UB の修正と全ターゲット整列情報の適正化](_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | P0 | S | – | done（2026-12-31。単一の IR と全 CGU に `target datalayout` を出力し、`wasm32` の `align 8` の誤りを直した） |
+| GE18 | [パイプライン適用 `x \|> f a` と通常の関数呼び出し `f a x` における `@no_alloc` エフェクト判定の完全一致化](_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md) | P2 | S | – | done（2026-12-31。パイプライン `x \|> f a` の `@no_alloc` の判定を、直接の呼び出し `f a x` と一致させた） |
+| GE19 | [`tsuzuri check --report fusion` によるストリーム融合成立・不成立理由レポートと大関数最適化上限到達レポートの追加](_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) | P1 | M | – | done（2026-12-31。`tsuzuri check --report fusion` と `--report budgets` を追加した） |
+| GE20 | [ループ内 2 乗時間累積パターンのコンパイラ警告と関数型スタイル性能ガイド・標準ライブラリ計算量注記の整備](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | P2 | M | – | done（2026-12-31。`--warn perf` の `W1016`（既定では無効）と、関数型の書き方の性能指針を追加した） |
+| GE21 | [関数値の多引数呼び出しと部分適用に対する `@no_alloc` の判定を、実行時の確保と一致させる](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) | P1 | M | GE18, PS05 | todo |
+| GE22 | [`tsuzuri test`・`tsuzuri bench` の実行ファイルへのメインスレッドのスタック予約の適用と、定数スタックを検査するテストのスタックサイズの固定](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) | P2 | M | PM36 | todo |
+| GE23 | [Linux のメインスレッドのスタック予約: 拒否された拡張とハードリミットのテスト、子プロセスへ引き継がれるソフトリミット、間接呼び出しだけで再帰するプログラム、スタックの拡張が拒否される確率](GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) | P2 | M | PM36 | todo |
+| GE24 | [`--wasm-host wasi` と `--emit llvm` の併用を許可し、`--check-simd` の `simd128` を `wasm32` の IR で検査する](GE24-emit-llvm-with-wasm-host-wasi.md) | P3 | S | PX10 | todo |
+| GE25 | [コード生成だけが参照する自己末尾ループ化の計画を、知識グラフの再帰分類と複写の診断（`W1006`・`E1031`）へ反映する](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) | P3 | M | PS02, PS03 | todo |
+| GE26 | [非 `Copy` 要素の所有配列を先頭から分解して消費する構文（所有の残りパターン）の設計](GE26-owned-rest-pattern-for-non-copy-array-elements.md) | P3 | L | PS03 | todo |
+| GE27 | [結果が関数である関数型（平坦化されない関数型）の表示を、平坦な関数型と区別できる表記にする](GE27-e1003-displays-unflattened-function-types-distinctly.md) | P3 | S | – | todo |
+| GE28 | [Clang 17〜20 での `i128` プログラムの CI による実行確認と、`target datalayout` の固定表のバージョンごとの対応](GE28-target-datalayout-table-for-clang-17-to-20.md) | P3 | S | GE17 | todo |
+| GE29 | [`Vec.__into_array` をトラップし得る操作とするエフェクトの登録を見直し、終端に使う標準ライブラリの関数を `@no_trap` から呼べるようにする](GE29-vec-into-array-trap-fact-and-no-trap-callers.md) | P2 | S | – | todo |
+| GE30 | [`fusion_traps` スイートに、PS04 で融合される `Array.forall`・`skip`・`sub`・`tail`・`map2`・`zip` のトラップする入力を追加する](GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) | P2 | S | PS04, PB57 | todo |
+| GE31 | [`W1016`（`--warn perf`）の見逃し（ループにならない自己呼び出しの残りの複写、終端を含む `..` と `^k` のスライス）と、1 chunk のリストへの報告を減らす](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | P3 | M | GE20 | todo |
+| GE32 | [MCP の `tz_check` に `perf`・`stack_escape` の引数を追加し、`guide/workflow.md` で `--warn perf` を案内する](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | P3 | S | GE20 | todo |
+| GE33 | [`TSUZURI_BIN` を指定しない文書検査スクリプト（`gen-docs.mjs` など 5 本）が、古い `target/release/tsuzuri` を使って原因の分かりにくい失敗になる](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | P3 | S | – | todo |
+| GE34 | [`IO.puts …` をトップレベルに書いたプログラムが WebAssembly で `E2004` になり、ライブラリ出力から `tsuzuri_main` が消えるデグレの修正](GE34-wasm-entry-point-for-top-level-direct-io-code.md) | P1 | S | – | todo |
+| GE35 | [`-g -O1`〜`-g -O3` で展開されたフレームの引数をデバッガに表示し、`tsuzuri test -g -O1` 以上のランナーで簡約を実行するかどうかを決める](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | P3 | M | PB57 | todo |
+| GE36 | [`tests/ai_cost.mjs` が Node.js 26 で失敗し、`integer_format.mjs`・`display_parse.mjs` が Python 3.9 で失敗する](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -2715,14 +2731,35 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 
 ## 追加チケット（2026-12-30。関数型スタイル性能改善計画に基づく正当性修正・診断レポート・標準ライブラリ遅延／連想 API 拡充：Wave 33・34・38 / GE17〜GE20・C27〜C29）
 
-[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（第 2 版）の 238 提案のうち、コード生成の正当性修正（`GE17`）、エフェクト検査の一貫性修正（`GE18`）、開発者向け融合／予算レポートと 2 乗累積警告（`GE19`・`GE20`）、および標準ライブラリ公開 API の拡充（`C27`〜`C29`）の **7 件**を機能チケットとして起票し、`_perfs/` 側の性能改善チケット 36 件とともに Wave 33（[PW33](../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)）・Wave 34（[PW34](../_perfs/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)）・Wave 38（[PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md)）へ組み込みました。
+[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（第 2 版）の 238 提案のうち、コード生成の正当性修正（`GE17`）、エフェクト検査の一貫性修正（`GE18`）、開発者向け融合／予算レポートと 2 乗累積警告（`GE19`・`GE20`）、および標準ライブラリ公開 API の拡充（`C27`〜`C29`）の **7 件**を機能チケットとして起票し、`_perfs/` 側の性能改善チケット 36 件とともに Wave 33（[PW33](../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)）・Wave 34（[PW34](../_perfs/_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)）・Wave 38（[PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md)）へ組み込みました。
 
 | チケット | 分類 | 要旨 | 承認 |
 | --- | --- | --- | --- |
-| [GE17](GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | 不具合（コード生成正当性・整列） | 単一 IR と全分割 CGU 先頭へ `target datalayout` を出力し、`wasm32` のオフセット 4 ポインタ `align 8` UB と 64 bit 環境の `align 4` 低下を解消する | 不要 |
-| [GE18](GE18-pipeline-function-call-no-alloc-effect-parity.md) | 不具合（エフェクト検査） | パイプライン適用 `x \|> f a` と直接呼び出し `f a x` の `@no_alloc` エフェクト判定不一致を解消する | 不要 |
-| [GE19](GE19-fusion-and-optimization-budget-diagnostic-reports.md) | 機能（診断レポート） | `tsuzuri check --report fusion` でストリーム融合の成立・不成立理由を出力し、大関数での最適化上限スキップを可視化する | 要承認 |
-| [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | 機能（警告・ドキュメント） | 自動ビルダ昇格対象外のループ内 2 乗累積に対する警告と、関数型パフォーマンスガイド・計算量注記を追加する | 要承認 |
+| [GE17](_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | 不具合（コード生成正当性・整列） | 単一 IR と全分割 CGU 先頭へ `target datalayout` を出力し、`wasm32` のオフセット 4 ポインタ `align 8` UB と 64 bit 環境の `align 4` 低下を解消する | 不要 |
+| [GE18](_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md) | 不具合（エフェクト検査） | パイプライン適用 `x \|> f a` と直接呼び出し `f a x` の `@no_alloc` エフェクト判定不一致を解消する | 不要 |
+| [GE19](_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) | 機能（診断レポート） | `tsuzuri check --report fusion` でストリーム融合の成立・不成立理由を出力し、大関数での最適化上限スキップを可視化する | 要承認 |
+| [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | 機能（警告・ドキュメント） | 自動ビルダ昇格対象外のループ内 2 乗累積に対する警告と、関数型パフォーマンスガイド・計算量注記を追加する | 要承認 |
 | [C27](C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | 機能（`Seq`・`Iter` API） | `Seq` 終端関数（`fold`・`each`・`take`・`any`・`find`）と `Iter` の遅延アダプタ・数値集計・ウィンドウ／チャンクビューを追加する | 要承認 |
 | [C28](C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | 機能（連想コレクション API） | `Map`/`HashMap.change`、借用スライスキー検索、一括構築 `of_array`/`of_list`、短絡走査 `try_fold` を追加する | 要承認 |
 | [C29](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | 機能（`Vec`/`Array`/`List` API） | `Vec` の所有消費イテレータ／`fold`、`Array.fold_map`、および `List`/`Map`/`Set` の `count` を追加する | 要承認 |
+
+## 追加チケット（2026-12-31。Wave 33〜35（PW33〜PW35）の実装とレビューで見つけた問題：GE21〜GE36）
+
+| チケット | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- |
+| [GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) | 不具合（エフェクト検査） | `@no_alloc` が受理する未知の関数値の多引数呼び出しが実行時にクロージャを確保し、確保しない部分適用のパイプラインが `E1031` になる | 要承認 |
+| [GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) | 不具合・テスト基盤 | `tsuzuri test`・`bench` の実行ファイルにメインスレッドのスタック予約が適用されず、定数スタックを検査するテストが予約の大きさに依存する | Phase 2 は要承認 |
+| [GE23](GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) | 検査漏れ・不具合・既知の制限（Linux） | Linux の拒否された拡張とハードリミットの経路を実行するテストがない。`RLIMIT_STACK` の引き上げが子プロセスへ引き継がれ、間接呼び出しだけの再帰では引き上げられず、arm64 で拡張が拒否される場合がある | Phase 2・3 は要承認 |
+| [GE24](GE24-emit-llvm-with-wasm-host-wasi.md) | 機能（CLI） | `--wasm-host wasi` と `--emit llvm` を併用できず、`--check-simd` が `wasm32` の `simd128` を検査できない | 要承認 |
+| [GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) | 診断・ツール | 知識グラフの `recursion` と `W1006`・`E1031` が、PS02・PS03 でループになった自己呼び出しを反映しない | 新しい値を追加する場合は要承認 |
+| [GE26](GE26-owned-rest-pattern-for-non-copy-array-elements.md) | 言語機能 | 非 `Copy` 要素の所有配列を先頭から消費する構文がない | 要承認 |
+| [GE27](GE27-e1003-displays-unflattened-function-types-distinctly.md) | 不具合（診断の表示） | 平坦化されない関数型が平坦な関数型と同じ表記になり、`E1003` の `expected` と `found` を区別できない | 不要 |
+| [GE28](GE28-target-datalayout-table-for-clang-17-to-20.md) | 検査漏れ | README の対応範囲の Clang 17〜20 で、`i128` を使うプログラムの実行と、`target datalayout` の固定表との一致が未確認である | CI のジョブと表の追加は不要 |
+| [GE29](GE29-vec-into-array-trap-fact-and-no-trap-callers.md) | エフェクト検査の過剰な判定の疑い | `Vec.__into_array` を終端に使う std 関数を `@no_trap` から呼ぶと `E1031` になる | 不要 |
+| [GE30](GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) | 検査漏れ（テスト） | PS04 が融合する 6 種類のパイプラインに、トラップする入力を融合後のコードで実行するテストがない | 不要 |
+| [GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | 診断の精度 | `W1016` が報告しない 2 乗時間の形と、2 乗時間にならない 1 chunk のリストへの報告がある | 不要 |
+| [GE32](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | ツール（MCP・ガイド） | MCP の `tz_check` が `W1016`・`W1015` を返せず、`guide/workflow.md` が `--warn perf` を案内しない | 不要 |
+| [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | 開発ツール | `TSUZURI_BIN` を指定しない検査スクリプトが、古い release バイナリを使って失敗する | 不要 |
+| [GE34](GE34-wasm-entry-point-for-top-level-direct-io-code.md) | 不具合（デグレ） | トップレベルの `IO.puts …` が WebAssembly で `E2004` になり、`export def` との併用とライブラリ出力では `tsuzuri_main` がエラーなしで消える | 要承認（D1） |
+| [GE35](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | ツール（デバッグ情報） | `-g -O1`〜`-O3` で展開されたフレームに引数が表示されず、`tsuzuri test -g` のランナーは最適化レベルによらず簡約を実行しない | 不要（Phase 2 で動作を変える場合は確認） |
+| [GE36](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | 開発ツール（テスト） | `ai_cost.mjs` が Node.js 26 で、`integer_format.mjs` と `display_parse.mjs` が Python 3.9 で失敗する（CI の Node.js 24 と Python では成功する） | 不要 |

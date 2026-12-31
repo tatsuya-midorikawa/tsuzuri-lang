@@ -7,9 +7,9 @@
 | 優先度 | P0（`fuse-pick/map-get` の **740〜764 倍**、`fuse-pick/map-last` の **629〜634 倍**、`fuse-slice/map-take` の **13.7〜14.3 倍**、`strings/chars-fold` の **2.02〜2.18 倍**を一括解消する） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A06、FP-D05、FP-D09、FP-H21）・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PW32](PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md) |
-| 親 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A06, FP-D05, FP-D09, FP-H21 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

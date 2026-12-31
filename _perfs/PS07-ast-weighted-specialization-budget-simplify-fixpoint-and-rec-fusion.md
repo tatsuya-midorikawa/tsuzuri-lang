@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-C12、FP-C21、FP-C24、FP-D14、FP-M08 の本体実装部、FP-M09 の閾値調整部）・[PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md)・[GE19](../_features/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-C12、FP-C21、FP-C24、FP-D14、FP-M08 の本体実装部、FP-M09 の閾値調整部）・[PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md)・[GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
 | 親 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 担当提案 ID | FP-C12, FP-C21, FP-C24, FP-D14, FP-M08（予算スケール部）, FP-M09（閾値調整部） |
 | 状態 | todo |
@@ -34,6 +34,7 @@
 
 - 簡約パスがインライン展開した後に初めて自己末尾再帰形や融合可能形が現れるケース、および融合展開後に既知コンストラクタ分解（case-of-known-constructor）が残るケースで、1 パス固定順序では取りこぼしが生じる。
 - `last_use.rs`／`llvm_simplify.rs` の固定上限を超えた大関数では最適化が一括スキップされる（診断通知自体は Wave 33 の `GE19` で追加する）。
+- `src/llvm_simplify.rs` の `apply_subst_only` は、置き換えた式の `Span` を使用位置ごとに分けない（[PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) の前からの動作。結果が誤る入力は見つかっていない）。不動点と予算を変更するときに確認する。
 
 ## 変えてはいけない意味
 

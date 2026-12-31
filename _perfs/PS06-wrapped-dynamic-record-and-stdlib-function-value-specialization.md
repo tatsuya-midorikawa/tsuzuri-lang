@@ -6,7 +6,7 @@
 | 分類 | 実行速度（クロージャ脱仮想化・呼び出し特殊化の到達範囲拡大と `IO` CE 高階コールバック直呼び出し化） |
 | 優先度 | P1（レコードの戦略フィールド・`Maybe`/`Result` ラップ関数・`>>`/`<<` 合成・`if`/`match` 選択関数・`Array.map f xs` の変数経由関数渡しでの間接呼び出しと環境確保を除去する） |
 | 規模 | L |
-| 依存 | ([PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)) |
+| 依存 | ([PS05](_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)) |
 | 後続 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-C04〜FP-C09、FP-C11、FP-C22、FP-C23）・[PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) |
 | 親 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
@@ -36,6 +36,8 @@
 
 - `hof/compose5`・ローカル関数変数経由のパイプライン・レコード格納コールバックでは、ラムダ直書きなら効く簡約や融合が関数変数・フィールド参照の境界で止まるケースがある。
 - `llvm_io_direct.rs` は直接呼び出される `io` 関数をゼロ確保化するが、高階コンビネータ（`retry`・`List.traverse_io` 風）へ渡される `IO<'a>` アクションはクロージャ表現にフォールバックしている。
+- `callback/param-direct` と `table/let-capture` は、`--lto full` のほうが `--lto thin` より命令数が多い（`param-direct` は 201.0M と 71.3M、`let-capture` は 32.3M と 19.3M。[PB58](_completed/PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) の計測）。単一モジュールでは、IPSCCP の関数特殊化がインライナより先に実行され、汎用のループに間接呼び出しが残る。関数値の特殊化を変えるときは、`--lto full` でも計測する。
+- `src/llvm/emitter_expr.rs` の `collect_specialized_callbacks` にある、フィールドパスの `BorrowOperand` の検査は、型の条件から到達しない（コードの読解による。テストでは確認していない）。同じ関数を変更するときに削除を検討する。
 
 ## 変えてはいけない意味
 

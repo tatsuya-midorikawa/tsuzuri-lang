@@ -7,9 +7,9 @@
 | 優先度 | P0（`--target wasm32` でオフセット 4 のポインタフィールド読み書きに誤って `align 8` が焼き付けられ LLVM IR 上の未定義動作（UB）になっており、最優先で解消する必要がある） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW34](../../_perfs/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 後続 | [PW34](../../_perfs/_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-M02）・[PB07](../../_perfs/_completed/PB07-incremental-codegen.md)・[PB43](../../_perfs/_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
-| 親 | [PW34](../../_perfs/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 親 | [PW34](../../_perfs/_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-M02 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版の調査・実機 IR 検証に基づき起票。HEAD `cc81dddd` / `tsuzuri 2026.12.30+stable.1`） |

@@ -6,7 +6,7 @@
 | 分類 | 実行速度（`src/self_tail.rs`・`src/ranges_entry.rs`・`src/llvm_list.rs` における高度な再帰関数のループ化・範囲証明・不要リターンチェック除去） |
 | 優先度 | P1（二分探索木走査・クイックソート等の 2 分岐再帰の呼び出し半減、所有リスト走査のチャンク内高速ループ化、相互再帰ステートマシンの単一ディスパッチループ化を実現する） |
 | 規模 | L |
-| 依存 | ([PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)) |
+| 依存 | ([PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)) |
 | 後続 | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-E02、FP-H03、FP-E07、FP-E08、FP-E09、FP-E10、FP-E11、FP-E12、FP-E13、FP-E23）・[PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md) |
 | 親 | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) |

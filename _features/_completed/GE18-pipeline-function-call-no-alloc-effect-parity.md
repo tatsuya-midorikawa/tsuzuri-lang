@@ -7,9 +7,9 @@
 | 優先度 | P2（同値な 2 つの記述 `\f n -> n \|> f` と `\f n -> f n` で `@no_alloc` の `E1031` 合否が食い違う不整合を解消する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW33](../../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 後続 | [PW33](../../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-N14）・[PR75](../../_perfs/_completed/PR75-pipeline-function-value-callee-escape-classification.md)・[A20](A20-effect-summary-and-checked-attributes.md) |
-| 親 | [PW33](../../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 親 | [PW33](../../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 担当提案 ID | FP-N14 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

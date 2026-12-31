@@ -7,9 +7,9 @@
 | 優先度 | P0（`table/read-capture` の **13,173〜14,470 倍**という全ベンチマーク最大の劣化、および `callback/param-direct` の **13.00〜13.31 倍**を解消する） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS06](../PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS06](../PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A03、FP-C01、FP-C02、FP-C03）・[PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PR75](PR75-pipeline-function-value-callee-escape-classification.md)・[GE18](../../_features/_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md) |
-| 親 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A03, FP-C01, FP-C02, FP-C03 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

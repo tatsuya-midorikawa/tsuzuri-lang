@@ -3,15 +3,15 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PW33 |
-| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 0：計測・診断・仕様整合基盤の整備） |
+| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 0：計測・診断・仕様整合基盤の整備） |
 | 優先度 | P0（Wave 34〜40 の全改善効果をビルド 6 条件・中央値実行時間・チェックサム照合・マルチプラットフォームで検証し、融合不成立や最適化予算到達を可視化する前提基盤） |
 | 規模 | L（子チケット 5 件：`PX09` M・`PX10` M・`GE18` S・`GE19` M・`GE20` M。対象提案 16 件＋警告連携） |
-| 依存 | [PW32](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md), [PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md), [PX10](PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md), [GE18](../_features/GE18-pipeline-function-call-no-alloc-effect-parity.md), [GE19](../_features/GE19-fusion-and-optimization-budget-diagnostic-reports.md), [GE20](../_features/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
+| 依存 | [PW32](PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md), [PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md), [PX10](PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md), [GE18](../../_features/_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md), [GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md), [GE20](../../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
 | 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md)・[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)・[G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[fp-perf-100x-improvement-plan-probes.md](../../_reports/fp-perf-100x-improvement-plan-probes.md)・[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md)・[G70](../../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md) |
 | 子チケット | PX09, PX10, GE18, GE19, GE20 |
-| 状態 | todo |
-| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 0 に基づき起票。HEAD `cc81dddd`） |
+| 状態 | done（2026-12-31） |
+| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 0 に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（`GE19` の CLI `--report fusion` オプション公開形および `GE20` の新規警告コード追加は要承認。`PX09`・`PX10`・`GE18` は承認不要） |
 | 主な影響ファイル | `benchmarks/styles/cases.mjs`, `benchmarks/run-styles.mjs`, `src/effects.rs`, `src/fusion_law.rs`, `src/driver.rs`, `tests/benchmark_styles.mjs`, `docs/benchmarks.md`, `docs/language/05-declarations-and-modules.md` |
 
@@ -29,7 +29,7 @@
 
 ## 着手条件と停止条件
 
-- **着手条件**: [PW32](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md) 完了済みの `main` から即着手可能（ただし Wave 34 の `GE17` は `wasm32` 正当性修正のため本 Wave と並行または先行着手してよい）。
+- **着手条件**: [PW32](PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md) 完了済みの `main` から即着手可能（ただし Wave 34 の `GE17` は `wasm32` 正当性修正のため本 Wave と並行または先行着手してよい）。
 - **停止条件**: `GE20` の警告が既存の `std/`・`examples/`・`benchmarks/` の正当な小配列操作で誤検知（false positive）を出す場合は、ループ外および自動ビルダ昇格（`PS01`）対象パターンを警告対象から除外してから有効化する。
 
 ## 子チケット一覧
@@ -38,9 +38,9 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | [PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md) | 計測基盤 | `benchmarks/styles` の 74 グループ化、ビルド 6 条件、中央値実行時間・チェックサム照合、微小改善採否規約 | FP-N01, FP-N02, FP-N03, FP-N04, FP-N10, FP-N12 | P0 | M | 不要 |
 | [PX10](PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md) | 計測基盤・SIMD 検査 | マルチプラットフォーム `styles` 比較、`algorithm` FP 残差分解、融合ループ SIMD ベクトル化自動検査 | FP-N06, FP-N11, FP-N13 | P1 | M | 不要 |
-| [GE18](../_features/GE18-pipeline-function-call-no-alloc-effect-parity.md) | エフェクト検査 | パイプライン適用 `x \|> f a` と直接呼び出し `f a x` の `@no_alloc` エフェクト判定一致化 | FP-N14 | P2 | S | 不要 |
-| [GE19](../_features/GE19-fusion-and-optimization-budget-diagnostic-reports.md) | 診断レポート | `tsuzuri check --report fusion` の新設と大関数最適化スキップ／特殊化予算レポートの拡充 | FP-N07, FP-N09, FP-M08（報告部）, FP-M09（報告部） | P1 | M | 要承認 |
-| [GE20](../_features/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | 警告・ドキュメント | 自動昇格対象外の 2 乗累積パターン警告と関数型パフォーマンスガイド・計算量注記の整備 | FP-N05, FP-N08, FP-N15（および FP-A01/A02/A07/H07 警告連携） | P2 | M | 要承認 |
+| [GE18](../../_features/_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md) | エフェクト検査 | パイプライン適用 `x \|> f a` と直接呼び出し `f a x` の `@no_alloc` エフェクト判定一致化 | FP-N14 | P2 | S | 不要 |
+| [GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) | 診断レポート | `tsuzuri check --report fusion` の新設と大関数最適化スキップ／特殊化予算レポートの拡充 | FP-N07, FP-N09, FP-M08（報告部）, FP-M09（報告部） | P1 | M | 要承認 |
+| [GE20](../../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | 警告・ドキュメント | 自動昇格対象外の 2 乗累積パターン警告と関数型パフォーマンスガイド・計算量注記の整備 | FP-N05, FP-N08, FP-N15（および FP-A01/A02/A07/H07 警告連携） | P2 | M | 要承認 |
 
 ## 仕様・レーン構成（G70）
 
@@ -55,6 +55,13 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 5 件（`PX09`・`PX10`・`GE18`・`GE19`・`GE20`）がすべて完了し、各 `_completed/` へ移動されている。
-- [ ] 全 74 グループのスタイルベンチマークがチェックサム一致で動作し、Wave 34 着手前の基準スナップショット（`PW33-after`）が記録されている。
-- [ ] `node scripts/check-pr-ready.mjs`・`cargo nextest run --locked --workspace`・対象 Node テストスイートがすべて通過している。
+- [x] 子チケット 5 件（`PX09`・`PX10`・`GE18`・`GE19`・`GE20`）がすべて完了し、各 `_completed/` へ移動されている。
+- [x] 全 74 グループのスタイルベンチマークがチェックサム一致で動作し、Wave 34 着手前の基準スナップショット（`PW33-after`）が記録されている。
+- [x] `node scripts/check-pr-ready.mjs`・`cargo nextest run --locked --workspace`・対象 Node テストスイートがすべて通過している。
+
+## 完了の記録（2026-12-31）
+
+- 子チケット 5 件を、`PW34`・`PW35` の 9 件と合わせて 1 つのバッチトレインで実装した（1 チケット 1 コミット）。
+- `GE19` の CLI（`--report fusion`・`--report budgets`）と `GE20` の警告（`--warn perf` の `W1016`、既定では無効）は、依頼時の委任（最善の選択肢を自律的に採用してよい）に基づいて決めた。名前は `_features/GUIDE.md` の D-55 に登録した。
+- 基準記録 `PW33-after` は、`docs/benchmarks.md` に載せた。Wave 34・35 の変更前のコンパイラ（`bc6d547fc`）の値である。
+- `PX10` の受け入れ条件 3 は未達である。Linux は `targets.yml` が `tests/benchmark_styles.mjs`・`tests/benchmark_handoff.mjs` を実行する。Windows の CI はこの 2 つのテストを実行しない（`PX11` で扱う）。

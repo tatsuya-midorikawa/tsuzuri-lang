@@ -6,7 +6,7 @@
 | 分類 | 実行速度・コード生成品質（LLVM IR 属性精度の総仕上げ、空コレクション定数化、細粒度融合・リスト小最適化、`tsuzuri-fast-backend` 改善） |
 | 優先度 | P2（パディング無し複合型のレジスタ最適化阻害の解消、空配列の不要確保除去、LLVM ベクトル化ループヒント・ホット／コールド分岐属性の整備、高速バックエンドの境界検査削減を行う） |
 | 規模 | M |
-| 依存 | ([GE17](../_features/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md)) |
+| 依存 | ([GE17](../_features/_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md)) |
 | 後続 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md), ([PM43](PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md)) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-M03〜FP-M07、FP-M10、FP-M11、FP-D16、FP-D21〜FP-D23、FP-E20〜FP-E22） |
 | 親 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) |
