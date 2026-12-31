@@ -98,16 +98,110 @@ io def try_gets :: own unit -> Result<Maybe<string>, Error> = \_unit ->
 /// ```
 io def gets :: own unit -> Maybe<string> = \_unit -> Result.get (try_gets ())
 
+private def write_result :: own i32 -> Result<unit, Error> = \status ->
+    match status with
+    | 0 -> Result.Ok ()
+    | 2 -> Result.Error Unavailable
+    | _ -> Result.Error WriteFailed
+
+private def encode_utf8_stack :: ref string -> ref mut [ubyte..] -> i64 = \text buf ->
+    let n = text.length
+    let cap = buf.length
+    let mut i = 0
+    let mut pos = 0
+    while i < n do
+        let u = text[i]
+        if u < 128us then
+            if pos >= cap then return -2
+            buf[pos] = u as ubyte
+            pos = pos + 1
+            i = i + 1
+        elif u < 2048us then
+            if pos + 2 > cap then return -2
+            buf[pos] = (0xC0us ||| (u >>> 6)) as ubyte
+            buf[pos + 1] = (0x80us ||| (u &&& 0x3Fus)) as ubyte
+            pos = pos + 2
+            i = i + 1
+        elif u < 0xD800us || u > 0xDFFFus then
+            if pos + 3 > cap then return -2
+            buf[pos] = (0xE0us ||| (u >>> 12)) as ubyte
+            buf[pos + 1] = (0x80us ||| ((u >>> 6) &&& 0x3Fus)) as ubyte
+            buf[pos + 2] = (0x80us ||| (u &&& 0x3Fus)) as ubyte
+            pos = pos + 3
+            i = i + 1
+        elif u <= 0xDBFFus && i + 1 < n then
+            let lo = text[i + 1]
+            if lo < 0xDC00us || lo > 0xDFFFus then return -1
+            if pos + 4 > cap then return -2
+            let cp = 0x10000u + (((u - 0xD800us) as i32u) <<< 10) + ((lo - 0xDC00us) as i32u)
+            buf[pos] = (0xF0u ||| (cp >>> 18)) as ubyte
+            buf[pos + 1] = (0x80u ||| ((cp >>> 12) &&& 0x3Fu)) as ubyte
+            buf[pos + 2] = (0x80u ||| ((cp >>> 6) &&& 0x3Fu)) as ubyte
+            buf[pos + 3] = (0x80u ||| (cp &&& 0x3Fu)) as ubyte
+            pos = pos + 4
+            i = i + 2
+        else
+            return -1
+    pos
+
+private def encode_utf8_vec_ln :: ref string -> Maybe<Vec<ubyte>> = \text ->
+    let n = text.length
+    let mut out: Vec<ubyte> = Vec.with_cap (n + 1)
+    let mut i = 0
+    while i < n do
+        let u = text[i]
+        if u < 128us then
+            Vec.push_mut (u as ubyte) out
+            i = i + 1
+        elif u < 2048us then
+            Vec.push_mut ((0xC0us ||| (u >>> 6)) as ubyte) out
+            Vec.push_mut ((0x80us ||| (u &&& 0x3Fus)) as ubyte) out
+            i = i + 1
+        elif u < 0xD800us || u > 0xDFFFus then
+            Vec.push_mut ((0xE0us ||| (u >>> 12)) as ubyte) out
+            Vec.push_mut ((0x80us ||| ((u >>> 6) &&& 0x3Fus)) as ubyte) out
+            Vec.push_mut ((0x80us ||| (u &&& 0x3Fus)) as ubyte) out
+            i = i + 1
+        elif u <= 0xDBFFus && i + 1 < n then
+            let lo = text[i + 1]
+            if lo < 0xDC00us || lo > 0xDFFFus then return Maybe.None
+            let cp = 0x10000u + (((u - 0xD800us) as i32u) <<< 10) + ((lo - 0xDC00us) as i32u)
+            Vec.push_mut ((0xF0u ||| (cp >>> 18)) as ubyte) out
+            Vec.push_mut ((0x80u ||| ((cp >>> 12) &&& 0x3Fu)) as ubyte) out
+            Vec.push_mut ((0x80u ||| ((cp >>> 6) &&& 0x3Fu)) as ubyte) out
+            Vec.push_mut ((0x80u ||| (cp &&& 0x3Fu)) as ubyte) out
+            i = i + 2
+        else
+            return Maybe.None
+    Vec.push_mut 10uy out
+    Maybe.Some out
+
 private io def try_output :: Display<'a> => own i32 -> own bool -> 'a -> Result<unit, Error> = \destination newline value ->
     let text = Display.display value
-    if String.is_well_formed text then
-        let output = if newline then text + "\n" else text
-        let bytes = Utf8String.of_str output
-        match IO.__write destination bytes with
-        | 0 -> Result.Ok ()
-        | 2 -> Result.Error Unavailable
-        | _ -> Result.Error WriteFailed
-    else Result.Error InvalidEncoding
+    if text.length == 0 then
+        let empty = if newline then u8"\n" else u8""
+        return write_result (IO.__write destination empty)
+    if text.length <= 511 then
+        let mut buf: [ubyte; 512] = FixedArray.init (\_ -> 0uy)
+        let limit = if newline then 511 else 512
+        let written = encode_utf8_stack text (ref mut buf[0 ..< limit])
+        if written == -1 then return Result.Error InvalidEncoding
+        if written >= 0 then
+            if newline then buf[written] = 10uy
+            let total = written + (if newline then 1 else 0)
+            match Utf8String.try_borrow (ref buf[0 ..< total]) with
+            | Maybe.Some utf8 -> return write_result (IO.__write destination utf8)
+            | Maybe.None -> return Result.Error InvalidEncoding
+    if !newline then
+        if !(String.is_well_formed text) then return Result.Error InvalidEncoding
+        let bytes = Utf8String.of_str text
+        return write_result (IO.__write destination bytes)
+    match encode_utf8_vec_ln text with
+    | Maybe.Some out ->
+        match Utf8String.try_borrow (Vec.as_slice out) with
+        | Maybe.Some utf8 -> write_result (IO.__write destination utf8)
+        | Maybe.None -> Result.Error InvalidEncoding
+    | Maybe.None -> Result.Error InvalidEncoding
 
 /// Writes the display form of `value` to standard output without a newline, giving
 /// `Error InvalidEncoding` for a text that is not well formed, `Error Unavailable` when standard
