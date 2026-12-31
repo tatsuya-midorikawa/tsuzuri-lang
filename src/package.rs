@@ -629,10 +629,9 @@ pub struct Dependency {
 }
 
 pub const GIT_FORM: &str =
-    "git dependencies are written as { git = \"https://...\", rev = \"<40 lowercase hex>\" }";
+    "git dependencies are written as { git = \"https://...\", rev = \"<40 or 64 lowercase hex>\" }";
 pub const GIT_URL_RULE: &str = "git urls must start with https:// or file:/// and must not contain credentials, spaces, '?', or '#'";
-pub const GIT_REV_RULE: &str =
-    "rev must be a full 40-character lowercase hex commit id; branches and tags are not supported";
+pub const GIT_REV_RULE: &str = "rev must be a full 40- or 64-character lowercase hex commit id; branches and tags are not supported";
 
 /// A git url that a manifest or `Tsuzuri.lock` may name: `https://host/...` or
 /// `file:///...`, at most 2048 printable ASCII bytes without `@` (credentials),
@@ -649,9 +648,9 @@ pub fn valid_git_url(url: &str) -> bool {
         })
 }
 
-/// A full SHA-1 commit id in lowercase hex.
+/// A full SHA-1 (40-character) or SHA-256 (64-character) commit id in lowercase hex.
 pub fn valid_rev(rev: &str) -> bool {
-    lowercase_hex(rev, 40)
+    lowercase_hex(rev, 40) || lowercase_hex(rev, 64)
 }
 
 pub const TZLIB_FORM: &str = "tzlib dependencies are written as { tzlib = \"https://.../name.tzlib\", sha256 = \"<64 lowercase hex>\" }";
@@ -4355,5 +4354,31 @@ mod tests {
         }
         assert!(!root.join("bad").exists());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn valid_rev_accepts_sha1_and_sha256_lowercase_hex_only() {
+        let sha1 = "0123456789abcdef0123456789abcdef01234567";
+        let sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert!(valid_rev(sha1));
+        assert!(valid_rev(&"f".repeat(40)));
+        assert!(valid_rev(sha256));
+        assert!(valid_rev(&"a".repeat(64)));
+
+        for length in [0, 7, 39, 41, 63, 65] {
+            assert!(!valid_rev(&"a".repeat(length)), "length {length}");
+        }
+        for invalid in [
+            sha1.to_ascii_uppercase(),
+            sha256.to_ascii_uppercase(),
+            format!("A{}", &sha1[1..]),
+            format!("F{}", &sha256[1..]),
+            format!("g{}", &sha1[1..]),
+            format!("g{}", &sha256[1..]),
+            "main".to_owned(),
+            "v1.0.0".to_owned(),
+        ] {
+            assert!(!valid_rev(&invalid), "{invalid}");
+        }
     }
 }
