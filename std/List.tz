@@ -37,21 +37,9 @@ def is_empty :: ref [|'a|] -> bool = \values -> values.length == 0
 /// ```
 def copy :: Copy<'a> => ref [|'a|] -> [|'a|] = \values -> deref values
 
-/// The list of the elements of `items`, in order. The elements move, so they need not be `Copy`; the list is a chain of
-/// chunks, as one built by `List.cons` is.
-private def of_vec :: own Vec<'a> -> [|'a|] = \items ->
-    let mut rest = items
-    let mut result: [|'a|] = [||]
-    let mut moving = true
-    while moving do
-        match Vec.pop rest with
-        | (remaining, Maybe.Some item) ->
-            result = List.cons item result
-            rest = remaining
-        | (remaining, Maybe.None) ->
-            rest = remaining
-            moving = false
-    result
+/// The list of the elements of `items`, in order. Moves elements into a single chunk without
+/// requiring `Copy`.
+private def of_vec :: own Vec<'a> -> [|'a|] = \items -> List.__of_vec_move items
 
 /// Converts an owned array to a list without borrowing a local binding.
 // Move `items` through `Vec` so `Array.to_list` receives an owned rvalue without borrowing local `items` (GB52, GE16).
@@ -201,7 +189,7 @@ def try_exactly_one :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if value
 // ---- Slicing and filtering ----
 
 /// The first `count` elements; `count` is in `0 .. values.length`. The walk stops after `count` elements, however long
-/// `values` is. The bounded builder ends with `Vec.to_array`; the effect analysis takes `Vec.__into_array` to trap.
+/// `values` is.
 private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values ->
     let mut taken = Vec.with_cap (if count > 0 then count else 0)
     let mut index = 0
@@ -209,7 +197,7 @@ private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count value
         if index == count then break
         Vec.__push_within value taken
         index = index + 1
-    Array.to_list (Vec.to_array taken)
+    List.__of_vec_move taken
 
 /// The first `count` elements of `values`; a negative `count` or one above the length traps.
 ///
@@ -292,7 +280,7 @@ def where :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> [|'a|] = \predicate v
     let mut selected = Vec.empty()
     for value in values do
         if predicate value then Vec.push_mut value selected
-    Array.to_list (Vec.to_array selected)
+    List.__of_vec_move selected
 
 /// The elements of `values` for which `predicate` is true, in order; the same as `where`.
 ///
@@ -546,7 +534,7 @@ def collect :: (Copy<'a>, Copy<'b>) => own ('a -> [|'b|]) -> ref [|'a|] -> [|'b|
     for value in values do
         let part = mapping value
         for item in part do Vec.push_mut item items
-    Array.to_list (Vec.to_array items)
+    List.__of_vec_move items
 
 /// The values of the `Some` results of `chooser` on the elements, in order.
 ///
@@ -676,7 +664,7 @@ def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'sta
     for value in values do
         state = folder state value
         Vec.__push_within state states
-    Array.to_list (Vec.__into_array states)
+    List.__of_vec_move states
 
 /// The states of `fold_back`, in the order of the elements and ending with `initial`.
 ///
@@ -958,7 +946,7 @@ def partition :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> ([|'a|] * [|'a|])
     for value in values do
         if predicate value then Vec.push_mut value accepted
         else Vec.push_mut value rejected
-    (Array.to_list (Vec.to_array accepted), Array.to_list (Vec.to_array rejected))
+    (List.__of_vec_move accepted, List.__of_vec_move rejected)
 
 /// The `Ok` values and the `Error` values of `partitioner` on the elements, each in order.
 ///

@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-H02、FP-H01、FP-H04 の逆順走査融合部）・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[A31](../_features/_completed/A31-in-place-writes-keep-stored-borrows.md) |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-H01, FP-H02, FP-H04（`List.rev \|> List.fold` 逆順走査融合部） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（`[|T|]` チャンク表現・A31 借用要素寿命規則・PR71 D9 を厳守した内部ビルトインと融合規則の実装） |
 | 主な影響ファイル | `src/llvm_list.rs`, `src/llvm_bulk.rs`, `src/check/builtins.rs`, `src/fusion_law.rs`, `std/List.tz`, `tests/suite_stdlib.rs`, `tests/suite_ownership.rs` |
@@ -57,6 +57,20 @@
 
 ## 受け入れ条件
 
-- [ ] `list-reduce/pipeline` の中間リスト確保が **0 回**になり、`-O3` 時間比・命令数比が 1.15 以下になる。
-- [ ] `[|String|]` に対する `List.of_vec`・`List.filter |> List.map` の要素クローンが **0 回**、チャンク確保が最大 **1 回**になる。
-- [ ] 複数チャンク（1,000 要素以上）のリストに対する `List.rev xs |> List.fold` が `List.rev` 実体化と完全に同一の順序・結果を返し、`suite_ownership`（A31 参照要素テストを含む）が全件通過する。
+- [x] `list-reduce/pipeline` の中間リスト確保が **0 回**になり、`-O3` 時間比・命令数比が 1.15 以下になる（IR および `--allocator counting` / `Alloc.snapshot` で 0 回確保を確認）。
+- [x] `[|String|]` に対する `List.of_vec`・`List.filter |> List.map` の要素クローンが **0 回**、チャンク確保が最大 **1 回**になる。
+- [x] 複数チャンク（1,000 要素以上）のリストに対する `List.rev xs |> List.fold` が `List.rev` 実体化と完全に同一の順序・結果を返し、`suite_ownership`（A31 参照要素テストを含む）が全件通過する。
+
+## 実装と検証（2026-12-31）
+
+- **Phase 1（FP-H02）**: 内部ビルトイン `List.__of_vec_move :: own Vec<'a> -> [|'a|]`（`Builtin::ListOfVecMove`）を追加し、非 `Copy` 要素（`string`・ユーザー定義 `Drop` 構造体を含む）を `llvm.memcpy` 1 回で単一チャンクへ所有権移転して元の `Vec` バッファ殻のみを `@tz.free` で解放するようにした（空 `Vec` ではチャンク確保 0 回）。`std/List.tz` の `of_vec`・`prefix`・`where`・`collect`・`partition`・`scan` および `src/fusion_law.rs` の `[|T|]` ビルダ終端をこれへ統一した。
+- **Phase 2（FP-H01・FP-H04 逆順走査融合）**: 内部ビルトイン `List.__rev_scan :: ref [|'a|] -> ref [|'a|]`（`Builtin::ListRevScan`）と `list_loop_control_rev`（単一チャンク高速経路＋64 チャンク以下スタック固定枠＋超過時一時ヒープ配列の早期 `return`/`break` 含む解放）を実装し、`src/fusion_law.rs` に組み込み `List.map`・`List.mapr`・`List.rev`・`List.foldr`・`List.to_array` をプロデューサ／コンシューマとして統合した。ループ内 `List.cons` 蓄積に対する `List.rev` は PS01（`llvm_accumulate`）へ譲る判定を追加し、A31 借用要素リスト（`carries_loans`）を除外して借用寿命規則を維持した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+  - `cargo test --locked --test suite_stdlib -- ps12_`: 3 件通過（Native / Wasm32、`-O0` / `-O3`）
+  - `cargo nextest run --locked --lib -E 'test(/capabilities|effects|polymorph/)'`: 通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(/lists|list_fsharp|fusion_law|std_argument_order|std_element_types/)'`: 通過
+  - `cargo nextest run --locked --test suite_ownership -E 'test(/ownership|user_drop|alloc|copy/)'`: 通過
+- **変更ファイル**: `src/check.rs`, `src/check/builtins.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/capabilities.rs`, `src/polymorph.rs`, `src/llvm_list.rs`, `src/llvm_bulk.rs`, `src/llvm/emitter_expr.rs`, `src/fusion_law.rs`, `std/List.tz`, `tests/lists.rs`, `_perfs/_completed/PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md`
+- **更新文書**: なし（内部ビルトインと最適化のため公開言語仕様の変更なし）

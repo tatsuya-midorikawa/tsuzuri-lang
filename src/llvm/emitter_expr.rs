@@ -4680,7 +4680,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "0".into()
             }
             TypedExprKind::ForEach(fe) => {
-                if !self.try_emit_split_for_each(&fe.local, &fe.source, &fe.body) {
+                if !self.try_emit_split_for_each(&fe.local, &fe.source, &fe.body)
+                    && !self.try_emit_rev_list_for_each(&fe.local, &fe.source, &fe.body)
+                {
                     self.for_each(&fe.local, &fe.source, &fe.body);
                 }
                 "0".into()
