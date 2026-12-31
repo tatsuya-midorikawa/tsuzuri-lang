@@ -3447,3 +3447,322 @@ fn package_instances_filter_their_cfg_declarations_for_each_target() {
     );
     passes(Some(WINDOWS));
 }
+
+#[test]
+fn e43_cold_tzlib_check_and_build_use_preparsed_and_summary() {
+    let scratch = Scratch::new("e43-tzlib-cold");
+    let sdk_manifest = "[package]\nname = \"sdk\"\nversion = \"0.1.0\"\n";
+    let mut math = String::from(
+        "private def helper :: i64 -> i64 = \\x -> x * 3 + 1\n\
+         def used :: i64 -> i64 = \\x -> helper x\n\
+         def unused_leaf :: i64 -> i64 = \\x -> x + 99\n\
+         def unused_chain :: i64 -> i64 = \\x -> unused_leaf x * 2\n",
+    );
+    for i in 0..16 {
+        math.push_str(&format!("def unused_{i} :: i64 -> i64 = \\x -> x + {i}\n"));
+    }
+    let extra = "def extra_unused :: i64 -> i64 = \\x -> x * 7\n";
+    scratch.files(&[
+        ("sdk/Tsuzuri.toml", sdk_manifest),
+        ("sdk/Calc.tz", &math),
+        ("sdk/Extra.tz", extra),
+    ]);
+    // Package format 2 `.tzlib` via CLI `--emit tzlib`.
+    let tzlib_path = scratch.path("sdk.tzlib");
+    let emit = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "build",
+            scratch.path("sdk").to_str().unwrap(),
+            "--emit",
+            "tzlib",
+            "-o",
+            tzlib_path.to_str().unwrap(),
+        ])
+        .env("TSUZURI_KG", "0")
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    assert!(
+        emit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&emit.stderr)
+    );
+    let archive =
+        tsuzuri::tzlib::Archive::read(&tzlib_path, Default::default()).expect("valid format 2");
+    assert_eq!(archive.files.len(), 3);
+
+    let main_ok = concat!(
+        "def main :: unit -> i32\n",
+        "fn main _unit =\n",
+        "    IO.puts (str (Sdk::Calc.used 14))\n",
+        "    0\n",
+    );
+    scratch.files(&[
+        (
+            "app/Tsuzuri.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk.tzlib\" }\n",
+        ),
+        ("app/Main.tz", main_ok),
+        (
+            "app-dir/Tsuzuri.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk\" }\n",
+        ),
+        ("app-dir/Main.tz", main_ok),
+    ]);
+
+    let run_in = |dir: &str, args: &[&str], cache: Option<&Path>| -> (Outcome, Vec<String>) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        command
+            .args(args)
+            .current_dir(scratch.path(dir))
+            .env("TSUZURI_KG", "0")
+            .env("TSUZURI_TIME_PASSES", "1");
+        match cache {
+            Some(dir) => {
+                command.env("TSUZURI_CACHE_DIR", dir);
+            }
+            None => {
+                command.env("TSUZURI_CACHE_DIR", "");
+            }
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let (report, rest): (Vec<&str>, Vec<&str>) = stderr
+            .split_inclusive('\n')
+            .partition(|line| line.starts_with("{\"time_passes\""));
+        let phases = report
+            .concat()
+            .split("\"name\":\"")
+            .skip(1)
+            .map(|rest| rest.split('"').next().unwrap().to_owned())
+            .collect();
+        (
+            Outcome {
+                status: output.status.code(),
+                stdout: String::from_utf8(output.stdout).unwrap(),
+                stderr: rest.concat(),
+            },
+            phases,
+        )
+    };
+
+    // 0. A syntax-only `.tzlib` containing an unused type-erroneous function MUST fail cold `check`
+    // because dependency bodies are never elided before semantic validation for this compiler & target.
+    let bad_tzlib = scratch.path("bad-sdk.tzlib");
+    let bad_bytes = tsuzuri::tzlib::Archive::encode_packaged(&std::collections::BTreeMap::from([
+        ("Tsuzuri.toml".to_owned(), sdk_manifest.to_owned()),
+        (
+            "Calc.tz".to_owned(),
+            "def used :: i64 -> i64 = \\x -> x + 1\ndef bad :: i64 -> i64 = \\x -> \"wrong\"\n"
+                .to_owned(),
+        ),
+    ]))
+    .unwrap();
+    fs::write(&bad_tzlib, bad_bytes).unwrap();
+    scratch.files(&[
+        (
+            "app-bad/Tsuzuri.toml",
+            "[package]\nname = \"app-bad\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../bad-sdk.tzlib\" }\n",
+        ),
+        ("app-bad/Main.tz", main_ok),
+    ]);
+    let bad_cache = scratch.path("cache-bad-check");
+    let (bad_cold, bad_cold_phases) =
+        run_in("app-bad", &["check", "--no-server", "."], Some(&bad_cache));
+    let (bad_full, _) = run_in("app-bad", &["check", "--no-server", "."], None);
+    assert_eq!(bad_cold.status, Some(1));
+    assert!(
+        bad_cold
+            .stderr
+            .contains("error[E1003]: expected i64, found string")
+            && bad_cold.stderr.contains("def bad :: i64 -> i64"),
+        "{}",
+        bad_cold.stderr
+    );
+    assert_eq!(bad_full.status, Some(1));
+    assert!(
+        bad_full
+            .stderr
+            .contains("error[E1003]: expected i64, found string"),
+        "{}",
+        bad_full.stderr
+    );
+    assert!(
+        !bad_cold_phases.iter().any(|p| p == "tzlib-summary-reduced"),
+        "unvalidated syntax-only .tzlib must not elide bodies: {bad_cold_phases:?}"
+    );
+
+    // Seed semantic validation once in a shared cache via a separate project (`app-seed`), then
+    // verify brand-new cold projects (with no `s-<project>.tzs` of their own) use `TzlibSummary`
+    // cold reduction on check, build, and root type errors.
+    scratch.files(&[
+        (
+            "app-seed/Tsuzuri.toml",
+            "[package]\nname = \"app-seed\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk.tzlib\" }\n",
+        ),
+        ("app-seed/Main.tz", main_ok),
+        (
+            "app-build/Tsuzuri.toml",
+            "[package]\nname = \"app-build\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk.tzlib\" }\n",
+        ),
+        ("app-build/Main.tz", main_ok),
+        (
+            "app-err/Tsuzuri.toml",
+            "[package]\nname = \"app-err\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk.tzlib\" }\n",
+        ),
+        (
+            "app-err/Main.tz",
+            "def main :: unit -> i32 = \\() -> Sdk::Calc.used \"bad\"\n",
+        ),
+        (
+            "app-typo/Tsuzuri.toml",
+            "[package]\nname = \"app-typo\"\nversion = \"0.1.0\"\n\n[dependencies]\nsdk = { path = \"../sdk.tzlib\" }\n",
+        ),
+        (
+            "app-typo/Main.tz",
+            "def main :: unit -> i32 = \\() -> (Sdk::Calc.unused_lea 1) as i32\n",
+        ),
+    ]);
+    let shared_cache = scratch.path("cache-shared");
+    let (seed_check, _) = run_in(
+        "app-seed",
+        &["check", "--no-server", "."],
+        Some(&shared_cache),
+    );
+    assert_eq!(seed_check.status, Some(0), "{}", seed_check.stderr);
+
+    // 1. Cold project `check` (no `s-<project>.tzs` yet) uses `TzlibSummary` cold reduction and matches full analysis.
+    let (cold_check, cold_check_phases) =
+        run_in("app", &["check", "--no-server", "."], Some(&shared_cache));
+    let (nocache_check, _) = run_in("app", &["check", "--no-server", "."], None);
+    let (dir_check, _) = run_in("app-dir", &["check", "--no-server", "."], None);
+    assert_eq!(cold_check.status, Some(0), "{}", cold_check.stderr);
+    assert_eq!(cold_check, nocache_check);
+    assert_eq!(cold_check, dir_check);
+    assert!(
+        cold_check_phases.iter().any(|p| p == "tzlib-summary-plan"),
+        "expected tzlib-summary-plan: {cold_check_phases:?}"
+    );
+    assert!(
+        cold_check_phases
+            .iter()
+            .any(|p| p == "tzlib-summary-reduced"),
+        "expected tzlib-summary-reduced: {cold_check_phases:?}"
+    );
+
+    // 2. Cold project `build` (separate project directory, no `s-<project>.tzs`) uses `TzlibSummary`
+    // cold reduction and produces identical executable behavior to `--no-cache` and directory builds.
+    let exe_ext = if cfg!(windows) { ".exe" } else { "" };
+    let exe_cold = scratch.path(&format!("out-cold{exe_ext}"));
+    let exe_nocache = scratch.path(&format!("out-nocache{exe_ext}"));
+    let exe_dir = scratch.path(&format!("out-dir{exe_ext}"));
+    let (cold_build, cold_build_phases) = run_in(
+        "app-build",
+        &[
+            "build",
+            "--no-server",
+            "-O0",
+            ".",
+            "-o",
+            exe_cold.to_str().unwrap(),
+        ],
+        Some(&shared_cache),
+    );
+    assert_eq!(cold_build.status, Some(0), "{}", cold_build.stderr);
+    assert!(
+        cold_build_phases
+            .iter()
+            .any(|p| p == "tzlib-summary-reduced"),
+        "expected cold build to use tzlib-summary-reduced: {cold_build_phases:?}"
+    );
+    let (nocache_build, _) = run_in(
+        "app",
+        &[
+            "build",
+            "--no-server",
+            "--no-cache",
+            "-O0",
+            ".",
+            "-o",
+            exe_nocache.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(nocache_build.status, Some(0), "{}", nocache_build.stderr);
+    let (dir_build, _) = run_in(
+        "app-dir",
+        &[
+            "build",
+            "--no-server",
+            "--no-cache",
+            "-O0",
+            ".",
+            "-o",
+            exe_dir.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(dir_build.status, Some(0), "{}", dir_build.stderr);
+
+    let run_exe = |path: &Path| {
+        let out = Command::new(path).output().unwrap();
+        assert!(out.status.success(), "{path:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let expected_stdout = run_exe(&exe_dir);
+    assert_eq!(expected_stdout, "43\n");
+    assert_eq!(run_exe(&exe_cold), expected_stdout);
+    assert_eq!(run_exe(&exe_nocache), expected_stdout);
+
+    // 3. Cold project `check` with a root type error accepts reduced diagnostics; a candidate-searching
+    // error (`UnknownModuleMember`) falls back to full analysis so hints match completely.
+    let (reduced_err, reduced_err_phases) = run_in(
+        "app-err",
+        &["check", "--no-server", "."],
+        Some(&shared_cache),
+    );
+    let (full_err, _) = run_in("app-err", &["check", "--no-server", "."], None);
+    assert_eq!(reduced_err.status, Some(1));
+    assert_eq!(reduced_err, full_err);
+    assert!(
+        reduced_err_phases
+            .iter()
+            .any(|p| p == "tzlib-summary-reduced"),
+        "root type error should be accepted by tzlib-summary-reduced: {reduced_err_phases:?}"
+    );
+
+    let (typo_out, typo_phases) = run_in(
+        "app-typo",
+        &["check", "--no-server", "."],
+        Some(&shared_cache),
+    );
+    let (typo_full, _) = run_in("app-typo", &["check", "--no-server", "."], None);
+    assert_eq!(typo_out.status, Some(1));
+    assert_eq!(typo_out, typo_full);
+    assert!(
+        typo_out.stderr.contains("unused_leaf"),
+        "full fallback must suggest elided function candidate: {}",
+        typo_out.stderr
+    );
+    assert!(
+        !typo_phases.iter().any(|p| p == "tzlib-summary-reduced"),
+        "candidate-searching error must fall back to full analysis: {typo_phases:?}"
+    );
+
+    // 4. Format 1 `.tzlib` without optional sections still works identically via source fallback.
+    let v1_bytes = tsuzuri::tzlib::Archive::encode(&std::collections::BTreeMap::from([
+        ("Tsuzuri.toml".to_owned(), sdk_manifest.to_owned()),
+        ("Calc.tz".to_owned(), math),
+        ("Extra.tz".to_owned(), extra.to_owned()),
+    ]))
+    .unwrap();
+    fs::write(&tzlib_path, v1_bytes).unwrap();
+    scratch.write("app/Main.tz", main_ok);
+    let v1_cache = scratch.path("cache-v1");
+    let (v1_out, v1_phases) = run_in("app", &["check", "--no-server", "."], Some(&v1_cache));
+    assert_eq!(v1_out.status, Some(0), "{}", v1_out.stderr);
+    assert!(
+        !v1_phases.iter().any(|p| p == "tzlib-summary-reduced"),
+        "format 1 .tzlib has no summary section: {v1_phases:?}"
+    );
+}

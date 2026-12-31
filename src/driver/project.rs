@@ -29,6 +29,13 @@ pub struct Project {
     /// paths are below the root, which is a directory of the package store with the same files
     /// or, when nothing is unpacked, the file itself.
     pub archives: std::collections::BTreeMap<PathBuf, PathBuf>,
+    /// Pre-parsed `syntax_codec` (`Mode::Full`) bytes bundled in `.tzlib` format 2 archives,
+    /// indexed by `SourceFile::path` (E43).
+    pub(crate) archive_preparsed: std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    /// Syntactic function reachability summaries bundled in `.tzlib` format 2 dependencies,
+    /// indexed by package root (E43).
+    pub(crate) archive_summaries:
+        std::collections::BTreeMap<PathBuf, crate::package_summary::TzlibSummary>,
     /// What the code of each package may name (E30), by package root: empty without a root
     /// manifest. `SourceInput::scope` of a source is the entry of its package.
     pub packages: std::collections::BTreeMap<PathBuf, crate::package::PackageScope>,
@@ -2311,6 +2318,33 @@ impl Project {
                 Some((package.id.root.clone(), file.clone()))
             })
             .collect();
+        let mut archive_preparsed = std::collections::BTreeMap::new();
+        let mut archive_summaries = std::collections::BTreeMap::new();
+        for package in &packages {
+            let Some((_, archive)) = package.archive.as_ref() else {
+                continue;
+            };
+            let mut overlaid = false;
+            for (rel_path, bytes) in &archive.preparsed {
+                let full_path = rel_path
+                    .split('/')
+                    .fold(package.id.root.clone(), |path, segment| path.join(segment));
+                if overlays.contains_key(&full_path) {
+                    overlaid = true;
+                } else {
+                    archive_preparsed.insert(full_path, bytes.clone());
+                }
+            }
+            if !overlaid
+                && package.id.root != directory
+                && !overlays
+                    .keys()
+                    .any(|path| path.starts_with(&package.id.root))
+                && let Some(summary) = &archive.summary
+            {
+                archive_summaries.insert(package.id.root.clone(), summary.clone());
+            }
+        }
         let scopes = packages
             .iter()
             .enumerate()
@@ -2376,6 +2410,8 @@ impl Project {
             macos,
             archive_files,
             archives,
+            archive_preparsed,
+            archive_summaries,
             packages: scopes,
             target,
             cache_target,
@@ -2675,6 +2711,8 @@ impl Project {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            archive_preparsed: Default::default(),
+            archive_summaries: Default::default(),
             packages: Default::default(),
             target: TargetProfile::host(),
             cache_target: None,
@@ -2942,6 +2980,27 @@ impl Project {
             })
             .flatten();
         drop(cache_time);
+        let tzlib_sources: Vec<Option<(&crate::package_summary::TzlibSummary, usize)>> =
+            if self.archive_summaries.is_empty() {
+                Vec::new()
+            } else {
+                self.sources
+                    .iter()
+                    .map(|source| {
+                        let package = self.dependency_package(source)?;
+                        let summary = self.archive_summaries.get(&package.root)?;
+                        let within = source.path.strip_prefix(&package.root).ok()?;
+                        let rel = within
+                            .components()
+                            .map(|part| part.as_os_str().to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        let src_idx = summary.source_index(&rel)?;
+                        Some((summary, src_idx))
+                    })
+                    .collect()
+            };
+        let tzlib_sources = (!tzlib_sources.is_empty()).then_some(tzlib_sources.as_slice());
         // The commands of the command line use the available cores unless `TSUZURI_THREADS` says otherwise.
         let parallelism = crate::parallel::Parallelism::command_line();
         match frontend {
@@ -2958,6 +3017,7 @@ impl Project {
                     capture,
                     contracts,
                     reduction,
+                    tzlib_sources,
                 )
             }
             None => crate::analyze_inputs_core_reduced(
@@ -2968,8 +3028,15 @@ impl Project {
                 capture,
                 contracts,
                 reduction,
+                tzlib_sources,
             ),
         }
+    }
+
+    /// Pre-parsed `syntax_codec` bytes for `source` when loaded from a `.tzlib` format 2 archive
+    /// (E43).
+    pub(crate) fn preparsed(&self, source: &SourceFile) -> Option<&[u8]> {
+        self.archive_preparsed.get(&source.path).map(Vec::as_slice)
     }
 
     pub(crate) fn inputs(&self) -> Vec<crate::SourceInput<'_>> {
@@ -2985,6 +3052,7 @@ impl Project {
                 scope: self.scope(source),
                 target: self.target,
                 orphan_as_dependency: self.orphan_as_dependency,
+                preparsed: self.preparsed(source),
             })
             .collect()
     }

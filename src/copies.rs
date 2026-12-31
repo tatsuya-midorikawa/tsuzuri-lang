@@ -610,6 +610,7 @@ mod tests {
             scope: None,
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         };
         let inputs: Vec<_> =
             std::iter::once(input("Main", source, ModuleOrigin::User, Edition::E2026))

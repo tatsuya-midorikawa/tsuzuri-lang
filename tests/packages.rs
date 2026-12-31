@@ -3179,6 +3179,14 @@ fn reference_tzlib(files: &[(&str, &str)], content: Option<[u8; 32]>) -> Vec<u8>
     bytes
 }
 
+fn packaged_tzlib(files: &[(&str, &str)]) -> Vec<u8> {
+    let map: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
+        .collect();
+    tsuzuri::tzlib::Archive::encode_packaged(&map).unwrap()
+}
+
 /// The diagnostic kinds of `--json` output, in order.
 fn kinds(output: &Output) -> Vec<String> {
     stderr(output)
@@ -3200,14 +3208,22 @@ fn tzlib_emit_writes_the_same_bytes_for_lf_and_crlf_sources() {
     );
     assert_success(&scratch.here(&["build", "reference", "--emit", "tzlib"]));
     // Without -o the file is named after the package and stays in its directory.
+    // E43: `--emit tzlib` emits deterministic format 2 archives while format 1 remains readable.
+    let reference_files = [("Tsuzuri.toml", GEOMETRY), ("Point.tz", POINT)];
     let reference = fs::read(scratch.path("reference/geometry-core.tzlib")).unwrap();
-    assert_eq!(reference.len(), 222);
+    assert_eq!(reference, packaged_tzlib(&reference_files));
+    let decoded_v2 = tsuzuri::tzlib::Archive::decode(&reference, Default::default()).unwrap();
+    let v1 = reference_tzlib(&reference_files, None);
+    assert_eq!(v1.len(), 222);
     let mut hash = tsuzuri::cache::Sha256::new();
-    hash.update(&reference);
+    hash.update(&v1);
     assert_eq!(
         hash.hex(),
         "b01b3421b834cfcaa988e382d8ef8a0f46aa038379d663e77ffbd24f69ab56cb"
     );
+    let decoded_v1 = tsuzuri::tzlib::Archive::decode(&v1, Default::default()).unwrap();
+    assert_eq!(decoded_v2.content_sha256, decoded_v1.content_sha256);
+    assert_eq!(decoded_v2.files, decoded_v1.files);
 
     // A library without Main.tz, with files that are no part of the package.
     write_files(&scratch, "lf", TZLIB_LIBRARY);
@@ -3239,9 +3255,14 @@ fn tzlib_emit_writes_the_same_bytes_for_lf_and_crlf_sources() {
         crlf.to_str().unwrap(),
     ]));
     let bytes = fs::read(&lf).unwrap();
-    assert_eq!(bytes, reference_tzlib(TZLIB_LIBRARY, None));
+    assert_eq!(bytes, packaged_tzlib(TZLIB_LIBRARY));
     assert_eq!(fs::read(&crlf).unwrap(), bytes);
     let archive = tsuzuri::tzlib::Archive::decode(&bytes, Default::default()).unwrap();
+    let v1_archive =
+        tsuzuri::tzlib::Archive::decode(&reference_tzlib(TZLIB_LIBRARY, None), Default::default())
+            .unwrap();
+    assert_eq!(archive.content_sha256, v1_archive.content_sha256);
+    assert_eq!(archive.files, v1_archive.files);
     assert_eq!(archive.content_sha256, sha256_of(TZLIB_LIBRARY));
     assert_eq!(
         archive.files.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -8339,8 +8360,19 @@ fn sources_with_an_explicit_common_leave_unlisted_directories_out() {
     let built = native("dist/kit.tzlib");
     assert_success(&scratch.here(&["build", "kit", "--emit", "tzlib", "-o", &built]));
     assert!(
-        fs::read(scratch.path("dist/kit.tzlib")).unwrap() == reference_tzlib(&files, None),
-        "the .tzlib is the one of the layout"
+        fs::read(scratch.path("dist/kit.tzlib")).unwrap() == packaged_tzlib(&files),
+        "the .tzlib is the one of the format 2 layout"
+    );
+    assert_eq!(
+        tsuzuri::tzlib::Archive::decode(&reference_tzlib(&files, None), Default::default())
+            .unwrap()
+            .content_sha256,
+        tsuzuri::tzlib::Archive::decode(
+            &fs::read(scratch.path("dist/kit.tzlib")).unwrap(),
+            Default::default()
+        )
+        .unwrap()
+        .content_sha256
     );
     // The commands that read the sources of every target do not read them either.
     for arguments in [
@@ -8860,7 +8892,7 @@ fn a_package_with_sources_for_other_targets_only_is_packed_on_every_machine() {
     let archive = scratch.path("kit.tzlib");
     let archive = archive.to_str().unwrap();
     assert_success(&scratch.here(&["build", "kit", "--emit", "tzlib", "-o", archive]));
-    assert_eq!(fs::read(archive).unwrap(), reference_tzlib(&files, None));
+    assert_eq!(fs::read(archive).unwrap(), packaged_tzlib(&files));
     let output = scratch.here(&[
         "publish",
         "kit",
@@ -9088,8 +9120,8 @@ fn sources_follow_the_target_in_dependencies_of_every_kind() {
     assert_success(&scratch.here(&["build", "backend", "--emit", "tzlib", "-o", &built]));
     let archive = fs::read(scratch.path("dist/backend.tzlib")).unwrap();
     assert!(
-        archive == reference_tzlib(&files, None),
-        "the .tzlib is the one of the layout"
+        archive == packaged_tzlib(&files),
+        "the .tzlib is the one of the format 2 layout"
     );
     let tzlib_url = "https://example.org/backend-1.0.0.tzlib";
     for arguments in [

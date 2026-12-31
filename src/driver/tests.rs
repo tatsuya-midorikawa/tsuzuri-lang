@@ -1839,6 +1839,8 @@ mod tests {
             macos: Default::default(),
             archive_files: Default::default(),
             archives: Default::default(),
+            archive_preparsed: Default::default(),
+            archive_summaries: Default::default(),
             packages: Default::default(),
             target: crate::target::TargetProfile::host(),
             cache_target: None,
