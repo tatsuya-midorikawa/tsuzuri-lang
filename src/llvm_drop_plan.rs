@@ -219,6 +219,13 @@ pub(super) struct DropPlan {
     early_frees: BTreeMap<usize, Vec<(usize, Move)>>,
     /// PM34: type of each local scheduled in `early_frees`.
     early_free_types: BTreeMap<usize, Type>,
+    /// PM38 (FP-F04): for each full record literal whose base local `s` of identical type has all
+    /// owned fields moved and is completely unreferenced (including `Copy` fields) on every control
+    /// path after the literal: `(base_local, moves, all_moved_inside_expr)`.
+    reconstruct_bases: BTreeMap<SpanKey, (usize, u64, bool)>,
+    /// PM38 (FP-F04): for `s = Rec { ... }` where `s` is live immediately before the literal,
+    /// completely moved during the literal, and filled only by this assignment.
+    reconstruct_assigns: BTreeMap<(SpanKey, SpanKey), (usize, u64)>,
 }
 
 impl DropPlan {
@@ -269,6 +276,7 @@ impl DropPlan {
             early_free,
             budget,
         );
+        planner.init_record_liveness(function);
         for parameter in &function.parameters {
             planner.own(parameter);
         }
@@ -282,8 +290,55 @@ impl DropPlan {
         self.statics.contains(&local)
     }
 
+    /// Whether nothing assigns to `local` or borrows it to mutate.
+    pub(super) fn is_fixed(&self, local: usize) -> bool {
+        self.fixed.contains(&local)
+    }
+
+    /// PM38 (FP-F04): if `expression` is a full record literal that can safely reuse a dead local's
+    /// slot (no remaining references on any control path, including all `Copy` fields), returns
+    /// `(base_local, moves, all_moved_inside_expr)`.
+    pub(super) fn reconstruct_base(&self, expression: &TypedExpr) -> Option<(usize, u64, bool)> {
+        let &(base, moves, all_inside) = self.reconstruct_bases.get(&key(expression.span))?;
+        (self.is_static(base) && moves != 0).then_some((base, moves, all_inside))
+    }
+
+    /// PM38 (FP-F04): if `assign` writes a full record literal `expression` back into `target`
+    /// whose owned fields are all moved inside `expression`, returns the required move bits.
+    pub(super) fn reconstruct_assign_base(
+        &self,
+        assign: Span,
+        expression: &TypedExpr,
+        target: usize,
+    ) -> Option<u64> {
+        let &(base, moves) = self
+            .reconstruct_assigns
+            .get(&(key(assign), key(expression.span)))?;
+        (base == target && self.is_static(base) && moves != 0).then_some(moves)
+    }
+
+    /// PM38 (FP-F07): moves that emptied the whole static `fixed` local before `exit`, if every
+    /// move in the set moved the whole value (no readable `Copy` fields remain).
+    pub(super) fn whole_moved_at(&self, exit: Exit, local: usize) -> Option<u64> {
+        if !self.is_static(local) || !self.fixed.contains(&local) {
+            return None;
+        }
+        let moves = *self
+            .exits
+            .get(&exit)?
+            .moved
+            .get(&local)?
+            .get(&Path::new())?;
+        let whole = self
+            .moves
+            .values()
+            .chain(self.bindings.values())
+            .filter(|step| step.root == local && step.bit & moves != 0)
+            .all(|step| step.path.is_empty());
+        (moves != 0 && whole).then_some(moves)
+    }
+
     /// Whether the whole value of the static `local` has moved on every path to `exit`.
-    #[cfg_attr(not(test), allow(dead_code))] // PR63 asks where a forwarded slot stops being the source's.
     pub(super) fn moved_at(&self, exit: Exit, local: usize) -> bool {
         self.is_static(local)
             && self.exits.get(&exit).is_some_and(|leave| {
@@ -509,6 +564,13 @@ struct Planner<'a> {
     early_free: bool,
     /// PM34: nesting depth inside `try` expressions, where unwinding does not consult `DropPlan`.
     in_try: usize,
+    /// PM38 (FP-F04): locals mentioned on any control path strictly after each `Record` literal.
+    live_after_record: BTreeMap<SpanKey, BTreeSet<usize>>,
+    /// PM38 (FP-F04): locals with a `Borrow` that may escape past the immediate call.
+    escaping_borrows: BTreeSet<usize>,
+    /// PM38 (FP-F04): `Record` literal spans visited more than once (rejected from reuse).
+    seen_records: BTreeSet<SpanKey>,
+    duplicate_records: BTreeSet<SpanKey>,
     order: u32,
     depth: usize,
     budget: usize,
@@ -547,11 +609,26 @@ impl<'a> Planner<'a> {
             empty: Vec::new(),
             early_free,
             in_try: 0,
+            live_after_record: BTreeMap::new(),
+            escaping_borrows: BTreeSet::new(),
+            seen_records: BTreeSet::new(),
+            duplicate_records: BTreeSet::new(),
             order: 0,
             depth: 0,
             budget,
             plan: DropPlan::default(),
         }
+    }
+
+    /// PM38 (FP-F04): populates `live_after_record` and `escaping_borrows` when the body contains
+    /// any full record literal whose type stays in a slot.
+    fn init_record_liveness(&mut self, function: &CheckedFunction) {
+        if !has_slot_record(&function.body, self.module) {
+            return;
+        }
+        let (live_after, escaping) = compute_record_liveness(function, self.module);
+        self.live_after_record = live_after;
+        self.escaping_borrows = escaping;
     }
 
     fn finish(mut self) -> DropPlan {
@@ -601,6 +678,49 @@ impl<'a> Planner<'a> {
                 None
             };
         }
+        let owners = &self.plan.owners;
+        let live_after_record = &self.live_after_record;
+        let duplicate_records = &self.duplicate_records;
+        let written_over = &self.written_over;
+        let statics = &self.plan.statics;
+        self.plan
+            .reconstruct_bases
+            .retain(|span, &mut (base, moves, _)| {
+                if !statics.contains(&base)
+                    || duplicate_records.contains(span)
+                    || written_over
+                        .get(&base)
+                        .is_some_and(|overwritten| overwritten & moves != 0)
+                {
+                    return false;
+                }
+                live_after_record.get(span).is_some_and(|live| {
+                    !live.contains(&base)
+                        && !owners
+                            .iter()
+                            .any(|(alias, &root)| root == base && live.contains(alias))
+                })
+            });
+        let overwrites = &self.overwrites;
+        let duplicate_overwrites = &self.duplicate_overwrites;
+        self.plan
+            .reconstruct_assigns
+            .retain(|&(assign_span, rec_span), &mut (base, moves)| {
+                if !statics.contains(&base)
+                    || duplicate_records.contains(&rec_span)
+                    || duplicate_overwrites.contains(&(base, assign_span))
+                {
+                    return false;
+                }
+                overwrites.get(&base).is_some_and(|by_assign| {
+                    by_assign
+                        .get(&assign_span)
+                        .is_some_and(|&filled| filled & moves == moves)
+                        && by_assign
+                            .iter()
+                            .all(|(&other, &filled)| other == assign_span || filled & moves == 0)
+                })
+            });
         self.plan
     }
 
@@ -1055,7 +1175,42 @@ impl<'a> Planner<'a> {
                 }
             }
             Assign(place, value) => {
+                let record_assign_target = if self.in_try == 0
+                    && matches!(value.kind, Record(_))
+                    && facts::stays_in_slot(&value.ty, self.module)
+                {
+                    match place.kind {
+                        Local(target_id)
+                            if self.types.get(&target_id) == Some(&&value.ty)
+                                && !self.dynamic.contains(&target_id)
+                                && !self.borrowed.contains(&target_id)
+                                && !self.escaping_borrows.contains(&target_id) =>
+                        {
+                            let live_before = self
+                                .flow
+                                .as_ref()
+                                .is_some_and(|flow| !flow.contains_key(&target_id));
+                            live_before.then_some(target_id)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 self.take(value);
+                if let Some(target_id) = record_assign_target
+                    && let Some(moves) = self
+                        .flow
+                        .as_ref()
+                        .and_then(|flow| flow.get(&target_id)?.as_ref()?.get(&Path::new()).copied())
+                    && moves != 0
+                {
+                    let assign_key = key(expression.span);
+                    let rec_key = key(value.span);
+                    self.plan
+                        .reconstruct_assigns
+                        .insert((assign_key, rec_key), (target_id, moves));
+                }
                 self.inside(place);
                 if let Some(Place { root, path }) = self.place(place)
                     && let Some(path) = path
@@ -1067,6 +1222,57 @@ impl<'a> Planner<'a> {
                     }
                     self.leave(Exit::Overwrite(assign), [root]);
                     self.fill(root, &path, path.is_empty().then_some(assign));
+                }
+            }
+            Record(fields) => {
+                let rec_key = key(expression.span);
+                if !self.seen_records.insert(rec_key) {
+                    self.duplicate_records.insert(rec_key);
+                }
+                let track = self.in_try == 0
+                    && facts::stays_in_slot(&expression.ty, self.module)
+                    && self.live_after_record.contains_key(&rec_key);
+                let before = track.then(|| self.flow.clone());
+                for (_, field) in fields {
+                    self.take(field);
+                }
+                if let (Some(before), Some(after), Some(live_after)) = (
+                    before,
+                    self.flow.as_ref(),
+                    self.live_after_record.get(&rec_key),
+                ) {
+                    let mut chosen: Option<(usize, u64, bool)> = None;
+                    for (&local_id, state) in after.iter() {
+                        let Some(moved) = state else {
+                            continue;
+                        };
+                        let Some(&moves) = moved.get(&Path::new()) else {
+                            continue;
+                        };
+                        if moves == 0
+                            || self.types.get(&local_id) != Some(&&expression.ty)
+                            || self.dynamic.contains(&local_id)
+                            || self.borrowed.contains(&local_id)
+                            || self.escaping_borrows.contains(&local_id)
+                            || live_after.contains(&local_id)
+                        {
+                            continue;
+                        }
+                        let all_inside = before.as_ref().is_none_or(|b| !b.contains_key(&local_id));
+                        if !all_inside && !self.plan.fixed.contains(&local_id) {
+                            continue;
+                        }
+                        let prefer = match chosen {
+                            None => true,
+                            Some((_, _, prev_inside)) => all_inside && !prev_inside,
+                        };
+                        if prefer {
+                            chosen = Some((local_id, moves, all_inside));
+                        }
+                    }
+                    if let Some(candidate) = chosen {
+                        self.plan.reconstruct_bases.insert(rec_key, candidate);
+                    }
                 }
             }
             RecordUpdate { base, fields } => self.update(expression, base, fields),
@@ -1769,6 +1975,226 @@ fn collect_mentioned_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     for child in expr.children() {
         collect_mentioned_locals(child, out);
     }
+}
+
+/// PM38 (FP-F04): fast scan to avoid building liveness tables when no slot-resident record literal
+/// exists in the body.
+fn has_slot_record(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    if matches!(expr.kind, TypedExprKind::Record(_)) && facts::stays_in_slot(&expr.ty, module) {
+        return true;
+    }
+    expr.children()
+        .into_iter()
+        .any(|child| has_slot_record(child, module))
+}
+
+/// PM38 (FP-F04): backward liveness pass computing, for every `Record` literal expression, the
+/// exact set of locals mentioned (including `Copy` field reads, borrows, and assignments) on any
+/// control-flow path strictly after that expression, plus locals with potentially escaping borrows.
+fn compute_record_liveness(
+    function: &CheckedFunction,
+    module: &CheckedModule,
+) -> (BTreeMap<SpanKey, BTreeSet<usize>>, BTreeSet<usize>) {
+    struct Walker<'a> {
+        module: &'a CheckedModule,
+        live_after_record: BTreeMap<SpanKey, BTreeSet<usize>>,
+        duplicate_records: BTreeSet<SpanKey>,
+        escaping_borrows: BTreeSet<usize>,
+        ensures_live: BTreeSet<usize>,
+        loop_live: Vec<BTreeSet<usize>>,
+        depth: usize,
+    }
+
+    impl<'a> Walker<'a> {
+        fn record_borrow(&mut self, expr: &TypedExpr, escapes: bool) {
+            if escapes
+                && let TypedExprKind::Borrow(target, _) = &expr.kind
+                && let Some(id) = named(target)
+            {
+                self.escaping_borrows.insert(id);
+            }
+        }
+
+        fn walk(&mut self, expr: &TypedExpr, live: &mut BTreeSet<usize>, borrow_escapes: bool) {
+            if self.depth > crate::syntax::MAX_NESTING {
+                return;
+            }
+            self.depth += 1;
+            use TypedExprKind::*;
+            match &expr.kind {
+                Local(id) => {
+                    live.insert(*id);
+                }
+                Borrow(target, _) => {
+                    self.record_borrow(expr, borrow_escapes);
+                    self.walk(target, live, true);
+                }
+                Block { bindings, result } => {
+                    self.walk(result, live, true);
+                    for (local, value) in bindings.iter().rev() {
+                        let is_contract_result = local.name == "$contract.result"
+                            && local.provenance == crate::syntax::Provenance::Generated;
+                        let saved_ensures = if is_contract_result {
+                            Some(std::mem::replace(&mut self.ensures_live, live.clone()))
+                        } else {
+                            None
+                        };
+                        live.remove(&local.id);
+                        self.walk(value, live, true);
+                        if let Some(prev) = saved_ensures {
+                            self.ensures_live = prev;
+                        }
+                    }
+                }
+                If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => {
+                    let mut then_live = live.clone();
+                    self.walk(then_branch, &mut then_live, true);
+                    self.walk(else_branch, live, true);
+                    live.extend(then_live);
+                    self.walk(condition, live, true);
+                }
+                Match(m) => {
+                    let mut joined = BTreeSet::new();
+                    for arm in &m.arms {
+                        let mut arm_live = live.clone();
+                        self.walk(&arm.body, &mut arm_live, true);
+                        if let Some(guard) = &arm.guard {
+                            self.walk(guard, &mut arm_live, true);
+                        }
+                        for alt in &arm.alternatives {
+                            for (binding, projection) in alt.bindings.iter().rev() {
+                                arm_live.remove(&binding.id);
+                                self.walk(projection, &mut arm_live, true);
+                            }
+                            for step in alt.steps.iter().rev() {
+                                match step {
+                                    PatternStep::Test(cond) => self.walk(cond, &mut arm_live, true),
+                                    PatternStep::Bind(local, value) => {
+                                        arm_live.remove(&local.id);
+                                        self.walk(value, &mut arm_live, true);
+                                    }
+                                }
+                            }
+                        }
+                        joined.extend(arm_live);
+                    }
+                    *live = joined;
+                    live.remove(&m.local.id);
+                    self.walk(&m.value, live, true);
+                }
+                While { condition, body } => {
+                    collect_mentioned_locals(condition, live);
+                    collect_mentioned_locals(body, live);
+                    self.loop_live.push(live.clone());
+                    self.walk(body, live, true);
+                    self.walk(condition, live, true);
+                    self.loop_live.pop();
+                }
+                ForRange(fr) => {
+                    collect_mentioned_locals(&fr.body, live);
+                    self.loop_live.push(live.clone());
+                    self.walk(&fr.body, live, true);
+                    self.loop_live.pop();
+                    live.remove(&fr.local.id);
+                    self.walk(&fr.finish, live, true);
+                    self.walk(&fr.step, live, true);
+                    self.walk(&fr.start, live, true);
+                }
+                ForEach(fe) => {
+                    collect_mentioned_locals(&fe.body, live);
+                    self.loop_live.push(live.clone());
+                    self.walk(&fe.body, live, true);
+                    self.loop_live.pop();
+                    live.remove(&fe.local.id);
+                    self.walk(&fe.source, live, true);
+                }
+                Try(handled) => {
+                    collect_mentioned_locals(&handled.handler, live);
+                    if let Some(finally) = &handled.finally {
+                        collect_mentioned_locals(finally, live);
+                        self.walk(finally, live, true);
+                    }
+                    self.walk(&handled.handler, live, true);
+                    self.walk(&handled.body, live, true);
+                }
+                Return(value) => {
+                    *live = self.ensures_live.clone();
+                    self.walk(value, live, true);
+                }
+                Break | Continue => {
+                    if let Some(enclosing) = self.loop_live.last() {
+                        live.extend(enclosing.iter().copied());
+                    }
+                }
+                Record(fields) => {
+                    let rec_key = key(expr.span);
+                    if self.live_after_record.contains_key(&rec_key) {
+                        self.duplicate_records.insert(rec_key);
+                    } else if facts::stays_in_slot(&expr.ty, self.module) {
+                        self.live_after_record.insert(rec_key, live.clone());
+                    }
+                    for (_, field) in fields.iter().rev() {
+                        self.walk(field, live, true);
+                    }
+                }
+                Assign(place, value) => {
+                    self.walk(place, live, true);
+                    self.walk(value, live, true);
+                }
+                RecordUpdate { base, fields } => {
+                    if last_use::is_llvm_place(base, self.module) {
+                        self.walk(base, live, true);
+                        for (_, field) in fields.iter().rev() {
+                            self.walk(field, live, true);
+                        }
+                    } else {
+                        for (_, field) in fields.iter().rev() {
+                            self.walk(field, live, true);
+                        }
+                        self.walk(base, live, true);
+                    }
+                }
+                Call(callee, args) => {
+                    let arg_escapes = expr.ty.carries_loans(&self.module.types());
+                    for arg in args.iter().rev() {
+                        self.walk(arg, live, arg_escapes);
+                    }
+                    self.walk(callee, live, true);
+                }
+                Binary(BinaryOp::Pipe, arg, callee) => {
+                    let arg_escapes = expr.ty.carries_loans(&self.module.types());
+                    self.walk(callee, live, true);
+                    self.walk(arg, live, arg_escapes);
+                }
+                _ => {
+                    for child in expr.children().into_iter().rev() {
+                        self.walk(child, live, true);
+                    }
+                }
+            }
+            self.depth -= 1;
+        }
+    }
+
+    let mut walker = Walker {
+        module,
+        live_after_record: BTreeMap::new(),
+        duplicate_records: BTreeSet::new(),
+        escaping_borrows: BTreeSet::new(),
+        ensures_live: BTreeSet::new(),
+        loop_live: Vec::new(),
+        depth: 0,
+    };
+    let mut live = BTreeSet::new();
+    walker.walk(&function.body, &mut live, true);
+    for dup in &walker.duplicate_records {
+        walker.live_after_record.remove(dup);
+    }
+    (walker.live_after_record, walker.escaping_borrows)
 }
 
 /// PM34: records the highest binding position (`pos`, with `n` for `result`) mentioning each local.
