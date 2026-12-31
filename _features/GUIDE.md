@@ -2490,6 +2490,15 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   3. **[E40](_completed/E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)**（承認済み D1〜D3）: 標準 OS・ソケット・コンソール入出力 API を直接実行 `io def` と共有借用引数へ統一し、旧 `do!` / `let!` 記述に対する `E1040`（`migrated_direct_io_call`）と `tsuzuri fix` の `Certain` 1 ラウンド自動書き換えを提供する。
   4. **[E41](_completed/E41-tooling-doc-api-diff-kg-lsp-for-io-def.md)**（承認済み D1）: `doc`・`api-diff`・`kg`・`find`・LSP・`guide`・VS Code 拡張を `io def` / `io (...)` に対応させる。
 
+### D-82 Git SHA-256 対応・事前解析 .tzlib・事前コンパイル .tzmod・クローズド配布 .tzapi の導入（E42〜E45）
+
+- **経緯**: 2026-12-31、SHA-256 オブジェクト形式を採用する Git リポジトリ（64 桁コミットハッシュ）の依存解決失敗を解消すると同時に、`.tzlib` ソースパッケージの利点（単一ファイル配布・決定論性・ターゲット独立性）を維持したまま大規模依存のコールドコンパイル時間・コード生成再実行・ソースコード秘匿の課題を解決するため、先行修正と Phase 1・Phase 2 の 4 チケット（E42〜E45）を起票・実装した。
+- **決定した方針（すべて利用者承認済み）**:
+  1. **[E42](_completed/E42-git-sha256-object-format-dependencies.md)（先行修正）**: `Tsuzuri.toml`・`Tsuzuri.lock`・レジストリ索引 `index/<name>.json`・`tsuzuri fetch`・`tsuzuri publish --git --rev` で、従来の 40 桁 SHA-1 に加えて 64 桁 SHA-256 の小文字 16 進 Git コミットハッシュを受理し、同一リポジトリ内での混在を防ぎつつ後方互換性を維持する。
+  2. **[E43](_completed/E43-tzlib-preanalyzed-ast-and-summary-sections.md)（Phase 1）**: `.tzlib` のフォーマットをバージョン 2 へ拡張し、任意のオプションセクションとして決定論的かつホスト独立な事前解析 AST パック（`tag = 1`、`syntax_codec` ベース）と構文到達可能性サマリ（`tag = 2`、`TzlibSummary`）を同梱する。既存のバージョン 1 読込と `content_sha256` 算出仕様は維持される。
+  3. **[E44](_completed/E44-tzmod-precompiled-target-module-sidecar.md)（Phase 2a）**: ターゲット固有の事前コンパイル済みモジュールサイドカー `.tzmod`（マジック `TZMOD\0\0\x01`、`tsuzuri build --emit tzmod`）を導入する。依存指定での明示的な `tzmod = "..."` または隣接 `.tzmod` の自動検出により、`compile_split_units` の専用コード生成単位（CGU）へ直接供給され、ABI・バージョン・内容ハッシュの不一致時は `.tzlib` からの通常コンパイルへフォールバックされる。
+  4. **[E45](_completed/E45-tzapi-closed-distribution-inlinable-and-opaque-types.md)（Phase 2b）**: 本体公開を明示的に許可する `@inlinable` 属性（最適化ヒント `@inline` とは独立し、非公開宣言や `@opaque` 内部表現の参照を禁止する）、モノモーフィック公開 `record` / `union` の内部フィールドおよびバリアントをパッケージ外から秘匿する `@opaque` 属性、およびクローズド配布形式 `.tzapi`（マジック `TZAPI\0\0\x01`、`tsuzuri build --emit tzapi`）を導入する。`.tzapi` ではジェネリック関数・`const def`・`.tc` ビルダは `@inlinable` 付き宣言のみ許可され（未指定は `E1011`）、実効所有権（`SavedDeclOwnership`）・`[capabilities]`（`E1036`）・`audit`（`W1010`）の検査コントラクトと必須 `.tzmod` リンク（LLVM バックエンド）を維持する。
+
 ## 10. 完了の定義（全チケット共通）
 
 - [ ] 仕様どおりに動作し、仕様外の入力は安定した診断コードで拒否される。
