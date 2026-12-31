@@ -210,13 +210,20 @@ def list_match :: own [|i64|] -> i64 = \\xs ->
 ";
     for wasm in [false, true] {
         let (_, [_, proven, _]) = compile_all(source, Edition::E2026, wasm);
-        for name in ["partial_for", "guarded", "list_match"] {
+        for name in ["partial_for", "list_match"] {
             let body = function_body(&proven, name);
             assert!(
                 body.contains("call void @llvm.trap()"),
                 "{name} wasm={wasm} must keep trap in proven mode:\n{body}"
             );
         }
+        // PS22 (FP-E06): an exhaustive guarded match lowers via a decision-tree switch
+        // with an unreachable default and direct guard fall-through to `Circle r -> r + 1`.
+        let body = function_body(&proven, "guarded");
+        assert!(
+            !body.contains("call void @llvm.trap()"),
+            "guarded wasm={wasm} must omit trap in proven mode:\n{body}"
+        );
     }
 }
 

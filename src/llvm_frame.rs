@@ -600,8 +600,12 @@ impl FunctionEmitter<'_, '_> {
         expr
     }
 
-    fn is_param_local(expr: &TypedExpr, param_id: usize) -> bool {
-        let mut current = Self::unwrap_trivial_block(expr);
+    fn is_param_local(expr: &TypedExpr, param_id: usize, param_ty: &Type) -> bool {
+        let top = Self::unwrap_trivial_block(expr);
+        if top.ty != *param_ty {
+            return false;
+        }
+        let mut current = top;
         loop {
             match &current.kind {
                 TypedExprKind::Borrow(inner, _)
@@ -675,7 +679,7 @@ impl FunctionEmitter<'_, '_> {
             return None;
         };
         let count_param = function.parameters.first()?;
-        if !Self::is_param_local(length, count_param.id) {
+        if !Self::is_param_local(length, count_param.id, &count_param.ty) {
             return None;
         }
         match function.parameters.as_slice() {
@@ -700,7 +704,7 @@ impl FunctionEmitter<'_, '_> {
             }
             [_count, second] => {
                 let init_expr = Self::unwrap_trivial_block(initializer);
-                if Self::is_param_local(init_expr, second.id) {
+                if Self::is_param_local(init_expr, second.id, &second.ty) {
                     return Some(ArrayConstructorKind::Init);
                 }
                 let TypedExprKind::Closure(lambda_id, captures) = &init_expr.kind else {
@@ -709,15 +713,19 @@ impl FunctionEmitter<'_, '_> {
                 let [capture] = captures.as_slice() else {
                     return None;
                 };
-                if !Self::is_param_local(capture, second.id) {
+                if !Self::is_param_local(capture, second.id, &second.ty) {
                     return None;
                 }
                 let lambda_fn = self.module.functions.get(*lambda_id)?;
                 if lambda_fn.capture_count != 1 || lambda_fn.parameters.len() != 2 {
                     return None;
                 }
-                Self::is_param_local(&lambda_fn.body, lambda_fn.parameters[0].id)
-                    .then_some(ArrayConstructorKind::Fill)
+                Self::is_param_local(
+                    &lambda_fn.body,
+                    lambda_fn.parameters[0].id,
+                    &lambda_fn.parameters[0].ty,
+                )
+                .then_some(ArrayConstructorKind::Fill)
             }
             _ => None,
         }

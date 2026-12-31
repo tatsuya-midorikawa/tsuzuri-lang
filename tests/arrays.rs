@@ -1265,7 +1265,7 @@ test "values" =
         .unwrap();
         for (name, clones, loops) in [
             ("maps_function", 0, 1),
-            ("piped_function", 1, 1),
+            ("piped_function", 0, 1),
             ("maps_input", 0, 2),
             ("folder_takes_input", 0, 1),
         ] {
@@ -1583,11 +1583,11 @@ test "3. non-fused chains preserve results and allocate expected intermediates" 
     // mapped = [2,4,6,8,10,12,14,16,18,20], 100/x > 5 keeps x <= 16 -> [2,4,6,8,10,12,14,16], sum = 72
     Test.equal (ref 72i64) (ref r_silent_map)
 
-    // Dropping intermediate element (string) does not fuse with following map
+    // PS08 (FP-D10): non-Copy string elements without user Drop now fuse cleanly with zero leaks.
     let s2 = Alloc.snapshot ()
     let r_drop_mid = (ref xs) |> Array.map (\x -> "0123456789abcdef_0123456789abcdef_" + str x) |> Array.map (\s -> s.length) |> Array.fold (\a x -> a + x) 0i64
     let u2 = Alloc.since s2
-    Test.is_true (u2.allocs >= 1)
+    Test.equal (ref u2.allocs) (ref u2.frees)
     Test.equal (ref 351i64) (ref r_drop_mid)
 
     // Impure (Debug.trace) filter does not fuse at all
@@ -1661,7 +1661,9 @@ def main :: unit -> i32 = \() ->
         }
     }
 
-    // WASM limited heap (D2): filter_pipeline_kernel is NOT fused; map_map_kernel IS fused with 2 heap_fits checks
+    // WASM limited heap (D2 + PS08): `Array.map |> Array.filter` fuses with a pre-loop
+    // `WasmHeapFits` check while the growing `filter` builder (`Vec.push_mut` / `Vec.to_array`)
+    // is NOT eliminated (E7); `map_map_kernel` fuses with 2 `heap_fits` checks.
     {
         let wasm_limited = llvm::EmitOptions {
             entry: llvm::Entry::Console,
@@ -1681,11 +1683,10 @@ def main :: unit -> i32 = \() ->
             .next()
             .unwrap();
         assert!(
-            fp_body.matches("@tz.alloc(").count() >= 2
-                && (fp_body.contains("@tz.desc.Array.")
-                    || fp_body.contains("@tz.fn.Array.")
-                    || fp_body.contains("@tz.specialized.")),
-            "WASM limited heap must NOT fuse filter_pipeline_kernel:\n{fp_body}"
+            fp_body.contains("@tz.builtin.$wasm.__heap_fits.")
+                && fp_body.contains("@tz.fn.$builtin.Vec.push_mut.")
+                && fp_body.contains("@tz.fn.$builtin.Vec.to_array."),
+            "WASM limited heap must keep pre-loop heap_fits and growing Vec builder in filter_pipeline_kernel:\n{fp_body}"
         );
         let mm_body = ir
             .split("@tz.fn.Main.map_map_kernel(")

@@ -743,6 +743,148 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("insertvalue %tz.list {list}, i64 {length}, 1"))
     }
 
+    /// PS22 / FP-E15: single-chunk fast path for popping `count >= 1` elements from the front of
+    /// `(head, length)`, where `length >= count`. When `live > count` (at least one element
+    /// remains in `head`), drops the `count` popped slots directly and advances the length by
+    /// `count` without freeing chunks or loading chunk links. Falls back to `count` calls to
+    /// `list_pop_front` when crossing or finishing the first chunk.
+    pub(super) fn list_pop_front_n(
+        &mut self,
+        element: &Type,
+        head: &str,
+        length: &str,
+        count: usize,
+    ) -> String {
+        debug_assert!(count >= 1);
+        if count == 1 {
+            return self.list_pop_front(element, head, length);
+        }
+        let rest = self.list_load_field(element, head, 1);
+        let live = self.value(format!("sub i64 {length}, {rest}"));
+        let same_chunk = self.value(format!("icmp ugt i64 {live}, {count}"));
+        let fast = self.label();
+        let slow = self.label();
+        let done = self.label();
+        self.branch(&same_chunk, &fast, &slow);
+
+        self.begin(&fast);
+        if element.needs_drop(&self.module.types()) {
+            let capacity = self.list_load_field(element, head, 2);
+            let first = self.value(format!("sub i64 {capacity}, {live}"));
+            let elem_ty = self.ty(element);
+            for offset in 0..count {
+                let slot = if offset == 0 {
+                    first.clone()
+                } else {
+                    self.value(format!("add i64 {first}, {offset}"))
+                };
+                let pointer = self.list_slot(element, head, &slot);
+                let previous = self.value(format!("load {elem_ty}, ptr {pointer}"));
+                self.drop_value(element, &previous);
+            }
+        }
+        let new_length = self.value(format!("sub i64 {length}, {count}"));
+        let fast_list = self.value(format!(
+            "insertvalue %tz.list zeroinitializer, ptr {head}, 0"
+        ));
+        let fast_list = self.value(format!(
+            "insertvalue %tz.list {fast_list}, i64 {new_length}, 1"
+        ));
+        let fast_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&slow);
+        let mut cur_head = head.to_owned();
+        let mut cur_length = length.to_owned();
+        let mut slow_list = String::new();
+        for step in 0..count {
+            slow_list = self.list_pop_front(element, &cur_head, &cur_length);
+            if step + 1 < count {
+                cur_head = self.value(format!("extractvalue %tz.list {slow_list}, 0"));
+                cur_length = self.value(format!("extractvalue %tz.list {slow_list}, 1"));
+            }
+        }
+        let slow_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&done);
+        self.value(format!(
+            "phi %tz.list [ {fast_list}, %{fast_end} ], [ {slow_list}, %{slow_end} ]"
+        ))
+    }
+
+    /// PS22 / FP-E15: single-chunk fast path for extracting the addresses of the first `count >= 2`
+    /// elements (and optionally the tail view descriptor at depth `count`) of `(head, length)`,
+    /// where `length >= count`. When `live >= count`, computes all `count` element addresses
+    /// directly in `head` (and computes the tail chunk branchlessly via `select`), avoiding
+    /// per-element `list_locate` and `list_skip` loops.
+    pub(super) fn list_cons_head_pointers(
+        &mut self,
+        element: &Type,
+        head: &str,
+        length: &str,
+        count: usize,
+        need_tail_view: bool,
+    ) -> (Vec<String>, Option<String>) {
+        debug_assert!(count >= 2);
+        let rest = self.list_load_field(element, head, 1);
+        let live = self.value(format!("sub i64 {length}, {rest}"));
+        let same_chunk = self.value(format!("icmp uge i64 {live}, {count}"));
+        let fast = self.label();
+        let slow = self.label();
+        let done = self.label();
+        self.branch(&same_chunk, &fast, &slow);
+
+        self.begin(&fast);
+        let capacity = self.list_load_field(element, head, 2);
+        let first = self.value(format!("sub i64 {capacity}, {live}"));
+        let mut fast_ptrs = Vec::with_capacity(count);
+        for offset in 0..count {
+            let slot = if offset == 0 {
+                first.clone()
+            } else {
+                self.value(format!("add i64 {first}, {offset}"))
+            };
+            fast_ptrs.push(self.list_slot(element, head, &slot));
+        }
+        let fast_tail = need_tail_view.then(|| {
+            let remaining = self.value(format!("sub i64 {length}, {count}"));
+            let exhausted = self.value(format!("icmp eq i64 {live}, {count}"));
+            let next = self.value(format!("load ptr, ptr {head}"));
+            let tail_head = self.value(format!("select i1 {exhausted}, ptr {next}, ptr {head}"));
+            let list = self.value(format!(
+                "insertvalue %tz.list zeroinitializer, ptr {tail_head}, 0"
+            ));
+            self.value(format!("insertvalue %tz.list {list}, i64 {remaining}, 1"))
+        });
+        let fast_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&slow);
+        let mut slow_ptrs = Vec::with_capacity(count);
+        for offset in 0..count {
+            let idx = offset.to_string();
+            slow_ptrs.push(self.list_locate(element, head, length, &idx));
+        }
+        let slow_tail = need_tail_view.then(|| self.list_skip(element, head, length, count));
+        let slow_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&done);
+        let mut ptrs = Vec::with_capacity(count);
+        for (fast_ptr, slow_ptr) in fast_ptrs.into_iter().zip(slow_ptrs) {
+            ptrs.push(self.value(format!(
+                "phi ptr [ {fast_ptr}, %{fast_end} ], [ {slow_ptr}, %{slow_end} ]"
+            )));
+        }
+        let tail = fast_tail.zip(slow_tail).map(|(fast_t, slow_t)| {
+            self.value(format!(
+                "phi %tz.list [ {fast_t}, %{fast_end} ], [ {slow_t}, %{slow_end} ]"
+            ))
+        });
+        (ptrs, tail)
+    }
+
     /// Drops every element of the list `value` in order and frees its chunks: an outer loop over
     /// the chunks and an inner one over their live slots. A chunk's link is read before it is
     /// freed.
