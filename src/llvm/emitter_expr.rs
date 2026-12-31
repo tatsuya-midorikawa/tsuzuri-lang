@@ -885,7 +885,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.value(format!("call {result} @{symbol}(ptr {data}, i64 {length})"));
                 self.instruction(format!("ret {result} {value}"));
             }
-        } else if !self.compact_body() {
+        } else if !self.array_specialized_body() && !self.compact_body() {
             self.tail(&self.function.body);
         }
     }

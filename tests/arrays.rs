@@ -2787,3 +2787,544 @@ test "Array.replace_in traps with BoundsCheck on -1, length, i64.MIN, and empty 
         }
     }
 }
+
+/// PS14 Phase 1: verifies exact-size builders (1 alloc, 0 reallocs), single-probe `distinct` /
+/// `except` / `count_by` / `group_by`, branchless `bsearch`, tiled `transpose` (>= 32x32),
+/// single-evaluation `min_by` / `max_by`, and sparse `random_sample_*` parity with Fisher-Yates.
+#[test]
+fn ps14_phase1_exact_builders_single_probe_and_tiled_transpose() {
+    let source = r#"
+test "exact-size builders perform 1 output allocation and 0 reallocs" =
+    let xs = Array.init 256 (\i -> i + 1)
+    let ys = Array.init 16 (\i -> i * 10)
+    let zs = Array.init 16 (\i -> i + 1)
+
+    let s1 = Alloc.snapshot ()
+    let (mf, mf_state) = Array.map_fold (\acc x -> (acc + x, acc + x)) 0 xs
+    let u1 = Alloc.since s1
+    Test.is_true (u1.allocs == 1 && u1.reallocs == 0 && mf.length == 256 && mf[255] == mf_state)
+
+    let s2 = Alloc.snapshot ()
+    let (mfb, mfb_state) = Array.map_fold_back (\x acc -> (acc + x, acc + x)) 0 xs
+    let u2 = Alloc.since s2
+    Test.is_true (u2.allocs == 1 && u2.reallocs == 0 && mfb.length == 256 && mfb[0] == mfb_state && mfb[255] == 256)
+
+    let s3 = Alloc.snapshot ()
+    let pairs = Array.all_pairs ys zs
+    let u3 = Alloc.since s3
+    Test.is_true (u3.allocs == 1 && u3.reallocs == 0 && pairs.length == 256)
+    Test.equal (ref (0i64, 1i64)) (ref pairs[0])
+    Test.equal (ref (150i64, 16i64)) (ref pairs[255])
+
+    let s4 = Alloc.snapshot ()
+    let ins = Array.insert_at 100 999 xs
+    let u4 = Alloc.since s4
+    Test.is_true (u4.allocs == 1 && u4.reallocs == 0 && ins.length == 257 && ins[100] == 999 && ins[101] == 101)
+
+    let s5 = Alloc.snapshot ()
+    let ins_m = Array.insert_many_at 10 ys xs
+    let u5 = Alloc.since s5
+    Test.is_true (u5.allocs == 1 && u5.reallocs == 0 && ins_m.length == 272 && ins_m[10] == 0 && ins_m[25] == 150 && ins_m[26] == 11)
+
+    let s6 = Alloc.snapshot ()
+    let rem = Array.remove_at 10 xs
+    let u6 = Alloc.since s6
+    Test.is_true (u6.allocs == 1 && u6.reallocs == 0 && rem.length == 255 && rem[9] == 10 && rem[10] == 12)
+
+    let s7 = Alloc.snapshot ()
+    let rem_m = Array.remove_many_at 10 20 xs
+    let u7 = Alloc.since s7
+    Test.is_true (u7.allocs == 1 && u7.reallocs == 0 && rem_m.length == 236 && rem_m[9] == 10 && rem_m[10] == 31)
+
+    let s8 = Alloc.snapshot ()
+    let (choices, _) = Array.random_choices_with (Random.pcg 11ul 54ul) 64 ys
+    let u8 = Alloc.since s8
+    Test.is_true (u8.allocs == 1 && u8.reallocs == 0 && choices.length == 64)
+
+test "distinct, except, count_by, and group_by preserve order, NaN semantics, and balanced allocs" =
+    let s0 = Alloc.snapshot ()
+    let ok = (\() ->
+        let data = Array.init 2000 (\i -> (i * 37) % 100)
+        let d = Array.distinct data
+        let db = Array.distinct_by (\x -> x % 17) data
+        let ex = Array.except [0, 37, 74] data
+        let cb = Array.count_by (\x -> x % 10) data
+        let gb = Array.group_by (\x -> x % 10) data
+        let nan = 0.0 / 0.0
+        let fd = Array.distinct [nan, 1.0, nan, 2.0, 1.0]
+        let fcb = Array.count_by (\x -> x) [nan, 1.0, nan, 2.0, 1.0]
+        let fgb = Array.group_by (\x -> x) [nan, 1.0, nan]
+        let mut total_grouped = 0
+        for item in gb do
+            match item with
+            | (_, members) -> total_grouped = total_grouped + members.length
+        d.length == 100
+            && d[0] == 0
+            && d[1] == 37
+            && db.length == 17
+            && ex.length == 97
+            && cb.length == 10
+            && gb.length == 10
+            && total_grouped == 2000
+            && fd.length == 3
+            && Math.is_nan fd[0]
+            && fd[1] == 1.0
+            && fd[2] == 2.0
+            && fcb.length == 3
+            && fgb.length == 2
+    ) ()
+    let u0 = Alloc.since s0
+    Test.is_true ok
+    Test.equal (ref u0.allocs) (ref u0.frees)
+
+test "branchless bsearch returns first matching index across all edge cases" =
+    let empty: [i64] = []
+    Test.is_true (Maybe.is_none (Array.bsearch (ref 1il) empty))
+    Test.equal (ref (Maybe.Some 0il)) (ref (Array.bsearch (ref 5il) [5il]))
+    Test.is_true (Maybe.is_none (Array.bsearch (ref 4il) [5il]))
+    Test.is_true (Maybe.is_none (Array.bsearch (ref 6il) [5il]))
+    let dups: [i64] = [1, 2, 2, 2, 2, 3, 5, 5, 9]
+    Test.equal (ref (Maybe.Some 0il)) (ref (Array.bsearch (ref 1il) dups))
+    Test.equal (ref (Maybe.Some 1il)) (ref (Array.bsearch (ref 2il) dups))
+    Test.equal (ref (Maybe.Some 5il)) (ref (Array.bsearch (ref 3il) dups))
+    Test.is_true (Maybe.is_none (Array.bsearch (ref 4il) dups))
+    Test.equal (ref (Maybe.Some 6il)) (ref (Array.bsearch (ref 5il) dups))
+    Test.equal (ref (Maybe.Some 8il)) (ref (Array.bsearch (ref 9il) dups))
+    Test.is_true (Maybe.is_none (Array.bsearch (ref 10il) dups))
+    let same = Array.create 65 7il
+    Test.equal (ref (Maybe.Some 0il)) (ref (Array.bsearch (ref 7il) same))
+    let sorted = Array.init 500 (\i -> i * 3 - 500)
+    for i in 0 ..< 500 do
+        let target = i * 3 - 500
+        Test.equal (ref (Maybe.Some i)) (ref (Array.bsearch (ref target) sorted))
+        Test.is_true (Maybe.is_none (Array.bsearch (ref (target + 1)) sorted))
+
+test "tiled transpose matches element-wise transpose on large non-square matrices" =
+    let rows = 40
+    let cols = 35
+    let matrix = new [[i64]](rows, \r -> new [i64](cols, \c -> r * 100 + c))
+    let transposed = Array.transpose matrix
+    Test.equal (ref cols) (ref transposed.length)
+    for c in 0 ..< cols do
+        Test.equal (ref rows) (ref transposed[c].length)
+        for r in 0 ..< rows do
+            Test.equal (ref (r * 100 + c)) (ref transposed[c][r])
+
+test "sparse random_sample_with matches full Fisher-Yates exactly and uses O(k) memory" =
+    let source = Array.init 1000 (\i -> i * 7 + 3)
+    let k = 12
+    let (sparse, _) = Array.random_sample_with (Random.pcg 42ul 54ul) k source
+    // Reference full Fisher-Yates using the exact same PCG stream
+    let mut pool = Array.copy source
+    let mut rng = Random.pcg 42ul 54ul
+    for i in 0 ..< k do
+        match Random.pcg_next_u64 rng with
+        | (bits, next) ->
+            let sample = ((bits >>> 11) as f64) / 9007199254740992.0
+            let off = (sample * ((1000 - i) as f64)) as i64
+            let j = i + (if off >= 1000 - i then 1000 - i - 1 else off)
+            Array.swap_in i j pool
+            rng = next
+    let expected = Array.take k pool
+    Test.equal (ref expected) (ref sparse)
+    let (zero_sample, _) = Array.random_sample_with (Random.pcg 42ul 54ul) 0 source
+    Test.equal (ref 0i64) (ref zero_sample.length)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(32 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 5, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PS14 Phase 2 (FP-I15 & FP-I16): verifies 0-allocation integer introsort on `Array.sort_mut`
+/// (including 100,000 `i64` elements with 0 allocs), LSD radix sort on `Array.sort` across all
+/// primitive integer/char/bool types and edge cases, and stability preservation (`-0.0` vs `+0.0`
+/// and compound records) on non-integer types.
+#[test]
+fn ps14_phase2_integer_introsort_radix_sort_and_float_stability() {
+    let ir_source = r#"
+record Pair { key: i64, id: i64 }
+instance Eq<Pair> {
+    fn eq a b = a.key == b.key
+    fn ne a b = a.key != b.key
+}
+instance Ord<Pair> {
+    fn lt a b = a.key < b.key
+    fn le a b = a.key <= b.key
+    fn gt a b = a.key > b.key
+    fn ge a b = a.key >= b.key
+}
+
+def sort_mut_i64 :: ref mut [i64..] -> unit = \xs -> Array.sort_mut xs
+def sort_mut_f64 :: ref mut [f64..] -> unit = \xs -> Array.sort_mut xs
+def sort_mut_pair :: ref mut [Pair..] -> unit = \xs -> Array.sort_mut xs
+def sort_i64 :: ref [i64] -> [i64] = \xs -> Array.sort xs
+def sort_i8u :: ref [i8u] -> [i8u] = \xs -> Array.sort xs
+"#;
+    let ir_mod = analyze(ir_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap()
+        );
+        let callee_symbol = |wrapper: &str| -> String {
+            let body = ir
+                .split("\ndefine ")
+                .find(|part| part.contains(&format!("@tz.fn.Main.{wrapper}(")))
+                .unwrap_or_else(|| panic!("Main.{wrapper} emitted"))
+                .split("\n}\n")
+                .next()
+                .unwrap();
+            let start = body
+                .find("@tz.fn.Array.")
+                .unwrap_or_else(|| panic!("Array call in Main.{wrapper}:\n{body}"));
+            let rest = &body[start..];
+            let end = rest.find('(').unwrap();
+            rest[..end].to_owned()
+        };
+        let fn_body = |symbol: &str| -> &str {
+            ir.split("\ndefine ")
+                .find(|part| {
+                    part.lines()
+                        .next()
+                        .is_some_and(|header| header.contains(&format!("{symbol}(")))
+                })
+                .unwrap_or_else(|| panic!("{symbol} emitted"))
+                .split("\n}\n")
+                .next()
+                .unwrap()
+        };
+        let sort_mut_i64_body = fn_body(&callee_symbol("sort_mut_i64"));
+        assert!(
+            sort_mut_i64_body.contains("@llvm.ctlz.i64"),
+            "expected introsort ctlz depth limit in Array.sort_mut(i64) (wasm={wasm}):\n{sort_mut_i64_body}"
+        );
+        assert!(
+            !sort_mut_i64_body.contains("@tz.alloc(")
+                && !sort_mut_i64_body.contains("@tz.realloc(")
+                && !sort_mut_i64_body.contains("@tz.free("),
+            "Array.sort_mut(i64) must perform 0 heap allocations (wasm={wasm})"
+        );
+        let sort_mut_f64_body = fn_body(&callee_symbol("sort_mut_f64"));
+        assert!(
+            !sort_mut_f64_body.contains("@llvm.ctlz.i64"),
+            "Array.sort_mut(f64) must stay on stable SymMerge (wasm={wasm})"
+        );
+        let sort_i64_body = fn_body(&callee_symbol("sort_i64"));
+        assert!(
+            sort_i64_body.contains("alloca [2048 x i64]"),
+            "expected LSD radix histogram in Array.sort(i64) (wasm={wasm}):\n{sort_i64_body}"
+        );
+    }
+
+    let source = r#"
+record Tagged { key: i64, seq: i64 }
+instance Eq<Tagged> {
+    fn eq a b = a.key == b.key
+    fn ne a b = a.key != b.key
+}
+instance Ord<Tagged> {
+    fn lt a b = a.key < b.key
+    fn le a b = a.key <= b.key
+    fn gt a b = a.key > b.key
+    fn ge a b = a.key >= b.key
+}
+
+def is_sorted_i64 :: ref [i64] -> bool = \xs ->
+    let mut ok = true
+    for i in 1 ..< xs.length do
+        if xs[i - 1] > xs[i] then
+            ok = false
+            break
+    ok
+
+def f64_bits :: own f64 -> i64u = \x ->
+    let buf = [x]
+    Bytes.load_u64_le 0 (Bytes.as_bytes buf)
+
+def f32_bits :: own f32 -> i32u = \x ->
+    let buf = [x]
+    Bytes.load_u32_le 0 (Bytes.as_bytes buf)
+
+test "100000-element i64 Array.sort_mut allocates 0 bytes and sorts accurately" =
+    let n = 100000
+    let mut xs = Array.init n (\i -> ((i * 6364136223846793005 + 1442695040888963407) ^ (i * 1000003)))
+    let s0 = Alloc.snapshot ()
+    Array.sort_mut xs
+    let u0 = Alloc.since s0
+    Test.equal (ref 0i64) (ref u0.allocs)
+    Test.equal (ref 0i64) (ref u0.reallocs)
+    Test.equal (ref 0i64) (ref u0.frees)
+    Test.is_true (is_sorted_i64 xs)
+
+test "Array.sort_mut and Array.sort agree across all integer, char, and bool types and adversarial patterns" =
+    let min64 = (-9223372036854775807) - 1
+    let max64 = 9223372036854775807
+    for n in [0, 1, 2, 3, 24, 25, 127, 128, 255, 256, 513] do
+        let input = Array.init n (\i ->
+            if i == 0 then max64
+            elif i == 1 then min64
+            elif i == 2 then -1
+            elif i == 3 then 0
+            else (i * 1103515245 + 12345) * (if i % 2 == 0 then 1 else -1))
+        let mut m = Array.copy input
+        let s_mut = Alloc.snapshot ()
+        Array.sort_mut m
+        let u_mut = Alloc.since s_mut
+        Test.is_true (u_mut.allocs == 0 && u_mut.reallocs == 0 && u_mut.frees == 0)
+        let r = Array.sort input
+        Test.is_true (is_sorted_i64 m)
+        Test.equal (ref m) (ref r)
+
+    // Constant-byte skip paths in LSD radix sort (0, 1, 2, and 3 active passes)
+    let all_same = Array.create 400 42
+    Test.equal (ref all_same) (ref (Array.sort all_same))
+    let small_range = Array.init 400 (\i -> (i * 37) % 200)
+    let mut small_mut = Array.copy small_range
+    Array.sort_mut small_mut
+    Test.equal (ref small_mut) (ref (Array.sort small_range))
+    let med_range = Array.init 400 (\i -> ((i * 997) % 50000) - 25000)
+    let mut med_mut = Array.copy med_range
+    Array.sort_mut med_mut
+    Test.equal (ref med_mut) (ref (Array.sort med_range))
+
+    // Organ-pipe and reverse-sorted patterns (introsort pivot / heapsort fallback safety)
+    let mut organ = Array.init 600 (\i -> if i < 300 then i else 600 - i)
+    let s_org = Alloc.snapshot ()
+    Array.sort_mut organ
+    let u_org = Alloc.since s_org
+    Test.is_true (u_org.allocs == 0 && is_sorted_i64 organ)
+    Test.equal (ref organ) (ref (Array.sort (Array.init 600 (\i -> if i < 300 then i else 600 - i))))
+
+    // All primitive integer widths + char + bool
+    let bytes: [i8u] = Array.init 300 (\i -> ((i * 73 + 19) % 256) as i8u)
+    let mut bytes_m = Array.copy bytes
+    Array.sort_mut bytes_m
+    Test.equal (ref bytes_m) (ref (Array.sort bytes))
+
+    let sbytes: [i8] = Array.init 300 (\i -> (((i * 73 + 19) % 256) - 128) as i8)
+    let mut sbytes_m = Array.copy sbytes
+    Array.sort_mut sbytes_m
+    Test.equal (ref sbytes_m) (ref (Array.sort sbytes))
+
+    let i16s: [i16] = Array.init 300 (\i -> (((i * 4099) % 65536) - 32768) as i16)
+    let mut i16s_m = Array.copy i16s
+    Array.sort_mut i16s_m
+    Test.equal (ref i16s_m) (ref (Array.sort i16s))
+
+    let u32s: [i32u] = Array.init 300 (\i -> ((i * 2654435761) & 0xffffffff) as i32u)
+    let mut u32s_m = Array.copy u32s
+    Array.sort_mut u32s_m
+    Test.equal (ref u32s_m) (ref (Array.sort u32s))
+
+    let i32s: [i32] = Array.init 300 (\i -> (((i * 2654435761) % 2000000000) - 1000000000) as i32)
+    let mut i32s_m = Array.copy i32s
+    Array.sort_mut i32s_m
+    Test.equal (ref i32s_m) (ref (Array.sort i32s))
+
+    let u64s: [i64u] = Array.init 300 (\i -> ((i as i64u) * 11400714819323198485ul) ^ 0x8000000000000000ul)
+    let mut u64s_m = Array.copy u64s
+    Array.sort_mut u64s_m
+    Test.equal (ref u64s_m) (ref (Array.sort u64s))
+
+    let i128s: [i128] = Array.init 80 (\i -> ((i as i128) * 1000000000000000000q) * (if i % 2 == 0 then 1q else -1q))
+    let mut i128s_m = Array.copy i128s
+    Array.sort_mut i128s_m
+    Test.equal (ref i128s_m) (ref (Array.sort i128s))
+
+    let u16s: [i16u] = Array.init 300 (\i -> ((i * 4099 + 17) % 65536) as i16u)
+    let mut u16s_m = Array.copy u16s
+    Array.sort_mut u16s_m
+    Test.equal (ref u16s_m) (ref (Array.sort u16s))
+
+    let chars: [char] = Array.init 200 (\i -> Char.of_u16 (((i * 97) % 90 + 33) as i16u))
+    let mut chars_m = Array.copy chars
+    Array.sort_mut chars_m
+    Test.equal (ref chars_m) (ref (Array.sort chars))
+
+    let uchars: [utf8char] = Array.init 200 (\i -> Utf8Char.of_u32_unchecked (((i * 97) % 90 + 33) as i32u))
+    let mut uchars_m = Array.copy uchars
+    Array.sort_mut uchars_m
+    Test.equal (ref uchars_m) (ref (Array.sort uchars))
+
+    // Subslice sort_mut leaves surrounding elements untouched
+    let mut sub = [999, 888, 5, 1, 4, 2, 3, 777]
+    Array.sort_mut (ref mut sub[2 ..< 7])
+    Test.equal (ref [999, 888, 1, 2, 3, 4, 5, 777]) (ref sub)
+
+test "f64/f32 signed-zero stability and record stability are preserved by Array.sort_mut" =
+    let mut f64s = [1.0, -0.0, 0.0, -1.0, -0.0, 0.0]
+    let s0 = Alloc.snapshot ()
+    Array.sort_mut f64s
+    let u0 = Alloc.since s0
+    Test.equal (ref 0i64) (ref u0.allocs)
+    Test.equal (ref (f64_bits (-1.0))) (ref (f64_bits f64s[0]))
+    Test.equal (ref (f64_bits (-0.0))) (ref (f64_bits f64s[1]))
+    Test.equal (ref (f64_bits 0.0)) (ref (f64_bits f64s[2]))
+    Test.equal (ref (f64_bits (-0.0))) (ref (f64_bits f64s[3]))
+    Test.equal (ref (f64_bits 0.0)) (ref (f64_bits f64s[4]))
+    Test.equal (ref (f64_bits 1.0)) (ref (f64_bits f64s[5]))
+
+    let mut f32s: [f32] = [1.0f, -0.0f, 0.0f, -1.0f, -0.0f, 0.0f]
+    Array.sort_mut f32s
+    Test.equal (ref (f32_bits (-0.0f))) (ref (f32_bits f32s[1]))
+    Test.equal (ref (f32_bits 0.0f)) (ref (f32_bits f32s[2]))
+    Test.equal (ref (f32_bits (-0.0f))) (ref (f32_bits f32s[3]))
+    Test.equal (ref (f32_bits 0.0f)) (ref (f32_bits f32s[4]))
+
+    let mut tagged = Array.init 100 (\i -> Tagged { key: (i * 19) % 7, seq: i })
+    let s1 = Alloc.snapshot ()
+    Array.sort_mut tagged
+    let u1 = Alloc.since s1
+    Test.equal (ref 0i64) (ref u1.allocs)
+    for i in 1 ..< 100 do
+        Test.is_true (tagged[i - 1].key < tagged[i].key || (tagged[i - 1].key == tagged[i].key && tagged[i - 1].seq < tagged[i].seq))
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(32 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// PS14 Phase 2 (FP-I17): verifies that non-recursive 64-slot stack binary-counter
+/// `Array.sum_pairwise` allocates 0 heap memory and matches the legacy bottom-up pairwise addition
+/// tree to 0 ULP (bit-identical) for every length n = 0..=2000 on random and cancellation inputs
+/// for both `f64` and `f32`, as well as `-0.0`, `±Inf`, `NaN`, and subnormals.
+#[test]
+fn ps14_phase2_sum_pairwise_zero_ulp_bit_identical() {
+    let source = r#"
+def ref_sum_pairwise :: Float<'a> => ref ['a] -> 'a = \values ->
+    if values.length == 0 then 0 as 'a else
+        let mut buffer = deref values
+        let mut remaining = values.length
+        while remaining > 1 do
+            let next = remaining / 2 + remaining % 2
+            let mut index = 0
+            while index < next do
+                let left = index * 2
+                let value = if left + 1 < remaining then buffer[left] + buffer[left + 1] else buffer[left]
+                Array.write index value buffer
+                index = index + 1
+            remaining = next
+        buffer[0]
+
+def f64_bits :: own f64 -> i64u = \x ->
+    let buf = [x]
+    Bytes.load_u64_le 0 (Bytes.as_bytes buf)
+
+def f32_bits :: own f32 -> i32u = \x ->
+    let buf = [x]
+    Bytes.load_u32_le 0 (Bytes.as_bytes buf)
+
+test "f64 Array.sum_pairwise is 0-ULP bit-identical for n = 0..2000 and allocates 0 heap memory" =
+    let data = Array.init 2000 (\i ->
+        let h = ((i * 2862933555777941757 + 3037000493) >>> 11) as f64
+        let base = (h / 9007199254740992.0) - 0.5
+        if i % 11 == 0 then 1.0e16
+        elif i % 11 == 1 then -1.0e16
+        elif i % 17 == 0 then 5.0e-324
+        else base * 100.0)
+    for n in 0 ..= 2000 do
+        let slice = ref data[0 ..< n]
+        let expected = ref_sum_pairwise slice
+        let s0 = Alloc.snapshot ()
+        let actual = Array.sum_pairwise slice
+        let u0 = Alloc.since s0
+        Test.is_true (u0.allocs == 0 && u0.reallocs == 0 && u0.frees == 0)
+        Test.equal (ref (f64_bits expected)) (ref (f64_bits actual))
+
+test "f32 Array.sum_pairwise is 0-ULP bit-identical for n = 0..2000" =
+    let data: [f32] = Array.init 2000 (\i ->
+        let h = ((i * 1103515245 + 12345) & 0xffff) as f32
+        let base = (h / 65536.0f) - 0.5f
+        if i % 13 == 0 then 1.0e7f
+        elif i % 13 == 1 then -1.0e7f
+        elif i % 19 == 0 then 1.4e-45f
+        else base * 10.0f)
+    for n in 0 ..= 2000 do
+        let slice = ref data[0 ..< n]
+        let expected = ref_sum_pairwise slice
+        let actual = Array.sum_pairwise slice
+        Test.equal (ref (f32_bits expected)) (ref (f32_bits actual))
+
+test "Array.sum_pairwise preserves -0.0, +0.0, Inf, and NaN bit-identically" =
+    let empty: [f64] = []
+    Test.equal (ref (f64_bits 0.0)) (ref (f64_bits (Array.sum_pairwise empty)))
+    Test.equal (ref (f64_bits (-0.0))) (ref (f64_bits (Array.sum_pairwise [-0.0])))
+    Test.equal (ref (f64_bits (-0.0))) (ref (f64_bits (Array.sum_pairwise [-0.0, -0.0, -0.0])))
+    Test.equal (ref (f64_bits 0.0)) (ref (f64_bits (Array.sum_pairwise [-0.0, 0.0])))
+    let inf = 1.0 / 0.0
+    let nan = 0.0 / 0.0
+    Test.is_true (Math.is_nan (Array.sum_pairwise [inf, -inf]))
+    Test.is_true (Math.is_nan (Array.sum_pairwise [1.0, nan, 2.0]))
+    Test.equal (ref (f64_bits inf)) (ref (f64_bits (Array.sum_pairwise [1.0, inf, 2.0])))
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(32 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

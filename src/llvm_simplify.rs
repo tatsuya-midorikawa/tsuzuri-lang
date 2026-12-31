@@ -6085,10 +6085,12 @@ fn is_emitter_recognised(function: &CheckedFunction) -> bool {
         .next()
         .unwrap_or(&function.name);
     match function.module.as_str() {
-        "Array" => matches!(
-            base,
-            "len" | "create" | "init" | "replicate" | "zero_create"
-        ),
+        "Array" => {
+            matches!(
+                base,
+                "len" | "create" | "init" | "replicate" | "zero_create"
+            ) || super::array_sort_specialization(function).is_some()
+        }
         "String" => {
             matches!(base, "len" | "split")
                 || super::strings::compact_replacement(function).is_some()
