@@ -5802,3 +5802,241 @@ test "PS09 empty fused map max traps" =
         }
     }
 }
+
+#[test]
+fn ps11_string_chars_hoist_split_fusion_find_swar_and_join_producers() {
+    let source = r#"
+@inline(never)
+def chars_count_upper :: ref string -> i64 = \text ->
+    String.chars text |> Array.count (\c -> Char.is_upper c)
+
+@inline(never)
+def chars_filter_upper_len :: ref string -> i64 = \text ->
+    let kept = String.chars text |> Array.filter (\c -> Char.is_upper c)
+    kept.length
+
+@inline(never)
+def chars_sum_codes :: ref string -> i64 = \text ->
+    String.chars text |> Array.fold (\acc c -> acc + (Char.to_u16 c as i64)) 0
+
+@inline(never)
+def iter_chars_count_upper :: ref string -> i64 = \text ->
+    Iter.chars text |> Iter.filter (\c -> Char.is_upper (deref c)) |> Iter.count
+
+@inline(never)
+def split_mapr_filter_sum :: ref string -> ref string -> i64 = \sep text ->
+    String.split sep text
+        |> Array.mapr (\w -> w.length)
+        |> Array.filter (\l -> l > 4)
+        |> Array.sum
+
+@inline(never)
+def split_foldr_count :: ref string -> ref string -> i64 = \sep text ->
+    String.split sep text |> Array.foldr (\acc w -> acc + w.length + 1) 0
+
+@inline(never)
+def split_ranges_sum :: ref string -> ref string -> i64 = \sep text ->
+    Iter.split_ranges sep text
+        |> Iter.map (\(a, b) -> b - a)
+        |> Iter.filter (\l -> deref l > 4)
+        |> Iter.fold (\acc l -> acc + l) 0
+
+@inline(never)
+def line_ranges_total :: ref string -> i64 = \text ->
+    Iter.lines_ranges text |> Iter.fold (\acc r -> match r with | (a, b) -> acc + (b - a)) 0
+
+@inline(never)
+def map_concat_nums :: ref [i64] -> string = \xs ->
+    Array.map (\v -> str v) xs |> String.concat
+
+@inline(never)
+def filter_map_join :: ref string -> ref [i64] -> string = \sep xs ->
+    xs |> Array.filter (\v -> v % 2 == 0) |> Array.map (\v -> str v) |> String.join sep
+
+@inline(never)
+def filter_map_concat :: ref [i64] -> string = \xs ->
+    xs |> Array.filter (\v -> v % 2 != 0) |> Array.map (\v -> str v) |> String.concat
+
+@inline(never)
+def iter_map_join :: ref string -> i64 -> string = \sep n ->
+    Iter.range 0 n |> Iter.map (\i -> str (i * 10)) |> Iter.to_array |> String.join sep
+
+@inline(never)
+def list_map_join :: ref string -> ref [|i64|] -> string = \sep ls ->
+    ls |> List.to_array |> Array.map (\v -> str (v + 1)) |> String.join sep
+
+@inline(never)
+def vec_builder_join :: ref string -> ref [i64] -> string = \sep xs ->
+    let mut out: Vec<string> = Vec.empty()
+    for i in 0 ..< xs.length do
+        if xs[i] > 0 then Vec.push_mut (str xs[i]) out
+    let parts = Vec.to_array out
+    String.join sep (ref parts)
+
+@inline(never)
+def iter_map_join_observable_drop :: ref string -> i64 -> i64 = \sep n ->
+    let shared = Arc.new 7il
+    let copy = Arc.share (ref shared)
+    let joined = Iter.range 0 n
+        |> Iter.map (\i -> str (i + deref (Arc.get (ref copy))))
+        |> Iter.to_array
+        |> String.join sep
+    joined.length * 10 + Arc.strong_count (ref shared)
+
+test "PS11 FP-K01/K04 String.chars and Iter.chars preserve Latin-1 and UTF-16 semantics with zero allocs" =
+    let ascii = "Hello WORLD 1234567890 ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let latin1 = "caf\u00e9 \u00c9CLAIR \u00ff"
+    let utf16 = "\u65e5\u672c\u8a9e A\ud83d\ude00Z"
+    let empty = ""
+
+    let s0 = Alloc.snapshot ()
+    let c1 = chars_count_upper (ref ascii)
+    let c2 = chars_filter_upper_len (ref ascii)
+    let c3 = iter_chars_count_upper (ref ascii)
+    let used0 = Alloc.since s0
+    Test.equal (ref used0.allocs) (ref used0.frees)
+    Test.equal (ref 32il) (ref c1)
+    Test.equal (ref 32il) (ref c2)
+    Test.equal (ref 32il) (ref c3)
+
+    // Latin-1 unsigned extension: 0xE9 = 233, 0xC9 = 201, 0xFF = 255.
+    Test.equal (ref 5il) (ref (chars_count_upper (ref latin1)))
+    let expected_latin1_sum = 99il + 97 + 102 + 233 + 32 + 201 + 67 + 76 + 65 + 73 + 82 + 32 + 255
+    Test.equal (ref expected_latin1_sum) (ref (chars_sum_codes (ref latin1)))
+
+    // UTF-16 + surrogate pair (0xD83D + 0xDE00) + empty.
+    Test.equal (ref 2il) (ref (chars_count_upper (ref utf16)))
+    Test.equal (ref 2il) (ref (chars_filter_upper_len (ref utf16)))
+    Test.equal (ref 2il) (ref (iter_chars_count_upper (ref utf16)))
+    let expected_utf16_sum = 0x65e5il + 0x672c + 0x8a9e + 32 + 65 + 0xd83d + 0xde00 + 90
+    Test.equal (ref expected_utf16_sum) (ref (chars_sum_codes (ref utf16)))
+    Test.equal (ref 0il) (ref (chars_count_upper (ref empty)))
+    Test.equal (ref 0il) (ref (chars_sum_codes (ref empty)))
+
+test "PS11 FP-K03/K04 String.split and Iter.split_ranges zero-alloc fast path and edge cases" =
+    let long_latin1 = String.repeat 12 "Alpha beta Gamma42 delta Epsilon7 zeta eta Theta "
+    let sp = " "
+    let s1 = Alloc.snapshot ()
+    let r_split = split_mapr_filter_sum (ref sp) (ref long_latin1)
+    let r_ranges = split_ranges_sum (ref sp) (ref long_latin1)
+    let r_foldr = split_foldr_count (ref sp) (ref long_latin1)
+    let used1 = Alloc.since s1
+    Test.equal (ref used1.allocs) (ref used1.frees)
+    // Per repeat: Alpha(5) + Gamma42(7) + delta(5) + Epsilon7(8) + Theta(5) = 30 -> 12 * 30 = 360.
+    Test.equal (ref 360il) (ref r_split)
+    Test.equal (ref 360il) (ref r_ranges)
+    Test.equal (ref (long_latin1.length + 1)) (ref r_foldr)
+
+    // Adjacent, leading, trailing, and empty string edge cases.
+    let comma = ","
+    let edges = ",alpha,,beta,gamma12,"
+    Test.equal (ref 12il) (ref (split_mapr_filter_sum (ref comma) (ref edges)))
+    Test.equal (ref 12il) (ref (split_ranges_sum (ref comma) (ref edges)))
+    Test.equal (ref (edges.length + 1)) (ref (split_foldr_count (ref comma) (ref edges)))
+
+    let empty = ""
+    Test.equal (ref 0il) (ref (split_mapr_filter_sum (ref comma) (ref empty)))
+    Test.equal (ref 0il) (ref (split_ranges_sum (ref comma) (ref empty)))
+    Test.equal (ref 1il) (ref (split_foldr_count (ref comma) (ref empty)))
+
+    // Empty separator splits between code units; multi-char separator and UTF-16 stay exact.
+    let abc = "abcdef"
+    Test.equal (ref 0il) (ref (split_mapr_filter_sum (ref empty) (ref abc)))
+    Test.equal (ref 12il) (ref (split_foldr_count (ref empty) (ref abc)))
+    let multi = "::"
+    let multi_text = "alpha::hi::epsilon7::"
+    Test.equal (ref 13il) (ref (split_mapr_filter_sum (ref multi) (ref multi_text)))
+    Test.equal (ref 13il) (ref (split_ranges_sum (ref multi) (ref multi_text)))
+    let wide = "\u3042,\u3044\u3046\u3048\u304a\u304b,\ud83d\ude00\ud83d\ude00\ud83d\ude00"
+    Test.equal (ref 11il) (ref (split_mapr_filter_sum (ref comma) (ref wide)))
+    Test.equal (ref 11il) (ref (split_ranges_sum (ref comma) (ref wide)))
+
+    // Iter.lines_ranges with \n and \r\n (zero allocs).
+    let lines = "first\r\nsecond\nthird\r\n"
+    let s2 = Alloc.snapshot ()
+    let lsum = line_ranges_total (ref lines)
+    let used2 = Alloc.since s2
+    Test.equal (ref 0il) (ref used2.allocs)
+    Test.equal (ref 16il) (ref lsum)
+
+test "PS11 FP-K11 String.join and String.concat fuse Array, filter, Iter, and List producers" =
+    let xs = [1il, 2, 3, 4, 5, 6]
+    let empty_xs: [i64] = []
+    let one_xs = [42il]
+    let comma = ","
+    let wide_sep = "\u3001"
+    let empty_sep = ""
+
+    Test.equal (ref "123456") (ref (map_concat_nums (ref xs)))
+    Test.equal (ref "") (ref (map_concat_nums (ref empty_xs)))
+    Test.equal (ref "2,4,6") (ref (filter_map_join (ref comma) (ref xs)))
+    Test.equal (ref "2\u30014\u30016") (ref (filter_map_join (ref wide_sep) (ref xs)))
+    Test.equal (ref "246") (ref (filter_map_join (ref empty_sep) (ref xs)))
+    Test.equal (ref "") (ref (filter_map_join (ref comma) (ref empty_xs)))
+    Test.equal (ref "42") (ref (filter_map_join (ref comma) (ref one_xs)))
+    Test.equal (ref "135") (ref (filter_map_concat (ref xs)))
+
+    Test.equal (ref "0,10,20,30") (ref (iter_map_join (ref comma) 4))
+    Test.equal (ref "0") (ref (iter_map_join (ref comma) 1))
+    Test.equal (ref "") (ref (iter_map_join (ref comma) 0))
+
+    let ls = [|10il, 20, 30|]
+    let empty_ls: [|i64|] = [||]
+    Test.equal (ref "11,21,31") (ref (list_map_join (ref comma) (ref ls)))
+    Test.equal (ref "11\u300121\u300131") (ref (list_map_join (ref wide_sep) (ref ls)))
+    Test.equal (ref "") (ref (list_map_join (ref comma) (ref empty_ls)))
+    let mixed = [-1il, 7, 0, 9]
+    Test.equal (ref "7,9") (ref (vec_builder_join (ref comma) (ref mixed)))
+    Test.equal (ref "") (ref (vec_builder_join (ref comma) (ref empty_xs)))
+    // E4 soundness: an iterator closure capturing `Arc` preserves drop timing before `strong_count`.
+    Test.equal (ref 51il) (ref (iter_map_join_observable_drop (ref comma) 3))
+"#;
+
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in [
+        "chars_count_upper",
+        "chars_filter_upper_len",
+        "chars_sum_codes",
+        "iter_chars_count_upper",
+        "split_mapr_filter_sum",
+        "split_foldr_count",
+        "split_ranges_sum",
+        "line_ranges_total",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must not allocate:\n{body}"
+        );
+    }
+    for name in ["split_mapr_filter_sum", "split_foldr_count"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            body.contains("bitcast <16 x i1>") && body.contains("@llvm.cttz.i64"),
+            "{name} must fuse String.split into deferred 64-byte SIMD scan loop:\n{body}"
+        );
+    }
+    assert!(
+        !fn_body(&ir, "map_concat_nums").contains("@tz.fn.String.concat"),
+        "map_concat_nums must fuse into streaming String.concat:\n{}",
+        fn_body(&ir, "map_concat_nums")
+    );
+    for name in [
+        "filter_map_join",
+        "filter_map_concat",
+        "iter_map_join",
+        "list_map_join",
+        "vec_builder_join",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            body.contains("@tz.builtin.$accum.__string_append"),
+            "{name} must fuse builder producer into $accum.__string_append:\n{body}"
+        );
+        assert!(
+            !body.contains("@tz.fn.String.join") && !body.contains("@tz.fn.String.concat"),
+            "{name} must not materialize intermediate [string] for String.join/concat:\n{body}"
+        );
+    }
+    run_all_modes(source);
+}

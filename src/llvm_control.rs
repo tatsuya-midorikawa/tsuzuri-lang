@@ -978,11 +978,18 @@ impl FunctionEmitter<'_, '_> {
     }
 
     pub(super) fn for_each(&mut self, local: &Local, source: &TypedExpr, body: &TypedExpr) {
-        let (collection, frames) = self.read_operand(source);
+        let (stable_string_slot, collection, frames) =
+            if let Some((slot, loaded)) = self.stable_string_place_load(source) {
+                (Some(slot), loaded, Vec::new())
+            } else {
+                let (v, f) = self.read_operand(source);
+                (None, v, f)
+            };
         // A temporary collection that a `return` or exception can escape must live in an outer
         // scope so body locals (which may borrow its elements for their `Drop`) drop before it
         // (GC59).
-        let scoped_source = (!self.is_place(source)
+        let scoped_source = (stable_string_slot.is_none()
+            && !self.is_place(source)
             && source.ty.needs_drop(&self.module.types())
             && (self.has_early_return || !self.try_targets.is_empty()))
         .then(|| {
@@ -997,7 +1004,11 @@ impl FunctionEmitter<'_, '_> {
             self.scopes.push(vec![Owned::temporary(&slot, &source.ty)]);
         });
         let word = self.string_word(&source.ty, &collection);
-        let data = self.string_data(&source.ty, &collection, &word);
+        let data = if let Some(slot) = &stable_string_slot {
+            self.string_data_from_ptr(slot, &collection, &word)
+        } else {
+            self.string_data(&source.ty, &collection, &word)
+        };
         let length = self.string_count(&source.ty, &word);
         self.borrowed_locals.insert(local.id);
         self.loop_items.insert(local.id);
@@ -1017,11 +1028,73 @@ impl FunctionEmitter<'_, '_> {
             // iteration (`ForEach` in ownership_control.rs).
             let latin1 = self.string_is_latin1(&word);
             let slot = self.slot(&local.ty);
-            self.array_loop_control(&length, |emitter, index, exit, advance| {
-                let pointer = emitter.string_unit_pointer(&latin1, &data, index, &slot);
-                emitter.bind_storage(local.id, pointer);
-                emitter.loop_body(body, exit, advance);
-            });
+            // PS11 (FP-K01): hoist the Latin-1 vs UTF-16 width-tag check outside the loop so
+            // neither path tests the encoding tag per character and LLVM vectorizes the Latin-1
+            // `i8` loop and UTF-16 `i16` loop directly.
+            if !self.overflow_counted
+                && self.debug_scope.is_none()
+                && self.globals.coverage.is_none()
+                && Self::expr_node_budget_ok(body, 128)
+            {
+                let l1_entry = self.label();
+                let u16_entry = self.label();
+                let done = self.label();
+                self.branch(&latin1, &l1_entry, &u16_entry);
+
+                let saved_moved = self.moved_slots.clone();
+                let saved_locals = self.locals.clone();
+                let saved_ssa = self.ssa_locals.clone();
+                let saved_unowned = self.unowned_slots.clone();
+                let saved_frames = self.frame_slots.clone();
+                let saved_parts = self.part_slots.clone();
+                let saved_closures = self.known_closures.clone();
+
+                self.begin(&l1_entry);
+                self.array_loop_control(&length, |emitter, index, exit, advance| {
+                    let pointer = emitter.value(format!(
+                        "getelementptr inbounds i8, ptr {data}, i64 {index}"
+                    ));
+                    let byte = emitter.value(format!("load i8, ptr {pointer}"));
+                    let widened = emitter.value(format!("zext i8 {byte} to i16"));
+                    emitter.instruction(format!("store i16 {widened}, ptr {slot}"));
+                    emitter.bind_storage(local.id, slot.clone());
+                    emitter.loop_body(body, exit, advance);
+                });
+                self.jump(&done);
+
+                self.moved_slots = saved_moved.clone();
+                self.locals = saved_locals.clone();
+                self.ssa_locals = saved_ssa.clone();
+                self.unowned_slots = saved_unowned.clone();
+                self.frame_slots = saved_frames.clone();
+                self.part_slots = saved_parts.clone();
+                self.known_closures = saved_closures.clone();
+
+                self.begin(&u16_entry);
+                self.array_loop_control(&length, |emitter, index, exit, advance| {
+                    let pointer = emitter.value(format!(
+                        "getelementptr inbounds i16, ptr {data}, i64 {index}"
+                    ));
+                    emitter.bind_storage(local.id, pointer);
+                    emitter.loop_body(body, exit, advance);
+                });
+                self.jump(&done);
+
+                self.moved_slots = saved_moved;
+                self.locals = saved_locals;
+                self.ssa_locals = saved_ssa;
+                self.unowned_slots = saved_unowned;
+                self.frame_slots = saved_frames;
+                self.part_slots = saved_parts;
+                self.known_closures = saved_closures;
+                self.begin(&done);
+            } else {
+                self.array_loop_control(&length, |emitter, index, exit, advance| {
+                    let pointer = emitter.string_unit_pointer(&latin1, &data, index, &slot);
+                    emitter.bind_storage(local.id, pointer);
+                    emitter.loop_body(body, exit, advance);
+                });
+            }
         } else {
             self.array_loop_control(&length, |emitter, index, exit, advance| {
                 let pointer = emitter.element_pointer(&local.ty, &data, index);
