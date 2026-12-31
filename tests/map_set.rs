@@ -731,3 +731,275 @@ test "Set.difference singleton NaN with empty traps" =
         }
     }
 }
+
+/// C28: `Map.has_ref`/`get_ref`/`at_ref`/`try_at_ref` and `Set.contains_ref` perform zero heap
+/// allocations for `string` keys, `Map.of_array`/`Set.of_array` match left-to-right `insert` fold
+/// across single and multi-chunk sizes, `Map.map`/`filter`/`union` preserve invariants on non-`Copy`
+/// entries, and `Map.try_fold`/`Set.try_fold` short-circuit immediately on the first `Result.Error`.
+#[test]
+fn c28_map_set_ref_lookups_of_array_transforms_and_try_fold() {
+    // Borrow region check: `Map.at_ref` borrows only the map, so the key can be moved afterward.
+    let borrow_ok = r#"let map = Map.singleton "tea" "green"
+let key = "tea"
+let value = Map.at_ref (ref key) (ref map)
+let moved_key = key
+value.length + moved_key.length"#;
+    let borrow_mod =
+        analyze(borrow_ok).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        llvm::emit_target(&borrow_mod, llvm::Entry::Library, wasm).unwrap();
+    }
+    // Live reference from `Map.at_ref` blocks moving the map (`E1014`).
+    assert_eq!(
+        analyze(
+            "let map = Map.singleton \"tea\" \"green\"\nlet key = \"tea\"\nlet value = Map.at_ref (ref key) (ref map)\nlet _next = Map.remove \"tea\" map\nvalue.length"
+        )
+        .unwrap_err()
+        .code,
+        "E1014"
+    );
+
+    let source = r#"record LabeledKey { id: i64, label: string }
+instance Eq<LabeledKey> {
+    fn eq a b = a.id == b.id
+    fn ne a b = a.id != b.id
+}
+instance Ord<LabeledKey> {
+    fn lt a b = a.id < b.id
+    fn le a b = a.id <= b.id
+    fn gt a b = a.id > b.id
+    fn ge a b = a.id >= b.id
+}
+
+test "C28 Map.*_ref and Set.contains_ref allocate zero bytes for long string keys" =
+    let mut map: Map<string, i64> = Map.empty()
+    let mut set: Set<string> = Set.empty()
+    for i in 0i64 ..< 1100 do
+        let k = $"non_sso_key_prefix_0123456789_{10000 + i}"
+        map = Map.insert k i map
+        set = Set.insert ($"non_sso_key_prefix_0123456789_{10000 + i}") set
+    let hit = "non_sso_key_prefix_0123456789_10555"
+    let miss = "non_sso_key_prefix_0123456789_99999"
+    let snap = Alloc.snapshot ()
+    let h1 = Map.has_ref (ref hit) (ref map)
+    let h2 = Map.has_ref (ref miss) (ref map)
+    let g1 = Map.get_ref (ref hit) (ref map)
+    let g2 = Map.get_ref (ref miss) (ref map)
+    let a1 = deref (Map.at_ref (ref hit) (ref map))
+    let t1 = match Map.try_at_ref (ref hit) (ref map) with | Maybe.Some r -> deref r | Maybe.None -> -1
+    let t2 = match Map.try_at_ref (ref miss) (ref map) with | Maybe.Some r -> deref r | Maybe.None -> -1
+    let s1 = Set.contains_ref (ref hit) (ref set)
+    let s2 = Set.contains_ref (ref miss) (ref set)
+    let used = Alloc.since snap
+    Test.is_true (
+        h1 && !h2 && Maybe.or (-1) g1 == 555 && Maybe.is_none g2 &&
+        a1 == 555 && t1 == 555 && t2 == -1 && s1 && !s2 &&
+        used.allocs == 0 && used.reallocs == 0 && used.frees == 0
+    )
+
+test "C28 Map.of_array and Set.of_array match insert fold across single and multi-chunk sizes" =
+    let empty_m: Map<i64, i64> = Map.of_array []
+    let empty_s: Set<i64> = Set.of_array []
+    let mut ok = Map.is_empty (ref empty_m) && Set.is_empty (ref empty_s)
+
+    // Duplicate keys: first key representative preserved, last value wins.
+    let dup_m = Map.of_array [
+        (LabeledKey { id: 2, label: "first_2" }, "v1"),
+        (LabeledKey { id: 1, label: "first_1" }, "a1"),
+        (LabeledKey { id: 2, label: "second_2" }, "v2"),
+        (LabeledKey { id: 2, label: "third_2" }, "v3"),
+    ]
+    let fold_m = Map.empty()
+        |> Map.insert (LabeledKey { id: 2, label: "first_2" }) "v1"
+        |> Map.insert (LabeledKey { id: 1, label: "first_1" }) "a1"
+        |> Map.insert (LabeledKey { id: 2, label: "second_2" }) "v2"
+        |> Map.insert (LabeledKey { id: 2, label: "third_2" }) "v3"
+    let s_dup = Map.fold (\acc k v -> $"{acc}{k.label}={v};") "" (ref dup_m)
+    let s_fold = Map.fold (\acc k v -> $"{acc}{k.label}={v};") "" (ref fold_m)
+    ok = ok && s_dup == s_fold && s_dup == "first_1=a1;first_2=v3;" && Map.invariants_hold (ref dup_m)
+
+    // Signed zero keeps first key representative (-0.0).
+    let fm = Map.of_array [(-0.0, 1), (0.0, 2)]
+    let fk = Map.keys (ref fm)
+    let fs = Set.of_array [-0.0, 0.0]
+    let fsk = Set.to_array (ref fs)
+    ok = ok && fk.length == 1 && (1.0 / fk[0]) < 0.0 && Maybe.get (Map.get 0.0 (ref fm)) == 2
+        && fsk.length == 1 && (1.0 / fsk[0]) < 0.0
+
+    // Multi-chunk (> 1,024 unique keys) with duplicates and scrambled order.
+    let raw_pairs = new [(i64 * i64)](1500, \i -> ((i * 353) % 1200, i))
+    let bulk_m = Map.of_array raw_pairs
+    let mut seq_m: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 1500 do
+        seq_m = Map.insert ((i * 353) % 1200) i seq_m
+    let raw_keys = new [i64](1500, \i -> (i * 353) % 1200)
+    let bulk_s = Set.of_array raw_keys
+    let mut seq_s: Set<i64> = Set.empty()
+    for i in 0i64 ..< 1500 do
+        seq_s = Set.insert ((i * 353) % 1200) seq_s
+    ok = ok && Map.invariants_hold (ref bulk_m) && Map.chunk_count (ref bulk_m) >= 3
+        && Map.to_array (ref bulk_m) == Map.to_array (ref seq_m)
+        && Set.invariants_hold (ref bulk_s) && Set.chunk_count (ref bulk_s) >= 3
+        && Set.to_array (ref bulk_s) == Set.to_array (ref seq_s)
+    Test.is_true ok
+
+test "C28 Map.map Map.filter and Map.union preserve invariants on non-Copy entries" =
+    // Map.map transforms non-Copy values in ascending key order without cloning keys.
+    let mut base: Map<string, i64> = Map.empty()
+    for i in 0i64 ..< 1100 do
+        base = Map.insert ($"k{10000 + i}") i base
+    let mapped = Map.map (\k v -> $"{k}:{v * 2}") base
+    let mut map_ok = Map.len (ref mapped) == 1100 && Map.invariants_hold (ref mapped)
+    let probe_k = "k10500"
+    map_ok = map_ok && deref (Map.at_ref (ref probe_k) (ref mapped)) == "k10500:1000"
+
+    // Map.filter reduces multi-chunk map cleanly down to single-layer or fewer chunks, and handles keep-none.
+    let filtered = Map.filter (\_k v -> v.length > 0 && String.has_sfx ":200" v) mapped
+    let filt_ok = Map.len (ref filtered) == 1 && Map.invariants_hold (ref filtered)
+    let empty_f = Map.filter (\_k _v -> false) filtered
+    let empty_f_ok = Map.is_empty (ref empty_f) && Map.invariants_hold (ref empty_f)
+
+    // Map.union: left-biased duplicate handling, skewed sizes, and multi-chunk overlap.
+    let left_small = Map.of_array [(LabeledKey { id: 1, label: "L1" }, "left_val"), (LabeledKey { id: 3, label: "L3" }, "only_left")]
+    let right_small = Map.of_array [(LabeledKey { id: 1, label: "R1" }, "right_val"), (LabeledKey { id: 2, label: "R2" }, "only_right")]
+    let u_small = Map.union left_small right_small
+    let u_str = Map.fold (\acc k v -> $"{acc}{k.label}={v};") "" (ref u_small)
+    let u_small_ok = u_str == "L1=left_val;R2=only_right;L3=only_left;" && Map.invariants_hold (ref u_small)
+
+    let mut m_left: Map<i64, i64> = Map.empty()
+    let mut m_right: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 1200 do m_left = Map.insert i (i * 10) m_left
+    for i in 600i64 ..< 1800 do m_right = Map.insert i (i * 100) m_right
+    let u_big = Map.union m_left m_right
+    let u_big_ok = Map.len (ref u_big) == 1800 && Map.invariants_hold (ref u_big)
+        && Maybe.or (-1) (Map.get 0 (ref u_big)) == 0
+        && Maybe.or (-1) (Map.get 600 (ref u_big)) == 6000
+        && Maybe.or (-1) (Map.get 1799 (ref u_big)) == 179900
+
+    // Skewed Map.union (both directions preserve left bias).
+    let mut big_a: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 300 do big_a = Map.insert i 1 big_a
+    let tiny_b = Map.of_array [(5, 999), (500, 2)]
+    let u_lr = Map.union big_a tiny_b
+    let tiny_a = Map.of_array [(5, 888), (-1, 3)]
+    let mut big_b: Map<i64, i64> = Map.empty()
+    for i in 0i64 ..< 300 do big_b = Map.insert i 2 big_b
+    let u_rl = Map.union tiny_a big_b
+    let skew_ok = Map.len (ref u_lr) == 301 && Maybe.or (-1) (Map.get 5 (ref u_lr)) == 1 && Map.invariants_hold (ref u_lr)
+        && Map.len (ref u_rl) == 301 && Maybe.or (-1) (Map.get 5 (ref u_rl)) == 888 && Map.invariants_hold (ref u_rl)
+    Test.is_true (map_ok && filt_ok && empty_f_ok && u_small_ok && u_big_ok && skew_ok)
+
+test "C28 Map.try_fold and Set.try_fold short-circuit across single and multi-chunk layouts" =
+    let mut map: Map<i64, i64> = Map.empty()
+    let mut set: Set<i64> = Set.empty()
+    for i in 0i64 ..< 1100 do
+        map = Map.insert i i map
+        set = Set.insert i set
+    // Stop inside head chunk (at key 10).
+    let mut m_head_visits = 0
+    let m_head_res = Map.try_fold (\acc k v -> {
+        m_head_visits = m_head_visits + 1
+        if deref k == 10 then Result.Error 10 else Result.Ok (acc + deref v)
+    }) 0 (ref map)
+    // Stop inside rest chunk (at key 700, after 512-entry head chunk).
+    let mut m_rest_visits = 0
+    let m_rest_res = Map.try_fold (\acc k v -> {
+        m_rest_visits = m_rest_visits + 1
+        if deref k == 700 then Result.Error 700 else Result.Ok (acc + deref v)
+    }) 0 (ref map)
+    let m_all_res: Result<i64, i64> = Map.try_fold (\acc _k v -> Result.Ok (acc + deref v)) 0 (ref map)
+    let m_all = Result.or (-1) m_all_res
+
+    let mut s_head_visits = 0
+    let s_head_res = Set.try_fold (\acc k -> {
+        s_head_visits = s_head_visits + 1
+        if deref k == 10 then Result.Error 10 else Result.Ok (acc + deref k)
+    }) 0 (ref set)
+    let mut s_rest_visits = 0
+    let s_rest_res = Set.try_fold (\acc k -> {
+        s_rest_visits = s_rest_visits + 1
+        if deref k == 700 then Result.Error 700 else Result.Ok (acc + deref k)
+    }) 0 (ref set)
+    let s_all_res: Result<i64, i64> = Set.try_fold (\acc k -> Result.Ok (acc + deref k)) 0 (ref set)
+    let s_all = Result.or (-1) s_all_res
+
+    let expected_sum = 1099 * 1100 / 2
+    let mh_ok = match m_head_res with | Result.Error e -> e == 10 && m_head_visits == 11 | Result.Ok _ -> false
+    let mr_ok = match m_rest_res with | Result.Error e -> e == 700 && m_rest_visits == 701 | Result.Ok _ -> false
+    let sh_ok = match s_head_res with | Result.Error e -> e == 10 && s_head_visits == 11 | Result.Ok _ -> false
+    let sr_ok = match s_rest_res with | Result.Error e -> e == 700 && s_rest_visits == 701 | Result.Ok _ -> false
+    Test.is_true (mh_ok && mr_ok && sh_ok && sr_ok && m_all == expected_sum && s_all == expected_sum)
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // NaN traps on *_ref, of_array, and Map.union.
+    let nan_source = r#"test "Map.has_ref NaN traps" =
+    let nan = 0.0 / 0.0
+    let m: Map<f64, i64> = Map.empty()
+    let _ = Map.has_ref (ref nan) (ref m)
+
+test "Set.contains_ref NaN traps" =
+    let nan = 0.0 / 0.0
+    let s: Set<f64> = Set.empty()
+    let _ = Set.contains_ref (ref nan) (ref s)
+
+test "Map.of_array NaN traps" =
+    let nan = 0.0 / 0.0
+    let _ = Map.of_array [(1.0, 1), (nan, 2)]
+
+test "Set.of_array NaN traps" =
+    let nan = 0.0 / 0.0
+    let _ = Set.of_array [1.0, nan]
+
+test "Map.union singleton NaN with empty traps" =
+    let nan = 0.0 / 0.0
+    let _ = Map.union (Map.singleton nan 1) (Map.empty())
+"#;
+    let nan_module =
+        analyze(nan_source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &nan_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 5);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "{target:?} -O{optimization} {} should have trapped on NaN",
+                    result.case.name
+                );
+            }
+        }
+    }
+}
