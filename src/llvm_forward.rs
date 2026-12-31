@@ -292,6 +292,14 @@ impl FunctionEmitter<'_, '_> {
         self.keeps_slots() && facts::stays_in_slot(ty, self.module)
     }
 
+    /// PM38 (FP-F08): whether `ty` should be constructed directly into a destination slot through
+    /// blocks, branches, and field stores (either a slot-resident owned aggregate or a large
+    /// `sret` aggregate such as a > 256 B `Copy` record).
+    fn keeps_in_dest(&self, ty: &Type) -> bool {
+        self.stays_in_slot(ty)
+            || (self.keeps_slots() && facts::uses_sret_return(ty, self.module).is_some())
+    }
+
     /// The slot of the local whose value `expression` moves or updates, if nothing uses the slot
     /// after that. An exception leaves no such slot alone, so there is none inside a `try`.
     pub(super) fn free_slot(&self, expression: &TypedExpr) -> Option<String> {
@@ -326,8 +334,10 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
-    /// PR80: whether `place = value` updates a whole static local `v` in place through a chain of
-    /// `call_by_convention` calls starting from `v` itself, returning `(v, slot)`.
+    /// PR80 / PM38 (FP-F01, FP-F04): whether `place = value` updates a whole static local `v` in
+    /// place through a direct or specialized-closure convention call chain, a record update, a
+    /// block alias chain (such as beta-reduced `Array.fold` lambdas), or a full record
+    /// reconstruction starting from `v` itself, returning `(v, slot)`.
     pub(super) fn assign_back_slot(
         &mut self,
         assign_span: Span,
@@ -341,25 +351,321 @@ impl FunctionEmitter<'_, '_> {
             || !self.try_targets.is_empty()
             || !self.drop_plan.is_static(target_id)
             || self.packed_layout(&place.ty).is_some()
-            || self.call_by_convention(value).is_none()
         {
             return None;
         }
-        let mut cursor = value;
-        while let Some(arg) = self.updated_argument(cursor, None) {
-            cursor = arg;
-        }
-        if !matches!(cursor.kind, TypedExprKind::Local(id) if id == target_id) {
+        let slot = self.locals.get(&target_id)?.clone();
+        if self.meeting_slots.contains(&slot)
+            || self.borrowed_locals.contains(&target_id)
+            || self.readonly_byval_locals.contains(&target_id)
+            || self.borrowed_field_paths.contains_key(&target_id)
+            || self.unowned_slots.contains(&slot)
+            || self.frame_slots.contains_key(&slot)
+        {
             return None;
         }
-        let previous = self.assign_back.replace((assign_span, target_id));
-        let slot = self.free_slot(value);
-        self.assign_back = previous;
-        let slot = slot.filter(|slot| {
-            !self.meeting_slots.contains(slot)
-                && self.locals.get(&target_id).is_some_and(|s| s == slot)
-        })?;
+        // FP-F04: full record literal reconstruction directly overwriting `target_id`.
+        if matches!(value.kind, TypedExprKind::Record(_))
+            && self.stored_by_field(value)
+            && self
+                .drop_plan
+                .reconstruct_assign_base(assign_span, value, target_id)
+                .is_some()
+        {
+            return Some((target_id, slot));
+        }
+        let mut borrowed_targets = Vec::new();
+        if !self.is_assign_back_chain(
+            assign_span,
+            target_id,
+            &place.ty,
+            value,
+            target_id,
+            &mut borrowed_targets,
+        ) {
+            return None;
+        }
+        // Reject trivial `x = x` without any call/update/block work.
+        if matches!(value.kind, TypedExprKind::Local(_)) {
+            return None;
+        }
+        for target in borrowed_targets {
+            self.reserve_borrowed_symbol_inplace(target)?;
+        }
         Some((target_id, slot))
+    }
+
+    fn is_assign_back_chain(
+        &self,
+        assign_span: Span,
+        target_id: usize,
+        expected_ty: &Type,
+        expr: &TypedExpr,
+        owner: usize,
+        borrowed_targets: &mut Vec<ClosureTarget>,
+    ) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(id) if *id == owner => {
+                let movable = !self.clones_on_take(expr);
+                if *id == target_id {
+                    movable && self.drop_plan.filled_only_by(expr, assign_span)
+                } else {
+                    movable && self.drop_plan.dead_after(expr)
+                }
+            }
+            TypedExprKind::RecordUpdate { base, fields } => {
+                (matches!(base.kind, TypedExprKind::Local(_))
+                    || !fields
+                        .iter()
+                        .any(|(_, field)| Self::expr_contains_jump(field)))
+                    && self.is_assign_back_chain(
+                        assign_span,
+                        target_id,
+                        expected_ty,
+                        base,
+                        owner,
+                        borrowed_targets,
+                    )
+            }
+            TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, ..) => {
+                if let Some((call, convention)) = self.call_by_convention(expr) {
+                    let Some(index) = convention.parameter_of(None) else {
+                        return false;
+                    };
+                    return self.call_args_safe_for_assign_back(
+                        &call.arguments,
+                        &call.eval_order,
+                        index,
+                        owner,
+                    ) && self.is_assign_back_chain(
+                        assign_span,
+                        target_id,
+                        expected_ty,
+                        call.arguments[index],
+                        owner,
+                        borrowed_targets,
+                    );
+                }
+                if let Some(call) = self.borrowed_call_by_convention(expr, false) {
+                    let Some(param_idx) = call.convention.parameter_of(None) else {
+                        return false;
+                    };
+                    let Some(arg_idx) = param_idx.checked_sub(call.target.bound) else {
+                        return false;
+                    };
+                    if !self.call_args_safe_for_assign_back(
+                        &call.arguments,
+                        &call.eval_order,
+                        arg_idx,
+                        owner,
+                    ) {
+                        return false;
+                    }
+                    if !self.is_assign_back_chain(
+                        assign_span,
+                        target_id,
+                        expected_ty,
+                        call.arguments[arg_idx],
+                        owner,
+                        borrowed_targets,
+                    ) {
+                        return false;
+                    }
+                    borrowed_targets.push(call.target);
+                    return true;
+                }
+                false
+            }
+            TypedExprKind::Block { bindings, result } if !Self::expr_contains_jump(expr) => {
+                let mut current = owner;
+                for (i, (local, init)) in bindings.iter().enumerate() {
+                    if local.ty == *expected_ty
+                        && self.drop_plan.is_static(local.id)
+                        && !local.mutable
+                        && self.stays_in_slot(&local.ty)
+                        && self.is_assign_back_chain(
+                            assign_span,
+                            target_id,
+                            expected_ty,
+                            init,
+                            current,
+                            borrowed_targets,
+                        )
+                    {
+                        let used_later = bindings[i + 1..]
+                            .iter()
+                            .any(|(_, later)| call_specialization::mentions_local(later, current))
+                            || call_specialization::mentions_local(result, current);
+                        if used_later {
+                            return false;
+                        }
+                        current = local.id;
+                    }
+                }
+                self.is_assign_back_chain(
+                    assign_span,
+                    target_id,
+                    expected_ty,
+                    result,
+                    current,
+                    borrowed_targets,
+                )
+            }
+            TypedExprKind::Match(m)
+                if !Self::expr_contains_jump(expr)
+                    && matches!(m.value.kind, TypedExprKind::Local(id) if id == owner)
+                    && matches!(expected_ty, Type::Union(..))
+                    && self.stays_in_slot(expected_ty)
+                    && self.drop_plan.is_static(owner)
+                    && (owner != target_id
+                        || self.drop_plan.moved_at(
+                            drop_plan::Exit::Overwrite(last_use::key(assign_span)),
+                            target_id,
+                        )) =>
+            {
+                self.is_union_match_assign_back(assign_span, target_id, m, owner, borrowed_targets)
+            }
+            _ => false,
+        }
+    }
+
+    /// PM38 (FP-F01/FP-F02): whether `match acc with | Ok s -> step s | Error e -> Error e`
+    /// (from inlined `Result.bind` / `Maybe.bind` inside `Array.fold`) can update `acc`'s slot
+    /// in place without copying the union.
+    fn is_union_match_assign_back(
+        &self,
+        assign_span: Span,
+        target_id: usize,
+        m: &crate::check::TypedMatch,
+        owner: usize,
+        borrowed_targets: &mut Vec<ClosureTarget>,
+    ) -> bool {
+        let types = self.module.types();
+        m.arms.iter().all(|arm| {
+            if arm.guard.is_some() || arm.alternatives.len() != 1 {
+                return false;
+            }
+            let bindings = &arm.alternatives[0].bindings;
+            if call_specialization::mentions_local(&arm.body, owner)
+                || call_specialization::mentions_local(&arm.body, m.local.id)
+            {
+                return false;
+            }
+            let mut slot_payload: Option<(usize, usize, &Type)> = None;
+            for (binding, proj) in bindings {
+                if arm.views(binding, &types) || self.last_uses.views_readonly_copy(binding.id) {
+                    return false;
+                }
+                if !self.stays_in_slot(&binding.ty) {
+                    continue;
+                }
+                let TypedExprKind::UnionPayload { value, case_id } = &proj.kind else {
+                    return false;
+                };
+                if !matches!(value.kind, TypedExprKind::Local(id) if id == m.local.id)
+                    || !self.drop_plan.is_static(binding.id)
+                    || self.frame_locals.contains_key(&binding.id)
+                    || slot_payload.is_some()
+                {
+                    return false;
+                }
+                let step = drop_plan::PAYLOAD + *case_id;
+                if self.drop_plan.part_taken(binding.id)
+                    != Some((owner, std::slice::from_ref(&step)))
+                {
+                    return false;
+                }
+                slot_payload = Some((binding.id, *case_id, &binding.ty));
+            }
+            let Some((payload_id, case_id, payload_ty)) = slot_payload else {
+                // Non-slot arm (e.g. `Result.Error e -> Result.Error e` or `Maybe.None -> Maybe.None`):
+                // all bindings were already copied out of `owner` before `arm.body` runs.
+                return true;
+            };
+            // Slot-resident payload arm must consume `payload_id` in place before overwriting `owner`.
+            if let Some((call, convention)) = self.call_by_convention(&arm.body)
+                && let Some((ur, param_idx)) = convention.union_return()
+                && ur.ok_case == case_id
+            {
+                return self.call_args_safe_for_assign_back(
+                    &call.arguments,
+                    &call.eval_order,
+                    param_idx,
+                    payload_id,
+                ) && self.is_assign_back_chain(
+                    assign_span,
+                    target_id,
+                    payload_ty,
+                    call.arguments[param_idx],
+                    payload_id,
+                    borrowed_targets,
+                );
+            }
+            if let Some(call) = self.borrowed_call_by_convention(&arm.body, false)
+                && let Some((ur, param_idx)) = call.convention.union_return()
+                && ur.ok_case == case_id
+                && let Some(arg_idx) = param_idx.checked_sub(call.target.bound)
+                && self.call_args_safe_for_assign_back(
+                    &call.arguments,
+                    &call.eval_order,
+                    arg_idx,
+                    payload_id,
+                )
+                && self.is_assign_back_chain(
+                    assign_span,
+                    target_id,
+                    payload_ty,
+                    call.arguments[arg_idx],
+                    payload_id,
+                    borrowed_targets,
+                )
+            {
+                borrowed_targets.push(call.target);
+                return true;
+            }
+            if let TypedExprKind::Construct {
+                case_id: out_case,
+                payload: Some(out_payload),
+                ..
+            } = &arm.body.kind
+                && *out_case == case_id
+            {
+                return self.is_assign_back_chain(
+                    assign_span,
+                    target_id,
+                    payload_ty,
+                    out_payload,
+                    payload_id,
+                    borrowed_targets,
+                );
+            }
+            false
+        })
+    }
+
+    fn call_args_safe_for_assign_back(
+        &self,
+        arguments: &[&TypedExpr],
+        eval_order: &[usize],
+        index: usize,
+        owner: usize,
+    ) -> bool {
+        let Some(step) = eval_order.iter().position(|other| *other == index) else {
+            return false;
+        };
+        let types = self.module.types();
+        let reaches = |other: &TypedExpr| {
+            call_specialization::mentions_local(other, owner)
+                && (other.ty.carries_loans(&types)
+                    || facts::promoted_byval_param(&other.ty, self.module).is_some())
+        };
+        !eval_order[step + 1..]
+            .iter()
+            .any(|later| Self::expr_contains_jump(arguments[*later]))
+            && !eval_order
+                .iter()
+                .filter(|other| **other != index)
+                .any(|other| reaches(arguments[*other]))
     }
 
     /// `free_slot` for the local `taker`, or for a value that no local gets; the slot in which the
@@ -378,6 +684,37 @@ impl FunctionEmitter<'_, '_> {
         if let Some((call, convention)) = self.call_by_convention(expression) {
             let place = Slot::new(slot.to_owned());
             self.call_for_parts(&call, &convention, &[Some(place)]);
+            return;
+        }
+        if let Some(call) = self.borrowed_call_by_convention(expression, false)
+            && call.convention.union_return().is_none()
+            && let Some(symbol) = self.reserve_borrowed_symbol_inplace(call.target)
+        {
+            let place = Slot::new(slot.to_owned());
+            self.call_borrowed_for_parts(&call, symbol, &[Some(place)]);
+            return;
+        }
+        if let TypedExprKind::Block { bindings, result } = &expression.kind {
+            self.scopes.push(Vec::new());
+            let created_virtual = self.bind_with_next(bindings, Some(result));
+            self.leave_in_slot(result, slot);
+            for id in created_virtual {
+                self.virtual_concats.remove(&id);
+            }
+            let scope = self.scopes.pop().unwrap();
+            self.drop_scope(&scope);
+            return;
+        }
+        if matches!(expression.kind, TypedExprKind::Match(_)) {
+            let mut storage = Storage::Whole(Slot::new(slot.to_owned()));
+            let _ = self.store(expression, &mut storage, false);
+            return;
+        }
+        if let TypedExprKind::Record(_) = &expression.kind
+            && let Some((assign_span, target_id)) = self.assign_back
+            && self.reconstruct_in_assign_slot(assign_span, expression, target_id, slot)
+        {
+            self.moved_slots.remove(slot);
             return;
         }
         let mut read = expression;
@@ -443,7 +780,17 @@ impl FunctionEmitter<'_, '_> {
             self.call_into(&call, &convention, &slot);
             return Some((slot.name, Vec::new()));
         }
+        if let Some(call) = self.borrowed_call_by_convention(expression, false)
+            && let Some(symbol) = self.reserve_borrowed_symbol_inplace(call.target)
+        {
+            let slot = self.new_slot(&expression.ty);
+            self.call_borrowed_into(&call, symbol, &slot);
+            return Some((slot.name, Vec::new()));
+        }
         if at_end && let Some(home) = self.value_in_vacant_storage(expression, taker) {
+            return Some((home, Vec::new()));
+        }
+        if let Some(home) = self.reconstruct_in_dead_slot(expression, Some(taker), at_end) {
             return Some((home, Vec::new()));
         }
         branches(expression).then(|| {
@@ -517,7 +864,7 @@ impl FunctionEmitter<'_, '_> {
         let previous = std::mem::replace(&mut self.current_span, expression.span);
         let base = self.temporaries.len();
         let frames = match &expression.kind {
-            TypedExprKind::Block { bindings, result } if self.stays_in_slot(&expression.ty) => {
+            TypedExprKind::Block { bindings, result } if self.keeps_in_dest(&expression.ty) => {
                 self.scopes.push(Vec::new());
                 let created_virtual = self.bind_with_next(bindings, Some(result));
                 let frames = self.store(result, storage, framed);
@@ -532,7 +879,7 @@ impl FunctionEmitter<'_, '_> {
                 condition,
                 then_branch,
                 else_branch,
-            } if self.stays_in_slot(&expression.ty) => {
+            } if self.keeps_in_dest(&expression.ty) => {
                 let alternatives = usize::from(framed);
                 let [(mut frames, _), (others, _)] =
                     self.meet_branches(condition, then_branch, else_branch, |this, branch| {
@@ -544,7 +891,7 @@ impl FunctionEmitter<'_, '_> {
                 frames.extend(others);
                 frames
             }
-            TypedExprKind::Match(m) if self.stays_in_slot(&expression.ty) => {
+            TypedExprKind::Match(m) if self.keeps_in_dest(&expression.ty) => {
                 let mut frames = Vec::new();
                 self.match_expression(
                     &m.local,
@@ -609,10 +956,12 @@ impl FunctionEmitter<'_, '_> {
     fn store_whole(&mut self, expression: &TypedExpr, slot: &Slot, framed: bool) -> Vec<Frame> {
         let ty = &expression.ty;
         if let Some(source) = self.free_slot(expression)
-            && (source == slot.name || self.stays_in_slot(ty))
+            && (source == slot.name
+                || self.spot(&source) == self.spot(&slot.name)
+                || self.stays_in_slot(ty))
         {
             self.leave_in_slot(expression, &source);
-            if source != slot.name {
+            if source != slot.name && self.spot(&source) != self.spot(&slot.name) {
                 self.copy_slot_bytes(ty, &slot.name, &source);
                 self.moved_slots.remove(&slot.name);
             }
@@ -622,14 +971,20 @@ impl FunctionEmitter<'_, '_> {
             self.call_into(&call, &convention, slot);
             return Vec::new();
         }
+        if let Some(call) = self.borrowed_call_by_convention(expression, false)
+            && let Some(symbol) = self.reserve_borrowed_symbol_inplace(call.target)
+        {
+            self.call_borrowed_into(&call, symbol, slot);
+            return Vec::new();
+        }
         // The local that gave the slot may be in use until the value has been evaluated.
         if !slot.given {
             if self.stores_call(expression) {
                 self.emit_expr_into_sret(expression, &slot.name);
                 return Vec::new();
             }
-            if self.stays_in_slot(ty) {
-                if self.move_bytes(expression, &slot.name) {
+            if self.keeps_in_dest(ty) {
+                if self.stays_in_slot(ty) && self.move_bytes(expression, &slot.name) {
                     return Vec::new();
                 }
                 if self.stored_by_field(expression) {
@@ -637,6 +992,10 @@ impl FunctionEmitter<'_, '_> {
                 }
                 if let Some((case_id, payload)) = self.stored_payload(expression) {
                     let area = self.payload_pointer_for_case(ty, &slot.name, case_id);
+                    self.part_spots.insert(
+                        area.clone(),
+                        self.spot(&slot.name).inside(drop_plan::PAYLOAD + case_id),
+                    );
                     self.store(payload, &mut Storage::Whole(Slot::new(area)), false);
                     self.store_tag(ty, case_id, &slot.name);
                     self.moved_slots.remove(&slot.name);
@@ -864,6 +1223,13 @@ impl FunctionEmitter<'_, '_> {
         if !self.stays_in_slot(&local.ty) {
             return false;
         }
+        // PM38 (FP-F02): when matching on a direct or borrowed union-convention call (such as
+        // `match step_res xs[i] s with | Result.Ok s2 -> ... | Result.Error e -> ...`), keep the
+        // `ok_case` payload in the caller's argument slot and store only the tag/error into the
+        // subject slot so `take_part` hands the original slot straight to `s2` with zero copies.
+        if self.store_split_union_subject(local, matched, arms, from_let) {
+            return true;
+        }
         let mut found = Vec::new();
         sources(matched, &mut found);
         let gives_parts = |source: &TypedExpr| {
@@ -949,6 +1315,163 @@ impl FunctionEmitter<'_, '_> {
         true
     }
 
+    /// PM38 (FP-F02): evaluates a direct or borrowed union-convention call as a `match` subject
+    /// without copying the `ok_case` payload out of the argument slot. Writes only the tag (and
+    /// any error payload) into the subject slot and records `[arg_slot, PAYLOAD + ok_case]` in
+    /// `part_slots` so `take_part` hands `arg_slot` straight to the `ok_case` arm binding.
+    fn store_split_union_subject(
+        &mut self,
+        local: &Local,
+        matched: &TypedExpr,
+        arms: &[TypedMatchArm],
+        from_let: bool,
+    ) -> bool {
+        if !self.try_targets.is_empty()
+            || !self.meeting_slots.is_empty()
+            || !self.drop_plan.is_static(local.id)
+            || !matches!(local.ty, Type::Union(..))
+            || matches!(self.union_layout(&local.ty), UnionLayout::Niche { .. })
+        {
+            return false;
+        }
+        let (arg_slot, rest_val, ur) = if let Some((call, convention)) =
+            self.call_by_convention(matched)
+            && let Some((ur, _)) = convention.union_return()
+            && self.can_split_union_subject(local, arms, ur.ok_case)
+        {
+            let ur = ur.clone();
+            if from_let {
+                self.scopes.push(Vec::new());
+            }
+            let (arg_slot, _staged, rest_val) =
+                self.call_direct_union_raw(&call, &convention, None);
+            (arg_slot, rest_val, ur)
+        } else if let Some(call) = self.borrowed_call_by_convention(matched, false)
+            && let Some((ur, _)) = call.convention.union_return()
+            && self.can_split_union_subject(local, arms, ur.ok_case)
+            && let Some(symbol) = self.reserve_borrowed_symbol_inplace(call.target)
+        {
+            let ur = ur.clone();
+            if from_let {
+                self.scopes.push(Vec::new());
+            }
+            let (arg_slot, _staged, rest_val) = self.call_borrowed_union_raw(&call, symbol, None);
+            (arg_slot, rest_val, ur)
+        } else {
+            return false;
+        };
+        let temp_scope = if from_let {
+            self.scopes.pop().unwrap()
+        } else {
+            Vec::new()
+        };
+        let subject_slot = self.new_slot(&local.ty).name;
+        self.split_union_tag_into(&ur, &local.ty, &rest_val, &subject_slot);
+        self.declare_debug_slot(local, &subject_slot);
+        self.bind_storage(local.id, subject_slot.clone());
+        self.own_slot_staged(
+            local.id,
+            subject_slot,
+            &local.ty,
+            local.is_pipe_temp().then_some(self.temporaries.len()),
+        );
+        self.part_slots.insert(
+            local.id,
+            vec![arg_slot, (drop_plan::PAYLOAD + ur.ok_case).to_string()],
+        );
+        if !temp_scope.is_empty() {
+            self.drop_scope(&temp_scope);
+        }
+        true
+    }
+
+    /// Whether every arm matching `ok_case` of union subject `local` is guaranteed to move the
+    /// `ok_case` payload via `take_part` (with no whole-subject read or guard).
+    fn can_split_union_subject(
+        &self,
+        local: &Local,
+        arms: &[TypedMatchArm],
+        ok_case: usize,
+    ) -> bool {
+        fn takes_union_parts(expr: &TypedExpr, id: usize) -> bool {
+            match &expr.kind {
+                TypedExprKind::Local(other) => *other != id,
+                TypedExprKind::UnionTag(value) | TypedExprKind::UnionPayload { value, .. } if matches!(value.kind, TypedExprKind::Local(other) if other == id) => {
+                    true
+                }
+                _ => expr
+                    .children()
+                    .into_iter()
+                    .all(|child| takes_union_parts(child, id)),
+            }
+        }
+        let types = self.module.types();
+        let all_parts_only = arms
+            .iter()
+            .flat_map(|arm| &arm.alternatives)
+            .all(|alternative| {
+                alternative.steps.iter().all(|step| match step {
+                    PatternStep::Test(value) | PatternStep::Bind(_, value) => {
+                        takes_union_parts(value, local.id)
+                    }
+                }) && alternative
+                    .bindings
+                    .iter()
+                    .all(|(_, projection)| takes_union_parts(projection, local.id))
+            });
+        if !all_parts_only {
+            return false;
+        }
+        let ok_step = drop_plan::PAYLOAD + ok_case;
+        arms.iter().all(|arm| {
+            let excludes_ok = arm.alternatives.iter().all(|alt| {
+                alt.steps.iter().any(|step| {
+                    let PatternStep::Test(cond) = step else {
+                        return false;
+                    };
+                    matches!(
+                        &cond.kind,
+                        TypedExprKind::Binary(BinaryOp::Equal, left, right)
+                            if matches!(&left.kind, TypedExprKind::UnionTag(v)
+                                if matches!(v.kind, TypedExprKind::Local(id) if id == local.id))
+                            && matches!(right.kind, TypedExprKind::Int(c) if c as usize != ok_case)
+                    )
+                })
+            });
+            if excludes_ok {
+                return true;
+            }
+            if arm.guard.is_some() || arm.alternatives.len() != 1 {
+                return false;
+            }
+            arm.alternatives[0].bindings.iter().any(|(binding, proj)| {
+                let is_ok_payload = matches!(
+                    &proj.kind,
+                    TypedExprKind::UnionPayload { value, case_id }
+                        if *case_id == ok_case
+                            && matches!(value.kind, TypedExprKind::Local(id) if id == local.id)
+                );
+                if !is_ok_payload
+                    || arm.views(binding, &types)
+                    || self.last_uses.views_readonly_copy(binding.id)
+                    || !binding.ty.needs_drop(&types)
+                    || !self.drop_plan.is_static(binding.id)
+                    || self.frame_locals.contains_key(&binding.id)
+                    || self.drop_plan.part_taken(binding.id)
+                        != Some((local.id, std::slice::from_ref(&ok_step)))
+                {
+                    return false;
+                }
+                let read_expr = TypedExpr {
+                    kind: TypedExprKind::Local(binding.id),
+                    ty: binding.ty.clone(),
+                    span: binding.span,
+                };
+                !self.clones_on_take(&read_expr)
+            })
+        })
+    }
+
     /// Whether the patterns of `arms` name the tuple `local` only through its elements. A recursive
     /// union among them stays in the tuple, where `try_reuse_recursive_cell` looks for its cell (PM21).
     fn taken_apart(&self, local: &Local, types: &[Type], arms: &[TypedMatchArm]) -> bool {
@@ -1017,9 +1540,40 @@ impl FunctionEmitter<'_, '_> {
         let Some((root, path)) = self.drop_plan.part_taken(binding.id) else {
             return false;
         };
+        // PM38 (FP-F02): union subject split by `store_split_union_subject` keeps the `ok_case`
+        // payload directly in its original slot (`parts[0]`) with tag step `parts[1]`.
+        if let Some(parts) = self.part_slots.get(&root)
+            && path.first().is_some_and(|&step| step >= drop_plan::PAYLOAD)
+            && root == subject
+            && path.len() == 1
+            && parts.len() == 2
+            && parts[1] == path[0].to_string()
+        {
+            let payload_slot = parts[0].clone();
+            let spot = self.spot(&payload_slot);
+            if self
+                .meeting_slots
+                .iter()
+                .any(|meeting| spot.overlaps(&self.spot(meeting)))
+            {
+                return false;
+            }
+            self.note_moved(read, self.lines.len());
+            self.giver(root);
+            if binding.mutable {
+                self.mutable_locals.insert(binding.id);
+            }
+            self.borrowed_locals.remove(&binding.id);
+            self.bind_storage(binding.id, payload_slot.clone());
+            self.own_slot(binding.id, payload_slot, &binding.ty);
+            return true;
+        }
         // LLVM takes a slot apart only if no part of it has its address taken, so a small value gets
         // a slot of its own unless it already has one.
-        let parts = self.part_slots.get(&root);
+        let parts = self
+            .part_slots
+            .get(&root)
+            .filter(|_| path.first().is_some_and(|&step| step < drop_plan::PAYLOAD));
         let alone = root == subject && path.len() == 1 && parts.is_some();
         if !alone && !facts::stays_in_slot(&binding.ty, self.module) {
             return false;
