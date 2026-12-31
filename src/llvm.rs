@@ -1798,6 +1798,7 @@ pub(crate) fn emit_with_debug_info_finished(
             f16: options.f16,
             suppress_closure_inlining: finish.suppress_closure_inlining,
             inline_small_allocator: !finish.suppress_closure_inlining,
+            simplify: finish.simplify,
             notes: finish.notes,
             ..Instrumentation::default()
         },
@@ -3018,7 +3019,8 @@ pub(crate) struct Finish {
     /// PB48 Phase 2: embed only the dependency-closed numeric runtime family slice when standalone
     /// without external link inputs (D5).
     pub(crate) partition_numeric_runtime: bool,
-    /// PR70: run generic typed-AST simplification (`-O1`..`-O3`, disabled for `-g`/`--coverage`/`--overflow-report`).
+    /// PR70: run generic typed-AST simplification (`-O1`..`-O3`; PB57: also with `--trap-info`, `-g`,
+    /// `--overflow-report` and `--coverage`).
     pub(crate) simplify: bool,
 }
 
@@ -3271,8 +3273,10 @@ const FUSION_ROUNDS: usize = 12;
 /// `match` control flow (PM29), and an `IO` value that is made and run at once is run without being
 /// made (PR66). A coverage build preserves `ce_inline` so `Maybe`/`Result` CE ownership matches the
 /// language contract (GB45), carries each inlined continuation's body counter through inlining
-/// (GB24), and skips `io_direct` and `simplify`. Simplification and fusion alternate for at most
-/// `rounds` rounds (`FUSION_ROUNDS`).
+/// (GB24), and skips `io_direct`. Simplification and fusion alternate for at most `rounds` rounds
+/// (`FUSION_ROUNDS`), also with trap information, a debugger, the overflow report and coverage
+/// (PB57): `crate::inlined` keeps what those report, and a coverage build leaves the bodies
+/// that it counts as they are (`simplify::Options::keeps`).
 fn lower_std_builders<'a>(
     module: &'a CheckedModule,
     instrumentation: Instrumentation<'_>,
@@ -3288,23 +3292,25 @@ fn lower_std_builders<'a>(
             std::borrow::Cow::Owned(next) => std::borrow::Cow::Owned(next),
         },
     };
-    if cover {
-        return (module, None);
-    }
-    let module = io_direct::run_direct_io(module);
-    let mut current = module;
-    if instrumentation.simplify
-        && instrumentation.debug.is_none()
-        && crate::overflow::active().is_none()
-    {
+    let mut current = if cover {
+        module
+    } else {
+        io_direct::run_direct_io(module)
+    };
+    if instrumentation.simplify {
         // Compute mutual-recursion groups before simplification removes calls or rewrites callees (GB34).
         let mut tail_groups = escape::tail_groups(&current);
+        let overflow = crate::overflow::active();
         let opts = simplify::Options {
-            traps: instrumentation.traps,
             wasm,
             wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
             memory64: instrumentation.memory64,
+            coverage: cover,
+            overflow: overflow.is_some(),
         };
+        // The passes move operands; the report names the operator between the ones of the
+        // checked code.
+        let operands = overflow.map(|scope| overflow_emit::operands(&current, &scope));
         for round in 0..rounds {
             let simplified = match current {
                 std::borrow::Cow::Borrowed(m) => simplify::run(m, opts, &tail_groups),
@@ -3338,6 +3344,9 @@ fn lower_std_builders<'a>(
         }
         current = fusion_law::recover_allocations(current);
         current = accumulate::run(current, opts);
+        if let (Some(operands), std::borrow::Cow::Owned(changed)) = (operands, &mut current) {
+            changed.inlined.keep_operands(operands);
+        }
         return (current, Some(tail_groups));
     }
     (current, None)
@@ -3416,7 +3425,8 @@ fn emit_program_tracked_with_reachability_stats(
         Drain::InRequestOrder,
         tail_groups.as_deref(),
         &mut stats,
-    )?;
+    )
+    .map_err(|diagnostic| module.inlined.written_diagnostic(diagnostic))?;
     let (output, marks, symbols, function_names, plan) = if !stats.exhausted {
         first
     } else {
@@ -3436,7 +3446,8 @@ fn emit_program_tracked_with_reachability_stats(
             Drain::DepthFirst,
             tail_groups.as_deref(),
             &mut stats,
-        )?
+        )
+        .map_err(|diagnostic| module.inlined.written_diagnostic(diagnostic))?
     };
     LAST_SPECIALIZATION_REFUSALS.set(stats.refusals.len());
     // The passes over the whole text run once, on the program that is kept: the text of a large
@@ -4352,7 +4363,10 @@ fn emit_program_in_sections(
         tag_facts,
         consuming_calls: !io_direct::watches(module),
         has_plain_bytes_casts: module_has_plain_bytes_casts(module),
-        conventions: if drop_plan == DropPlanMode::Static && instrumentation.debug.is_none() {
+        // A debugger of an unoptimized build shows every binding in a slot of its own.
+        conventions: if drop_plan == DropPlanMode::Static
+            && instrumentation.debug.is_none_or(|(_, optimized)| optimized)
+        {
             inplace::conventions(module, &emitted)
         } else {
             inplace::Conventions::default()
@@ -6276,7 +6290,8 @@ fn emit_program_sections_direct(
         tail_groups.as_deref(),
         stats,
         Some(&mut sections),
-    )?;
+    )
+    .map_err(|diagnostic| module.inlined.written_diagnostic(diagnostic))?;
     let Some(runtime_symbols) = syms else {
         return Ok(None);
     };
@@ -6342,7 +6357,7 @@ impl Drop for NoUnrollHints {
 
 enum DeferredOp {
     Placeholder,
-    TrapSite(Span, Option<TrapKind>),
+    TrapSite(traps::Mark),
     TrapBranchWeights,
     LoopUnroll,
     DefNamed { prefix: &'static str, rhs: String },
@@ -6696,14 +6711,14 @@ fn merge_worker_chunk(
     for (slot, op) in chunk.ops.into_iter().enumerate() {
         match op {
             DeferredOp::Placeholder => unreachable!("reserved placeholder was not filled"),
-            DeferredOp::TrapSite(span, kind) => {
+            DeferredOp::TrapSite(mark) => {
                 let marks = globals
                     .traps
                     .as_mut()
                     .expect("trap site recorded when traps enabled");
                 let meta_id = globals.next_metadata;
                 globals.next_metadata += 1;
-                marks.instructions.insert(meta_id, (span, kind));
+                marks.instructions.insert(meta_id, mark);
                 globals.definitions.push(format!("!{meta_id} = !{{i32 0}}"));
                 resolved[slot] = meta_id;
             }
@@ -7012,20 +7027,16 @@ impl Globals {
         }
     }
 
-    pub(super) fn trap_site(
-        &mut self,
-        span: Span,
-        kind: Option<TrapKind>,
-    ) -> Option<facts::MetaId> {
+    pub(super) fn trap_site(&mut self, mark: traps::Mark) -> Option<facts::MetaId> {
         self.traps.as_ref()?;
         if let Some(deferred) = &mut self.deferred {
-            let slot = deferred.push(DeferredOp::TrapSite(span, kind));
+            let slot = deferred.push(DeferredOp::TrapSite(mark));
             return Some(facts::MetaId::Deferred(slot));
         }
         let marks = self.traps.as_mut()?;
         let id = self.next_metadata;
         self.next_metadata += 1;
-        marks.instructions.insert(id, (span, kind));
+        marks.instructions.insert(id, mark);
         self.definitions.push(format!("!{id} = !{{i32 0}}"));
         Some(facts::MetaId::Concrete(id))
     }
@@ -10654,8 +10665,11 @@ struct FunctionEmitter<'a, 'b> {
     outlined_clone_root: Option<Type>,
     /// Whether this body counts coverage regions: a counted user function of a covered runner.
     counted: bool,
-    /// Whether the integer overflow report covers this body's arithmetic (A23).
+    /// Whether the integer overflow report covers arithmetic of this body (A23): its own, or the
+    /// one of a copy of a function that the report covers (`counts_overflow`).
     overflow_counted: bool,
+    /// Whether the report covers the arithmetic that this function itself wrote.
+    overflow_body: bool,
     /// Whether implicit copies count for the debug inventory check: only in bodies that `emit` writes.
     #[cfg(debug_assertions)]
     note_copies: bool,

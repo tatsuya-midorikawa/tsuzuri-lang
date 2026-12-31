@@ -6,7 +6,7 @@
 | 分類 | ビルド速度・コード生成単位分割（`-O0`／`test`／`-Os`／自動 ThinLTO における関数型コードの性能差解消） |
 | 優先度 | P1（`-O0` 時間比幾何平均 4.13・最大 61 倍の悪化と、192 KiB 超の自動 ThinLTO で `callback/param-wrapped` が 9.4 倍・`lists/fold-back` が 14.4 倍に遅くなる CGU 境界問題を解消する） |
 | 規模 | M |
-| 依存 | ([PB57](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md)) |
+| 依存 | ([PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md)) |
 | 後続 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-B03、FP-B05、FP-B06、FP-B07、FP-G13）・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
 | 親 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) |

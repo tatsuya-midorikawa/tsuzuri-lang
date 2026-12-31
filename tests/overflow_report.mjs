@@ -4,7 +4,7 @@
 // table), at -O0 and -O3. A build without the report has the same values and reports nothing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 
@@ -18,8 +18,8 @@ const pattern = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const lines = (text) => text.replaceAll("\r\n", "\n");
 const temporary = mkdtempSync(join(tmpdir(), "tsuzuri-overflow-report-"));
 
-const run = (program, args) => {
-  const result = spawnSync(program, args, { encoding: "utf8", timeout: 240_000 });
+const run = (program, args, env = process.env) => {
+  const result = spawnSync(program, args, { encoding: "utf8", timeout: 240_000, env });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, `${program} ${args.join(" ")}\n${result.stdout}\n${result.stderr}`);
   return result;
@@ -111,6 +111,92 @@ for (const optimization of ["0", "3"]) {
   assert.equal(wrapping.tsuzuri_overflow_hit(8), 0);
   assert.equal(wrapping.tsuzuri_overflow_hit(-1), 0);
   runs += 1;
+}
+
+// PB57: the simplifier and loop fusion run with the report. The copy of a function keeps the site
+// of the function (`scale`, `diff`). A pipeline of which two stages report is not fused, so the
+// first reports come in the order of the stages (`shifted`: every product, then the sums), and
+// one whose producer reports nothing is fused and reports the site of its consumer (`masked`).
+{
+  const project = join(temporary, "passes");
+  mkdirSync(project);
+  const source = [
+    "def scale :: own i32 -> own i32 -> i32 = \\v k -> v * k",
+    "def diff :: own i32 -> own i32 -> i32 = \\a b -> a - b",
+    "def shifted_of :: ref [i32] -> i32 = \\xs ->",
+    "    xs |> Array.map (\\v -> scale v 1000000) |> Array.fold (\\acc v -> acc + v) 2000000000",
+    "def masked_of :: ref [i32] -> i32 = \\xs ->",
+    "    xs |> Array.map (\\v -> v &&& 255) |> Array.fold (\\acc v -> acc * v) 700000",
+    "export def shifted :: i32 -> i32 -> i32 = \\a b ->",
+    "    let xs = [a, b]",
+    "    shifted_of (ref xs)",
+    "export def masked :: i32 -> i32 -> i32 = \\a b ->",
+    "    let xs = [a, b]",
+    "    masked_of (ref xs)",
+    "export def twice :: i32 -> i32 -> i32 = \\a b -> diff a 2147483647 &&& diff b 1",
+    "",
+  ];
+  writeFileSync(join(project, "Main.tz"), source.join("\n"));
+  const host = join(project, "host.c");
+  writeFileSync(host, [
+    "#include <inttypes.h>",
+    "#include <stdint.h>",
+    "#include <stdio.h>",
+    "int32_t tz_shifted(int32_t, int32_t), tz_masked(int32_t, int32_t), tz_twice(int32_t, int32_t);",
+    "int main(void) {",
+    "    int32_t a = tz_shifted(200, 3000), b = tz_masked(200, 300), c = tz_twice(-5, 7);",
+    "    printf(\"%\" PRId32 \" %\" PRId32 \" %\" PRId32 \"\\n\", a, b, c);",
+    "    a = tz_shifted(1, 2), b = tz_masked(2, 3), c = tz_twice(5, 7);",
+    "    printf(\"%\" PRId32 \" %\" PRId32 \" %\" PRId32 \"\\n\", a, b, c);",
+    "    return 0;",
+    "}",
+    "",
+  ].join("\n"));
+  const max = 2147483647n;
+  const references = {
+    shifted: (a, b) => i32(i32(2000000000n + i32(a * 1000000n)) + i32(b * 1000000n)),
+    masked: (a, b) => i32(i32(700000n * (a & 255n)) * (b & 255n)),
+    twice: (a, b) => i32(i32(a - max) & i32(b - 1n)),
+  };
+  const inputs = { shifted: [[200n, 3000n], [1n, 2n]], masked: [[200n, 300n], [2n, 3n]], twice: [[-5n, 7n], [5n, 7n]] };
+  const names = Object.keys(references);
+  const values = (which) => names.map((name) => references[name](...inputs[name][which])).join(" ");
+  // The operator of the operation `text`, `at` characters into it, and what the report calls it.
+  const site = (text, at, operation) => {
+    const line = source.findIndex((entry) => entry.includes(text));
+    return `integer overflow wrapped at ${project}${sep}Main.tz:${line + 1}:${source[line].indexOf(text) + at + 1} (i32 ${operation})`;
+  };
+  // In the order that the program wraps them for the first time without the passes.
+  const wrapped = [site("v * k", 2, "mul"), site("acc + v", 4, "add"), site("acc * v", 4, "mul"), site("a - b", 2, "sub")];
+  const builds = [["0", "on"], ["1", "on"], ["3", "on"], ["3", "off"]];
+  for (const [optimization, simplify] of builds) {
+    const env = { ...process.env, TSUZURI_SIMPLIFY: simplify };
+    for (const report of [false, true]) {
+      const ir = join(project, `native-${optimization}-${simplify}-${report}.ll`);
+      const executable = join(project, `host-${optimization}-${simplify}-${report}${process.platform === "win32" ? ".exe" : ""}`);
+      run(compiler, ["build", project, "--emit", "llvm", `-O${optimization}`, "-o", ir, ...(report ? ["--overflow-report"] : [])], env);
+      run(clang, [`-O${optimization}`, "-Wno-override-module", host, ir, "-o", executable]);
+      const result = run(executable, []);
+      const label = `passes native -O${optimization} simplify=${simplify} report=${report}`;
+      assert.equal(lines(result.stdout), `${values(0)}\n${values(1)}\n`, label);
+      assert.equal(lines(result.stderr), report ? wrapped.map((message) => `warning: ${message}\n`).join("") : "", label);
+      runs += 1;
+    }
+    const module = join(project, `report-${optimization}-${simplify}.wasm`);
+    run(compiler, ["build", project, "--target", "wasm32", `-O${optimization}`, "--overflow-report", "-o", module], env);
+    const compiled = new WebAssembly.Module(readFileSync(module));
+    const table = JSON.parse(readFileSync(`${module}.overflow.json`, "utf8"));
+    const hits = (exports) => table.sites.filter((entry) => exports.tsuzuri_overflow_hit(entry.id) !== 0).map((entry) => entry.message).sort();
+    for (const which of [0, 1]) {
+      const exports = new WebAssembly.Instance(compiled, {}).exports;
+      const label = `passes wasm32 -O${optimization} simplify=${simplify} inputs=${which}`;
+      for (const name of names) {
+        assert.equal(BigInt(exports[`tz_${name}`](...inputs[name][which].map(Number))), references[name](...inputs[name][which]), `${label} ${name}`);
+      }
+      assert.deepEqual(hits(exports), which === 0 ? [...wrapped].sort() : [], label);
+    }
+    runs += 1;
+  }
 }
 
 rmSync(temporary, { recursive: true, force: true });

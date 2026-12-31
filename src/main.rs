@@ -497,8 +497,8 @@ Code generation:
                          on out-of-range tags, for tests. Any other value is an error.
   TSUZURI_SIMPLIFY       on or off (default: on). on runs generic typed-AST simplification (known
                          function propagation, lambda/higher-order inlining, capture embedding, and
-                         cleanup) at -O1..-O3 when -g, --coverage, and --overflow-report are not
-                         active; off skips it. Any other value is an error.
+                         cleanup) at -O1..-O3, also with --trap-info, -g, --overflow-report, and
+                         --coverage; off skips it. Any other value is an error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit

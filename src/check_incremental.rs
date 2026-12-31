@@ -144,6 +144,7 @@ impl ResidentSnapshot {
             refinement_entries: BTreeMap::new(),
             derived_ord_fast: BTreeMap::new(),
             must_consume_handles: self.final_module.must_consume_handles.clone(),
+            inlined: Default::default(),
         }
     }
 }

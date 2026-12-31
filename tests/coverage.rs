@@ -167,6 +167,43 @@ fn coverage_counts_calls_that_the_code_generator_shortcuts() {
 }
 
 #[test]
+fn coverage_counts_pipelines_and_small_functions_that_the_passes_leave_alone() {
+    // PB57: simplification and loop fusion run in an optimized coverage build, but not on the
+    // bodies that coverage counts. `half` runs for the two elements that the filter keeps and
+    // twice in `both`; the callback of the filter runs for each of the 3 elements, the ones of
+    // the map and of the fold for the 2 that are left.
+    let source = "def half :: own i64 -> i64\n\
+        fn half x = x / 2\n\
+        def total :: ref [i64] -> i64\n\
+        fn total xs =\n    xs\n    |> Array.filter (\\v -> v > 1)\n    |> Array.map (\\v -> half v)\n    |> Array.fold (\\acc v -> acc + v) 0\n\
+        def both :: own i64 -> i64\n\
+        fn both x = half x + half (x + 2)\n\
+        test \"total\" = Test.is_true (total (ref [1, 4, 6]) == 5)\n\
+        test \"both\" = Test.is_true (both 4 == 5)\n";
+    let root = project("pipes", &[("Pipes.tz", source)]);
+    let expected = format!(
+        "TN:\nSF:{}\nFN:2,Pipes.half\nFN:5,Pipes.total\nFN:10,Pipes.both\n\
+         FNDA:4,Pipes.half\nFNDA:1,Pipes.total\nFNDA:1,Pipes.both\nFNF:3\nFNH:3\n\
+         DA:2,4\nDA:5,1\nDA:6,3\nDA:7,2\nDA:8,2\nDA:10,1\nLF:6\nLH:6\nend_of_record\n",
+        root.join("Pipes.tz").display()
+    );
+    for optimization in ["-O0", "-O1", "-O3"] {
+        let report = root.join(format!("pipes{optimization}.info"));
+        let output = tsuzuri(
+            &root,
+            &["--coverage", report.to_str().unwrap(), optimization],
+        );
+        assert!(output.status.success(), "{optimization}: {output:?}");
+        assert_eq!(
+            fs::read_to_string(&report).unwrap(),
+            expected,
+            "{optimization}"
+        );
+    }
+    clean(&root);
+}
+
+#[test]
 fn coverage_counts_short_circuit_right_hand_sides_only_when_evaluated() {
     // `both` runs with (1, 2), (0, 5), and (3, 0): its `&&` evaluates `b > 0` for the two
     // positive `a`. `either` runs with (1, 0), (0, 1), and (0, 0): its `||` evaluates `b > 0` for

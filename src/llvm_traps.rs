@@ -1,22 +1,42 @@
 use super::*;
 use crate::trap::{TrapKind, TrapSite, TrapSource};
 
+/// The trap that one instruction reports.
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    /// The position, in a source file (`Inlined::trap_position`).
+    pub span: Span,
+    pub kind: Option<TrapKind>,
+    /// PB57: the instruction is code of a function that reports its own positions, which a pass
+    /// copied into this body. It reports `span` also where the function around it reports the
+    /// position of its caller.
+    pub own: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Marks {
-    pub instructions: BTreeMap<usize, (Span, Option<TrapKind>)>,
+    pub instructions: BTreeMap<usize, Mark>,
     pub sources: BTreeMap<String, (Span, bool)>,
     pub fallback: Option<Span>,
 }
 
+/// Whether a trap inside `function` reports the position of the call of `function`: the standard
+/// library and the functions that the compiler makes have no position that the program's author
+/// can act on.
+pub(crate) fn inherits_position(function: &CheckedFunction) -> bool {
+    function.origin.module == ModuleOrigin::Std
+        || matches!(
+            function.module.as_str(),
+            "$builtin" | "$intrinsic" | "$to_string" | "$case"
+        )
+}
+
 impl Marks {
     pub fn source(&mut self, ir: &str, function: &CheckedFunction) {
+        let inherits = inherits_position(function);
         for line in ir.lines().filter(|line| line.starts_with("define ")) {
             if let Some(call) = callable(line, true) {
-                let inherited = function.origin.module == ModuleOrigin::Std
-                    || matches!(
-                        function.module.as_str(),
-                        "$builtin" | "$intrinsic" | "$to_string" | "$case"
-                    )
+                let inherited = inherits
                     || call.name.starts_with("@tz.apply.")
                     || call.name.starts_with("@tz.env.");
                 self.sources
@@ -146,7 +166,7 @@ fn append_context(line: &str, call: &Callable<'_>, context: &str) -> String {
     output
 }
 
-fn marked<'a>(line: &'a str, marks: &Marks) -> (&'a str, Option<(Span, Option<TrapKind>)>) {
+fn marked<'a>(line: &'a str, marks: &Marks) -> (&'a str, Option<Mark>) {
     let Some((line, marker)) = line.rsplit_once(", !tz.site !") else {
         return (line, None);
     };
@@ -550,7 +570,7 @@ pub(super) fn instrument_with(
                 {
                     entry.kinds.insert(
                         marker
-                            .and_then(|(_, kind)| kind)
+                            .and_then(|mark| mark.kind)
                             .unwrap_or_else(|| runtime_kind(function)),
                     );
                 }
@@ -689,10 +709,11 @@ pub(super) fn instrument_with(
             }
             if let Some(call) = callable(line, false) {
                 let source = marks.sources.get(&function);
-                let inherited =
-                    managed.contains(&function) && source.is_none_or(|(_, inherited)| *inherited);
+                let inherited = managed.contains(&function)
+                    && source.is_none_or(|(_, inherited)| *inherited)
+                    && !marker.is_some_and(|mark| mark.own);
                 let span = marker
-                    .map(|(span, _)| span)
+                    .map(|mark| mark.span)
                     .or_else(|| source.map(|(span, _)| *span))
                     .unwrap_or(fallback);
                 if call.name == "@llvm.trap"
@@ -700,7 +721,7 @@ pub(super) fn instrument_with(
                     && function != "@tz.objc.register_classes"
                 {
                     let kind = marker
-                        .and_then(|(_, kind)| kind)
+                        .and_then(|mark| mark.kind)
                         .unwrap_or_else(|| runtime_kind(&function));
                     let site = if inherited {
                         let value = format!("%tz.trap.{sequence}");

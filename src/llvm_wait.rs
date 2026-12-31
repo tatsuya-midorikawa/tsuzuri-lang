@@ -101,9 +101,10 @@ impl FunctionEmitter<'_, '_> {
                     let id = self.globals.parallel_kernels;
                     self.globals.parallel_kernels += 1;
                     let symbol = format!("@tz.waitgroup.go.{id}");
-                    marks
-                        .sources
-                        .insert(symbol.clone(), (self.current_span, false));
+                    marks.sources.insert(
+                        symbol.clone(),
+                        (self.module.inlined.written(self.current_span), false),
+                    );
                     self.intrinsics.insert(
                         WAIT_GROUP_GO_START.replace("@tz.waitgroup.go(", &format!("{symbol}(")),
                     );

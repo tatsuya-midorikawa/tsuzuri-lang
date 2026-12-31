@@ -259,7 +259,8 @@ impl FunctionEmitter<'_, '_> {
         let id = self.globals.parallel_kernels;
         self.globals.parallel_kernels += 1;
         let symbol = format!("@tz.parallel.chunk.{id}");
-        let span = self.current_span;
+        // The chunk function reports its own positions: the one that the call was written at.
+        let span = self.module.inlined.written(self.current_span);
         if let Some(marks) = &mut self.globals.traps {
             marks.sources.insert(symbol.clone(), (span, false));
         }
@@ -1506,7 +1507,8 @@ impl FunctionEmitter<'_, '_> {
         let id = self.globals.parallel_kernels;
         self.globals.parallel_kernels += 1;
         let symbol = format!("@tz.parallel.chunk.{id}");
-        let span = self.current_span;
+        // The chunk function reports its own positions: the one that the call was written at.
+        let span = self.module.inlined.written(self.current_span);
         if let Some(marks) = &mut self.globals.traps {
             marks.sources.insert(symbol.clone(), (span, false));
         }

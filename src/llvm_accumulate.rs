@@ -716,7 +716,7 @@ pub(super) fn run(
     let mut promoted = Vec::new();
     let watches = OnceCell::new();
     for (id, function) in module.functions.iter().enumerate() {
-        if !has_candidate(&function.body, &module) {
+        if options.keeps(function) || !has_candidate(&function.body, &module) {
             continue;
         }
         let mut empties = BTreeSet::new();
@@ -741,7 +741,7 @@ pub(super) fn run(
     }
     let mut owned = module.into_owned();
     for (id, body) in promoted {
-        owned.functions[id].body = body;
+        owned.replace_body(id, body);
     }
     Cow::Owned(owned)
 }

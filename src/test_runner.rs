@@ -990,10 +990,7 @@ fn build_runner(
                 Cpu::Generic,
             ),
             trap_sources: (!trap_sources.is_empty()).then_some(trap_sources.as_slice()),
-            simplify: simplify_mode == llvm::SimplifyMode::On
-                && options.optimization >= 1
-                && coverage.is_none()
-                && overflow.is_none(),
+            simplify: simplify_mode == llvm::SimplifyMode::On && options.optimization >= 1,
         },
     )?;
     let specialization_refusals = llvm::take_specialization_refusals();

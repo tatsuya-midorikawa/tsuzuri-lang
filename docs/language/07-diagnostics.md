@@ -40,7 +40,7 @@ Tsuzuri コンパイラは、コンパイル成功時には終了コード 0 を
 | `E5` | 早期終了がある、または本体の複製・要素の再計算が許されない |
 | `E6` | コンシューマがプロデューサの読む値を書き換えるか消費する可能性がある |
 
-`--json` は `tz-report-fusion/1` の JSON Lines（要約行 `schema`・`unfused` と、各エントリ `kind`・`check`・`reason`・`function`・`path`・`span`、コンシューマがあるときの `consumer`）です。対象は利用者のソースに位置を持つプロデューサで、融合したプロデューサと標準ライブラリ内部のプロデューサは出力されません。展開できない関数（再帰関数や `@inline(never)` の関数）の呼び出しへ引数として直接書いたプロデューサも対象外です。同じプロデューサを複数の関数へ展開した場合は関数ごとに 1 行になり、行は（パス・位置・関数名）の昇順で決定的です。報告は既定のネイティブ構成の結果で、`-g`・`--coverage`・`--overflow-report`・`--trap-info` のように融合を止める構成の理由は出力されません。上限付きの WebAssembly ヒープでだけ判定される条件 `E7`（容量を自動拡張するビルダを残す）は、ネイティブ構成では判定されないため、`--target wasm32` を指定しても報告されません。
+`--json` は `tz-report-fusion/1` の JSON Lines（要約行 `schema`・`unfused` と、各エントリ `kind`・`check`・`reason`・`function`・`path`・`span`、コンシューマがあるときの `consumer`）です。対象は利用者のソースに位置を持つプロデューサで、融合したプロデューサと標準ライブラリ内部のプロデューサは出力されません。展開できない関数（再帰関数や `@inline(never)` の関数）の呼び出しへ引数として直接書いたプロデューサも対象外です。同じプロデューサを複数の関数へ展開した場合は関数ごとに 1 行になり、行は（パス・位置・関数名）の昇順で決定的です。報告は既定のネイティブ構成の結果で、`--overflow-report` で 2 つ以上の段が折り返しを報告しうるパイプラインや、`--coverage` で実行回数を数える関数のように、計測の構成が融合を止める理由は出力されません。上限付きの WebAssembly ヒープでだけ判定される条件 `E7`（容量を自動拡張するビルダを残す）は、ネイティブ構成では判定されないため、`--target wasm32` を指定しても報告されません。
 
 `tsuzuri check PATH --report budgets [--json]` は、`specialization` と同じ構成でコード生成を 1 回行い（IR は破棄）、最適化パスが固定の上限に達して処理を打ち切った箇所を標準出力に報告します（GE19）。テキストは要約行 `budget report: N limits reached` と、行 `PATH:LINE:COLUMN: limit: PASS NAME reached VALUE (observed V) in FUNCTION` です。`(observed V)` はパスが実測値を持つときだけ付きます。モジュール全体の上限は位置を持たず、行は `limit: PASS NAME reached VALUE in the module` になります。
 

@@ -42,6 +42,7 @@ pub mod gpu_devices;
 pub mod guide;
 mod guide_std;
 pub mod hints;
+pub(crate) mod inlined;
 mod interval;
 pub mod kg;
 pub mod lexer;

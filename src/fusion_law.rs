@@ -34,9 +34,10 @@ use crate::check::{
 };
 use crate::diagnostic::Span;
 use crate::optimization_report::{self, Budget, FusionCheck, FusionTrace};
-use crate::syntax::{BinaryOp, InlineHint, Provenance};
+use crate::syntax::{BinaryOp, InlineHint, Provenance, UnaryOp};
 
-use super::{call_specialization, ce_inline, escape, simplify};
+use super::{call_specialization, ce_inline, escape, simplify, traps};
+use crate::inlined::{Inlined, Origin};
 
 const MAX_FORWARD_DEPTH: usize = 3;
 const DUPLICATE_BODY_NODES: usize = 64;
@@ -151,12 +152,13 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
     let mut recursive: Option<Vec<bool>> = None;
     let mut effects: Option<FusionEffects> = None;
     let mut next_local: Option<usize> = None;
+    let mut inlined: Option<Inlined> = None;
     let mut new_bodies: Vec<Option<TypedExpr>> = Vec::with_capacity(module.functions.len());
     let mut changed = false;
 
     for id in 0..module.functions.len() {
         let func = &module.functions[id];
-        if !has_fusion_candidate(func, module) {
+        if options.keeps(func) || !has_fusion_candidate(func, module) {
             new_bodies.push(None);
             continue;
         }
@@ -169,6 +171,8 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
             effects: &mut effects,
             options,
             next_local: next_id,
+            inlined: inlined.get_or_insert_with(|| module.inlined.clone()),
+            user_code: func.origin.module == ModuleOrigin::User,
             fn_params: func.parameters.iter().map(|p| p.id).collect(),
             fn_mutated: call_specialization::mutated_locals(func),
             trace: FusionTrace::of(module, func),
@@ -205,9 +209,12 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
         return Cow::Borrowed(module);
     }
     let mut cloned = module.clone();
+    if let Some(inlined) = inlined {
+        cloned.inlined = inlined;
+    }
     for (id, body) in new_bodies.into_iter().enumerate() {
         if let Some(body) = body {
-            cloned.functions[id].body = body;
+            cloned.replace_body(id, body);
         }
     }
     Cow::Owned(cloned)
@@ -219,6 +226,10 @@ struct FusionCtx<'a> {
     effects: &'a mut Option<FusionEffects>,
     options: simplify::Options,
     next_local: &'a mut usize,
+    /// The copies of the module and the ones that this run makes (PB57).
+    inlined: &'a mut Inlined,
+    /// Whether the program, not the standard library, wrote the function.
+    user_code: bool,
     fn_params: BTreeSet<usize>,
     fn_mutated: BTreeSet<usize>,
     /// The attempts of this function for `--report fusion` (GE19).
@@ -395,7 +406,8 @@ impl<'a> FusionCtx<'a> {
     /// `--report fusion` (GE19): E2 keeps the producer `expr`, whose elements have a destructor.
     fn report_drop_elements(&mut self, expr: &TypedExpr, elem_ty: &Type, aliases: &AliasEnv<'_>) {
         if self.trace.enabled() && self.match_producer(expr, elem_ty, aliases).is_some() {
-            self.trace.refuse(expr.span, FusionCheck::DropElement);
+            self.trace
+                .refuse(self.inlined, expr.span, FusionCheck::DropElement);
         }
     }
 
@@ -419,7 +431,69 @@ impl<'a> FusionCtx<'a> {
             } else {
                 FusionCheck::Consumer
             };
-            self.trace.refuse(producer, check);
+            self.trace.refuse(self.inlined, producer, check);
+        }
+    }
+
+    /// Whether `expr` may write a line of the integer overflow report (PB57): the report is on,
+    /// and `expr` has arithmetic that a function of the program wrote, or a call that may reach
+    /// such arithmetic.
+    fn reports_overflow(&self, expr: &TypedExpr) -> bool {
+        self.options.overflow && self.has_reported_arithmetic(expr)
+    }
+
+    fn has_reported_arithmetic(&self, expr: &TypedExpr) -> bool {
+        let wraps = |ty: &Type| matches!(ty, Type::Integer(..) | Type::FixedPoint(..));
+        let reported = match &expr.kind {
+            TypedExprKind::Binary(
+                BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply | BinaryOp::Power,
+                left,
+                _,
+            ) => wraps(&left.ty) && self.written_by_program(expr.span),
+            TypedExprKind::Binary(BinaryOp::Divide, left, _) => {
+                matches!(left.ty, Type::FixedPoint(..)) && self.written_by_program(expr.span)
+            }
+            TypedExprKind::Unary(UnaryOp::Negate, operand) => {
+                wraps(&operand.ty) && self.written_by_program(expr.span)
+            }
+            // A builtin has no arithmetic of the program, unless it calls a function of it.
+            TypedExprKind::Call(callee, arguments) => {
+                !matches!(
+                    callee.kind,
+                    TypedExprKind::Function(FunctionRef::Builtin(_))
+                ) || arguments.iter().any(|argument| {
+                    self.types().reaches(&argument.ty, |part| {
+                        matches!(part, Type::Function(..) | Type::Once(..))
+                    })
+                })
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, ..)
+            | TypedExprKind::HostCall(..)
+            | TypedExprKind::Parallel(..)
+            | TypedExprKind::RoutineGo(..)
+            | TypedExprKind::DynDispatch { .. }
+            | TypedExprKind::NewArray(..)
+            | TypedExprKind::NewList(..)
+            | TypedExprKind::StructuralCompare(..)
+            | TypedExprKind::StructuralHash(..)
+            | TypedExprKind::StructuralDisplay(..)
+            | TypedExprKind::Interpolated(..) => true,
+            _ => false,
+        };
+        reported
+            || expr
+                .children()
+                .into_iter()
+                .any(|child| self.has_reported_arithmetic(child))
+    }
+
+    /// Whether a function of the program wrote the node at `span`, not the standard library
+    /// and not a pass.
+    fn written_by_program(&self, span: Span) -> bool {
+        match self.inlined.origin(span) {
+            Origin::Body => self.user_code,
+            Origin::Function(id) => self.module.functions[id].origin.module == ModuleOrigin::User,
+            Origin::Made => false,
         }
     }
 
@@ -450,10 +524,8 @@ impl<'a> FusionCtx<'a> {
             || !f.callback_contracts.is_empty()
             || f.is_once
             || f.owned_captures
+            || self.options.keeps(f)
         {
-            return false;
-        }
-        if self.options.traps && inherits_trap_span(f) {
             return false;
         }
         if matches!(
@@ -858,7 +930,7 @@ impl<'a> FusionCtx<'a> {
         let plan = self.find_view_consumer(&t_local, &producer, &[], &read)?;
         let fused =
             self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases);
-        self.trace.finish(base.span, fused.is_some());
+        self.trace.finish(self.inlined, base.span, fused.is_some());
         fused
     }
 
@@ -1052,7 +1124,8 @@ impl<'a> FusionCtx<'a> {
                 block_span,
                 &local_aliases,
             );
-            self.trace.finish(p_init.span, fused.is_some());
+            self.trace
+                .finish(self.inlined, p_init.span, fused.is_some());
             if fused.is_some() {
                 return fused;
             }
@@ -1106,7 +1179,7 @@ impl<'a> FusionCtx<'a> {
                 .iter()
                 .map(|p| !matches!(p.ty, Type::Reference(..)))
                 .collect();
-            let Some((c_body, c_params)) = self.expand_fn_for_fusion(fn_id, 0) else {
+            let Some((c_body, c_params)) = self.expand_fn_for_fusion(fn_id, call_span) else {
                 continue;
             };
             if c_params.len() != args.len() {
@@ -1259,7 +1332,8 @@ impl<'a> FusionCtx<'a> {
                     call_span,
                     &local_aliases,
                 );
-                self.trace.finish(arg_expr.span, fused.is_some());
+                self.trace
+                    .finish(self.inlined, arg_expr.span, fused.is_some());
                 if fused.is_some() {
                     return fused;
                 }
@@ -1290,7 +1364,8 @@ impl<'a> FusionCtx<'a> {
                     call_span,
                     &local_aliases,
                 );
-                self.trace.finish(arg_expr.span, fused.is_some());
+                self.trace
+                    .finish(self.inlined, arg_expr.span, fused.is_some());
                 if fused.is_some() {
                     return fused;
                 }
@@ -1299,15 +1374,21 @@ impl<'a> FusionCtx<'a> {
         None
     }
 
+    /// The body and the parameters of `fn_id` as a copy in place of the call at `site`. Behind a
+    /// forwarding wrapper they are the ones of the function that it calls, a copy in place of the
+    /// call in the wrapper.
     fn expand_fn_for_fusion(
-        &self,
+        &mut self,
         mut fn_id: usize,
-        depth: usize,
+        site: Span,
     ) -> Option<(TypedExpr, Vec<Local>)> {
-        if depth > MAX_FORWARD_DEPTH || !self.can_expand_fn(fn_id) {
+        if !self.can_expand_fn(fn_id) {
             return None;
         }
         let func = &self.module.functions[fn_id];
+        let mut copy = self
+            .inlined
+            .copy(fn_id, traps::inherits_position(func), site);
         // Peel trivial forwarding wrappers like `Array.filter p v = Array.where p v`.
         let mut cur_params = func.parameters.clone();
         let mut cur_body = func.body.clone();
@@ -1342,8 +1423,16 @@ impl<'a> FusionCtx<'a> {
                 break;
             }
             fn_id = next_id;
+            let forwarded = self.inlined.placed(copy, cur_body.span);
+            copy = self
+                .inlined
+                .copy(next_id, traps::inherits_position(next_fn), forwarded);
             cur_params = next_fn.parameters.clone();
             cur_body = next_fn.body.clone();
+        }
+        self.inlined.place(copy, &mut cur_body);
+        for parameter in &mut cur_params {
+            parameter.span = self.inlined.placed(copy, parameter.span);
         }
         Some((cur_body, cur_params))
     }
@@ -1367,7 +1456,7 @@ impl<'a> FusionCtx<'a> {
         if let TypedExprKind::Call(callee, args) = &expr.kind
             && let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind
         {
-            return self.match_producer_call(fn_id, args, elem_ty, aliases, false);
+            return self.match_producer_call(fn_id, args, elem_ty, aliases, false, expr.span);
         }
         if let TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) = &expr.kind
             && let Some((callee, partial)) = pipe_call_parts(rhs)
@@ -1375,7 +1464,7 @@ impl<'a> FusionCtx<'a> {
         {
             let mut args = partial.to_vec();
             args.push((**lhs).clone());
-            return self.match_producer_call(fn_id, &args, elem_ty, aliases, true);
+            return self.match_producer_call(fn_id, &args, elem_ty, aliases, true, expr.span);
         }
         None
     }
@@ -1387,6 +1476,7 @@ impl<'a> FusionCtx<'a> {
         elem_ty: &Type,
         aliases: &AliasEnv<'_>,
         is_pipe: bool,
+        site: Span,
     ) -> Option<Producer> {
         let types = self.types();
         if args
@@ -1403,7 +1493,7 @@ impl<'a> FusionCtx<'a> {
             .iter()
             .map(|p| !matches!(p.ty, Type::Reference(..)))
             .collect();
-        let (body, params) = self.expand_fn_for_fusion(fn_id, 0)?;
+        let (body, params) = self.expand_fn_for_fusion(fn_id, site)?;
         if params.len() != args.len() || orig_moved.len() != args.len() {
             return None;
         }
@@ -1817,6 +1907,13 @@ impl<'a> FusionCtx<'a> {
         ))
     }
 
+    /// A copy of the body of the callback `fn_id` in place of the calls that the comprehension
+    /// at `site` makes.
+    fn copy_of_callback(&mut self, fn_id: usize, site: Span) -> usize {
+        let inherits = traps::inherits_position(&self.module.functions[fn_id]);
+        self.inlined.copy(fn_id, inherits, site)
+    }
+
     fn instantiate_index_fn(&mut self, init_fn: &TypedExpr) -> Option<IndexFnBody> {
         match &init_fn.peel_callable_cast().kind {
             TypedExprKind::Closure(fn_id, captures) => {
@@ -1828,6 +1925,7 @@ impl<'a> FusionCtx<'a> {
                 if func.parameters.len() != expected {
                     return None;
                 }
+                let copy = self.copy_of_callback(*fn_id, init_fn.span);
                 let mut map = BTreeMap::new();
                 let mut mutated = BTreeSet::new();
                 let mut cap_bindings = Vec::new();
@@ -1835,8 +1933,9 @@ impl<'a> FusionCtx<'a> {
                     .iter()
                     .zip(captures.iter())
                 {
+                    let span = self.inlined.placed(copy, param.span);
                     let fresh =
-                        self.fresh_local(&param.name, param.ty.clone(), param.mutable, param.span);
+                        self.fresh_local(&param.name, param.ty.clone(), param.mutable, span);
                     map.insert(param.id, fresh.id);
                     if param.mutable {
                         mutated.insert(fresh.id);
@@ -1849,15 +1948,17 @@ impl<'a> FusionCtx<'a> {
                     );
                 }
                 let idx_param = &func.parameters[captures.len()];
+                let span = self.inlined.placed(copy, idx_param.span);
                 let idx_local = self.fresh_local(
                     &idx_param.name,
                     idx_param.ty.clone(),
                     idx_param.mutable,
-                    idx_param.span,
+                    span,
                 );
                 map.insert(idx_param.id, idx_local.id);
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
+                self.inlined.place(copy, &mut body);
                 Some((idx_local, body, cap_bindings))
             }
             TypedExprKind::Function(FunctionRef::User(fn_id)) => {
@@ -1868,18 +1969,21 @@ impl<'a> FusionCtx<'a> {
                 if func.parameters.len() != 1 {
                     return None;
                 }
+                let copy = self.copy_of_callback(*fn_id, init_fn.span);
                 let idx_param = &func.parameters[0];
+                let span = self.inlined.placed(copy, idx_param.span);
                 let idx_local = self.fresh_local(
                     &idx_param.name,
                     idx_param.ty.clone(),
                     idx_param.mutable,
-                    idx_param.span,
+                    span,
                 );
                 let mut map = BTreeMap::new();
                 map.insert(idx_param.id, idx_local.id);
                 let mut mutated = BTreeSet::new();
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
+                self.inlined.place(copy, &mut body);
                 Some((idx_local, body, Vec::new()))
             }
             _ => None,
@@ -2099,13 +2203,12 @@ impl<'a> FusionCtx<'a> {
             None if in_result => result,
             None => return None,
         };
-        let (fn_id, args, param_idx, is_pipe) =
-            Self::extract_consumer_call(target_expr, t_id, false)?;
+        let call = Self::extract_consumer_call(target_expr, t_id, false)?;
         let ExpandedCall {
             arg_bindings,
             body: remapped,
             param_aliases,
-        } = self.expand_consumer_call(fn_id, &args, param_idx, is_pipe, t_id, t_ty)?;
+        } = self.expand_consumer_call(&call, t_id, t_ty)?;
         let mut outer_aliases = aliases.child();
         let between_end = consumer_idx.unwrap_or(after_bindings.len());
         for (l, e) in &after_bindings[..between_end] {
@@ -2117,7 +2220,7 @@ impl<'a> FusionCtx<'a> {
         for (param_id, arg_idx, alias) in param_aliases {
             match alias {
                 Some(alias) => local_aliases.insert_owned(param_id, alias),
-                None => local_aliases.insert_borrowed(param_id, &args[arg_idx]),
+                None => local_aliases.insert_borrowed(param_id, &call.args[arg_idx]),
             }
         }
         let (c_bindings, c_result) = match remapped.kind {
@@ -2170,14 +2273,13 @@ impl<'a> FusionCtx<'a> {
         Some(inner_plan)
     }
 
-    /// The call in `expr` that receives `t_id` as exactly one argument: its function, arguments,
-    /// the position of `t_id` and whether it is a pipe. With `allow_len` the other arguments may
-    /// read `t_id.length`.
+    /// The call in `expr` that receives `t_id` as exactly one argument. With `allow_len` the other
+    /// arguments may read `t_id.length`.
     fn extract_consumer_call(
         expr: &TypedExpr,
         t_id: usize,
         allow_len: bool,
-    ) -> Option<(usize, Vec<TypedExpr>, usize, bool)> {
+    ) -> Option<ConsumerCall> {
         let (callee, args, is_pipe) = match &expr.kind {
             TypedExprKind::Call(callee, args) => (callee.as_ref(), args.clone(), false),
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
@@ -2203,21 +2305,31 @@ impl<'a> FusionCtx<'a> {
                 return None;
             }
         }
-        Some((fn_id, args, found?, is_pipe))
+        Some(ConsumerCall {
+            fn_id,
+            args,
+            param_idx: found?,
+            is_pipe,
+            site: expr.span,
+        })
     }
 
-    /// Instantiates the body of consumer `fn_id` for a call that passes `t_id` as argument
+    /// Instantiates the body of the consumer of `call`, which passes `t_id` as argument
     /// `param_idx`: the other arguments become bindings in evaluation order and `t_id` is read
     /// in place.
     fn expand_consumer_call(
         &mut self,
-        fn_id: usize,
-        args: &[TypedExpr],
-        param_idx: usize,
-        is_pipe: bool,
+        call: &ConsumerCall,
         t_id: usize,
         t_ty: &Type,
     ) -> Option<ExpandedCall> {
+        let ConsumerCall {
+            fn_id,
+            ref args,
+            param_idx,
+            is_pipe,
+            site,
+        } = *call;
         let types = self.types();
         if args
             .iter()
@@ -2234,7 +2346,7 @@ impl<'a> FusionCtx<'a> {
             .iter()
             .map(|p| !matches!(p.ty, Type::Reference(..)))
             .collect();
-        let (c_body, c_params) = self.expand_fn_for_fusion(fn_id, 0)?;
+        let (c_body, c_params) = self.expand_fn_for_fusion(fn_id, site)?;
         if c_params.len() != args.len() || orig_moved.len() != args.len() {
             return None;
         }
@@ -2610,7 +2722,8 @@ impl<'a> FusionCtx<'a> {
         aliases: &AliasEnv<'_>,
     ) -> Option<TypedExpr> {
         let t_id = t_local.id;
-        self.trace.begin(plan.consumer.body_expr().span);
+        self.trace
+            .begin(self.inlined, plan.consumer.body_expr().span);
 
         // E7: WASM limited heap refuses to eliminate growing builders. `--report fusion` collects
         // on the native configuration, where this heap is not limited, so E7 has no `FusionCheck`.
@@ -2990,12 +3103,14 @@ impl<'a> FusionCtx<'a> {
                 }
             }
         };
+        // PB57: with the overflow report, arithmetic that the report covers is no silent code.
+        // Like a trap of P, its report keeps its place before the code that follows P.
         let p_is_silent = fe.expr_disjoint_from(
             self.module,
             &p_check_block,
             FUSION_FORBIDDEN_FOLD,
             &alias_refs,
-        );
+        ) && !self.reports_overflow(&p_check_block);
         if !p_is_silent
             && !fe.expr_disjoint_from(
                 self.module,
@@ -3128,6 +3243,11 @@ impl<'a> FusionCtx<'a> {
         };
         if p_is_silent {
             strip_heap_checks(&mut c_check_block, self.module);
+        }
+        // PB57: the loop runs `K` between the elements of P, so a report of `K` would come
+        // before a trap or a report of a later element. A view runs after all of P.
+        if !is_view && !p_is_silent && self.reports_overflow(&c_check_block) {
+            return None;
         }
         // A silent P has no trap that a trap of `between_bindings` or `K` could overtake, and a
         // view runs after every trap of P (PS04).
@@ -3754,6 +3874,8 @@ impl<'a> FusionCtx<'a> {
                     span,
                 },
             ));
+            // The counter is no arithmetic of the program: the overflow report leaves it out.
+            let counted = self.inlined.made(span);
             let inc = TypedExpr {
                 kind: TypedExprKind::Assign(
                     Box::new(TypedExpr {
@@ -3772,7 +3894,7 @@ impl<'a> FusionCtx<'a> {
                             Box::new(int_lit(1, span)),
                         ),
                         ty: Type::I64,
-                        span,
+                        span: counted,
                     }),
                 ),
                 ty: Type::Unit,
@@ -3996,7 +4118,7 @@ impl<'a> FusionCtx<'a> {
                 Box::new(int_lit(1, span)),
             ),
             ty: Type::I64,
-            span,
+            span: self.inlined.made(span),
         };
         self.producer_check_loop(
             residual.idx_local,
@@ -4161,10 +4283,8 @@ impl<'a> FusionCtx<'a> {
         builders: &mut Vec<usize>,
     ) {
         if depth <= MAX_FORWARD_DEPTH {
-            if let Some((fn_id, args, param_idx, is_pipe)) =
-                Self::extract_consumer_call(expr, t.id, true)
-                && let Some(call) =
-                    self.expand_consumer_call(fn_id, &args, param_idx, is_pipe, t.id, &t.ty)
+            if let Some(consumer) = Self::extract_consumer_call(expr, t.id, true)
+                && let Some(call) = self.expand_consumer_call(&consumer, t.id, &t.ty)
             {
                 *expr = TypedExpr {
                     kind: TypedExprKind::Block {
@@ -4421,7 +4541,7 @@ impl<'a> FusionCtx<'a> {
                 Box::new(from_ref.clone()),
             ),
             ty: Type::I64,
-            span,
+            span: self.inlined.made(span),
         };
         let counter = self.fresh_local(&source.idx_local.name, Type::I64, false, span);
         let elem = self.producer_elem_at(
@@ -4449,6 +4569,17 @@ impl<'a> FusionCtx<'a> {
             span,
         }
     }
+}
+
+/// A call that receives a temporary as exactly one argument (`FusionCtx::extract_consumer_call`).
+struct ConsumerCall {
+    fn_id: usize,
+    args: Vec<TypedExpr>,
+    /// The position of the temporary among `args`.
+    param_idx: usize,
+    is_pipe: bool,
+    /// The span of the call, which the copy of the consumer's body is placed at.
+    site: Span,
 }
 
 /// The instantiated body of a consumer call (`FusionCtx::expand_consumer_call`).
@@ -6378,14 +6509,6 @@ pub(super) fn expr_has_outer_continue(expr: &TypedExpr, in_nested_loop: bool) ->
             .into_iter()
             .any(|c| expr_has_outer_continue(c, in_nested_loop)),
     }
-}
-
-fn inherits_trap_span(func: &CheckedFunction) -> bool {
-    func.origin.module == ModuleOrigin::Std
-        || matches!(
-            func.module.as_str(),
-            "$builtin" | "$intrinsic" | "$to_string" | "$case"
-        )
 }
 
 // GB31: if fusion is later extended inside `try` bodies, it must also check `TypedExprKind::Checked` like `llvm_ce_inline::raises`.

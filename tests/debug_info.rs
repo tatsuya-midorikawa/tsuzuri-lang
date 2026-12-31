@@ -985,3 +985,212 @@ fn debug_columns_above_u16_max_become_zero() {
         }
     }
 }
+
+/// The id of the metadata node that follows the first `prefix` in `text`.
+fn node_after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let rest = text.split_once(prefix)?.1;
+    let end = rest
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+
+/// The lines of the definition of the function `symbol` in `ir`, from `define` to the last
+/// instruction.
+fn definition<'a>(ir: &'a str, symbol: &str) -> Vec<&'a str> {
+    let head = format!("@{symbol}(");
+    ir.lines()
+        .skip_while(|line| !(line.starts_with("define ") && line.contains(&head)))
+        .take_while(|line| *line != "}")
+        .collect()
+}
+
+/// The frames of `location` as (location, scope), from the copied body out to the function that
+/// holds the copy. The call of every frame but the outermost is a node of its own, because two
+/// calls on one line and column are two frames.
+fn inlined_frames<'a>(
+    nodes: &std::collections::BTreeMap<&'a str, &'a str>,
+    location: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut frames = Vec::new();
+    let mut current = location;
+    loop {
+        let node = nodes[current];
+        frames.push((current, node_after(node, "scope: !").unwrap()));
+        let Some(call) = node_after(node, "inlinedAt: !") else {
+            return frames;
+        };
+        assert!(
+            nodes[call].starts_with("distinct !DILocation("),
+            "{}",
+            nodes[call]
+        );
+        current = call;
+    }
+}
+
+/// PB57: `-g -O1` to `-g -O3` inline and fuse. Every copy of a body is a frame of the function
+/// it was copied from (`inlinedAt`), so a debugger shows the calls that the passes removed, and
+/// a parameter that comes back in the storage of the caller is declared through its pointer.
+#[test]
+fn pb57_optimized_debug_builds_describe_inlined_frames_and_in_place_parameters() {
+    use std::{collections::BTreeMap, fs, process::Command};
+    let root = std::env::temp_dir().join(format!("tsuzuri-pb57-debug-{}", std::process::id()));
+    let project = root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join("Main.tz"),
+        r#"record State { name: string, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }
+
+def step :: own State -> i64 -> State = \state by ->
+    { state with a: state.a + by }
+
+def scale :: own i64 -> own i64 -> i64 = \v k ->
+    let wide = v * k
+    wide + 1
+
+def total :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> scale v 3) |> Array.fold (\acc v -> acc + v) 0
+
+def main :: unit -> i32 = \() ->
+    let xs = [1, 2, 3, 4]
+    let state = step (State { name: "s", a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }) 2
+    IO.puts (total (ref xs) + state.a)
+    0
+"#,
+    )
+    .unwrap();
+    let emit = |optimization: &str| {
+        let output = root.join(format!("module{optimization}.ll"));
+        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("build")
+            .arg(&project)
+            .args(["-g", optimization, "--emit", "llvm", "--no-cache", "-o"])
+            .arg(&output)
+            .env_remove("TSUZURI_SIMPLIFY")
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{optimization}: {}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        fs::read_to_string(output).unwrap()
+    };
+
+    // `-g -O0` keeps every call and every binding in a slot of its own: no copied body, and the
+    // new state of `step` comes back through an `sret`.
+    let unoptimized = emit("-O0");
+    assert!(!unoptimized.contains("inlinedAt:"));
+    assert!(definition(&unoptimized, "tz.fn.Main.step")[0].contains("sret("));
+
+    for optimization in ["-O1", "-O3"] {
+        let ir = emit(optimization);
+        let nodes: BTreeMap<&str, &str> = ir
+            .lines()
+            .filter_map(|line| line.strip_prefix('!')?.split_once(" = "))
+            .collect();
+        let subprogram = |name: &str| {
+            let needle = format!("!DISubprogram(name: \"{name}\",");
+            let mut found = nodes.iter().filter(|(_, node)| node.contains(&needle));
+            let (id, _) = found
+                .next()
+                .unwrap_or_else(|| panic!("{optimization}: no subprogram {name}"));
+            assert!(found.next().is_none(), "{optimization}: two of {name}");
+            *id
+        };
+        let frames = |location| inlined_frames(&nodes, location);
+
+        // Every location of an instruction ends in the subprogram of its function, and a
+        // variable is declared in the innermost frame of its declaration.
+        let mut function = None;
+        let mut copied_instructions = 0;
+        let mut copied_declarations = 0;
+        for line in ir.lines() {
+            if line.starts_with("define ") {
+                function = node_after(line, "!dbg !");
+                continue;
+            }
+            let (Some(function), Some(location)) = (function, node_after(line, "!dbg !")) else {
+                continue;
+            };
+            let frames = frames(location);
+            assert_eq!(frames.last().unwrap().1, function, "{optimization}: {line}");
+            copied_instructions += usize::from(frames.len() > 1);
+            if line.contains("@llvm.dbg.declare(") {
+                let variable = nodes[node_after(line, "metadata !").unwrap()];
+                assert_eq!(
+                    node_after(variable, "scope: !"),
+                    Some(frames[0].1),
+                    "{optimization}: {line}"
+                );
+                copied_declarations += usize::from(frames.len() > 1);
+            }
+        }
+        assert!(copied_instructions > 0, "{optimization}");
+        assert!(copied_declarations > 0, "{optimization}");
+
+        // The lambda of `total` exists only as copies: no function has its subprogram, and each
+        // of its locations leads through the function of `std` that called it to line 11 of
+        // `total`.
+        let lambda = subprogram("Main.total.lambda@11:21");
+        let total = subprogram("Main.total");
+        assert!(
+            !ir.lines()
+                .any(|line| line.starts_with("define ")
+                    && node_after(line, "!dbg !") == Some(lambda)),
+            "{optimization}"
+        );
+        let copies: Vec<&str> = nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.contains("!DILocation(") && node_after(node, "scope: !") == Some(lambda)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        assert!(!copies.is_empty(), "{optimization}");
+        for copy in copies {
+            let frames = frames(copy);
+            let (call, outermost) = *frames.last().unwrap();
+            assert_eq!(outermost, total, "{optimization}: {}", nodes[copy]);
+            assert!(
+                nodes[call].contains("!DILocation(line: 11,"),
+                "{optimization}: {}",
+                nodes[call]
+            );
+            assert!(
+                frames[1..frames.len() - 1]
+                    .iter()
+                    .any(|(_, scope)| { nodes[scope].contains("!DISubprogram(name: \"Array.map") }),
+                "{optimization}: {}",
+                nodes[copy]
+            );
+        }
+
+        // `step` gets its state in the storage of the caller and leaves the new state there.
+        // The debugger reads the parameter through the pointer that a slot holds.
+        let step = definition(&ir, "tz.fn.Main.step");
+        assert!(!step[0].contains("sret("), "{optimization}: {}", step[0]);
+        let declaration = step
+            .iter()
+            .find(|line| line.contains("!DIExpression(DW_OP_deref)"))
+            .unwrap_or_else(|| panic!("{optimization}: {step:?}"));
+        let variable = nodes[node_after(declaration, "metadata !").unwrap()];
+        assert!(
+            variable.contains("!DILocalVariable(name: \"state\", arg: 1,"),
+            "{optimization}: {variable}"
+        );
+        let slot = declaration
+            .split_once("metadata ptr ")
+            .unwrap()
+            .1
+            .split_once(',')
+            .unwrap()
+            .0;
+        assert!(
+            step.contains(&format!("  store ptr %arg0, ptr {slot}").as_str()),
+            "{optimization}: {step:?}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}

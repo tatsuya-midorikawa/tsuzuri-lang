@@ -8,6 +8,7 @@
 use std::rc::Rc;
 
 use super::*;
+use crate::inlined::Origin;
 use crate::overflow::{self, Operation, ScopeData, Site};
 
 /// The sites of one emission, numbered in the order that emission first meets them (D3).
@@ -24,6 +25,68 @@ pub(super) struct Report {
     exceeded: bool,
 }
 
+/// Whether the report of `scope` covers the arithmetic of `function`: a function, lambda, tzroutine body or
+/// test of the root package's sources, not a benchmark or a helper that the compiler made (D6).
+fn covers(scope: &ScopeData, function: &CheckedFunction) -> bool {
+    function.origin.module == ModuleOrigin::User
+        && function.origin.bench.is_none()
+        && (!function.module.starts_with('$')
+            || matches!(function.module.as_str(), "$lambda" | "$once"))
+        // The checker makes the top-level code of a file `$entry` and the body of a test
+        // `$test.N`, generated functions.
+        && (function.origin.is_user_code()
+            || function.origin.test.is_some()
+            || function.name == "$entry")
+        && !matches!(
+            function.body.kind,
+            TypedExprKind::HostCall(..) | TypedExprKind::DynDispatch { .. }
+        )
+        && scope.reports(function.span.source)
+}
+
+/// PB57: the operands of the operations that the report of `scope` covers, as the checked code
+/// has them: by the span of the operation, the end of its left operand and the start of its
+/// right one, between which `Report::anchor` finds the operator. The passes after the checks
+/// replace operands by code of other places, and the report still names the operator.
+pub(super) fn operands(module: &CheckedModule, scope: &ScopeData) -> crate::inlined::Operands {
+    let mut operands = crate::inlined::Operands::new();
+    let mut note = |span: Span, between: (usize, usize)| {
+        operands
+            .entry((span.source, span.start, span.end))
+            .and_modify(|known| {
+                if *known != Some(between) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(between));
+    };
+    for function in module.functions.iter().filter(|f| covers(scope, f)) {
+        let mut pending = vec![&function.body];
+        while let Some(expression) = pending.pop() {
+            match &expression.kind {
+                TypedExprKind::Binary(_, left, right) => {
+                    note(expression.span, (left.span.end, right.span.start));
+                }
+                TypedExprKind::Unary(_, operand) => {
+                    note(expression.span, (expression.span.start, operand.span.start));
+                }
+                // The calls of `Fixed.mul_trunc` and its like (`fixed_scalar_oei_call`).
+                TypedExprKind::Call(_, arguments)
+                    if arguments.len() == 2 && matches!(expression.ty, Type::FixedPoint(..)) =>
+                {
+                    note(
+                        expression.span,
+                        (arguments[0].span.end, arguments[1].span.start),
+                    );
+                }
+                _ => {}
+            }
+            pending.extend(expression.children());
+        }
+    }
+    operands
+}
+
 impl Report {
     pub(super) fn new(scope: Rc<ScopeData>) -> Self {
         Self {
@@ -37,23 +100,9 @@ impl Report {
         }
     }
 
-    /// Whether the report covers the arithmetic of `function`: a function, lambda, tzroutine body or test of
-    /// the root package's sources, not a benchmark or a helper that the compiler made (D6).
+    /// Whether the report covers the arithmetic of `function` ([`covers`]).
     pub(super) fn covers(&self, function: &CheckedFunction) -> bool {
-        function.origin.module == ModuleOrigin::User
-            && function.origin.bench.is_none()
-            && (!function.module.starts_with('$')
-                || matches!(function.module.as_str(), "$lambda" | "$once"))
-            // The checker makes the top-level code of a file `$entry` and the body of a test
-            // `$test.N`, generated functions.
-            && (function.origin.is_user_code()
-                || function.origin.test.is_some()
-                || function.name == "$entry")
-            && !matches!(
-                function.body.kind,
-                TypedExprKind::HostCall(..) | TypedExprKind::DynDispatch { .. }
-            )
-            && self.scope.reports(function.span.source)
+        covers(&self.scope, function)
     }
 
     /// The number of `site`, a new one if the emission has not met it. `None` past the limit.
@@ -254,11 +303,34 @@ impl FunctionEmitter<'_, '_> {
         symbol: &str,
     ) -> usize {
         match &self.globals.overflow {
-            Some(report) if self.overflow_counted => {
-                report.anchor(span.source, after, before, symbol, span.start)
+            Some(report) if self.counts_overflow(span) => {
+                // The operands of the checked code, where a pass replaced one (PB57).
+                let (after, before) = self
+                    .module
+                    .inlined
+                    .operands(span)
+                    .unwrap_or((after, before));
+                let written = self.module.inlined.written(span);
+                report.anchor(written.source, after, before, symbol, written.start)
             }
             _ => span.start,
         }
+    }
+
+    /// Whether the report covers the operation at `span`: by the function that wrote it, which
+    /// for the code of a copy is another one than this body's (PB57). An operation that a pass
+    /// made is in no report.
+    pub(super) fn counts_overflow(&self, span: Span) -> bool {
+        self.overflow_counted
+            && match self.module.inlined.origin(span) {
+                Origin::Body => self.overflow_body,
+                Origin::Function(id) => self
+                    .globals
+                    .overflow
+                    .as_ref()
+                    .is_some_and(|report| report.covers(&self.module.functions[id])),
+                Origin::Made => false,
+            }
     }
 
     pub(super) fn overflow_check(
@@ -280,12 +352,13 @@ impl FunctionEmitter<'_, '_> {
             }
             _ => return,
         };
+        if !self.counts_overflow(span) {
+            return;
+        }
+        let span = self.module.inlined.written(span);
         let Some(source) = span.source else {
             return;
         };
-        if !self.overflow_counted {
-            return;
-        }
         let site = Site {
             source,
             start: span.start,
@@ -334,12 +407,13 @@ impl FunctionEmitter<'_, '_> {
         let Type::Length(scale) = **scale_ty else {
             return;
         };
+        if !self.counts_overflow(span) {
+            return;
+        }
+        let span = self.module.inlined.written(span);
         let Some(source) = span.source else {
             return;
         };
-        if !self.overflow_counted {
-            return;
-        }
         let site = Site {
             source,
             start: span.start,

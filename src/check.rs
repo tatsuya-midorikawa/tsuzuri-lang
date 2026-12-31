@@ -3508,6 +3508,9 @@ pub struct CheckedModule {
     pub(crate) derived_ord_fast: BTreeMap<usize, (u8, usize)>,
     /// A63: qualified names of `@must_consume extern type` declarations.
     pub must_consume_handles: BTreeSet<String>,
+    /// PB57: the copies of function bodies that the passes after the checks made. Empty in a
+    /// checked module.
+    pub(crate) inlined: crate::inlined::Inlined,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -3601,11 +3604,15 @@ impl CheckedModule {
             && !operand.is_place()
             && !matches!(operand.kind, TypedExprKind::Static(_))
             && expression.span != operand.span
-            && self.compound_assigns.explicit_rvalue_borrows.contains(&(
-                expression.span.source,
-                expression.span.start,
-                expression.span.end,
-            ))
+            && {
+                // The set holds spans of the checked module: a copy of the borrow is the same borrow.
+                let written = self.inlined.written(expression.span);
+                self.compound_assigns.explicit_rvalue_borrows.contains(&(
+                    written.source,
+                    written.start,
+                    written.end,
+                ))
+            }
     }
 }
 
@@ -3682,6 +3689,14 @@ impl CheckedModule {
             unions: &self.unions,
             must_consume_handles: &self.must_consume_handles,
         }
+    }
+
+    /// PB57: gives function `id` the body that a pass made of its own. The span of the body that
+    /// the function was checked with stays known (`Inlined::body_span`).
+    pub(crate) fn replace_body(&mut self, id: usize, body: TypedExpr) {
+        let function = &mut self.functions[id];
+        self.inlined.keep_body(id, function.body.span, body.span);
+        function.body = body;
     }
 }
 
@@ -10894,6 +10909,7 @@ fn check_modules_collect(
         refinement_entries,
         derived_ord_fast: BTreeMap::new(),
         must_consume_handles,
+        inlined: Default::default(),
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));

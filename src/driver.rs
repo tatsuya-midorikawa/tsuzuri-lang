@@ -5353,9 +5353,7 @@ fn build_complete_keyed_inner(
             && matches!(
                 options.optimization,
                 OptLevel::O1 | OptLevel::O2 | OptLevel::O3
-            )
-            && !options.debug_info
-            && !options.overflow_report,
+            ),
     };
     // The emitter of `--trap-mode return` and `Domain.run` keeps the attribute, and the driver takes it off after the
     // passes below, as before PB22: `cpu::multiversion` copies the lambdas of a `@cpu` function under quoted names,

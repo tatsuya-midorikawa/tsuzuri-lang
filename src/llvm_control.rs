@@ -1834,11 +1834,12 @@ impl FunctionEmitter<'_, '_> {
                         let dbg_slot = self.fresh();
                         self.allocas
                             .push(format!("{dbg_slot} = alloca ptr, align 8"));
-                        let previous = if binding.span == Span::default() {
-                            None
-                        } else {
-                            Some(std::mem::replace(&mut self.current_span, binding.span))
-                        };
+                        let previous =
+                            if self.module.inlined.written(binding.span) == Span::default() {
+                                None
+                            } else {
+                                Some(std::mem::replace(&mut self.current_span, binding.span))
+                            };
                         self.instruction(format!("store ptr {pointer}, ptr {dbg_slot}"));
                         if let Some(previous) = previous {
                             self.current_span = previous;

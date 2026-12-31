@@ -677,6 +677,7 @@ fn check_constant_lambdas_ownership(
         refinement_entries: BTreeMap::new(),
         derived_ord_fast: BTreeMap::new(),
         must_consume_handles: types.must_consume_handles.clone(),
+        inlined: Default::default(),
     };
     crate::ownership::check(&shell)
 }

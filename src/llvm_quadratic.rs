@@ -17,7 +17,7 @@
 //!
 //! A starting position is reported once, however many specializations hold the site and however
 //! many indexes of a nested list start there (`grid[i][j]`). A build that keeps the exact-size
-//! appends of every loop (`-O0`, `-Os`, `-Oz`, `-g`, a WebAssembly heap with a limit) runs more
+//! appends of every loop (`-O0`, `-Os`, `-Oz`, a WebAssembly heap with a limit) runs more
 //! quadratic appends than the sites say: they describe the optimized native build.
 
 use std::cmp::Reverse;
@@ -76,7 +76,9 @@ pub(crate) fn sites(module: &CheckedModule) -> Vec<Site> {
     };
     let (lowered, _) = lower_std_builders(module, instrumentation, false, FUSION_ROUNDS);
     for (span, ty) in accumulate::kept_appends(&lowered) {
-        // An inlined body of the standard library keeps its own positions.
+        // An inlined body is reported where it was written (PB57): a lambda in its user module, and a
+        // body of the standard library in no user module.
+        let span = lowered.inlined.written(span);
         if span.end > span.start && sources.contains(&span.source) {
             let kind = if ty == Type::String {
                 Quadratic::StringAppend

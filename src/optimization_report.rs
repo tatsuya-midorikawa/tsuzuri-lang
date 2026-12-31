@@ -12,6 +12,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin};
 use crate::diagnostic::{Span, json_string, location, span_json};
+use crate::inlined::Inlined;
 use crate::parallel_report::Sources;
 use crate::specialization_report::owner_function;
 
@@ -244,7 +245,7 @@ pub(crate) fn excluded_callback(
 ) {
     if collecting() {
         records().excluded.insert(Excluded {
-            span: key(span),
+            span: key(module.inlined.written(span)),
             function: owner(module, caller).qualified_name(),
             callee: module.functions[callee].qualified_name(),
             reason,
@@ -287,9 +288,10 @@ impl FusionTrace {
         self.function.is_some()
     }
 
-    /// An attempt starts: its consumer is at `consumer`.
-    pub(crate) fn begin(&mut self, consumer: Span) {
-        self.consumer = Some(key(consumer));
+    /// An attempt starts: its consumer is at `consumer`. Like the spans of `refuse` and `finish`,
+    /// it may be code of a copy in `inlined`; the report has the place that it was written at.
+    pub(crate) fn begin(&mut self, inlined: &Inlined, consumer: Span) {
+        self.consumer = Some(key(inlined.written(consumer)));
     }
 
     /// The checks from here on belong to `check`.
@@ -298,21 +300,20 @@ impl FusionTrace {
     }
 
     /// The producer at `producer` failed `check` before an attempt started.
-    pub(crate) fn refuse(&self, producer: Span, check: FusionCheck) {
+    pub(crate) fn refuse(&self, inlined: &Inlined, producer: Span, check: FusionCheck) {
         if let Some(function) = &self.function {
-            records()
-                .fusion
-                .insert((function.clone(), key(producer)), (check, None));
+            let place = (function.clone(), key(inlined.written(producer)));
+            records().fusion.insert(place, (check, None));
         }
     }
 
     /// The attempt on the producer at `producer` ended: a fused producer leaves the report, and
     /// another one enters it with the check that was running.
-    pub(crate) fn finish(&self, producer: Span, fused: bool) {
+    pub(crate) fn finish(&self, inlined: &Inlined, producer: Span, fused: bool) {
         let Some(function) = &self.function else {
             return;
         };
-        let place = (function.clone(), key(producer));
+        let place = (function.clone(), key(inlined.written(producer)));
         if fused {
             records().fusion.remove(&place);
         } else {
