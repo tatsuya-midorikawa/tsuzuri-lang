@@ -2048,3 +2048,255 @@ test "ge03 sealed collection iterators work across type annotations, fields, cop
 "#;
     run_native_and_wasm(source, 1);
 }
+
+#[test]
+fn ps10_iter_six_stage_exact_reservation_chain_zip_and_o1_skip() {
+    let source = r#"
+def six_stage_fold :: ref [i64] -> i64 = \xs ->
+    Iter.slice xs
+        |> Iter.map (\v -> deref v + 1)
+        |> Iter.filter (\v -> deref v % 2 == 0)
+        |> Iter.map (\v -> v * 3)
+        |> Iter.skip 2
+        |> Iter.take 50
+        |> Iter.enumerate
+        |> Iter.fold (\acc (i, v) -> acc + i + v) 0
+
+def six_stage_ref :: ref [i64] -> i64 = \xs ->
+    let mut acc = 0
+    let mut skipped = 0
+    let mut taken = 0
+    for x in xs do
+        let a = x + 1
+        if a % 2 == 0 then
+            let b = a * 3
+            if skipped < 2 then skipped += 1
+            elif taken < 50 then
+                acc = acc + taken + b
+                taken += 1
+    acc
+
+test "FP-G07: 6-stage Iter pipeline runs with zero heap allocations" =
+    let xs = Array.init 256 (\i -> i)
+    let mark = Alloc.snapshot ()
+    let got = six_stage_fold xs
+    let used = Alloc.since mark
+    let want = six_stage_ref xs
+    Test.is_true (got == want && used.allocs == 0 && used.reallocs == 0)
+
+test "FP-G08: exact-size Iter.to_array and to_vec results on all adapter shapes" =
+    let xs = Array.init 512 (\i -> i)
+    let ys = Array.init 256 (\i -> i + 1000)
+    let empty: [i64] = []
+
+    let a1 = Iter.slice xs |> Iter.map (\v -> deref v * 2 + 1) |> Iter.to_array
+    let a2 = Iter.slice xs |> Iter.skip 100 |> Iter.take 200 |> Iter.enumerate |> Iter.to_array
+    let a3 = Iter.zip (Iter.slice xs) (Iter.slice ys) |> Iter.map (\(x, y) -> deref x + deref y) |> Iter.to_array
+    let a4 = Iter.chain (Iter.slice xs) (Iter.slice ys) |> Iter.map (\v -> deref v) |> Iter.to_array
+    let v5 = Iter.range 10 310 |> Iter.map (\i -> i * 3) |> Iter.to_vec
+    let a6 = Iter.slice empty |> Iter.map (\v -> deref v) |> Iter.to_array
+    let a7 = Iter.slice xs |> Iter.skip 9999 |> Iter.map (\v -> deref v) |> Iter.to_array
+
+    Test.is_true (
+        a1.length == 512 && a1[0] == 1 && a1[511] == 1023
+        && a2.length == 200
+        && a3.length == 256 && a3[0] == 1000 && a3[255] == 1510
+        && a4.length == 768 && a4[0] == 0 && a4[512] == 1000
+        && Vec.len v5 == 300
+        && a6.length == 0
+        && a7.length == 0
+    )
+
+test "FP-G09 & FP-G10: Iter.zip and Iter.chain with fold, early exit, and nesting" =
+    let a = Array.init 100 (\i -> i + 1)
+    let b = Array.init 80 (\i -> i + 101)
+    let c = Array.init 40 (\i -> i + 201)
+
+    let mark = Alloc.snapshot ()
+    let chain_total = Iter.chain (Iter.slice a) (Iter.slice b) |> Iter.fold (\acc x -> acc + deref x) 0
+    let nested_total = Iter.chain (Iter.chain (Iter.slice a) (Iter.slice b)) (Iter.slice c) |> Iter.fold (\acc x -> acc + deref x) 0
+    let early_hit = Iter.chain (Iter.slice a) (Iter.slice b) |> Iter.any (\x -> deref (deref x) == 50)
+    let late_hit = Iter.chain (Iter.slice a) (Iter.slice b) |> Iter.any (\x -> deref (deref x) == 150)
+    let miss = Iter.chain (Iter.slice a) (Iter.slice b) |> Iter.any (\x -> deref (deref x) == 999)
+    let zip_total = Iter.zip (Iter.slice a) (Iter.slice b |> Iter.map (\x -> deref x * 2)) |> Iter.fold (\acc (x, y) -> acc + deref x + y) 0
+    let used = Alloc.since mark
+
+    let want_a = 100 * 101 / 2
+    let want_b = 80 * (101 + 180) / 2
+    let want_c = 40 * (201 + 240) / 2
+    let want_zip = 80 * 81 / 2 + 2 * want_b
+    Test.is_true (
+        chain_total == want_a + want_b
+        && nested_total == want_a + want_b + want_c
+        && early_hit && late_hit && !miss
+        && zip_total == want_zip
+        && used.allocs == 0
+    )
+
+test "FP-G11: O(1) skip and nth on Slice, Range, Vec, RepeatN, and pure Map" =
+    let xs = Array.init 1000 (\i -> i * 7)
+    let v = Vec.of_array [10, 20, 30, 40, 50]
+
+    let mut it_s1 = Iter.slice xs |> Iter.skip 995
+    let s1 = Iter.next it_s1 |> Maybe.map (\r -> deref r) |> Maybe.or (-1)
+    let s2 = Iter.slice xs |> Iter.nth 995 |> Maybe.map (\r -> deref r) |> Maybe.or (-1)
+    let mut it_s3 = Iter.slice xs |> Iter.skip 1000
+    let s3 = Iter.next it_s3 |> Maybe.is_none
+    let mut it_s4 = Iter.slice xs |> Iter.map (\r -> deref r + 1) |> Iter.skip 500
+    let s4 = Iter.next it_s4 |> Maybe.or (-1)
+    let mut it_r1 = Iter.range 0 1000000 |> Iter.skip 999999
+    let r1 = Iter.next it_r1 |> Maybe.or (-1)
+    let mut it_r2 = Iter.range (-10) 10 |> Iter.skip 15
+    let r2 = Iter.next it_r2 |> Maybe.or (-999)
+    let mut it_r3 = Iter.range (-10) 10 |> Iter.skip 25
+    let r3 = Iter.next it_r3 |> Maybe.is_none
+    let mut it_v1 = Vec.iter v |> Iter.skip 3
+    let v1 = Iter.next it_v1 |> Maybe.map (\r -> deref r) |> Maybe.or (-1)
+    let mut it_rep1 = Iter.repeat_n 1000000 42 |> Iter.skip 999999
+    let rep1 = Iter.next it_rep1 |> Maybe.or (-1)
+    let mut it_rep2 = Iter.repeat_n 1000000 42 |> Iter.skip 1000000
+    let rep2 = Iter.next it_rep2 |> Maybe.is_none
+
+    Test.is_true (
+        s1 == 995 * 7
+        && s2 == 995 * 7
+        && s3
+        && s4 == 500 * 7 + 1
+        && r1 == 999999
+        && r2 == 5
+        && r3
+        && v1 == 40
+        && rep1 == 42
+        && rep2
+    )
+
+test "FP-G11 regression: side-effecting map before skip executes all skipped prefix effects" =
+    let xs = [10, 20, 30, 40, 50, 60]
+    let log_count = Atomic.create 0
+    let log_sum = Atomic.create 0
+    let log_count_ref = ref log_count
+    let log_sum_ref = ref log_sum
+    let got = Iter.slice xs
+        |> Iter.map (\v ->
+            let x = deref v
+            let _ = Atomic.fetch_add log_count_ref 1
+            let _ = Atomic.fetch_add log_sum_ref x
+            x * 2)
+        |> Iter.skip 4
+        |> Iter.to_array
+    Test.is_true (Atomic.load log_count == 6 && Atomic.load log_sum == 210 && got == [100, 120])
+
+    let next_count = Atomic.create 0
+    let next_count_ref = ref next_count
+    let mut next_it = Iter.slice xs
+        |> Iter.map (\v ->
+            let _ = Atomic.fetch_add next_count_ref 1
+            deref v + 1)
+        |> Iter.skip 3
+    let first_after = Iter.next next_it |> Maybe.or (-1)
+    // Must evaluate elements 0, 1, 2 (skipped) and element 3 (yielded) = 4 calls.
+    Test.is_true (Atomic.load next_count == 4 && first_after == 41)
+
+    let nth_count = Atomic.create 0
+    let nth_count_ref = ref nth_count
+    let nth_val = Iter.range 1 10
+        |> Iter.map (\x ->
+            let _ = Atomic.fetch_add nth_count_ref 1
+            x * 10)
+        |> Iter.nth 5
+        |> Maybe.or (-1)
+    // Must evaluate elements 0..=5 = 6 calls.
+    Test.is_true (Atomic.load nth_count == 6 && nth_val == 60)
+"#;
+    run_native_and_wasm(source, 5);
+
+    // FP-G08 allocation count verification at -O3 (where llvm_simplify runs): exact 1 alloc, 0 reallocs.
+    let alloc_source = r#"
+test "FP-G08a: slice |> map |> to_array allocates once" =
+    let xs = Array.init 512 (\i -> i)
+    let m1 = Alloc.snapshot ()
+    let a1 = Iter.slice xs |> Iter.map (\v -> deref v * 2 + 1) |> Iter.to_array
+    let u1 = Alloc.since m1
+    Test.is_true (a1.length == 512 && u1.allocs == 1 && u1.reallocs == 0)
+
+test "FP-G08b: slice |> skip |> take |> enumerate |> to_array allocates once" =
+    let xs = Array.init 512 (\i -> i)
+    let m2 = Alloc.snapshot ()
+    let a2 = Iter.slice xs |> Iter.skip 100 |> Iter.take 200 |> Iter.enumerate |> Iter.to_array
+    let u2 = Alloc.since m2
+    Test.is_true (a2.length == 200 && u2.allocs == 1 && u2.reallocs == 0)
+
+test "FP-G08c: zip |> map |> to_array allocates once" =
+    let xs = Array.init 512 (\i -> i)
+    let ys = Array.init 256 (\i -> i + 1000)
+    let m3 = Alloc.snapshot ()
+    let a3 = Iter.zip (Iter.slice xs) (Iter.slice ys) |> Iter.map (\(x, y) -> deref x + deref y) |> Iter.to_array
+    let u3 = Alloc.since m3
+    Test.is_true (a3.length == 256 && u3.allocs == 1 && u3.reallocs == 0)
+
+test "FP-G08d: chain |> map |> to_array allocates once" =
+    let xs = Array.init 512 (\i -> i)
+    let ys = Array.init 256 (\i -> i + 1000)
+    let m4 = Alloc.snapshot ()
+    let a4 = Iter.chain (Iter.slice xs) (Iter.slice ys) |> Iter.map (\v -> deref v) |> Iter.to_array
+    let u4 = Alloc.since m4
+    Test.is_true (a4.length == 768 && u4.allocs == 1 && u4.reallocs == 0)
+
+test "FP-G08e: range |> map |> to_vec and empty cases" =
+    let xs = Array.init 512 (\i -> i)
+    let empty: [i64] = []
+    let m5 = Alloc.snapshot ()
+    let v5 = Iter.range 10 310 |> Iter.map (\i -> i * 3) |> Iter.to_vec
+    let u5 = Alloc.since m5
+    Test.is_true (Vec.len v5 == 300 && u5.allocs == 1 && u5.reallocs == 0)
+
+    let m6 = Alloc.snapshot ()
+    let a6 = Iter.slice empty |> Iter.map (\v -> deref v) |> Iter.to_array
+    let u6 = Alloc.since m6
+    Test.is_true (a6.length == 0 && u6.allocs == 0 && u6.reallocs == 0)
+
+    let m7 = Alloc.snapshot ()
+    let a7 = Iter.slice xs |> Iter.skip 9999 |> Iter.map (\v -> deref v) |> Iter.to_array
+    let u7 = Alloc.since m7
+    Test.is_true (a7.length == 0 && u7.allocs == 0 && u7.reallocs == 0)
+"#;
+    let alloc_mod = tsuzuri::analyze_with_edition(alloc_source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [
+        tsuzuri::driver::Target::Native,
+        tsuzuri::driver::Target::Wasm32,
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &alloc_mod,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{target:?} -O3: {}: {}", error.code, error.message));
+        assert_eq!(report.results.len(), 5, "{target:?} -O3");
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O3 '{}': {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Deterministic LLVM IR check for Iter.chain 2-loop lowering.
+    let chain_src = r#"
+export def chain_sum :: ref [i64] -> ref [i64] -> i64 = \a b ->
+    Iter.chain (Iter.slice a) (Iter.slice b) |> Iter.fold (\acc x -> acc + deref x) 0
+"#;
+    let chain_mod = tsuzuri::analyze_with_edition(chain_src, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for wasm in [false, true] {
+        let ir1 = llvm::emit_target(&chain_mod, llvm::Entry::Library, wasm).unwrap();
+        let ir2 = llvm::emit_target(&chain_mod, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(ir1, ir2, "deterministic PS10 chain IR (wasm={wasm})");
+    }
+}
