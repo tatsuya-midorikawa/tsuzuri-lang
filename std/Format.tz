@@ -83,13 +83,18 @@ def parse :: ref string -> Maybe<Spec> = \text ->
 
 /// The number of Unicode scalars in `text`; a surrogate pair counts once and a lone surrogate once.
 private def scalars :: ref string -> i64 = \text ->
-    let mut count = 0
+    let n = text.length
+    let mut pairs = 0
     let mut index = 0
-    while index < text.length do
-        if is_high text index && is_low text (index + 1) then index = index + 1
-        count = count + 1
+    while index < n do
+        let u = text[index]
+        if u >= 55296us && u <= 56319us && index + 1 < n then
+            let next = text[index + 1]
+            if next >= 56320us && next <= 57343us then
+                pairs = pairs + 1
+                index = index + 1
         index = index + 1
-    count
+    n - pairs
 
 /// `text` widened to the width of `spec` with its fill, aligned as it says (`AlignAuto` is left). A text that is
 /// already as wide is returned unchanged.
@@ -99,10 +104,15 @@ private def scalars :: ref string -> i64 = \text ->
 /// Format.pad spec "abc"
 /// ```
 def pad :: ref Spec -> own string -> string = \spec text ->
+    if spec.width <= 0 || spec.width <= (text.length + 1) / 2 then return text
     let missing = spec.width - scalars text
-    if missing <= 0 then text else
-        let before = match spec.align with
-            | AlignRight -> missing
-            | AlignCenter -> missing / 2
-            | _ -> 0
-        String.repeat before spec.fill + text + String.repeat (missing - before) spec.fill
+    if missing <= 0 then return text
+    match spec.align with
+    | AlignRight -> String.repeat missing spec.fill + text
+    | AlignCenter ->
+        let before = missing / 2
+        let after = missing - before
+        let left = String.repeat before spec.fill
+        if after == before then $"{left}{text}{left}"
+        else $"{left}{text}{left}{spec.fill}"
+    | _ -> text + String.repeat missing spec.fill

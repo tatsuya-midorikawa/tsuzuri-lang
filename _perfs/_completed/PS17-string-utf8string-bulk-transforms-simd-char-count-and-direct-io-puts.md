@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-K05、FP-K06、FP-K07、FP-K08、FP-K09、FP-K10、FP-K17） |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-K05, FP-K06, FP-K07, FP-K08, FP-K09, FP-K10, FP-K17 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（公開 API・文字コード仕様・標準出力のフラッシュ／スレッド単位アトミック性を維持した内部実装改善） |
 | 主な影響ファイル | `std/String.tz`, `std/Utf8String.tz`, `std/Format.tz`, `std/IO.tc`, `src/runtime/io.c`, `tests/compact_strings.mjs`, `tests/io.mjs` |
@@ -57,5 +57,26 @@
 
 ## 受け入れ条件
 
-- [ ] `IO.puts` ループの追加ヒープ確保が **0 回**になり、マルチスレッド出力テスト（`io.mjs`）で行割れが発生しない。
-- [ ] ASCII・Latin-1（`0x80..0xFF`）・マルチバイト UTF-8・サロゲート境界外の全テスト（`compact_strings.mjs`）が通過し、`String.replace`／`Utf8String.of_string`／`char_count` のスループットが向上する。
+- [x] `IO.puts` ループの追加ヒープ確保が **0 回**になり、マルチスレッド出力テスト（`io.mjs`）で行割れが発生しない。
+- [x] ASCII・Latin-1（`0x80..0xFF`）・マルチバイト UTF-8・サロゲート境界外の全テスト（`compact_strings.mjs`）が通過し、`String.replace`／`Utf8String.of_string`／`char_count` のスループットが向上する。
+
+## 実装と検証（2026-12-31）
+
+- **Phase 1（FP-K05〜K08）**:
+  - `std/String.tz`: 1 文字単位の `append_range` を廃止し、`replace_multi`（32 件以下は `String.slice` + `String.__join`、33 件以上は `String.to_u16` + `Vec.extend_slice`）と空針 `replace` を一括スパンコピーへ置き換え。`repeat` を指数倍化（`count <= 2` 直接経路＋二分累乗）へ変更し剰余演算を除去。`trim`／`trim_start`／`trim_end` に空白なし・空文字列の即時返却を追加。`has_pfx` に等長比較と先頭／末尾即時拒否、`has_sfx` に `String.__find_from` のブロック比較を適用。`lower`／`upper` に短 ASCII スタック経路と `Utf8String` SIMD 変換（孤立サロゲートは UTF-16 フォールバック）を実装。
+  - `std/Format.tz`: `scalars` のコード単位読み取りを 1 回へ集約し、`pad` に幅早期終了・片側連結・中央揃え 1 回確保を適用。整数直接フォーマットは既存の `@tz.integer.pairs`（Digits100）テーブルの保持を回帰テストで検証。
+- **Phase 2（FP-K09、FP-K10、FP-K17）**:
+  - `std/Utf8String.tz`: `count_chars` を 64 B／16 B `i8ux16` SIMD＋8 B `Bytes.load_u64_le` SWAR＋`Int.count_ones` 非継続バイト集計へ置き換え。`has_pfx`／`has_sfx` をバイトスライス比較、`chars` に ASCII 高速経路、`trim*` に即時返却、`lower`／`upper` に `i8ux16` SIMD 一括変換、`repeat` に `Vec.extend_within` 指数倍化コピーを実装。
+  - `std/IO.tc`: `try_output` で空文字列直接出力と 512 B スタックバッファ UTF-8 エンコード＋`'\n'` 追記＋`Utf8String.try_borrow`＋`IO.__write` により 511 バイト以下の出力で追加ヒープ確保 0 回・1 回のアトミック書き込みを実現し、長文字列でも `text + "\n"` の一時連結確保を除去（`src/runtime/io.c` の既存の `TZ_IO_LOCK`＋`fflush`＋`write` アトミック経路をそのまま活用）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `tsuzuri fmt --check`（`std/String.tz`, `std/Utf8String.tz`, `std/Format.tz`, `std/IO.tc`）: 全 4 ファイル通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（74 files）
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --lib -E 'test(/stdlib|honors_the_exact_specialization_limit/)'`: 全 12 件通過
+  - `cargo test --locked --test suite_stdlib ps17_`: 全 2 件通過（Native／Wasm32、`-O0`／`-O3`）
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(/ps17_|compact_strings|display_parse|std_argument_order/)'`: 全件通過（注: `strings` 内の既存 4 件 `pr39`・`pr40`・`pr44`・`gd67` はベース `19371684d` 由来で Native `-O3` のみ失敗することを未変更ベースバイナリで確認済み）
+  - `node tests/compact_strings.mjs target/debug/tsuzuri`: 全 6 ビルド（wasm32／wasm32+simd128／native、`-O0`／`-O3`、17 probes x 900 pairs）通過・リーク 0
+  - `node tests/io.mjs target/debug/tsuzuri`: PS17 ゼロ確保 `IO.puts` ループおよび 4 スレッド 1,000 行同時出力アトミック性テスト（`-O0`／`-O3`）を含め全件通過
+- **更新した文書**: なし（公開 API・仕様変更なし。共有ホットスポット文書はバッチトレイン統合時に更新）
+- **変更したファイル**: `std/String.tz`, `std/Utf8String.tz`, `std/Format.tz`, `std/IO.tc`, `tests/compact_strings.rs`, `tests/strings.rs`, `tests/io.mjs`, `_perfs/_completed/PS17-string-utf8string-bulk-transforms-simd-char-count-and-direct-io-puts.md`

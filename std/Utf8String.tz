@@ -295,12 +295,6 @@ private def add_length :: own i64 -> own i64 -> i64 = \left right ->
     assert (left <= 9223372036854775807 - right)
     left + right
 
-private def matches_at :: ref utf8string -> ref utf8string -> own i64 -> bool = \needle text offset ->
-    if offset < 0 || offset > text.length || needle.length > text.length - offset then false else
-        let mut index = 0
-        while index < needle.length && needle[index] == text[offset + index] do index = index + 1
-        index == needle.length
-
 private def boundary :: ref utf8string -> own i64 -> bool = \text offset -> offset == 0 || offset == text.length || (text[offset] & 192) != 128
 
 // D25: the searches use `Bytes.find_sub` and `Bytes.rfind_sub` (a vector scan and Two-Way, linear in the worst
@@ -344,14 +338,25 @@ def contains :: ref utf8string -> ref utf8string -> bool = \needle text ->
 /// ```tsuzuri run=true%20false
 /// $"{Utf8String.has_pfx u8"Tsu" u8"Tsuzuri"} {Utf8String.has_pfx u8"zu" u8"Tsuzuri"}"
 /// ```
-def has_pfx :: ref utf8string -> ref utf8string -> bool = \prefix text -> matches_at prefix text 0
+def has_pfx :: ref utf8string -> ref utf8string -> bool = \prefix text ->
+    let n = prefix.length
+    if n <= text.length then
+        let bytes = Utf8String.as_bytes text
+        ref bytes[0 ..< n] == Utf8String.as_bytes prefix
+    else false
 
 /// Whether `text` ends with `suffix`.
 ///
 /// ```tsuzuri run=true%20false
 /// $"{Utf8String.has_sfx u8"ri" u8"Tsuzuri"} {Utf8String.has_sfx u8"Tsu" u8"Tsuzuri"}"
 /// ```
-def has_sfx :: ref utf8string -> ref utf8string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
+def has_sfx :: ref utf8string -> ref utf8string -> bool = \suffix text ->
+    let n = suffix.length
+    if n <= text.length then
+        let bytes = Utf8String.as_bytes text
+        let cut = text.length - n
+        ref bytes[cut ..] == Utf8String.as_bytes suffix
+    else false
 
 /// The bytes of `text` from `first` up to, but not including, `last`; `None` when a position is negative,
 /// `last < first`, `last` is past the end, or a position falls inside a character.
@@ -383,12 +388,39 @@ def sub :: own i64 -> own i64 -> ref utf8string -> Maybe<utf8string> = \first co
 /// $"{Utf8String.count_chars u8"héllo"} {Utf8String.len u8"héllo"}"
 /// ```
 def count_chars :: ref utf8string -> i64 = \text ->
+    let bytes = Utf8String.as_bytes text
+    let n = bytes.length
+    let mut cont = 0
     let mut index = 0
-    let mut count = 0
-    while index < text.length do
-        match Utf8String.decode_at index text with | (_, next) -> index = next
-        count = count + 1
-    count
+    if n >= 16 then
+        let v128: i8ux16 = Simd.splat 128uy
+        let v64: i8ux16 = Simd.splat 64uy
+        while index + 64 <= n do
+            let c0: i8ux16 = Simd.load bytes index
+            let c1: i8ux16 = Simd.load bytes (index + 16)
+            let c2: i8ux16 = Simd.load bytes (index + 32)
+            let c3: i8ux16 = Simd.load bytes (index + 48)
+            let b0 = Simd.to_bitmask (Simd.lt (c0 - v128) v64) as i64u
+            let b1 = Simd.to_bitmask (Simd.lt (c1 - v128) v64) as i64u
+            let b2 = Simd.to_bitmask (Simd.lt (c2 - v128) v64) as i64u
+            let b3 = Simd.to_bitmask (Simd.lt (c3 - v128) v64) as i64u
+            let packed = b0 ||| (b1 <<< 16) ||| (b2 <<< 32) ||| (b3 <<< 48)
+            cont = cont + Int.count_ones packed
+            index = index + 64
+        while index + 16 <= n do
+            let chunk: i8ux16 = Simd.load bytes index
+            let bits: i32u = Simd.to_bitmask (Simd.lt (chunk - v128) v64)
+            cont = cont + Int.count_ones bits
+            index = index + 16
+    if index + 8 <= n then
+        let word = Bytes.load_u64_le index bytes
+        let cont_bits = word &&& ~~~(word <<< 1) &&& 0x8080808080808080ul
+        cont = cont + Int.count_ones cont_bits
+        index = index + 8
+    while index < n do
+        if (bytes[index] & 192uy) == 128uy then cont = cont + 1
+        index = index + 1
+    n - cont
 
 /// The Unicode scalars of `text` as an array of `utf8char`.
 ///
@@ -396,13 +428,19 @@ def count_chars :: ref utf8string -> i64 = \text ->
 /// Utf8String.chars u8"hé"
 /// ```
 def chars :: ref utf8string -> [utf8char] = \text ->
-    let mut result: Vec<utf8char> = Vec.with_cap (count_chars text)
-    let mut index = 0
-    while index < text.length do
-        match Utf8String.decode_at index text with | (value, next) ->
-            result = Vec.push_owned value result
-            index = next
-    Vec.__into_array result
+    let total = count_chars text
+    if total == 0 then []
+    elif total == text.length then
+        let bytes = Utf8String.as_bytes text
+        new [utf8char](total, \index -> Utf8Char.of_u32_unchecked (bytes[index] as i32u))
+    else
+        let mut result: Vec<utf8char> = Vec.with_cap total
+        let mut index = 0
+        while index < text.length do
+            match Utf8String.decode_at index text with | (value, next) ->
+                Vec.push_mut value result
+                index = next
+        Vec.__into_array result
 
 /// The elements of `parts` joined with `separator` between each two of them; an empty array gives `u8""`.
 ///
@@ -481,15 +519,31 @@ def split :: ref utf8string -> ref utf8string -> [utf8string] = \separator text 
 
 private def whitespace :: own ubyte -> bool = \value -> value == 32 || (value >= 9 && value <= 13)
 
+private def trim_bounds :: own bool -> own bool -> ref utf8string -> utf8string = \lead trail text ->
+    let bytes = Utf8String.as_bytes text
+    let n = bytes.length
+    let mut first = if lead then 1 else 0
+    while first < n && whitespace bytes[first] do first = first + 1
+    if first == n then u8""
+    else
+        let mut last = if trail then n - 1 else n
+        while last > first && whitespace bytes[last - 1] do last = last - 1
+        Utf8String.__from_valid_slice first last text
+
 /// `text` without its leading ASCII whitespace (bytes 9 to 13 and 32).
 ///
 /// ```tsuzuri run=[hi%20%20]
 /// $"[{Utf8String.trim_start u8"  hi  "}]"
 /// ```
 def trim_start :: ref utf8string -> utf8string = \text ->
-    let mut first = 0
-    while first < text.length && whitespace text[first] do first = first + 1
-    Utf8String.__from_valid_slice first text.length text
+    let bytes = Utf8String.as_bytes text
+    let n = bytes.length
+    if n == 0 then u8""
+    elif !(whitespace bytes[0]) then Utf8String.clone text
+    else
+        let mut first = 1
+        while first < n && whitespace bytes[first] do first = first + 1
+        if first == n then u8"" else Utf8String.__from_valid_slice first n text
 
 /// `text` without its trailing ASCII whitespace (bytes 9 to 13 and 32).
 ///
@@ -497,9 +551,14 @@ def trim_start :: ref utf8string -> utf8string = \text ->
 /// $"[{Utf8String.trim_end u8"  hi  "}]"
 /// ```
 def trim_end :: ref utf8string -> utf8string = \text ->
-    let mut last = text.length
-    while last > 0 && whitespace text[last - 1] do last = last - 1
-    Utf8String.__from_valid_slice 0 last text
+    let bytes = Utf8String.as_bytes text
+    let n = bytes.length
+    if n == 0 then u8""
+    elif !(whitespace bytes[n - 1]) then Utf8String.clone text
+    else
+        let mut last = n - 1
+        while last > 0 && whitespace bytes[last - 1] do last = last - 1
+        if last == 0 then u8"" else Utf8String.__from_valid_slice 0 last text
 
 /// `text` without its leading and trailing ASCII whitespace (bytes 9 to 13 and 32).
 ///
@@ -507,25 +566,54 @@ def trim_end :: ref utf8string -> utf8string = \text ->
 /// $"[{Utf8String.trim u8" \t hi\n"}]"
 /// ```
 def trim :: ref utf8string -> utf8string = \text ->
-    let mut first = 0
-    let mut last = text.length
-    while first < last && whitespace text[first] do first = first + 1
-    while last > first && whitespace text[last - 1] do last = last - 1
-    Utf8String.__from_valid_slice first last text
+    let bytes = Utf8String.as_bytes text
+    let n = bytes.length
+    if n == 0 then u8""
+    else
+        let lead = whitespace bytes[0]
+        let trail = whitespace bytes[n - 1]
+        if !lead && !trail then Utf8String.clone text
+        else trim_bounds lead trail text
+
+private def ascii_case_fold :: own ubyte -> ref utf8string -> utf8string = \base text ->
+    let src = Utf8String.as_bytes text
+    let n = src.length
+    if n == 0 then u8""
+    elif n < 16 then
+        Utf8String.__from_valid_bytes (new [ubyte](n, \index ->
+            let b = src[index]
+            if b >= base && b <= base + 25uy then b ^^^ 32uy else b))
+    else
+        let mut out = new [ubyte](n, \_ -> 0uy)
+        let vbase: i8ux16 = Simd.splat base
+        let vspan: i8ux16 = Simd.splat 25uy
+        let vdelta: i8ux16 = Simd.splat 32uy
+        let mut i = 0
+        while i + 16 <= n do
+            let chunk: i8ux16 = Simd.load src i
+            let mask: mask8x16 = Simd.le (chunk - vbase) vspan
+            let folded: i8ux16 = Simd.select mask (chunk ^^^ vdelta) chunk
+            Simd.store (ref mut out[0 ..]) i folded
+            i = i + 16
+        while i < n do
+            let b = src[i]
+            out[i] = if b >= base && b <= base + 25uy then b ^^^ 32uy else b
+            i = i + 1
+        Utf8String.__from_valid_bytes out
 
 /// `text` with the ASCII letters `A` to `Z` made lowercase; every other byte is kept.
 ///
 /// ```tsuzuri run=tsuzuri%20Äb
 /// Utf8String.lower u8"TSUZURI ÄB"
 /// ```
-def lower :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 65 && text[index] <= 90 then text[index] + 32 else text[index]))
+def lower :: ref utf8string -> utf8string = \text -> ascii_case_fold 65uy text
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other byte is kept.
 ///
 /// ```tsuzuri run=STRAßE
 /// Utf8String.upper u8"straße"
 /// ```
-def upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_bytes (new [ubyte](text.length, \index -> if text[index] >= 97 && text[index] <= 122 then text[index] - 32 else text[index]))
+def upper :: ref utf8string -> utf8string = \text -> ascii_case_fold 97uy text
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///
@@ -534,12 +622,15 @@ def upper :: ref utf8string -> utf8string = \text -> Utf8String.__from_valid_byt
 /// ```
 def repeat :: own i64 -> ref utf8string -> utf8string = \count text ->
     assert (count >= 0)
-    if count == 0 || text.length == 0 then u8"" else
+    if count == 0 || text.length == 0 then u8""
+    elif count == 1 then Utf8String.clone text
+    else
         let size = Maybe.get (Int.checked_mul text.length count)
         let bytes = Utf8String.as_bytes text
         let mut output: Vec<ubyte> = Vec.with_cap size
-        for _ in 1 ..= count do Vec.extend_slice bytes output
-        Utf8String.__from_valid_bytes (Vec.__into_array output)
+        Vec.extend_slice bytes output
+        let grown = Vec.extend_within 0 (size - bytes.length) output
+        Utf8String.__from_valid_bytes (Vec.__into_array grown)
 
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`; an empty
 /// `needle` inserts `replacement` between characters and at both ends.

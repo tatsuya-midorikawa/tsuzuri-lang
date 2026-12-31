@@ -7,20 +7,9 @@
 /// ```
 def len :: ref string -> i64 = \text -> text.length
 
-private def append_range :: own Vec<i16u> -> ref string -> own i64 -> own i64 -> Vec<i16u> = \initial text first last ->
-    let mut output = initial
-    for index in first ..= (last - 1) do output = Vec.push_owned text[index] output
-    output
-
 private def add_length :: own i64 -> own i64 -> i64 = \left right ->
     assert (left <= 9007199254740991 - right)
     left + right
-
-private def matches_at :: ref string -> ref string -> own i64 -> bool = \needle text offset ->
-    if offset < 0 || offset > text.length || needle.length > text.length - offset then false else
-        let mut index = 0
-        while index < needle.length && needle[index] == text[offset + index] do index = index + 1
-        index == needle.length
 
 /// The offset of the first occurrence of `needle` in `text`, or `None` when there is none.
 ///
@@ -60,7 +49,18 @@ def contains :: ref string -> ref string -> bool = \needle text ->
 /// ```tsuzuri run=true%20false
 /// $"{String.has_pfx "Tsu" "Tsuzuri"} {String.has_pfx "zu" "Tsuzuri"}"
 /// ```
-def has_pfx :: ref string -> ref string -> bool = \prefix text -> matches_at prefix text 0
+def has_pfx :: ref string -> ref string -> bool = \prefix text ->
+    let n = prefix.length
+    if n == 0 then true
+    elif n > text.length then false
+    elif n == text.length then prefix == text
+    elif prefix[0] != text[0] || prefix[n - 1] != text[n - 1] then false
+    elif n <= 2 then true
+    else
+        let mut index = 1
+        let last = n - 1
+        while index < last && prefix[index] == text[index] do index = index + 1
+        index == last
 
 /// Whether `text` ends with `suffix`.
 ///
@@ -69,7 +69,12 @@ def has_pfx :: ref string -> ref string -> bool = \prefix text -> matches_at pre
 /// ```tsuzuri run=true%20false
 /// $"{String.has_sfx "ri" "Tsuzuri"} {String.has_sfx "Tsu" "Tsuzuri"}"
 /// ```
-def has_sfx :: ref string -> ref string -> bool = \suffix text -> suffix.length <= text.length && matches_at suffix text (text.length - suffix.length)
+def has_sfx :: ref string -> ref string -> bool = \suffix text ->
+    let n = suffix.length
+    if n == 0 then true
+    elif n > text.length then false
+    elif n == text.length then suffix == text
+    else Maybe.is_some (String.__find_from (text.length - n) suffix text)
 
 /// The code units of `text` from `first` up to, but not including, `last`; `None` when a position is negative,
 /// `last < first`, or `last` is past the end.
@@ -82,9 +87,8 @@ def has_sfx :: ref string -> ref string -> bool = \suffix text -> suffix.length 
 /// $"{piece} {reversed}"
 /// ```
 def slice :: own i64 -> own i64 -> ref string -> Maybe<string> = \first last text ->
-    if first < 0 || last < first || last > text.length then Maybe.None else
-        let output = append_range (Vec.with_cap (last - first)) text first last
-        Maybe.Some (String.of_u16 (Vec.to_array output))
+    if first < 0 || last < first || last > text.length then Maybe.None
+    else Maybe.Some (String.of_u16 (new [i16u](last - first, \index -> text[first + index])))
 
 /// The `count` code units of `text` that start at `first`; `None` when the range is negative or not inside `text`.
 ///
@@ -179,6 +183,16 @@ def split :: ref string -> ref string -> [string] = \separator text ->
 
 private def whitespace :: own i16u -> bool = \value -> value == 32 || (value >= 9 && value <= 13)
 
+private def trim_bounds :: own bool -> own bool -> ref string -> string = \lead trail text ->
+    let n = text.length
+    let mut first = if lead then 1 else 0
+    while first < n && whitespace text[first] do first = first + 1
+    if first == n then ""
+    else
+        let mut last = if trail then n - 1 else n
+        while last > first && whitespace text[last - 1] do last = last - 1
+        Maybe.get (slice first last text)
+
 /// `text` without its leading ASCII whitespace (code units 9 to 13 and 32).
 ///
 /// @complexity O(n)
@@ -187,9 +201,13 @@ private def whitespace :: own i16u -> bool = \value -> value == 32 || (value >= 
 /// $"[{String.trim_start "  hi  "}]"
 /// ```
 def trim_start :: ref string -> string = \text ->
-    let mut first = 0
-    while first < text.length && whitespace text[first] do first = first + 1
-    Maybe.get (slice first text.length text)
+    let n = text.length
+    if n == 0 then ""
+    elif !(whitespace text[0]) then strdup text
+    else
+        let mut first = 1
+        while first < n && whitespace text[first] do first = first + 1
+        if first == n then "" else Maybe.get (slice first n text)
 
 /// `text` without its trailing ASCII whitespace (code units 9 to 13 and 32).
 ///
@@ -199,9 +217,13 @@ def trim_start :: ref string -> string = \text ->
 /// $"[{String.trim_end "  hi  "}]"
 /// ```
 def trim_end :: ref string -> string = \text ->
-    let mut last = text.length
-    while last > 0 && whitespace text[last - 1] do last = last - 1
-    Maybe.get (slice 0 last text)
+    let n = text.length
+    if n == 0 then ""
+    elif !(whitespace text[n - 1]) then strdup text
+    else
+        let mut last = n - 1
+        while last > 0 && whitespace text[last - 1] do last = last - 1
+        if last == 0 then "" else Maybe.get (slice 0 last text)
 
 /// `text` without its leading and trailing ASCII whitespace (code units 9 to 13 and 32).
 ///
@@ -211,11 +233,42 @@ def trim_end :: ref string -> string = \text ->
 /// $"[{String.trim " \t hi\n"}]"
 /// ```
 def trim :: ref string -> string = \text ->
-    let mut first = 0
-    let mut last = text.length
-    while first < last && whitespace text[first] do first = first + 1
-    while last > first && whitespace text[last - 1] do last = last - 1
-    Maybe.get (slice first last text)
+    let n = text.length
+    if n == 0 then ""
+    else
+        let lead = whitespace text[0]
+        let trail = whitespace text[n - 1]
+        if !lead && !trail then strdup text
+        else trim_bounds lead trail text
+
+private def try_short_ascii_case :: own i16u -> ref string -> Maybe<string> = \base text ->
+    let n = text.length
+    let mut buf: [ubyte; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let mut i = 0
+    while i < n do
+        let u = text[i]
+        if u >= 128us then return Maybe.None
+        let b = if u >= base && u <= base + 25us then (u ^^^ 32us) as ubyte else u as ubyte
+        buf[i] = b
+        i = i + 1
+    String.__try_from_utf8_slice (ref buf[0 ..< n])
+
+private def fold_ascii_case :: own i16u -> own bool -> ref string -> string = \base to_upper text ->
+    let n = text.length
+    if n == 0 then ""
+    else
+        if n <= 15 then
+            match try_short_ascii_case base text with
+            | Maybe.Some short -> return short
+            | Maybe.None -> ()
+        if String.is_well_formed text then
+            let utf8 = Utf8String.of_str text
+            let folded = if to_upper then Utf8String.upper utf8 else Utf8String.lower utf8
+            String.from_utf8 folded
+        else
+            String.of_u16 (new [i16u](n, \index ->
+                let u = text[index]
+                if u >= base && u <= base + 25us then u ^^^ 32us else u))
 
 /// `text` with the ASCII letters `A` to `Z` made lowercase; every other code unit is kept.
 ///
@@ -224,7 +277,7 @@ def trim :: ref string -> string = \text ->
 /// ```tsuzuri run=tsuzuri%20Äb
 /// String.lower "TSUZURI ÄB"
 /// ```
-def lower :: ref string -> string = \text -> String.of_u16 (new [i16u](text.length, \index -> Char.to_u16 (Char.lower (Char.of_u16 text[index]))))
+def lower :: ref string -> string = \text -> fold_ascii_case 65us false text
 
 /// `text` with the ASCII letters `a` to `z` made uppercase; every other code unit is kept.
 ///
@@ -233,7 +286,7 @@ def lower :: ref string -> string = \text -> String.of_u16 (new [i16u](text.leng
 /// ```tsuzuri run=STRAßE
 /// String.upper "straße"
 /// ```
-def upper :: ref string -> string = \text -> String.of_u16 (new [i16u](text.length, \index -> Char.to_u16 (Char.upper (Char.of_u16 text[index]))))
+def upper :: ref string -> string = \text -> fold_ascii_case 97us true text
 
 /// `text` repeated `count` times; a negative `count` traps.
 ///
@@ -244,10 +297,34 @@ def upper :: ref string -> string = \text -> String.of_u16 (new [i16u](text.leng
 /// ```
 def repeat :: own i64 -> ref string -> string = \count text ->
     assert (count >= 0)
-    if count == 0 || text.length == 0 then "" else
+    if count == 0 || text.length == 0 then ""
+    elif count == 1 then strdup text
+    elif count == 2 then $"{text}{text}"
+    else
         let size = Maybe.get (Int.checked_mul text.length count)
         assert (size <= 9007199254740991)
-        String.of_u16 (new [i16u](size, \index -> text[index % text.length]))
+        let mut result = if (count & 1) != 0 then strdup text else ""
+        let mut chunk = $"{text}{text}"
+        let mut rem = count >>> 1
+        while rem > 1 do
+            if (rem & 1) != 0 then
+                result = if result.length == 0 then strdup chunk else $"{result}{chunk}"
+            chunk = $"{chunk}{chunk}"
+            rem = rem >>> 1
+        if result.length == 0 then chunk else result + chunk
+
+private def replace_many_units :: own i64 -> own i64 -> own i64 -> ref [i64; 32] -> ref Vec<i64> -> ref string -> ref string -> string = \needle_len occurrences size inline_buf overflow replacement text ->
+    let text_units = String.to_u16 (strdup text)
+    let repl_units = String.to_u16 (strdup replacement)
+    let mut output: Vec<i16u> = Vec.with_cap size
+    let mut start = 0
+    for i in 0 ..< occurrences do
+        let at = if i < 32 then inline_buf[i] else overflow[i - 32]
+        if at > start then Vec.extend_slice (ref text_units[start ..< at]) output
+        if repl_units.length > 0 then Vec.extend_slice repl_units output
+        start = at + needle_len
+    if start < text.length then Vec.extend_slice (ref text_units[start ..< text.length]) output
+    String.of_u16 (Vec.__into_array output)
 
 @cold
 private def replace_multi :: ref string -> ref string -> ref string -> string = \needle replacement text ->
@@ -263,22 +340,23 @@ private def replace_multi :: ref string -> ref string -> ref string -> string = 
             occurrences = occurrences + 1
             offset = at + needle.length
         | Maybe.None -> break
-    if occurrences == 0 then strdup text
+    if occurrences == 0 then return strdup text
+    let removed = Maybe.get (Int.checked_mul occurrences needle.length)
+    let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
+    let size = add_length (text.length - removed) inserted
+    if size == 0 then ""
+    elif occurrences <= 32 then
+        let mut parts: Vec<string> = Vec.with_cap (occurrences + 1)
+        let mut start = 0
+        for i in 0 ..< occurrences do
+            let at = inline_buf[i]
+            parts = Vec.push_owned (Maybe.get (slice start at text)) parts
+            start = at + needle.length
+        parts = Vec.push_owned (Maybe.get (slice start text.length text)) parts
+        let part_array = Vec.__into_array parts
+        String.__join replacement part_array
     else
-        let removed = Maybe.get (Int.checked_mul occurrences needle.length)
-        let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
-        let size = add_length (text.length - removed) inserted
-        if size == 0 then ""
-        else
-            let mut output: Vec<i16u> = Vec.with_cap size
-            let mut start = 0
-            for i in 0 ..< occurrences do
-                let at = if i < 32 then inline_buf[i] else overflow[i - 32]
-                output = append_range output text start at
-                output = append_range output replacement 0 replacement.length
-                start = at + needle.length
-            output = append_range output text start text.length
-            String.of_u16 (Vec.__into_array output)
+        replace_many_units needle.length occurrences size inline_buf overflow replacement text
 
 /// `text` with each non-overlapping occurrence of `needle`, from the left, replaced by `replacement`.
 ///
@@ -289,17 +367,18 @@ private def replace_multi :: ref string -> ref string -> ref string -> string = 
 /// ```
 def replace :: ref string -> ref string -> ref string -> string = \needle replacement text ->
     if needle.length == 0 then
-        let occurrences = text.length + 1
-        let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
-        let size = add_length text.length inserted
-        if size == 0 then ""
+        if replacement.length == 0 then strdup text
+        elif text.length == 0 then strdup replacement
         else
+            let occurrences = text.length + 1
+            let inserted = Maybe.get (Int.checked_mul occurrences replacement.length)
+            let size = add_length text.length inserted
+            let repl_units = String.to_u16 (strdup replacement)
             let mut output: Vec<i16u> = Vec.with_cap size
-            let mut index = 0
-            while index <= text.length do
-                output = append_range output replacement 0 replacement.length
-                if index < text.length then output = Vec.push_owned text[index] output
-                index = index + 1
+            Vec.extend_slice repl_units output
+            for index in 0 ..< text.length do
+                Vec.push_mut text[index] output
+                Vec.extend_slice repl_units output
             String.of_u16 (Vec.__into_array output)
     elif needle.length == 1 then
         String.__replace_single needle replacement text
