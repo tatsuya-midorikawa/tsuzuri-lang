@@ -1219,7 +1219,7 @@ test "ps22 multi-element list cons fast path across chunk boundaries" =
                 "{name} should dispatch list lengths via single switch:\n{body}"
             );
             assert!(
-                body.contains(&format!("icmp uge i64 ")) && body.contains(&format!(", {k}")),
+                body.contains("icmp uge i64 ") && body.contains(&format!(", {k}")),
                 "{name} should emit single-chunk element extraction fast path (rem >= {k}):\n{body}"
             );
             assert!(

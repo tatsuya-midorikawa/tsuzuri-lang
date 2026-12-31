@@ -3184,3 +3184,74 @@ test "ps06 higher order io combinators allocate zero thunks" =
         }
     }
 }
+
+#[test]
+fn ps06_owned_tuple_callback_cleanup_and_piped_choice_eval_order() {
+    let source = r#"
+@inline(never)
+def discard_tuple_copy :: own ((i64 -> i64) * i64) -> i64 = \pair ->
+    match pair with
+    | (_f, k) -> k
+
+@inline(never)
+def discard_tuple_owned :: own ((i64 -> i64) * string) -> i64 = \pair ->
+    match pair with
+    | (_f, s) -> s.length
+
+@inline(never)
+def call_tuple_copy :: own ((i64 -> i64) * i64) -> i64 = \pair ->
+    match pair with
+    | (f, k) -> f k
+
+def call_tuple_discard :: i64 -> i64 -> i64 = \a b ->
+    let x = discard_tuple_copy ((\n -> n + a + b), 5)
+    let y = discard_tuple_owned ((\n -> n + a * 2 + b), "hello")
+    let z = call_tuple_copy ((\n -> n + a + b), 5)
+    x + y + z
+
+def add_two :: i64 -> i64 -> i64 = \prefix lhs -> prefix * 100 + lhs
+def mul_two :: i64 -> i64 -> i64 = \prefix lhs -> prefix * 1000 + lhs
+
+def push_trace :: i64 -> ref mut i64 -> i64 = \digit log ->
+    deref log = deref log * 10 + digit
+    digit
+
+def check_pipe_order :: bool -> (i64 * i64) = \flag ->
+    let f = if flag then add_two else mul_two
+    let mut log: i64 = 0
+    let result = push_trace 1 (ref mut log) |> f (push_trace 2 (ref mut log))
+    (result, log)
+
+test "ps06 owned tuple callback cleanup and piped choice eval order" =
+    assert (call_tuple_discard 10 20 == 45)
+    let (r1, l1) = check_pipe_order true
+    assert (r1 == 201)
+    assert (l1 == 12)
+    let (r2, l2) = check_pipe_order false
+    assert (r2 == 2001)
+    assert (l2 == 12)
+"#;
+    let module =
+        tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

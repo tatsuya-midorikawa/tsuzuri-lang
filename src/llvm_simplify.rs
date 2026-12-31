@@ -3985,7 +3985,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let sat_args: Vec<TypedExpr> = if is_pipe {
             let mut raw = raw_args;
             let piped = raw.pop()?;
-            let piped = if !head_hoist.is_empty() {
+            let piped = if !head_hoist.is_empty() || !raw.is_empty() {
                 self.stage_piped_before_hoist(piped, &mut head_hoist, state)?
             } else {
                 piped
