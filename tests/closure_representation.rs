@@ -1017,21 +1017,13 @@ fn a_call_consumes_a_function_value_at_its_last_use() {
             let (body, calls) = calls(&ir, name);
             assert_eq!(calls, [true], "{name} {kind}\n{body}");
         }
-        // The environment of a closure that only reads is in the frame, and the call lends it. A heap
-        // environment has the call to itself: it consumes the environment, and nothing is left to drop.
+        // The environment of a closure that only reads is in the frame on all platforms (including
+        // Windows within PM37's 4 KiB entry-block budget), and the call lends it without heap alloc.
         for name in ["framed", "framed_piped"] {
             let (body, calls) = calls(&ir, name);
-            assert_eq!(calls, [!windows], "{name} {kind}\n{body}");
-            assert_eq!(
-                body.contains("@tz.alloc("),
-                windows,
-                "{name} {kind}\n{body}"
-            );
-            let mut absent = vec!["@tz.env.clone.", "@tz.closure.clone"];
-            if windows {
-                absent.push("@tz.closure.drop");
-            }
-            for symbol in absent {
+            assert_eq!(calls, [true], "{name} {kind}\n{body}");
+            assert!(!body.contains("@tz.alloc("), "{name} {kind}\n{body}");
+            for symbol in ["@tz.env.clone.", "@tz.closure.clone"] {
                 assert!(!body.contains(symbol), "{name} {kind}\n{body}");
             }
         }

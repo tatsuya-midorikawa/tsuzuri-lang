@@ -6602,16 +6602,29 @@ fn is_known_record_expr(expr: &TypedExpr, env_records: &BTreeSet<usize>) -> bool
 }
 
 fn expr_constructs_plain_record(expr: &TypedExpr) -> bool {
-    fn has_loop_or_match(e: &TypedExpr) -> bool {
+    fn has_disallowed_subexpr(e: &TypedExpr) -> bool {
         match &e.kind {
             TypedExprKind::While { .. }
             | TypedExprKind::ForEach(_)
             | TypedExprKind::ForRange(_)
-            | TypedExprKind::Match(_) => true,
-            _ => e.children().into_iter().any(has_loop_or_match),
+            | TypedExprKind::Match(_)
+            | TypedExprKind::Binary(BinaryOp::Pipe, ..)
+            | TypedExprKind::NewArray(..)
+            | TypedExprKind::NewList(..)
+            | TypedExprKind::NewLiteral(..) => true,
+            TypedExprKind::Array(els) | TypedExprKind::List(els) if !els.is_empty() => true,
+            TypedExprKind::Call(callee, _)
+                if !matches!(
+                    callee.kind,
+                    TypedExprKind::Function(FunctionRef::Builtin(_))
+                ) =>
+            {
+                true
+            }
+            _ => e.children().into_iter().any(has_disallowed_subexpr),
         }
     }
-    if has_loop_or_match(expr) {
+    if has_disallowed_subexpr(expr) {
         return false;
     }
     let mut tail = unwrap_empty_block(expr);
