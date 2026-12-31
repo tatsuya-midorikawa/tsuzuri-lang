@@ -4063,7 +4063,7 @@ fn check_doc_audit_and_api_diff_take_a_tzlib() {
         assert_error(
             &output,
             "E2000",
-            "a .tzlib is an input of check, doc, api-diff, audit, and publish only",
+            "a .tzlib is an input of check, doc, api-diff, audit, publish, and build --emit tzmod only",
         );
     }
     #[cfg(unix)]
@@ -10314,4 +10314,439 @@ fn sha256_git_repositories_support_fetch_build_publish_and_registry() {
     let reg_run_head = Command::new(&reg_bin_head).output().unwrap();
     assert_success(&reg_run_head);
     assert_eq!(String::from_utf8_lossy(&reg_run_head.stdout), "19\n");
+}
+
+#[test]
+fn tzmod_emit_seeding_fallback_and_validation() {
+    use tsuzuri::diagnostic::Span;
+    use tsuzuri::driver::{
+        self, Backend, BoltProfile, BuildOptions, LinkInputs, LtoMode, OptLevel, Profile, Project,
+        TargetProfile,
+    };
+    use tsuzuri::tzmod::{BackendKind, TzmodArchive};
+
+    let scratch = Scratch::new("e44-tzmod");
+    let lib_manifest = "[package]\nname = \"calc\"\nversion = \"1.0.0\"\n";
+    let lib_ops = "\
+record Pair { a: i64, b: i64 }
+
+def make :: i64 -> i64 -> Pair = \\a b -> Pair { a: a, b: b }
+
+def combine :: Pair -> i64 = \\p -> p.a * 10 + p.b
+";
+    scratch.write("calc/Tsuzuri.toml", lib_manifest);
+    scratch.write("calc/Ops.tz", lib_ops);
+
+    let calc_dir = scratch.path("calc");
+    let calc_dir_s = calc_dir.to_str().unwrap();
+    let tzlib_path = scratch.path("dist/calc.tzlib");
+    let tzlib_s = tzlib_path.to_str().unwrap();
+    assert_success(&scratch.tsuzuri(&["build", calc_dir_s, "--emit", "tzlib", "-o", tzlib_s]));
+    let tzlib_archive = tsuzuri::tzlib::Archive::read(&tzlib_path, Span::default()).unwrap();
+    let expected_content_digest = tsuzuri::package::content_digest(&tzlib_archive.files);
+
+    // 1. Default `-o` output path writes `<package_name>.tzmod` next to the package / `.tzlib`.
+    assert_success(&scratch.tsuzuri(&["build", calc_dir_s, "--emit", "tzmod", "-O0"]));
+    let default_tzmod = scratch.path("calc/calc.tzmod");
+    assert!(default_tzmod.is_file());
+    let decoded_default = TzmodArchive::read(&default_tzmod, Span::default()).unwrap();
+    assert_eq!(
+        decoded_default.header.content_sha256,
+        expected_content_digest
+    );
+    assert_eq!(decoded_default.header.api_sha256, [0; 32]);
+    assert_eq!(decoded_default.header.opt_level, 0);
+    assert!(
+        decoded_default
+            .units
+            .iter()
+            .any(|unit| unit.name == "m.Calc.Ops" && unit.package_owned),
+        "expected package_owned unit m.Calc.Ops: {:?}",
+        decoded_default
+            .units
+            .iter()
+            .map(|u| (&u.name, u.package_owned))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        decoded_default
+            .units
+            .iter()
+            .filter(|unit| unit.name.starts_with("g."))
+            .all(|unit| !unit.package_owned)
+    );
+    assert!(
+        decoded_default
+            .header
+            .runtime_symbols
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+    );
+
+    // Build `.tzmod` directly from `.tzlib` at -O0 (default/fast), -O0 --backend llvm, and -O3 --lto thin.
+    let tzmod_fast = scratch.path("dist/calc-fast.tzmod");
+    let tzmod_llvm_o0 = scratch.path("dist/calc-llvm-o0.tzmod");
+    let tzmod_thin_o3 = scratch.path("dist/calc-thin-o3.tzmod");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        tzlib_s,
+        "--emit",
+        "tzmod",
+        "-O0",
+        "-o",
+        tzmod_fast.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        tzlib_s,
+        "--emit",
+        "tzmod",
+        "-O0",
+        "--backend",
+        "llvm",
+        "-o",
+        tzmod_llvm_o0.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        tzlib_s,
+        "--emit",
+        "tzmod",
+        "-O3",
+        "--lto",
+        "thin",
+        "-o",
+        tzmod_thin_o3.to_str().unwrap(),
+    ]));
+    let dec_llvm_o0 = TzmodArchive::read(&tzmod_llvm_o0, Span::default()).unwrap();
+    let dec_thin_o3 = TzmodArchive::read(&tzmod_thin_o3, Span::default()).unwrap();
+    assert_eq!(dec_llvm_o0.header.backend_kind, BackendKind::ClangObject);
+    assert_eq!(
+        dec_thin_o3.header.backend_kind,
+        BackendKind::ClangThinLtoBitcode
+    );
+    assert_eq!(dec_llvm_o0.header.content_sha256, expected_content_digest);
+    assert_eq!(dec_thin_o3.header.content_sha256, expected_content_digest);
+
+    let app_main = "\
+def main :: unit -> i32 = \\() ->
+    let p = Calc::Ops.make 4 2
+    let ans = Calc::Ops.combine p
+    IO.puts (str ans)
+    0
+";
+
+    let build_and_check_in_process =
+        |app_dir: &Path, out_bin: &Path, options: BuildOptions| -> usize {
+            let project = Project::load(app_dir).expect("load app project");
+            let checked = project.analyze_all().expect("analyze app project");
+            driver::build_with_profiles(
+                &checked,
+                &project,
+                out_bin,
+                options,
+                &LinkInputs::default(),
+                &Profile::None,
+                &BoltProfile::None,
+            )
+            .expect("build app");
+            let seeded = driver::last_tzmod_seeded_units();
+            let run = Command::new(out_bin).output().expect("run built binary");
+            assert_success(&run);
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "42\n");
+            seeded
+        };
+
+    // 2a. Explicit `tzmod = "vendor/custom.tzmod"` at -O0 with `--no-cache` (cache = false).
+    // Fast backend unit keys include `current_exe()`, so build the FastObject sidecar in-process
+    // to match the in-process consumer build (ClangObject and ClangThinLtoBitcode below are built
+    // by the CLI binary and still match in-process because Clang unit keys hash Clang, not `current_exe`).
+    let tzmod_fast_inproc = scratch.path("dist/calc-fast-inproc.tzmod");
+    let lib_project = Project::load_for_tests(&calc_dir).expect("load calc project");
+    driver::build_tzmod(
+        &lib_project,
+        Some(&tzmod_fast_inproc),
+        BuildOptions {
+            emit: tsuzuri::driver::Emit::Tzmod,
+            optimization: OptLevel::O0,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    )
+    .expect("build in-process fast tzmod");
+    scratch.write(
+        "app_explicit/Tsuzuri.toml",
+        "[package]\nname = \"app-explicit\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"vendor/calc.tzlib\", tzmod = \"vendor/custom.tzmod\" }\n",
+    );
+    scratch.write("app_explicit/Main.tz", app_main);
+    fs::create_dir_all(scratch.path("app_explicit/vendor")).unwrap();
+    fs::copy(&tzlib_path, scratch.path("app_explicit/vendor/calc.tzlib")).unwrap();
+    fs::copy(
+        &tzmod_fast_inproc,
+        scratch.path("app_explicit/vendor/custom.tzmod"),
+    )
+    .unwrap();
+    let seeded_explicit = build_and_check_in_process(
+        &scratch.path("app_explicit"),
+        &scratch.path("bin_explicit"),
+        BuildOptions {
+            optimization: OptLevel::O0,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    );
+    assert!(
+        seeded_explicit >= 1,
+        "explicit tzmod must seed at least 1 unit under --no-cache"
+    );
+
+    // Output protection: `-o` must refuse to overwrite the explicit `.tzmod`.
+    let overwrite = scratch.tsuzuri(&[
+        "build",
+        scratch.path("app_explicit").to_str().unwrap(),
+        "-O0",
+        "-o",
+        scratch
+            .path("app_explicit/vendor/custom.tzmod")
+            .to_str()
+            .unwrap(),
+    ]);
+    assert_error(&overwrite, "E2003", "overwrite");
+
+    // 2b. Adjacent `<stem>-<target_cache_key>.tzmod` auto-detection with `-O0 --backend llvm --no-cache`.
+    let target_key = TargetProfile::host().cache_key();
+    scratch.write(
+        "app_target_sidecar/Tsuzuri.toml",
+        "[package]\nname = \"app-target\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"vendor/calc.tzlib\" }\n",
+    );
+    scratch.write("app_target_sidecar/Main.tz", app_main);
+    fs::create_dir_all(scratch.path("app_target_sidecar/vendor")).unwrap();
+    fs::copy(
+        &tzlib_path,
+        scratch.path("app_target_sidecar/vendor/calc.tzlib"),
+    )
+    .unwrap();
+    fs::copy(
+        &tzmod_llvm_o0,
+        scratch.path(&format!(
+            "app_target_sidecar/vendor/calc-{target_key}.tzmod"
+        )),
+    )
+    .unwrap();
+    let seeded_target = build_and_check_in_process(
+        &scratch.path("app_target_sidecar"),
+        &scratch.path("bin_target"),
+        BuildOptions {
+            optimization: OptLevel::O0,
+            backend: Backend::Llvm,
+            backend_explicit: true,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    );
+    assert!(
+        seeded_target >= 1,
+        "adjacent <stem>-<target_cache_key>.tzmod must seed at least 1 unit"
+    );
+
+    // 2c. Adjacent `<stem>.tzmod` auto-detection at `-O3 --lto thin --no-cache`.
+    scratch.write(
+        "app_thin_sidecar/Tsuzuri.toml",
+        "[package]\nname = \"app-thin\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"vendor/calc.tzlib\" }\n",
+    );
+    scratch.write("app_thin_sidecar/Main.tz", app_main);
+    fs::create_dir_all(scratch.path("app_thin_sidecar/vendor")).unwrap();
+    fs::copy(
+        &tzlib_path,
+        scratch.path("app_thin_sidecar/vendor/calc.tzlib"),
+    )
+    .unwrap();
+    fs::copy(
+        &tzmod_thin_o3,
+        scratch.path("app_thin_sidecar/vendor/calc.tzmod"),
+    )
+    .unwrap();
+    let seeded_thin = build_and_check_in_process(
+        &scratch.path("app_thin_sidecar"),
+        &scratch.path("bin_thin"),
+        BuildOptions {
+            optimization: OptLevel::O3,
+            lto: LtoMode::Thin,
+            lto_explicit: true,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    );
+    assert!(
+        seeded_thin >= 1,
+        "adjacent <stem>.tzmod must seed ThinLTO bitcode units at -O3 --lto thin"
+    );
+
+    // 3a. Target mismatch silently falls back to `.tzlib` sources (no error, 0 seeded hits).
+    let mut wrong_target = dec_llvm_o0.clone();
+    wrong_target.header.target = "wasm32".to_owned();
+    fs::write(
+        scratch.path("app_thin_sidecar/vendor/calc.tzmod"),
+        wrong_target.encode().unwrap(),
+    )
+    .unwrap();
+    let seeded_wrong_target = build_and_check_in_process(
+        &scratch.path("app_thin_sidecar"),
+        &scratch.path("bin_fallback_target"),
+        BuildOptions {
+            optimization: OptLevel::O0,
+            backend: Backend::Llvm,
+            backend_explicit: true,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    );
+    assert_eq!(seeded_wrong_target, 0);
+
+    // 3b. `unit_key_prefix` mismatch silently falls back to `.tzlib` sources (no error, 0 seeded hits).
+    let mut wrong_prefix = dec_llvm_o0.clone();
+    wrong_prefix.header.unit_key_prefix[0] ^= 0xff;
+    fs::write(
+        scratch.path("app_thin_sidecar/vendor/calc.tzmod"),
+        wrong_prefix.encode().unwrap(),
+    )
+    .unwrap();
+    let seeded_wrong_prefix = build_and_check_in_process(
+        &scratch.path("app_thin_sidecar"),
+        &scratch.path("bin_fallback_prefix"),
+        BuildOptions {
+            optimization: OptLevel::O0,
+            backend: Backend::Llvm,
+            backend_explicit: true,
+            cache: false,
+            ..BuildOptions::default()
+        },
+    );
+    assert_eq!(seeded_wrong_prefix, 0);
+
+    // 4a. Stale `content_sha256` fails with `E2007`.
+    let mut stale_content = dec_llvm_o0.clone();
+    stale_content.header.content_sha256[0] ^= 0xff;
+    fs::write(
+        scratch.path("app_thin_sidecar/vendor/calc.tzmod"),
+        stale_content.encode().unwrap(),
+    )
+    .unwrap();
+    let stale_out = scratch.tsuzuri(&[
+        "build",
+        scratch.path("app_thin_sidecar").to_str().unwrap(),
+        "-O0",
+        "-o",
+        scratch.path("bin_stale").to_str().unwrap(),
+    ]);
+    assert_error(&stale_out, "E2007", "content SHA-256");
+
+    // 4b. Corrupted `.tzmod` fails with `E2007`.
+    let mut corrupt = fs::read(&tzmod_llvm_o0).unwrap();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0x01;
+    fs::write(scratch.path("app_thin_sidecar/vendor/calc.tzmod"), corrupt).unwrap();
+    let corrupt_out = scratch.tsuzuri(&[
+        "build",
+        scratch.path("app_thin_sidecar").to_str().unwrap(),
+        "-O0",
+        "-o",
+        scratch.path("bin_corrupt").to_str().unwrap(),
+    ]);
+    assert_error(&corrupt_out, "E2007", "archive SHA-256");
+
+    // 4c. Missing explicit `tzmod` file fails with `E2007`.
+    scratch.write(
+        "app_missing/Tsuzuri.toml",
+        "[package]\nname = \"app-missing\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"vendor/calc.tzlib\", tzmod = \"vendor/absent.tzmod\" }\n",
+    );
+    scratch.write("app_missing/Main.tz", app_main);
+    fs::create_dir_all(scratch.path("app_missing/vendor")).unwrap();
+    fs::copy(&tzlib_path, scratch.path("app_missing/vendor/calc.tzlib")).unwrap();
+    let missing_out = scratch.tsuzuri(&["check", scratch.path("app_missing").to_str().unwrap()]);
+    assert_error(&missing_out, "E2007", "does not exist");
+
+    // 4d. Manifest errors (`E0002`): `tzmod` on directory dep or wrong extension.
+    scratch.write(
+        "bad_dir_dep/Tsuzuri.toml",
+        "[package]\nname = \"bad-dir\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"../calc\", tzmod = \"calc.tzmod\" }\n",
+    );
+    scratch.write("bad_dir_dep/Main.tz", app_main);
+    assert_error(
+        &scratch.tsuzuri(&["check", scratch.path("bad_dir_dep").to_str().unwrap()]),
+        "E0002",
+        "only be specified for a .tzlib",
+    );
+
+    scratch.write(
+        "bad_ext_dep/Tsuzuri.toml",
+        "[package]\nname = \"bad-ext\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"vendor/calc.tzlib\", tzmod = \"vendor/calc.obj\" }\n",
+    );
+    scratch.write("bad_ext_dep/Main.tz", app_main);
+    assert_error(
+        &scratch.tsuzuri(&["check", scratch.path("bad_ext_dep").to_str().unwrap()]),
+        "E0002",
+        "must end with '.tzmod'",
+    );
+
+    // 4e. `--emit tzmod` rejects `[native]`, directory `path` dep, `git` dep, and bad `-o` / flags.
+    scratch.write(
+        "pkg_native/Tsuzuri.toml",
+        "[package]\nname = \"pkg-native\"\nversion = \"0.1.0\"\n[native]\nlibraries = [\"m\"]\n",
+    );
+    scratch.write("pkg_native/Lib.tz", "def one :: unit -> i64 = \\() -> 1\n");
+    assert_error(
+        &scratch.tsuzuri(&[
+            "build",
+            scratch.path("pkg_native").to_str().unwrap(),
+            "--emit",
+            "tzmod",
+            "-O0",
+        ]),
+        "E2000",
+        "[native]",
+    );
+
+    scratch.write(
+        "pkg_dirdep/Tsuzuri.toml",
+        "[package]\nname = \"pkg-dirdep\"\nversion = \"0.1.0\"\n[dependencies]\ncalc = { path = \"../calc\" }\n",
+    );
+    scratch.write(
+        "pkg_dirdep/Lib.tz",
+        "def one :: unit -> i64 = \\() -> Calc::Ops.combine (Calc::Ops.make 1 0)\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "build",
+            scratch.path("pkg_dirdep").to_str().unwrap(),
+            "--emit",
+            "tzmod",
+            "-O0",
+        ]),
+        "E1011",
+        "directory path dependencies",
+    );
+
+    let wrong_ext = scratch.tsuzuri(&[
+        "build",
+        calc_dir_s,
+        "--emit",
+        "tzmod",
+        "-o",
+        scratch.path("wrong.tzlib").to_str().unwrap(),
+    ]);
+    assert_eq!(wrong_ext.status.code(), Some(2));
+    assert!(
+        stderr(&wrong_ext).contains("E2000")
+            && stderr(&wrong_ext).contains("must end with '.tzmod'"),
+        "{}",
+        stderr(&wrong_ext)
+    );
+    let bad_flag = scratch.tsuzuri(&["build", calc_dir_s, "--emit", "tzmod", "-g"]);
+    assert_eq!(bad_flag.status.code(), Some(2));
+    assert!(
+        stderr(&bad_flag).contains("E2000") && stderr(&bad_flag).contains("tzmod"),
+        "{}",
+        stderr(&bad_flag)
+    );
 }

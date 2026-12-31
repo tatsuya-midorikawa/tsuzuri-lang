@@ -80,6 +80,7 @@ pub mod target;
 pub mod timings;
 pub mod trap;
 pub mod tzlib;
+pub mod tzmod;
 pub mod watch;
 pub mod winmd;
 #[doc(hidden)]

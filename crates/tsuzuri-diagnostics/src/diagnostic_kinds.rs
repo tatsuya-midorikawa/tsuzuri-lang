@@ -1201,6 +1201,11 @@ diagnostic_kinds! {
         (ImplicitStackEscape, "implicit_stack_escape", "W1015"),
     }
     since "2026.12.30+stable.2" {
+        // E1017
+        (TzmodTooLarge, "tzmod_too_large", "E1017"),
+        // E2007
+        (TzmodChecksumMismatch, "tzmod_checksum_mismatch", "E2007"),
+        (TzmodInvalid, "tzmod_invalid", "E2007"),
         // W1016
         (QuadraticAppend, "quadratic_append", "W1016"),
         (QuadraticArrayPartCopy, "quadratic_array_part_copy", "W1016"),

@@ -494,6 +494,13 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(CONFIG),
     },
     Entry {
+        file: "src/driver.rs",
+        function: "build_tzmod",
+        kinds: "K1",
+        names: &["Alloc"],
+        class: Class::Kept(CONFIG),
+    },
+    Entry {
         file: "src/effects.rs",
         function: "attribute_span",
         kinds: "K3",

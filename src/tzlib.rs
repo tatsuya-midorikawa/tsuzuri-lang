@@ -108,11 +108,12 @@ pub const URL_DEPENDENCIES: &str =
 pub const NATIVE_SETTINGS: &str =
     "a .tzlib package cannot declare [native] link settings; move them to the application manifest";
 
-/// The `.tzlib` of the root package of `project`, which the caller has analyzed (`--emit
-/// tzlib`): its manifest and its own sources as the project read them, and nothing of its
-/// dependencies. The sources are those of every target (E31): the ones that `[sources]` selects
-/// for other targets than the project's were not analyzed, and must parse.
-pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> {
+/// Validates the root package of `project` for packaging (`--emit tzlib` or `--emit tzmod`) and
+/// collects its manifest and all user sources (for every target, E31) by `/`-separated path.
+pub(crate) fn validate_and_collect_package_files<'a>(
+    project: &'a crate::driver::Project,
+    emit_flag: &str,
+) -> Result<(&'a crate::package::PackageId, BTreeMap<String, String>), Diagnostic> {
     use crate::package::DependencySource;
     let manifest = project.root_package.as_ref().and_then(|package| {
         let index = project.manifests.iter().position(|file| {
@@ -123,7 +124,7 @@ pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> 
     let Some((package, index)) = manifest else {
         return Err(Diagnostic::of(
             DiagnosticKind::ProjectManifestMissing,
-            "--emit tzlib requires a Tsuzuri.toml in the package directory",
+            format!("{emit_flag} requires a Tsuzuri.toml in the package directory"),
             Span::default(),
         ));
     };
@@ -137,9 +138,14 @@ pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> 
             *span,
         ));
     }
+    let base_dir = project
+        .archives
+        .get(&package.root)
+        .and_then(|file| file.parent())
+        .unwrap_or(&package.root);
     for dependency in manifest.dependencies.values() {
         let refused = match &dependency.source {
-            DependencySource::Path(path) if !is_archive(&package.root.join(path)) => {
+            DependencySource::Path(path) if !is_archive(&base_dir.join(path)) => {
                 DIRECTORY_DEPENDENCY
             }
             DependencySource::Git { .. } => GIT_DEPENDENCY,
@@ -168,6 +174,26 @@ pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> 
             files.insert(path, source.text.clone());
         }
     }
+    Ok((package, files))
+}
+
+/// Validates the root package of `project` and returns its canonical LF-normalized content SHA-256
+/// digest (identical to the `content_sha256` embedded in its `.tzlib`).
+pub(crate) fn package_content_digest<'a>(
+    project: &'a crate::driver::Project,
+    emit_flag: &str,
+) -> Result<(&'a crate::package::PackageId, [u8; 32]), Diagnostic> {
+    let (package, files) = validate_and_collect_package_files(project, emit_flag)?;
+    let normalized = normalize_and_check(&files)?;
+    Ok((package, crate::package::content_digest(&normalized)))
+}
+
+/// The `.tzlib` of the root package of `project`, which the caller has analyzed (`--emit
+/// tzlib`): its manifest and its own sources as the project read them, and nothing of its
+/// dependencies. The sources are those of every target (E31): the ones that `[sources]` selects
+/// for other targets than the project's were not analyzed, and must parse.
+pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> {
+    let (_, files) = validate_and_collect_package_files(project, "--emit tzlib")?;
     Archive::encode_packaged(&files)
 }
 
@@ -329,6 +355,13 @@ fn check_files(files: &BTreeMap<String, String>) -> Result<(), Refusal> {
         {
             return Err(invalid(format!(
                 "the path of dependency '{name}' in Tsuzuri.toml has '\\' or ':'; separate its parts with '/'"
+            )));
+        }
+        if let Some(tzmod) = &dependency.tzmod
+            && tzmod.to_string_lossy().contains(['\\', ':'])
+        {
+            return Err(invalid(format!(
+                "the tzmod path of dependency '{name}' in Tsuzuri.toml has '\\' or ':'; separate its parts with '/'"
             )));
         }
     }

@@ -1104,6 +1104,9 @@ pub enum Emit {
     /// target. [`build_tzlib`] writes it once the package has passed analysis, so `build_complete`
     /// never sees this kind.
     Tzlib,
+    /// `--emit tzmod` (E44): target-specific precompiled codegen units of a package as one `.tzmod`
+    /// sidecar file. [`build_tzmod`] writes it once the package has passed analysis.
+    Tzmod,
 }
 
 impl Emit {
@@ -1559,6 +1562,9 @@ impl BuildOptions {
         if self.emit == Emit::Tzlib {
             return self.validate_tzlib();
         }
+        if self.emit == Emit::Tzmod {
+            self.validate_tzmod()?;
+        }
         if self.backend == Backend::Fast {
             // The advice of the fast backend's errors is `--backend llvm`, which would give the error
             // of a combination that no backend builds, so that error is the one reported.
@@ -1872,11 +1878,12 @@ impl BuildOptions {
             }
             if !matches!(
                 (self.target, self.emit),
-                (Target::Native, Emit::Executable) | (Target::Wasm32, Emit::Wasm)
+                (Target::Native, Emit::Executable | Emit::Tzmod)
+                    | (Target::Wasm32, Emit::Wasm | Emit::Tzmod)
             ) {
                 return Err(driver_error_of(
                     DiagnosticKind::OptionRequiresBuild,
-                    "--lto thin applies only to native executables (--emit exe) and wasm32 modules (--target wasm32 --emit wasm); remove --lto thin or use --lto full",
+                    "--lto thin applies only to native executables (--emit exe), wasm32 modules (--target wasm32 --emit wasm), and .tzmod archives (--emit tzmod); remove --lto thin or use --lto full",
                 ));
             }
             if self.trap_return {
@@ -2024,20 +2031,20 @@ impl BuildOptions {
                     ),
                 ));
             }
-            if !matches!(emit, Emit::Wasm | Emit::Object) {
+            if !matches!(emit, Emit::Wasm | Emit::Object | Emit::Tzmod) {
                 return Err(driver_error_of(
                     DiagnosticKind::FastBackendUnsupportedOption,
                     format!(
-                        "--backend fast produces only wasm and object outputs for wasm32; use --backend llvm for --emit {}",
+                        "--backend fast produces only wasm, object, and tzmod outputs for wasm32; use --backend llvm for --emit {}",
                         output_kind()
                     ),
                 ));
             }
-        } else if !matches!(emit, Emit::Executable | Emit::Object) {
+        } else if !matches!(emit, Emit::Executable | Emit::Object | Emit::Tzmod) {
             return Err(driver_error_of(
                 DiagnosticKind::FastBackendUnsupportedOption,
                 format!(
-                    "--backend fast produces only exe and object outputs; use --backend llvm for --emit {}",
+                    "--backend fast produces only exe, object, and tzmod outputs; use --backend llvm for --emit {}",
                     output_kind()
                 ),
             ));
@@ -2331,6 +2338,41 @@ impl BuildOptions {
         Ok(())
     }
 
+    /// `--emit tzmod` (E44) accepts target, optimization, CPU, backend, and LTO options, and
+    /// rejects executable-only or unsupported codegen options.
+    fn validate_tzmod(self) -> Result<(), Diagnostic> {
+        let unused = self.debug_info
+            || self.debug_output
+            || self.debug_map
+            || self.trap_info
+            || self.trap_return
+            || self.overflow_report
+            || self.allocator_explicit
+            || self.freestanding
+            || self.strip
+            || self.emit_relocs
+            || self.wasm_simd
+            || self.wasm_threads
+            || self.wasm_jspi
+            || self.wasm_webgpu
+            || self.wasm_net
+            || self.wasm_tail_call
+            || self.wasm_host.is_some()
+            || self.wasm_max_memory.is_some()
+            || self.wasm_stack_size.is_some()
+            || self.wasm_opt
+            || self.subsystem.is_some()
+            || self.cet_compat.is_some()
+            || self.cf_guard.is_some();
+        if unused {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionRequiresBuild,
+                TZMOD_OPTIONS,
+            ));
+        }
+        Ok(())
+    }
+
     /// Fills options the command line left unset from the root manifest's
     /// `[wasm]`, for the outputs where each option applies.
     pub fn with_manifest_wasm(mut self, wasm: crate::package::WasmSettings) -> Self {
@@ -2409,6 +2451,7 @@ impl BuildOptions {
             Emit::BindingsSwift => "swift",
             Emit::App => "app",
             Emit::Tzlib => crate::tzlib::EXTENSION,
+            Emit::Tzmod => crate::tzmod::EXTENSION,
         })
     }
 
@@ -2448,6 +2491,9 @@ impl BuildOptions {
 /// The message for an option that `--emit tzlib` does not use (E28).
 pub const TZLIB_OPTIONS: &str = "tzlib output does not use target, optimization, CPU, backend, LTO, debug, trap, overflow, allocator, strip, subsystem, hardening, or WASM options: a .tzlib holds the sources that every target builds";
 
+/// The message for an option that `--emit tzmod` does not use (E44).
+pub const TZMOD_OPTIONS: &str = "tzmod output does not use debug, trap, overflow, allocator, freestanding, strip, subsystem, hardening, or WASM host/feature/memory options";
+
 /// The error for an output path that `--emit tzlib` cannot use (E28): a dependency names a
 /// `.tzlib` by its extension.
 pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
@@ -2457,6 +2503,17 @@ pub fn tzlib_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
     Some(driver_error_of(
         DiagnosticKind::OutputExtensionInvalid,
         "tzlib output must end with '.tzlib'",
+    ))
+}
+
+/// The error for an output path that `--emit tzmod` cannot use (E44).
+pub fn tzmod_output_error(emit: Emit, output: &Path) -> Option<Diagnostic> {
+    if emit != Emit::Tzmod || crate::tzmod::has_extension(output) {
+        return None;
+    }
+    Some(driver_error_of(
+        DiagnosticKind::OutputExtensionInvalid,
+        "tzmod output must end with '.tzmod'",
     ))
 }
 
@@ -4068,6 +4125,9 @@ pub fn build_with_profiles(
     if options.emit == Emit::Tzlib {
         return build_tzlib(project, Some(output)).map(|()| Vec::new());
     }
+    if options.emit == Emit::Tzmod {
+        return build_tzmod(project, Some(output), options);
+    }
     build_complete(
         module, project, output, options, links, "build", profile, bolt,
     )
@@ -4102,6 +4162,517 @@ pub fn build_tzlib(project: &Project, output: Option<&Path>) -> Result<(), Diagn
     fs::write(&artifact, bytes).map_err(|error| io_error("write output", &artifact, error))?;
     fs::rename(&artifact, output).map_err(|error| io_error("publish output", output, error))?;
     temporary.close()
+}
+
+/// Canonical target identifier stored in `.tzmod` headers and matched against builds (E44).
+pub(crate) fn canonical_target_name(target: Target, triple: Option<Triple>) -> String {
+    match target {
+        Target::Wasm32 => "wasm32".to_owned(),
+        Target::Wasm64 => "wasm64".to_owned(),
+        Target::Native => triple
+            .or_else(Triple::host)
+            .map(|t| t.name().to_owned())
+            .unwrap_or_else(|| {
+                TargetProfile::from_target(target, triple)
+                    .cache_key()
+                    .to_owned()
+            }),
+    }
+}
+
+/// `--emit tzmod` (E44): compiles every monomorphic function of the root package into deterministic
+/// codegen units for `options` and writes the verified `.tzmod` archive to `output` (or
+/// `<package_name>.tzmod` next to the package or `.tzlib` when `output` is `None`).
+pub fn build_tzmod(
+    project: &Project,
+    output: Option<&Path>,
+    options: BuildOptions,
+) -> Result<Vec<String>, Diagnostic> {
+    options.validate()?;
+    let (root_package, content_sha256) =
+        crate::tzlib::package_content_digest(project, "--emit tzmod")?;
+    let default_dir = project
+        .archives
+        .get(&root_package.root)
+        .and_then(|archive| archive.parent())
+        .unwrap_or(&root_package.root);
+    let default_output =
+        default_dir.join(format!("{}.{}", root_package.name, crate::tzmod::EXTENSION));
+    let output = output.unwrap_or(default_output.as_path());
+    if let Some(error) = tzmod_output_error(Emit::Tzmod, output) {
+        return Err(error);
+    }
+    protect_sources(project, output)?;
+
+    // Re-analyze the package with its dependency-qualified relative paths (`<Namespace>/Mod.tz`,
+    // `namespace = ""`, `root_package = None`) so module keys, LLVM symbol names
+    // (`@tz.fn.<Ns>.<Mod>.*`), record type names (`%tz.record.<Ns>.<Mod>.*`), and unit names
+    // (`m.<Ns>.<Mod>`) match consumer builds that import this `.tzlib` as a dependency.
+    let root_namespace = project
+        .packages
+        .get(&root_package.root)
+        .map(|scope| scope.namespace.as_str())
+        .unwrap_or("");
+    let mut dep_project = project.clone();
+    if !root_namespace.is_empty() {
+        let prefix: PathBuf = root_namespace.split('.').collect();
+        for source in &mut dep_project.sources {
+            if source.origin == ModuleOrigin::User && source.package.as_ref() == Some(root_package)
+            {
+                let prefixed = prefix.join(&source.relative_path);
+                source.name = crate::module_name_from_relative(&prefixed)?;
+                source.relative_path = prefixed;
+                source.namespace.clear();
+            }
+        }
+    }
+    dep_project.root_package = None;
+    dep_project.orphan_as_dependency = true;
+    let dep_module = dep_project.analyze_all().map_err(|set| {
+        set.first().unwrap_or_else(|| {
+            driver_error_of(
+                DiagnosticKind::ExternalToolFailed,
+                "failed to analyze package in dependency namespace layout for --emit tzmod",
+            )
+        })
+    })?;
+    let module = &dep_module;
+    let project = &dep_project;
+
+    // Align allocator and codegen defaults with standalone consumer executables so `m.<module>`
+    // unit IR and `unit_key` match consumer builds without surprises.
+    let uses_alloc_counter = module
+        .functions
+        .iter()
+        .any(|f| f.origin.module == crate::check::ModuleOrigin::Std && f.module == "Alloc");
+    let domain = !crate::check::domain_calls(module).is_empty();
+    let mut options = options;
+    if options.target == Target::Native && !uses_alloc_counter && !domain {
+        options.allocator = llvm::Allocator::Small;
+    }
+    let platform = options.platform();
+    let fma = fma_for(options.backend, platform, options.target, options.cpu);
+    let x86_simd = x86_simd_for(options.backend, platform, options.target, options.cpu);
+    let has_avx512_cpu_attr = module
+        .functions
+        .iter()
+        .any(|function| (function.origin.cpu & (1 << CPU_LEVEL_AVX512)) != 0);
+    let host_features = if platform.cross() {
+        CpuFeatures::default()
+    } else {
+        CpuFeatures::detect()
+    };
+    let x86_avx512_selector = avx512_selector_args(
+        platform,
+        options.optimization != OptLevel::O0,
+        options.cpu,
+        host_features,
+        has_avx512_cpu_attr,
+    );
+    let _platform_scope = PlatformScope::enter(platform);
+    let _fma_scope = crate::target::NativeFmaScope::enter(fma);
+    let _x86_simd_scope = crate::target::NativeX86SimdScope::enter(x86_simd);
+
+    let explicit_fast = options.backend == Backend::Fast;
+    let equiv_emit = if options.target.is_wasm() {
+        Emit::Wasm
+    } else {
+        Emit::Executable
+    };
+    let auto_fast = !explicit_fast
+        && !options.backend_explicit
+        && options.optimization == OptLevel::O0
+        && cfg!(feature = "fast-backend")
+        && !(domain && platform.windows() && platform.aarch64())
+        && auto_fast_eligible(
+            BuildOptions {
+                emit: equiv_emit,
+                ..options
+            },
+            platform,
+            &Profile::None,
+            &BoltProfile::None,
+        );
+    let clang_prog = tool("TSUZURI_CLANG", "clang");
+    let use_thinlto = options.optimization != OptLevel::O0
+        && !explicit_fast
+        && (options.lto == LtoMode::Thin
+            || (!options.lto_explicit
+                && is_llvm_clang_tool()
+                && linker_supports_thinlto(platform, options.target, &clang_prog)
+                && (options.target != Target::Wasm32 || wasm_ld_supports_auto_thinlto())));
+    let effective_lto = if use_thinlto {
+        LtoMode::Thin
+    } else {
+        LtoMode::Full
+    };
+    let effective_options = BuildOptions {
+        lto: effective_lto,
+        ..options
+    };
+    let _unroll_hints = use_thinlto.then(llvm::NoUnrollHints::enter);
+
+    let f16 = if explicit_fast || auto_fast {
+        llvm::F16Path::Soft
+    } else {
+        f16_path_for(options.backend, platform, options.target, options.cpu)
+    };
+    let runtime_objects =
+        options.cache && !domain && matches!(options.target, Target::Native | Target::Wasm32);
+    let suppress_closure_inlining = options.target == Target::Native
+        && !matches!(
+            options.optimization,
+            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+        );
+    let simplify_mode = llvm::SimplifyMode::from_environment()?;
+    let simplify = simplify_mode == llvm::SimplifyMode::On
+        && matches!(
+            options.optimization,
+            OptLevel::O1 | OptLevel::O2 | OptLevel::O3
+        );
+    let emission = llvm::EmitOptions {
+        runtime_objects,
+        wasm_simd128: false,
+        entry: Entry::Library,
+        wasm: options.target.is_wasm(),
+        debug_output: false,
+        allocator: options.allocator,
+        f16,
+    };
+    let numbering = |_: usize| llvm::TrapNumbering::Stable;
+    let mut text = if options.target == Target::Native {
+        let (output, _) = project.with_trap_sources(|sources| {
+            llvm::emit_native_build_with_inlining(
+                module,
+                emission,
+                sources,
+                None,
+                false,
+                suppress_closure_inlining,
+                true,
+                simplify,
+                &numbering,
+            )
+        })?;
+        output.ir
+    } else {
+        let (output, _) = project.with_trap_sources(|sources| {
+            llvm::emit_wasm_build(
+                module,
+                emission,
+                sources,
+                None,
+                false,
+                false,
+                options.target == Target::Wasm64,
+                false,
+                false,
+                true,
+                true,
+                simplify,
+                &numbering,
+                llvm::WasmNotes::default(),
+            )
+        })?;
+        output.ir
+    };
+    if platform.windows() && options.target == Target::Native {
+        text = llvm::windows_abi(text, module, true);
+        let cf = effective_cf_guard_for(
+            platform,
+            options.target,
+            Emit::Executable,
+            options.cf_guard,
+            cfg!(windows),
+            &clang_prog,
+        );
+        if cf != CfGuard::Off {
+            text = llvm::with_cfguard(text, cf == CfGuard::Checks);
+        }
+    }
+    if matches!(options.optimization, OptLevel::Os | OptLevel::Oz) {
+        text = lto::stamp_size_attributes(&text, options.optimization == OptLevel::Oz)?;
+    }
+    let macos_choice = if options.target == Target::Native {
+        effective_macos_version(platform, options.macos_min_version)?
+    } else {
+        MacosChoice::None
+    };
+
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| io_error("create output directory", parent, error))?;
+    let temporary = TemporaryDirectory::new(parent)?;
+    let has_cache_root = crate::cache::default_root().is_some();
+    let clang_identity: Option<crate::cache::ToolIdentity> =
+        if !(explicit_fast || auto_fast) || use_thinlto {
+            Some(
+                crate::cache::tool_identity("TSUZURI_CLANG", "clang", options.cpu).map_err(
+                    |error| {
+                        driver_error_of(
+                            DiagnosticKind::ExternalToolFailed,
+                            format!("cannot inspect Clang for --emit tzmod: {error}"),
+                        )
+                    },
+                )?,
+            )
+        } else {
+            None
+        };
+    if use_thinlto && options.target == Target::Native {
+        text = bitcode_ir(
+            &text,
+            effective_options,
+            platform,
+            macos_choice,
+            f16,
+            fma,
+            &temporary.path,
+            clang_identity.as_ref(),
+        )?;
+    }
+
+    let owned_modules: BTreeSet<String> = module
+        .functions
+        .iter()
+        .filter(|function| {
+            !function.module.starts_with('$')
+                && function
+                    .span
+                    .source
+                    .and_then(|index| project.sources.get(index))
+                    .is_some_and(|src| {
+                        src.origin == ModuleOrigin::User
+                            && src.package.as_ref() == Some(root_package)
+                    })
+        })
+        .map(|function| function.module.clone())
+        .collect();
+    let all_modules: BTreeSet<&str> = module
+        .functions
+        .iter()
+        .map(|function| function.module.as_str())
+        .filter(|name| !name.starts_with('$'))
+        .collect();
+    let module_names: Vec<&str> = all_modules.into_iter().collect();
+
+    let reachability = llvm::concurrency_reachability_flags(
+        module,
+        Entry::Library,
+        options.target.is_wasm(),
+        false,
+        &text,
+    );
+    let reachability = (!reachability.is_empty()).then_some(&reachability);
+    let had_coff_comdats = text.contains(" = comdat any\n");
+    let stripped = crate::llvm::strip_coff_comdats(&text);
+    let split_input = crate::llvm::split::SplitInput {
+        ir: &stripped,
+        modules: &module_names,
+    };
+
+    let mut messages = Vec::new();
+    let mut compiled: Option<(crate::tzmod::BackendKind, units::CompiledTzmod)> = None;
+
+    if explicit_fast || auto_fast {
+        let fast_units = crate::llvm::split::split_with_reachability(
+            &split_input,
+            crate::llvm::split::SplitOptions {
+                mark_tail: true,
+                dedicated_modules: Some(&owned_modules),
+                ..crate::llvm::split::SplitOptions::default()
+            },
+            reachability,
+        )
+        .map_err(|error| {
+            driver_error_of(
+                DiagnosticKind::ExternalToolFailed,
+                format!("failed to split package IR for .tzmod: {error}"),
+            )
+        })?;
+        let fast_backend = units::CompileBackend::Fast {
+            platform,
+            wasm_multivalue: (options.target == Target::Wasm32).then_some(false),
+            cache_enabled: options.cache && has_cache_root,
+        };
+        if let Some(output) = units::compile_units_for_tzmod(
+            fast_units,
+            &temporary.path,
+            fast_backend,
+            &mut messages,
+        )? {
+            compiled = Some((crate::tzmod::BackendKind::FastObject, output));
+        } else if explicit_fast {
+            return Err(driver_error_of(
+                DiagnosticKind::FastBackendUnsupportedConstruct,
+                "the fast backend could not compile this package for --emit tzmod; use --backend llvm",
+            ));
+        }
+    }
+
+    let (backend_kind, mut compiled_tzmod) = match compiled {
+        Some(result) => result,
+        None => {
+            let mut clang_units = crate::llvm::split::split_with_reachability(
+                &split_input,
+                crate::llvm::split::SplitOptions {
+                    mark_tail: false,
+                    literal_structs: use_thinlto,
+                    dedicated_modules: Some(&owned_modules),
+                    ..crate::llvm::split::SplitOptions::default()
+                },
+                reachability,
+            )
+            .map_err(|error| {
+                driver_error_of(
+                    DiagnosticKind::ExternalToolFailed,
+                    format!("failed to split package IR for .tzmod: {error}"),
+                )
+            })?;
+            if had_coff_comdats {
+                for unit in &mut clang_units {
+                    unit.text = crate::llvm::with_coff_comdats(&unit.text);
+                }
+            }
+            let clang_id = match clang_identity {
+                Some(id) => id,
+                None => crate::cache::tool_identity("TSUZURI_CLANG", "clang", options.cpu)
+                    .map_err(|error| {
+                        driver_error_of(
+                            DiagnosticKind::ExternalToolFailed,
+                            format!("cannot inspect Clang for --emit tzmod: {error}"),
+                        )
+                    })?,
+            };
+            let mut args: Vec<OsString> = ["-x", "ir", "-Wno-override-module", UNROLL_REPORT_OFF]
+                .into_iter()
+                .map(OsString::from)
+                .collect();
+            args.push(options.optimization.flag().into());
+            if use_thinlto {
+                args.push("-flto=thin".into());
+            }
+            if options.target.is_wasm() {
+                args.extend(wasm_target_args(&options));
+            } else {
+                args.extend(compile_args(platform, macos_choice));
+                args.extend(
+                    selector_args(platform, options.optimization != OptLevel::O0)
+                        .iter()
+                        .chain(x86_avx512_selector.iter())
+                        .map(OsString::from),
+                );
+                if options.cpu == Cpu::Native {
+                    args.extend(
+                        native_ir_cpu_args(platform.arch_name(), f16, fma)?
+                            .into_iter()
+                            .chain(x86_simd_cpu_flags(x86_simd).iter().copied())
+                            .map(OsString::from),
+                    );
+                }
+                if !platform.mach_o() {
+                    args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
+                }
+                args.extend(no_sdk_args(platform));
+            }
+            let hint = cross_hint(
+                platform,
+                "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+            );
+            let backend = units::CompileBackend::Clang {
+                clang: clang_prog,
+                args,
+                hint,
+                identity: Some(&clang_id),
+                cache_enabled: options.cache && has_cache_root,
+                profile: None,
+            };
+            let kind = backend.kind();
+            let output = units::compile_units_for_tzmod(
+                clang_units,
+                &temporary.path,
+                backend,
+                &mut messages,
+            )?
+            .ok_or_else(|| {
+                driver_error_of(
+                    DiagnosticKind::ExternalToolFailed,
+                    "Clang could not compile codegen units for --emit tzmod",
+                )
+            })?;
+            (kind, output)
+        }
+    };
+
+    compiled_tzmod
+        .units
+        .sort_by(|a, b| a.unit.name.cmp(&b.unit.name));
+    let unit_refs: Vec<(&crate::llvm::split::Unit, bool)> = compiled_tzmod
+        .units
+        .iter()
+        .map(|entry| {
+            let owned = entry
+                .unit
+                .name
+                .strip_prefix("m.")
+                .is_some_and(|module_name| owned_modules.contains(module_name));
+            (&entry.unit, owned)
+        })
+        .collect();
+    let runtime_symbols = crate::llvm::split::external_runtime_symbols(&unit_refs);
+    let unit_key_prefix = compiled_tzmod.unit_key_prefix;
+    let tzmod_units: Vec<crate::tzmod::TzmodUnit> = compiled_tzmod
+        .units
+        .into_iter()
+        .map(|entry| {
+            let package_owned = entry
+                .unit
+                .name
+                .strip_prefix("m.")
+                .is_some_and(|module_name| owned_modules.contains(module_name));
+            crate::tzmod::TzmodUnit {
+                name: entry.unit.name,
+                package_owned,
+                unit_key: entry.unit_key,
+                bytes: entry.bytes,
+            }
+        })
+        .collect();
+
+    let mut program_flags = 0u16;
+    if options.allocator == llvm::Allocator::Small {
+        program_flags |= crate::tzmod::PROGRAM_FLAG_SMALL_ALLOCATOR;
+    }
+    if backend_kind == crate::tzmod::BackendKind::ClangThinLtoBitcode {
+        program_flags |= crate::tzmod::PROGRAM_FLAG_THIN_LTO;
+    }
+    if options.cpu == Cpu::Native {
+        program_flags |= crate::tzmod::PROGRAM_FLAG_CPU_NATIVE;
+    }
+
+    let archive = crate::tzmod::TzmodArchive {
+        header: crate::tzmod::TzmodHeader {
+            content_sha256,
+            api_sha256: [0; 32],
+            unit_key_prefix,
+            target: canonical_target_name(options.target, options.triple),
+            backend_kind,
+            opt_level: crate::tzmod::opt_level_code(options.optimization),
+            program_flags,
+            runtime_symbols,
+        },
+        units: tzmod_units,
+    };
+    let encoded = archive.encode()?;
+    let artifact = temporary.path.join("artifact.tzmod");
+    fs::write(&artifact, encoded).map_err(|error| io_error("write output", &artifact, error))?;
+    fs::rename(&artifact, output).map_err(|error| io_error("publish output", output, error))?;
+    units::remove_files(&temporary.path.join("units"));
+    temporary.close()?;
+    Ok(messages)
 }
 
 /// The executable of an application bundle (M15): a `build` of `options`, which are those of `--emit exe`,
@@ -4144,10 +4715,16 @@ thread_local! {
     static LAST_PUBLISHED_DIGESTS: std::cell::RefCell<Option<std::collections::BTreeMap<PathBuf, String>>> = const { std::cell::RefCell::new(None) };
     static LAST_LINK_LIBRARIES: std::cell::RefCell<Option<crate::cache::LinkLibrariesMemo>> = const { std::cell::RefCell::new(None) };
     static PRE_ANALYSIS_CLANG_IDENTITY: std::cell::RefCell<Option<(Cpu, crate::cache::ToolIdentity)>> = const { std::cell::RefCell::new(None) };
+    static LAST_TZMOD_SEEDED_UNITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub fn take_last_artifact_key() -> Option<String> {
     LAST_ARTIFACT_KEY.with(|slot| slot.borrow_mut().take())
+}
+
+#[doc(hidden)]
+pub fn last_tzmod_seeded_units() -> usize {
+    LAST_TZMOD_SEEDED_UNITS.with(std::cell::Cell::get)
 }
 
 fn snapshot_staged_digests(
@@ -5039,6 +5616,7 @@ fn build_complete_keyed_inner(
     LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = None);
     LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = None);
     LAST_LINK_LIBRARIES.with(|slot| *slot.borrow_mut() = None);
+    LAST_TZMOD_SEEDED_UNITS.with(|slot| slot.set(0));
     let _ = llvm::take_specialization_refusals();
     options.validate()?;
     profile.validate(options)?;
@@ -5065,10 +5643,35 @@ fn build_complete_keyed_inner(
         options.allocator = llvm::Allocator::Small;
     }
     options.allocator_explicit = false;
+    // E44: active `.tzmod` sidecars whose target matches this exact build target.
+    let current_target_name = canonical_target_name(options.target, options.triple);
+    let active_tzmods: Vec<crate::tzmod::TzmodArchive> = project
+        .tzmods
+        .iter()
+        .filter(|archive| archive.header.target == current_target_name)
+        .cloned()
+        .collect();
+    let tzmod_dedicated: BTreeSet<String> = active_tzmods
+        .iter()
+        .flat_map(|archive| archive.owned_module_names())
+        .map(str::to_owned)
+        .collect();
+    let has_tzmod_o0 = options.optimization == OptLevel::O0
+        && active_tzmods
+            .iter()
+            .any(|archive| archive.header.opt_level == crate::tzmod::opt_level_code(OptLevel::O0));
+    let has_tzmod_thinlto = options.optimization != OptLevel::O0
+        && active_tzmods.iter().any(|archive| {
+            archive.header.backend_kind == crate::tzmod::BackendKind::ClangThinLtoBitcode
+                && archive.header.opt_level == crate::tzmod::opt_level_code(options.optimization)
+        });
     // A bad TSUZURI_CODEGEN_UNITS fails before any work, like a bad TSUZURI_LINKER below. PB23: `--debug-map` builds
     // from units whatever the variable says, because the objects of the units are the ones that the cache keeps.
     let codegen_mode = match units::mode()? {
         _ if options.debug_map => units::Mode::Split,
+        units::Mode::Single if has_tzmod_o0 && env::var_os(CODEGEN_UNITS_VARIABLE).is_none() => {
+            units::Mode::Split
+        }
         mode => mode,
     };
     let platform = options.platform();
@@ -6281,8 +6884,9 @@ fn build_complete_keyed_inner(
     // C runtime is merged as IR, which the runtime object cache does not hold.
     let cache_time = crate::timings::Phase::start("cache");
     let has_cache_root = crate::cache::default_root().is_some();
-    let clang_identity: Option<Arc<crate::cache::ToolIdentity>> = if options.cache
+    let clang_identity: Option<Arc<crate::cache::ToolIdentity>> = if (options.cache
         && (has_cache_root || crate::runtime_cache::prebuilt_possible())
+        || !active_tzmods.is_empty())
         && !matches!(options.emit, Emit::Llvm | Emit::Header | Emit::Bitcode)
         && !options.emit.is_kernel()
     {
@@ -6571,8 +7175,9 @@ fn build_complete_keyed_inner(
                 && !options.lto_explicit
                 && !options.debug_info
                 && options.lto == LtoMode::Full
-                && matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
-                && pre_lto_ir_len >= units::AUTO_THINLTO_MIN_BYTES
+                && ((matches!(options.optimization, OptLevel::O2 | OptLevel::O3)
+                    && pre_lto_ir_len >= units::AUTO_THINLTO_MIN_BYTES)
+                    || has_tzmod_thinlto)
                 && is_llvm_clang_tool()
                 && units::thinlto_eligible(
                     BuildOptions {
@@ -6652,6 +7257,10 @@ fn build_complete_keyed_inner(
             let can_split_thinlto = !simd_single_module
                 && !domain
                 && units::thinlto_eligible(effective_options, platform, profile, split_facts);
+            let unit_seeds = (!active_tzmods.is_empty()).then_some(units::UnitSeeds {
+                dedicated_modules: &tzmod_dedicated,
+                archives: &active_tzmods,
+            });
             let mut used_fast = explicit_fast;
             if explicit_fast {
                 let multivalue = if options.target == Target::Wasm32 {
@@ -6682,6 +7291,7 @@ fn build_complete_keyed_inner(
                                 &temporary.path,
                                 backend,
                                 None,
+                                unit_seeds,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )?
@@ -6707,12 +7317,15 @@ fn build_complete_keyed_inner(
                                 backend,
                                 None,
                                 reachability,
+                                unit_seeds,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )?
                         }
                     };
                     if let Some(built) = built {
+                        LAST_TZMOD_SEEDED_UNITS
+                            .with(|slot| slot.set(slot.get() + built.seeded_hits));
                         unit_symbols = built.localize;
                         // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
                         // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a
@@ -6774,6 +7387,7 @@ fn build_complete_keyed_inner(
                                 &temporary.path,
                                 backend,
                                 None,
+                                unit_seeds,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )
@@ -6799,6 +7413,7 @@ fn build_complete_keyed_inner(
                                 backend,
                                 None,
                                 reachability,
+                                unit_seeds,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )
@@ -6806,6 +7421,8 @@ fn build_complete_keyed_inner(
                     });
                     if let Ok(Some(built)) = built {
                         crate::timings::finish("tool.backend.fast", started);
+                        LAST_TZMOD_SEEDED_UNITS
+                            .with(|slot| slot.set(slot.get() + built.seeded_hits));
                         unit_symbols = built.localize;
                         unit_objects = Some(built.objects);
                         used_fast = true;
@@ -6902,6 +7519,7 @@ fn build_complete_keyed_inner(
                         args,
                         hint: unit_hint,
                         identity: clang_identity.as_deref(),
+                        cache_enabled: options.cache && has_cache_root,
                         profile: staged_profile.as_ref(),
                     };
                     let libraries: BTreeSet<&str> = module
@@ -6924,6 +7542,7 @@ fn build_complete_keyed_inner(
                                 &temporary.path,
                                 backend,
                                 thin,
+                                unit_seeds,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )?
@@ -6949,12 +7568,15 @@ fn build_complete_keyed_inner(
                                 backend,
                                 thin,
                                 reachability,
+                                unit_seeds,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )?
                         }
                     };
                     if let Some(built) = built {
+                        LAST_TZMOD_SEEDED_UNITS
+                            .with(|slot| slot.set(slot.get() + built.seeded_hits));
                         unit_symbols = built.localize;
                         // PB23: linked from the unit cache, the objects are there when a debugger asks for them. The
                         // units of `--lto thin` are bitcode, whose native objects the linker makes and drops, and a

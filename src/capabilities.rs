@@ -2716,6 +2716,7 @@ mod tests {
                 .collect(),
             archive_files: Vec::new(),
             archive: None,
+            explicit_tzmods: Vec::new(),
             tzlib: false,
             instance: String::new(),
         }

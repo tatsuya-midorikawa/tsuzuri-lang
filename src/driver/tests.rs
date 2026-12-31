@@ -1841,6 +1841,8 @@ mod tests {
             archives: Default::default(),
             archive_preparsed: Default::default(),
             archive_summaries: Default::default(),
+            tzmod_files: Default::default(),
+            tzmods: Default::default(),
             packages: Default::default(),
             target: crate::target::TargetProfile::host(),
             cache_target: None,
@@ -2026,7 +2028,7 @@ mod tests {
             assert_eq!(error.code, "E2000", "{emit:?}");
             assert!(
                 error.message.starts_with(
-                    "--backend fast produces only exe and object outputs; use --backend llvm for --emit "
+                    "--backend fast produces only exe, object, and tzmod outputs; use --backend llvm for --emit "
                 ),
                 "{emit:?}: {}",
                 error.message
@@ -2208,7 +2210,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.message,
-            "--backend fast produces only wasm and object outputs for wasm32; use --backend llvm for --emit llvm"
+            "--backend fast produces only wasm, object, and tzmod outputs for wasm32; use --backend llvm for --emit llvm"
         );
     }
 

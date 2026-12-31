@@ -36,6 +36,12 @@ pub struct Project {
     /// indexed by package root (E43).
     pub(crate) archive_summaries:
         std::collections::BTreeMap<PathBuf, crate::package_summary::TzlibSummary>,
+    /// Every `.tzmod` sidecar file loaded or inspected for `.tzlib` dependencies (E44); protected
+    /// from being overwritten by `-o`.
+    pub tzmod_files: Vec<PathBuf>,
+    /// Verified `.tzmod` precompiled sidecars whose `content_sha256` matches their `.tzlib` and
+    /// whose target matches `self.target` (E44).
+    pub(crate) tzmods: Vec<crate::tzmod::TzmodArchive>,
     /// What the code of each package may name (E30), by package root: empty without a root
     /// manifest. `SourceInput::scope` of a source is the entry of its package.
     pub packages: std::collections::BTreeMap<PathBuf, crate::package::PackageScope>,
@@ -374,6 +380,9 @@ pub(crate) struct LoadedPackage {
     /// The `.tzlib` that the package was read from (E28): the file, and its verified content,
     /// which holds the manifest and the sources whatever the root is.
     pub(crate) archive: Option<(PathBuf, crate::tzlib::Archive)>,
+    /// Explicit `tzmod = "..."` declarations referencing this `.tzlib` package (E44):
+    /// `(declaring_base_dir, relative_tzmod_path, declaring_manifest_path, span)`.
+    pub(crate) explicit_tzmods: Vec<(PathBuf, PathBuf, PathBuf, Span)>,
     /// Whether the package is a `.tzlib` that a dependency names by path or by url. The root
     /// package's entry for one stands for the version requirements of its name (E29).
     pub(crate) tzlib: bool,
@@ -572,6 +581,8 @@ pub(crate) fn load_packages(
     // `.tzlib` that stands for it.
     let mut provided = BTreeMap::<String, Vec<(PathBuf, String, Span)>>::new();
     let mut required = Vec::<(String, crate::package::Version, String, String, Span)>::new();
+    // E44: explicit `tzmod = "..."` entries on `.tzlib` path dependencies, keyed by dependency root.
+    let mut explicit_tzmods = BTreeMap::<PathBuf, Vec<(PathBuf, PathBuf, PathBuf, Span)>>::new();
     while let Some((root, expected, leaving, origin)) = pending.pop() {
         if leaving {
             active.remove(&root);
@@ -956,6 +967,16 @@ pub(crate) fn load_packages(
                     }
                 }
                 dependency_roots.push((name.clone(), dependency_root.clone()));
+                if let Some(rel_tzmod) = &dependency.tzmod {
+                    let base_dir = match &origin {
+                        Origin::Tzlib { file, .. } => file.parent().unwrap_or(file).to_path_buf(),
+                        _ => root.clone(),
+                    };
+                    explicit_tzmods
+                        .entry(dependency_root.clone())
+                        .or_default()
+                        .push((base_dir, rel_tzmod.clone(), path.clone(), dependency.span));
+                }
                 dependencies.push((
                     dependency_root,
                     Some((package.clone(), path.clone(), dependency.span)),
@@ -985,6 +1006,7 @@ pub(crate) fn load_packages(
                     dependency_roots,
                     archive_files: Vec::new(),
                     archive,
+                    explicit_tzmods: Vec::new(),
                     tzlib,
                     instance: String::new(),
                 },
@@ -1045,6 +1067,11 @@ pub(crate) fn load_packages(
                     span,
                 ),
             ));
+        }
+    }
+    for (dep_root, entries) in explicit_tzmods {
+        if let Some(pkg) = loaded.get_mut(&dep_root) {
+            pkg.explicit_tzmods = entries;
         }
     }
     let mut packages: Vec<_> = loaded.into_values().collect();
@@ -1109,6 +1136,198 @@ pub(crate) fn load_packages(
         }
     }
     Ok(packages)
+}
+
+/// Resolves an explicit `tzmod = "..."` relative path component by component without following
+/// symbolic links (E44). Missing files or non-regular targets fail with `E2007` (`TzmodInvalid`).
+fn resolve_explicit_tzmod(
+    base_dir: &Path,
+    relative: &Path,
+    manifest: &Path,
+    span: Span,
+) -> Result<PathBuf, SourceError> {
+    let mut current = base_dir.to_owned();
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        match component {
+            std::path::Component::CurDir => continue,
+            std::path::Component::ParentDir => {
+                current.pop();
+            }
+            std::path::Component::Normal(part) => current.push(part),
+            _ => {
+                return Err(SourceError::new(
+                    manifest,
+                    Diagnostic::of(
+                        DiagnosticKind::DependencyPathNotRelative,
+                        "dependency tzmod paths must be relative",
+                        span,
+                    ),
+                ));
+            }
+        }
+        let metadata = match fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(SourceError::new(
+                    manifest,
+                    Diagnostic::of(
+                        DiagnosticKind::TzmodInvalid,
+                        format!(
+                            "the .tzmod file '{}' does not exist; build it with tsuzuri build --emit tzmod",
+                            current.display()
+                        ),
+                        span,
+                    ),
+                ));
+            }
+            Err(error) => {
+                let mut diagnostic = io_error("inspect .tzmod path", &current, error);
+                diagnostic.span = span;
+                return Err(SourceError::new(manifest, diagnostic));
+            }
+        };
+        if metadata.is_symlink() {
+            return Err(SourceError::new(
+                manifest,
+                Diagnostic::of(
+                    DiagnosticKind::SymlinkNotFollowed,
+                    "dependency tzmod paths must traverse real directories and regular files, not symbolic links",
+                    span,
+                ),
+            ));
+        }
+        if components.peek().is_none() {
+            if !metadata.is_file() {
+                return Err(SourceError::new(
+                    manifest,
+                    Diagnostic::of(
+                        DiagnosticKind::TzmodInvalid,
+                        format!("'{}' is not a regular .tzmod file", current.display()),
+                        span,
+                    ),
+                ));
+            }
+            return Ok(current);
+        }
+        if !metadata.is_dir() {
+            return Err(SourceError::new(
+                manifest,
+                Diagnostic::of(
+                    DiagnosticKind::TzmodInvalid,
+                    format!(
+                        "the .tzmod path '{}' traverses a non-directory component",
+                        current.display()
+                    ),
+                    span,
+                ),
+            ));
+        }
+    }
+    Err(SourceError::new(
+        manifest,
+        Diagnostic::of(
+            DiagnosticKind::TzmodInvalid,
+            "the .tzmod path is empty",
+            span,
+        ),
+    ))
+}
+
+/// Whether a `.tzmod` header target string matches `profile`.
+fn tzmod_target_matches_profile(target_name: &str, profile: TargetProfile) -> bool {
+    if let Ok((target, triple)) = crate::target::parse_target(target_name) {
+        return TargetProfile::from_target(target, triple) == profile;
+    }
+    TargetProfile::from_cache_key(target_name).is_some_and(|parsed| parsed == profile)
+}
+
+/// Loads explicit or auto-detected `.tzmod` sidecars for a local `.tzlib` dependency (E44).
+/// Corrupt archives, missing explicit files, and `content_sha256` mismatches fail with `E2007`
+/// (or `E1017` when oversized); target mismatches are skipped silently for source fallback.
+fn load_package_tzmods(
+    tzlib_file: &Path,
+    archive: &crate::tzlib::Archive,
+    explicit: &[(PathBuf, PathBuf, PathBuf, Span)],
+    target: TargetProfile,
+    tzmod_files: &mut Vec<PathBuf>,
+    tzmods: &mut Vec<crate::tzmod::TzmodArchive>,
+) -> Result<(), SourceError> {
+    let expected_digest = crate::package::content_digest(&archive.files);
+    if !explicit.is_empty() {
+        for (declaring_dir, rel_tzmod, declaring_manifest, span) in explicit {
+            let tzmod_path =
+                resolve_explicit_tzmod(declaring_dir, rel_tzmod, declaring_manifest, *span)?;
+            let tzmod = crate::tzmod::TzmodArchive::read(&tzmod_path, *span)
+                .map_err(|error| SourceError::new(declaring_manifest, error))?;
+            if tzmod.header.content_sha256 != expected_digest {
+                return Err(SourceError::new(
+                    declaring_manifest,
+                    Diagnostic::of(
+                        DiagnosticKind::TzmodChecksumMismatch,
+                        format!(
+                            "the .tzmod '{}' does not match the content SHA-256 of '{}'; rebuild it with tsuzuri build --emit tzmod",
+                            tzmod_path.display(),
+                            tzlib_file.display()
+                        ),
+                        *span,
+                    ),
+                ));
+            }
+            if !tzmod_files.contains(&tzmod_path) {
+                tzmod_files.push(tzmod_path);
+            }
+            if tzmod_target_matches_profile(&tzmod.header.target, target) {
+                tzmods.push(tzmod);
+            }
+        }
+        return Ok(());
+    }
+
+    // Auto-detect adjacent `<stem>-<target_cache_key>.tzmod`, then `<stem>.tzmod` as regular files.
+    let (Some(dir), Some(stem)) = (
+        tzlib_file.parent(),
+        tzlib_file.file_stem().and_then(OsStr::to_str),
+    ) else {
+        return Ok(());
+    };
+    let candidates = [
+        dir.join(format!(
+            "{stem}-{}.{}",
+            target.cache_key(),
+            crate::tzmod::EXTENSION
+        )),
+        dir.join(format!("{stem}.{}", crate::tzmod::EXTENSION)),
+    ];
+    for candidate in candidates {
+        if !fs::symlink_metadata(&candidate).is_ok_and(|metadata| metadata.is_file()) {
+            continue;
+        }
+        let tzmod = crate::tzmod::TzmodArchive::read(&candidate, Span::default())
+            .map_err(|error| SourceError::new(&candidate, error))?;
+        if tzmod.header.content_sha256 != expected_digest {
+            return Err(SourceError::new(
+                &candidate,
+                Diagnostic::of(
+                    DiagnosticKind::TzmodChecksumMismatch,
+                    format!(
+                        "the .tzmod '{}' does not match the content SHA-256 of '{}'; rebuild it with tsuzuri build --emit tzmod",
+                        candidate.display(),
+                        tzlib_file.display()
+                    ),
+                    Span::default(),
+                ),
+            ));
+        }
+        if !tzmod_files.contains(&candidate) {
+            tzmod_files.push(candidate);
+        }
+        if tzmod_target_matches_profile(&tzmod.header.target, target) {
+            tzmods.push(tzmod);
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// The package that a path dependency names and how the walk reads it: a directory, checked
@@ -2320,8 +2539,10 @@ impl Project {
             .collect();
         let mut archive_preparsed = std::collections::BTreeMap::new();
         let mut archive_summaries = std::collections::BTreeMap::new();
+        let mut tzmod_files = Vec::new();
+        let mut tzmods = Vec::new();
         for package in &packages {
-            let Some((_, archive)) = package.archive.as_ref() else {
+            let Some((tzlib_file, archive)) = package.archive.as_ref() else {
                 continue;
             };
             let mut overlaid = false;
@@ -2335,14 +2556,25 @@ impl Project {
                     archive_preparsed.insert(full_path, bytes.clone());
                 }
             }
-            if !overlaid
-                && package.id.root != directory
-                && !overlays
+            let package_overlaid = overlaid
+                || overlays
                     .keys()
-                    .any(|path| path.starts_with(&package.id.root))
+                    .any(|path| path.starts_with(&package.id.root));
+            if !package_overlaid
+                && package.id.root != directory
                 && let Some(summary) = &archive.summary
             {
                 archive_summaries.insert(package.id.root.clone(), summary.clone());
+            }
+            if !package_overlaid && package.id.root != directory && package.instance.is_empty() {
+                load_package_tzmods(
+                    tzlib_file,
+                    archive,
+                    &package.explicit_tzmods,
+                    target,
+                    &mut tzmod_files,
+                    &mut tzmods,
+                )?;
             }
         }
         let scopes = packages
@@ -2412,6 +2644,8 @@ impl Project {
             archives,
             archive_preparsed,
             archive_summaries,
+            tzmod_files,
+            tzmods,
             packages: scopes,
             target,
             cache_target,
@@ -2713,6 +2947,8 @@ impl Project {
             archives: Default::default(),
             archive_preparsed: Default::default(),
             archive_summaries: Default::default(),
+            tzmod_files: Default::default(),
+            tzmods: Default::default(),
             packages: Default::default(),
             target: TargetProfile::host(),
             cache_target: None,
@@ -2750,6 +2986,7 @@ impl Project {
             .filter(move |source| include(source))
             .map(|source| self.file_of(source))
             .chain(self.archive_files.iter().map(PathBuf::as_path))
+            .chain(self.tzmod_files.iter().map(PathBuf::as_path))
     }
 
     pub(in crate::driver) fn with_trap_sources<Output>(

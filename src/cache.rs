@@ -73,7 +73,7 @@ fn bundled_resource_fingerprint(root: &Path) -> Option<String> {
 }
 
 impl ToolIdentity {
-    fn new(fields: Vec<(&'static str, Vec<u8>)>, bundle_root: Option<PathBuf>) -> Self {
+    pub(crate) fn new(fields: Vec<(&'static str, Vec<u8>)>, bundle_root: Option<PathBuf>) -> Self {
         Self {
             fields,
             bundle_root,
@@ -108,6 +108,43 @@ impl ToolIdentity {
                 hash.field(name, fingerprint.as_bytes());
             } else {
                 hash.field(name, bytes);
+            }
+        }
+        true
+    }
+
+    /// Path-independent toolchain compatibility hash for distributable `.tzmod` sidecars (E44/E45).
+    /// Excludes installation directory paths (`tool-path`, `InstalledDir:`, `Configuration file:`)
+    /// so identical compiler/Clang toolchains installed in different locations share `.tzmod` files.
+    fn portable_hash_into(&self, hash: &mut Sha256) -> bool {
+        let mut saw_version = false;
+        for (name, bytes) in &self.fields {
+            match *name {
+                "tool-version-stdout" => {
+                    saw_version = true;
+                    let text = String::from_utf8_lossy(bytes);
+                    for line in text.lines() {
+                        let trimmed = line.trim_end_matches('\r');
+                        if trimmed.starts_with("InstalledDir:")
+                            || trimmed.starts_with("Configuration file:")
+                        {
+                            continue;
+                        }
+                        hash.field("clang-version-line", trimmed.as_bytes());
+                    }
+                }
+                "native-cpu-features" => {
+                    hash.field(name, bytes);
+                }
+                _ => {}
+            }
+        }
+        if !saw_version {
+            // Synthetic test identities without `--version` output still hash their non-path fields.
+            for (name, bytes) in &self.fields {
+                if *name != "tool-path" && *name != "bundled-resources" {
+                    hash.field(name, bytes);
+                }
             }
         }
         true
@@ -993,6 +1030,85 @@ fn unit_key_prefix_with_env(
     Some(hash.finalize())
 }
 
+fn hash_ir_codegen_env(hash: &mut Sha256) {
+    for variable in [
+        crate::llvm::RANGE_FLAGS_VARIABLE,
+        crate::llvm::DROP_PLAN_VARIABLE,
+        crate::llvm::TAG_FACTS_VARIABLE,
+        crate::llvm::SIMPLIFY_VARIABLE,
+    ] {
+        let value = std::env::var_os(variable);
+        hash.field(
+            variable,
+            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
+        );
+    }
+}
+
+/// Path-independent toolchain and ABI compatibility prefix for distributable `.tzmod` sidecars
+/// (E44/E45). Unlike [`unit_key_prefix`] (used for local `<cache>/units/`), this omits local tool
+/// installation paths and host SDK paths so identical toolchains installed under different user
+/// directories can link and seed the same `.tzmod`.
+pub(crate) fn portable_unit_key_prefix(
+    args: &[std::ffi::OsString],
+    clang: &ToolIdentity,
+    profile: Option<(&str, &[u8])>,
+) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    hash.field("format", &UNIT_FORMAT.to_le_bytes());
+    hash.field("kind", b"portable-tzmod-unit");
+    hash.field("compiler-version", env!("CARGO_PKG_VERSION").as_bytes());
+    let mut i = 0usize;
+    while i < args.len() {
+        let bytes = args[i].as_encoded_bytes();
+        if profile.is_some() && bytes.starts_with(b"-fprofile-use=") {
+            i += 1;
+            continue;
+        }
+        if bytes == b"-isysroot" || bytes == b"-resource-dir" || bytes == b"-B" {
+            i = (i + 2).min(args.len());
+            continue;
+        }
+        if bytes.starts_with(b"--sysroot=")
+            || bytes.starts_with(b"-isysroot")
+            || bytes.starts_with(b"-B")
+            || bytes.starts_with(b"-fdebug-prefix-map=")
+            || bytes.starts_with(b"-ffile-prefix-map=")
+        {
+            i += 1;
+            continue;
+        }
+        hash.field("arg", bytes);
+        i += 1;
+    }
+    if let Some((tag, bytes)) = profile {
+        hash.field(tag, bytes);
+    }
+    hash_ir_codegen_env(&mut hash);
+    if !clang.portable_hash_into(&mut hash) {
+        return None;
+    }
+    Some(hash.finalize())
+}
+
+/// Path-independent prefix for distributable `--backend fast` `.tzmod` sidecars (E44).
+pub(crate) fn portable_fast_unit_key_prefix(
+    platform: crate::target::Platform,
+    wasm_multivalue: Option<bool>,
+) -> Option<[u8; 32]> {
+    let mut hash = Sha256::new();
+    hash.field("format", &UNIT_FORMAT.to_le_bytes());
+    hash.field("kind", b"portable-tzmod-fast");
+    hash.field("compiler-version", env!("CARGO_PKG_VERSION").as_bytes());
+    hash.field("platform", format!("{platform:?}").as_bytes());
+    match wasm_multivalue {
+        None => hash.field("mode", b"native"),
+        Some(mv) => hash.field("mode", if mv { b"wasm32-mv" } else { b"wasm32-ptr" }),
+    }
+    hash_ir_codegen_env(&mut hash);
+    Some(hash.finalize())
+}
+
 /// Prefix for in-process `--backend fast` codegen unit objects (PB09): keyed by the compiler binary
 /// itself and target settings rather than Clang, in a key space disjoint from `unit_key_prefix`.
 pub(crate) fn fast_unit_key_prefix(
@@ -1012,18 +1128,7 @@ pub(crate) fn fast_unit_key_prefix(
         None => hash.field("mode", b"native"),
         Some(mv) => hash.field("mode", if mv { b"wasm32-mv" } else { b"wasm32-ptr" }),
     }
-    for variable in [
-        crate::llvm::RANGE_FLAGS_VARIABLE,
-        crate::llvm::DROP_PLAN_VARIABLE,
-        crate::llvm::TAG_FACTS_VARIABLE,
-        crate::llvm::SIMPLIFY_VARIABLE,
-    ] {
-        let value = std::env::var_os(variable);
-        hash.field(
-            variable,
-            value.as_ref().map_or(&[], |value| value.as_encoded_bytes()),
-        );
-    }
+    hash_ir_codegen_env(&mut hash);
     Some(hash.finalize())
 }
 
@@ -1113,7 +1218,11 @@ fn runner_build_key_with_env(
     }
     Some(hash.hex())
 }
-pub(crate) fn unit_key(prefix: &[u8; 32], text: &str, reachability: &[(String, u8)]) -> String {
+pub(crate) fn unit_key_bytes(
+    prefix: &[u8; 32],
+    text: &str,
+    reachability: &[(String, u8)],
+) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(prefix);
     hash.update(text.as_bytes());
@@ -1123,7 +1232,16 @@ pub(crate) fn unit_key(prefix: &[u8; 32], text: &str, reachability: &[(String, u
             hash.field(symbol, &[*flags]);
         }
     }
-    hash.hex()
+    hash.finalize()
+}
+
+pub(crate) fn hex_digest(digest: &[u8; 32]) -> String {
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 pub(crate) struct CachedFile {
@@ -4121,6 +4239,8 @@ mod tests {
             archives: Default::default(),
             archive_preparsed: Default::default(),
             archive_summaries: Default::default(),
+            tzmod_files: Default::default(),
+            tzmods: Default::default(),
             packages: Default::default(),
             target: crate::target::TargetProfile::host(),
             cache_target: None,
@@ -4472,6 +4592,8 @@ mod tests {
             archives: Default::default(),
             archive_preparsed: Default::default(),
             archive_summaries: Default::default(),
+            tzmod_files: Default::default(),
+            tzmods: Default::default(),
             packages: Default::default(),
             target: crate::target::TargetProfile::host(),
             cache_target: None,
@@ -5267,6 +5389,8 @@ mod tests {
             archives: Default::default(),
             archive_preparsed: Default::default(),
             archive_summaries: Default::default(),
+            tzmod_files: Default::default(),
+            tzmods: Default::default(),
             packages: Default::default(),
             target: crate::target::TargetProfile::host(),
             cache_target: None,
@@ -5594,5 +5718,74 @@ mod tests {
             assert_ne!(k_both_1.3, k_both_2.3);
             assert_ne!(k_both_1.4, k_both_2.4);
         }
+    }
+
+    #[test]
+    fn portable_unit_key_prefix_ignores_install_paths_but_tracks_version_and_flags() {
+        let clang_a = ToolIdentity::new(
+            vec![
+                ("tool-path", b"/Users/alice/.vscode/bin/clang".to_vec()),
+                ("tool-binary", vec![1; 32]),
+                (
+                    "tool-version-stdout",
+                    b"Homebrew clang version 22.1.1\nTarget: arm64-apple-darwin25.3.0\nThread model: posix\nInstalledDir: /Users/alice/.vscode/bin\nConfiguration file: /Users/alice/.vscode/clang.cfg\n"
+                        .to_vec(),
+                ),
+            ],
+            None,
+        );
+        let clang_b = ToolIdentity::new(
+            vec![
+                ("tool-path", b"/opt/ci/toolchain/bin/clang".to_vec()),
+                ("tool-binary", vec![2; 32]),
+                (
+                    "tool-version-stdout",
+                    b"Homebrew clang version 22.1.1\nTarget: arm64-apple-darwin25.3.0\nThread model: posix\nInstalledDir: /opt/ci/toolchain/bin\n"
+                        .to_vec(),
+                ),
+            ],
+            None,
+        );
+        let clang_other_ver = ToolIdentity::new(
+            vec![
+                ("tool-path", b"/opt/ci/toolchain/bin/clang".to_vec()),
+                (
+                    "tool-version-stdout",
+                    b"Homebrew clang version 23.0.0\nTarget: arm64-apple-darwin25.3.0\nThread model: posix\nInstalledDir: /opt/ci/toolchain/bin\n"
+                        .to_vec(),
+                ),
+            ],
+            None,
+        );
+        let args_a: Vec<std::ffi::OsString> = vec![
+            "-O0".into(),
+            "-isysroot".into(),
+            "/Users/alice/SDKs/MacOSX.sdk".into(),
+            "--target=arm64-apple-darwin".into(),
+        ];
+        let args_b: Vec<std::ffi::OsString> = vec![
+            "-O0".into(),
+            "-isysroot".into(),
+            "/Applications/Xcode.app/SDKs/MacOSX.sdk".into(),
+            "--target=arm64-apple-darwin".into(),
+        ];
+        let args_o3: Vec<std::ffi::OsString> =
+            vec!["-O3".into(), "--target=arm64-apple-darwin".into()];
+
+        let key_a = portable_unit_key_prefix(&args_a, &clang_a, None).unwrap();
+        let key_b = portable_unit_key_prefix(&args_b, &clang_b, None).unwrap();
+        assert_eq!(key_a, key_b);
+
+        let key_o3 = portable_unit_key_prefix(&args_o3, &clang_a, None).unwrap();
+        assert_ne!(key_a, key_o3);
+
+        let key_other_ver = portable_unit_key_prefix(&args_a, &clang_other_ver, None).unwrap();
+        assert_ne!(key_a, key_other_ver);
+
+        // Local cache key still distinguishes different install paths/binaries.
+        assert_ne!(
+            unit_key_prefix(&args_a, &clang_a, None).unwrap(),
+            unit_key_prefix(&args_b, &clang_b, None).unwrap()
+        );
     }
 }
