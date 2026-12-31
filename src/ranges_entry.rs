@@ -523,6 +523,37 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
         return EntryTable::default();
     }
 
+    // PS21: when a fused `$mutual.*` worker has at least one called entry wrapper (e.g. `st_a`),
+    // prune sites from sibling private entry wrappers that have zero callers (e.g. `st_b`) so
+    // unused secondary entry points do not poison proven entry bounds of the shared worker.
+    let mut mutual_wrappers: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if !eligible[id]
+            || non_saturated_refs.contains(&id)
+            || has_closure[id]
+            || sites_by_target.contains_key(&id)
+        {
+            continue;
+        }
+        if let TypedExprKind::Call(callee, _) = &function.body.kind
+            && let TypedExprKind::Function(FunctionRef::User(target_id)) = callee.kind
+            && module.functions[target_id].name.starts_with("$mutual.")
+        {
+            mutual_wrappers.entry(target_id).or_default().push(id);
+        }
+    }
+    for (worker_id, unused_wrappers) in mutual_wrappers {
+        let unused_set: BTreeSet<usize> = unused_wrappers.into_iter().collect();
+        if let Some(sites) = sites_by_target.get_mut(&worker_id) {
+            let has_live_external = sites
+                .iter()
+                .any(|s| s.caller_id != worker_id && !unused_set.contains(&s.caller_id));
+            if has_live_external {
+                sites.retain(|s| !unused_set.contains(&s.caller_id));
+            }
+        }
+    }
+
     // Build site-owner -> target graph and compute SCCs in source-before-target order.
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut sites_by_caller: BTreeMap<usize, Vec<ResolvedSite>> = BTreeMap::new();
@@ -561,51 +592,15 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
             let Some(&mode) = site_modes.get(&(caller_id, site.site_addr)) else {
                 continue;
             };
-            let target = &module.functions[site.target_id];
-            let spec = specs.entry(site.site_addr).or_insert_with(|| SiteSpec {
+            add_site_spec(
+                module,
+                site,
                 mode,
-                intervals: BTreeSet::new(),
-                min_lengths: BTreeSet::new(),
-                pairs: BTreeSet::new(),
-            });
-            let mut int_args = Vec::new();
-            let mut col_args = Vec::new();
-            for arg_idx in 0..site.arg_count {
-                let param_idx = site.param_offset + arg_idx;
-                let Some(param) = target.parameters.get(param_idx) else {
-                    continue;
-                };
-                let is_capture = param_idx < target.capture_count;
-                let allowed = if is_capture {
-                    captures_ok[site.target_id]
-                } else {
-                    own_ok[site.target_id]
-                };
-                if !allowed {
-                    continue;
-                }
-                let allow_collections = is_capture || !own_has_beta[site.target_id];
-                if let Type::Integer(bits, _) = param.ty
-                    && (1..=64).contains(&bits)
-                    && !param.mutable
-                {
-                    spec.intervals.insert(arg_idx);
-                    if allow_collections && !site.beta_intervals_only && param.ty == Type::I64 {
-                        int_args.push(arg_idx);
-                    }
-                } else if allow_collections
-                    && !site.beta_intervals_only
-                    && is_tracked_collection(&param.ty)
-                {
-                    spec.min_lengths.insert(arg_idx);
-                    col_args.push(arg_idx);
-                }
-            }
-            for &p in &int_args {
-                for &k in &col_args {
-                    spec.pairs.insert((p, k));
-                }
-            }
+                &captures_ok,
+                &own_ok,
+                &own_has_beta,
+                &mut specs,
+            );
         }
         specs.retain(|_, spec| {
             !spec.intervals.is_empty() || !spec.min_lengths.is_empty() || !spec.pairs.is_empty()
@@ -700,10 +695,34 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
     let mut walked_ok = BTreeSet::new();
 
     for component in sccs {
+        // PS21 / FP-E10 / FP-E13: for recursive SCCs (self-recursive divide-and-conquer or mutual
+        // recursion) without sibling-lambda grouping, run a bounded monotonic widening fixed point
+        // over intra-SCC sites so proven entry intervals and collection upper bounds (`lo <= hi <=
+        // xs.length`) propagate across recursive calls.
+        let scc_solved = solve_scc_fixed_point(
+            module,
+            &component,
+            &sites_by_target,
+            &site_modes,
+            &captures_ok,
+            &own_ok,
+            &own_has_beta,
+            &scc_id,
+            &carry_over_flags,
+            &self_tail_plans,
+            &recorded_by_caller,
+            &walked_ok,
+            &mut total_nodes,
+            total_budget,
+            &mut table,
+        );
+        if total_nodes > total_budget {
+            return table;
+        }
         for &func_id in &component {
             // Finalize `func_id`'s entry facts from all sites targeting `func_id` and any
             // sibling `$lambda` lifted from the same parent in the same SCC (GA91).
-            if let Some(own_sites) = sites_by_target.get(&func_id) {
+            if !scc_solved && let Some(own_sites) = sites_by_target.get(&func_id) {
                 let mut total_sites = own_sites.len();
                 let mut sibling_sites = Vec::new();
                 for &member_id in &component {
@@ -799,6 +818,544 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
     table
 }
 
+fn add_site_spec(
+    module: &CheckedModule,
+    site: ResolvedSite,
+    mode: SiteMode,
+    captures_ok: &[bool],
+    own_ok: &[bool],
+    own_has_beta: &[bool],
+    specs: &mut BTreeMap<usize, SiteSpec>,
+) {
+    let target = &module.functions[site.target_id];
+    let spec = specs.entry(site.site_addr).or_insert_with(|| SiteSpec {
+        mode,
+        intervals: BTreeSet::new(),
+        min_lengths: BTreeSet::new(),
+        pairs: BTreeSet::new(),
+    });
+    let mut int_args = Vec::new();
+    let mut col_args = Vec::new();
+    for arg_idx in 0..site.arg_count {
+        let param_idx = site.param_offset + arg_idx;
+        let Some(param) = target.parameters.get(param_idx) else {
+            continue;
+        };
+        let is_capture = param_idx < target.capture_count;
+        let allowed = if is_capture {
+            captures_ok[site.target_id]
+        } else {
+            own_ok[site.target_id]
+        };
+        if !allowed {
+            continue;
+        }
+        let allow_collections = is_capture || !own_has_beta[site.target_id];
+        if let Type::Integer(bits, _) = param.ty
+            && (1..=64).contains(&bits)
+            && !param.mutable
+        {
+            spec.intervals.insert(arg_idx);
+            if allow_collections && !site.beta_intervals_only && param.ty == Type::I64 {
+                int_args.push(arg_idx);
+            }
+        } else if allow_collections && !site.beta_intervals_only && is_tracked_collection(&param.ty)
+        {
+            spec.min_lengths.insert(arg_idx);
+            col_args.push(arg_idx);
+        }
+    }
+    for &p in &int_args {
+        for &k in &col_args {
+            spec.pairs.insert((p, k));
+        }
+    }
+}
+
+/// PS21 / FP-E10 / FP-E13: solves entry facts for a recursive SCC (size `<= 16`) by running up to
+/// 4 rounds of monotonic widening fixed point over external + intra-SCC call sites. Commits to
+/// `table` only upon verified convergence where every external and intra-SCC site implies the
+/// committed facts; otherwise returns `false` so callers fall back to `finalize_function`.
+#[allow(clippy::too_many_arguments)]
+fn solve_scc_fixed_point(
+    module: &CheckedModule,
+    component: &[usize],
+    sites_by_target: &BTreeMap<usize, Vec<ResolvedSite>>,
+    site_modes: &BTreeMap<(usize, usize), SiteMode>,
+    captures_ok: &[bool],
+    own_ok: &[bool],
+    own_has_beta: &[bool],
+    scc_id: &[usize],
+    carry_over_flags: &BTreeMap<(usize, usize, usize), Vec<bool>>,
+    self_tail_plans: &BTreeMap<usize, SelfTailPlan>,
+    recorded_by_caller: &BTreeMap<usize, BTreeMap<usize, RecordedSite>>,
+    walked_ok: &BTreeSet<usize>,
+    total_nodes: &mut usize,
+    total_budget: usize,
+    table: &mut EntryTable,
+) -> bool {
+    const MAX_SCC_SIZE: usize = 16;
+    const MAX_ROUNDS: usize = 4;
+    if component.is_empty() || component.len() > MAX_SCC_SIZE {
+        return false;
+    }
+    // Single-function plain direct self-tail loops are already handled by PR69/PR72
+    // `loop_candidates` in `finalize_function` (preserving PR72 `rec_different_arg` contracts).
+    // Run the SCC widening fixed point for mutual-recursion SCCs (`len >= 2`), fused `$mutual.*`
+    // state-machine workers, multi-argument pipe self-tail loops, and non-tail / divide-and-conquer
+    // recursions.
+    if component.len() == 1 {
+        let only = component[0];
+        let is_plain_self_tail = !module.functions[only].name.starts_with("$mutual.")
+            && self_tail_plans
+                .get(&only)
+                .is_some_and(|p| !p.has_non_jump_self() && !p.has_multi_arg_pipe_jump());
+        if is_plain_self_tail {
+            return false;
+        }
+    }
+    let has_sibling_lambdas = component.len() > 1
+        && component.iter().any(|&a| {
+            component
+                .iter()
+                .any(|&b| a != b && same_lambda_owner(module, a, b))
+        });
+    if has_sibling_lambdas {
+        return false;
+    }
+
+    let mut has_intra = false;
+    let mut intra_specs: BTreeMap<usize, BTreeMap<usize, SiteSpec>> = BTreeMap::new();
+    for &target_id in component {
+        let Some(sites) = sites_by_target.get(&target_id) else {
+            continue;
+        };
+        if sites.len() > MAX_SITES {
+            return false;
+        }
+        for &site in sites {
+            if scc_id[site.caller_id] == scc_id[target_id] {
+                has_intra = true;
+                if let Some(&mode) = site_modes.get(&(site.caller_id, site.site_addr)) {
+                    add_site_spec(
+                        module,
+                        site,
+                        mode,
+                        captures_ok,
+                        own_ok,
+                        own_has_beta,
+                        intra_specs.entry(site.caller_id).or_default(),
+                    );
+                }
+            }
+        }
+    }
+    if !has_intra {
+        return false;
+    }
+    for specs in intra_specs.values_mut() {
+        specs.retain(|_, spec| {
+            !spec.intervals.is_empty() || !spec.min_lengths.is_empty() || !spec.pairs.is_empty()
+        });
+    }
+    intra_specs.retain(|_, specs| !specs.is_empty());
+    if intra_specs.is_empty() {
+        return false;
+    }
+
+    // Seed reached members and initial facts from external incoming sites only.
+    let mut reached: BTreeSet<usize> = BTreeSet::new();
+    let mut candidate: BTreeMap<usize, EntryFacts> = BTreeMap::new();
+    let empty_intra: BTreeMap<usize, BTreeMap<usize, RecordedSite>> = BTreeMap::new();
+    let empty_ok: BTreeSet<usize> = BTreeSet::new();
+    for &func_id in component {
+        let Some(sites) = sites_by_target.get(&func_id) else {
+            continue;
+        };
+        let has_external = sites.iter().any(|s| scc_id[s.caller_id] != scc_id[func_id]);
+        if !has_external {
+            continue;
+        }
+        reached.insert(func_id);
+        let seeded = combine_scc_sites(
+            module,
+            func_id,
+            sites,
+            captures_ok[func_id],
+            own_ok[func_id],
+            own_has_beta[func_id],
+            scc_id,
+            carry_over_flags,
+            recorded_by_caller,
+            walked_ok,
+            &empty_intra,
+            &empty_ok,
+            &empty_ok,
+            None,
+            false,
+        );
+        if !seeded.is_empty() {
+            candidate.insert(func_id, seeded);
+        }
+    }
+    if reached.is_empty() {
+        return false;
+    }
+
+    for round in 0..MAX_ROUNDS {
+        let mut intra_recorded: BTreeMap<usize, BTreeMap<usize, RecordedSite>> = BTreeMap::new();
+        let mut intra_ok: BTreeSet<usize> = BTreeSet::new();
+        for &caller_id in &reached {
+            let Some(specs) = intra_specs.get(&caller_id) else {
+                continue;
+            };
+            let function = &module.functions[caller_id];
+            let remaining = total_budget.saturating_sub(*total_nodes);
+            let limit = super::NODE_BUDGET.min(remaining);
+            let Some(nodes) = super::count_nodes_within(&function.body, limit) else {
+                if remaining < super::NODE_BUDGET {
+                    optimization_report::module_budget(Budget::EntryNodes, total_budget);
+                    *total_nodes = total_budget + 1;
+                }
+                return false;
+            };
+            *total_nodes += nodes;
+            if *total_nodes > total_budget {
+                optimization_report::module_budget(Budget::EntryNodes, total_budget);
+                return false;
+            }
+            let mut recorder = SiteRecorder {
+                specs: specs.clone(),
+                recorded: BTreeMap::new(),
+                exhausted: false,
+            };
+            super::analyze_within_entry(
+                module,
+                function,
+                super::NODE_BUDGET,
+                true,
+                self_tail_plans.get(&caller_id),
+                candidate.get(&caller_id),
+                module.refinement_entries.get(&caller_id),
+                Some(&mut recorder),
+            );
+            if !recorder.exhausted {
+                intra_ok.insert(caller_id);
+                intra_recorded.insert(caller_id, recorder.recorded);
+            }
+        }
+
+        let mut next_reached = reached.clone();
+        let mut next_candidate: BTreeMap<usize, EntryFacts> = BTreeMap::new();
+        for &func_id in component {
+            let Some(sites) = sites_by_target.get(&func_id) else {
+                continue;
+            };
+            let has_active_site = sites
+                .iter()
+                .any(|s| scc_id[s.caller_id] != scc_id[func_id] || reached.contains(&s.caller_id));
+            if !has_active_site {
+                continue;
+            }
+            next_reached.insert(func_id);
+            let combined = combine_scc_sites(
+                module,
+                func_id,
+                sites,
+                captures_ok[func_id],
+                own_ok[func_id],
+                own_has_beta[func_id],
+                scc_id,
+                carry_over_flags,
+                recorded_by_caller,
+                walked_ok,
+                &intra_recorded,
+                &intra_ok,
+                &reached,
+                candidate.get(&func_id),
+                round >= 1,
+            );
+            if !combined.is_empty() {
+                next_candidate.insert(func_id, combined);
+            }
+        }
+
+        if next_reached == reached && next_candidate == candidate {
+            // Verified fixed point: merge any fallback `loop_candidates` not already subsumed by a
+            // proven non-negative interval and commit to `table`.
+            for &func_id in component {
+                let mut merged = candidate.remove(&func_id).unwrap_or_default();
+                if let Some(sites) = sites_by_target.get(&func_id) {
+                    let fallback = finalize_function(
+                        module,
+                        func_id,
+                        sites,
+                        captures_ok[func_id],
+                        own_ok[func_id],
+                        own_has_beta[func_id],
+                        scc_id,
+                        carry_over_flags,
+                        self_tail_plans.get(&func_id),
+                        recorded_by_caller,
+                        walked_ok,
+                    );
+                    for p in fallback.loop_candidates {
+                        if !merged.intervals.get(&p).is_some_and(|iv| iv.low >= 0) {
+                            merged.loop_candidates.insert(p);
+                        }
+                    }
+                }
+                if !merged.is_empty() {
+                    table.facts.insert(func_id, merged);
+                }
+            }
+            return true;
+        }
+        reached = next_reached;
+        candidate = next_candidate;
+    }
+
+    false
+}
+
+/// Combines external sites and reached intra-SCC sites for `target_id`, optionally widening against
+/// `previous` so intervals converge in at most 4 rounds.
+#[allow(clippy::too_many_arguments)]
+fn combine_scc_sites(
+    module: &CheckedModule,
+    target_id: usize,
+    sites: &[ResolvedSite],
+    captures_ok: bool,
+    own_ok: bool,
+    own_has_beta: bool,
+    scc_id: &[usize],
+    carry_over_flags: &BTreeMap<(usize, usize, usize), Vec<bool>>,
+    recorded_by_caller: &BTreeMap<usize, BTreeMap<usize, RecordedSite>>,
+    walked_ok: &BTreeSet<usize>,
+    intra_recorded: &BTreeMap<usize, BTreeMap<usize, RecordedSite>>,
+    intra_ok: &BTreeSet<usize>,
+    reached: &BTreeSet<usize>,
+    previous: Option<&EntryFacts>,
+    widen: bool,
+) -> EntryFacts {
+    let function = &module.functions[target_id];
+    let param_count = function.parameters.len();
+    let capture_count = function.capture_count;
+
+    let mut poisoned = vec![false; param_count];
+    let mut seen = vec![false; param_count];
+    let mut intervals: Vec<Option<Interval>> = vec![None; param_count];
+    let mut interval_unknown = vec![false; param_count];
+    let mut min_lengths: Vec<Option<u64>> = vec![None; param_count];
+    let mut min_len_unknown = vec![false; param_count];
+    let mut pair_seen: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut in_bounds: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut upper_bounds: BTreeSet<(usize, usize)> = BTreeSet::new();
+
+    for (param_idx, slot) in poisoned.iter_mut().enumerate().take(param_count) {
+        let allowed = if param_idx < capture_count {
+            captures_ok
+        } else {
+            own_ok
+        };
+        if !allowed {
+            *slot = true;
+        }
+    }
+
+    for &site in sites {
+        if site.target_id != target_id {
+            continue;
+        }
+        let is_intra = scc_id[site.caller_id] == scc_id[target_id];
+        if is_intra && !reached.contains(&site.caller_id) {
+            continue;
+        }
+        let flags = is_intra
+            .then(|| carry_over_flags.get(&(site.caller_id, site.target_id, site.site_addr)))
+            .flatten();
+        let recorded = if is_intra {
+            intra_ok
+                .contains(&site.caller_id)
+                .then(|| intra_recorded.get(&site.caller_id)?.get(&site.site_addr))
+                .flatten()
+        } else {
+            walked_ok
+                .contains(&site.caller_id)
+                .then(|| {
+                    recorded_by_caller
+                        .get(&site.caller_id)?
+                        .get(&site.site_addr)
+                })
+                .flatten()
+        };
+
+        for arg_idx in 0..site.arg_count {
+            let param_idx = site.param_offset + arg_idx;
+            if param_idx >= param_count || poisoned[param_idx] {
+                continue;
+            }
+            if is_intra && flags.and_then(|f| f.get(arg_idx)).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(rec) = recorded else {
+                poisoned[param_idx] = true;
+                continue;
+            };
+            let param = &function.parameters[param_idx];
+            seen[param_idx] = true;
+            if let Type::Integer(bits, _) = param.ty
+                && (1..=64).contains(&bits)
+                && !param.mutable
+                && !interval_unknown[param_idx]
+            {
+                match rec.intervals.get(&arg_idx).copied() {
+                    Some(iv) => {
+                        intervals[param_idx] = Some(match intervals[param_idx] {
+                            Some(existing) => existing.hull(iv),
+                            None => iv,
+                        });
+                    }
+                    None => {
+                        intervals[param_idx] = None;
+                        interval_unknown[param_idx] = true;
+                    }
+                }
+            }
+            let is_capture = param_idx < capture_count;
+            let allow_col = is_capture || (!own_has_beta && !site.beta_intervals_only);
+            if allow_col && is_tracked_collection(&param.ty) && !min_len_unknown[param_idx] {
+                match rec.min_lengths.get(&arg_idx).copied() {
+                    Some(len) if len >= 1 => {
+                        min_lengths[param_idx] = Some(match min_lengths[param_idx] {
+                            Some(existing) => existing.min(len),
+                            None => len,
+                        });
+                    }
+                    _ => {
+                        min_lengths[param_idx] = None;
+                        min_len_unknown[param_idx] = true;
+                    }
+                }
+            }
+        }
+
+        if let Some(rec) = recorded {
+            for p_arg in 0..site.arg_count {
+                let p_idx = site.param_offset + p_arg;
+                if p_idx >= param_count || poisoned[p_idx] {
+                    continue;
+                }
+                let p_cap = p_idx < capture_count;
+                let p_param = &function.parameters[p_idx];
+                if p_param.ty != Type::I64 || p_param.mutable {
+                    continue;
+                }
+                for k_arg in 0..site.arg_count {
+                    let k_idx = site.param_offset + k_arg;
+                    if k_idx >= param_count || poisoned[k_idx] {
+                        continue;
+                    }
+                    let k_cap = k_idx < capture_count;
+                    if p_cap != k_cap || (!p_cap && (own_has_beta || site.beta_intervals_only)) {
+                        continue;
+                    }
+                    let k_param = &function.parameters[k_idx];
+                    if !is_tracked_collection(&k_param.ty) {
+                        continue;
+                    }
+                    let p_carried =
+                        is_intra && flags.and_then(|f| f.get(p_arg)).copied().unwrap_or(false);
+                    let k_carried =
+                        is_intra && flags.and_then(|f| f.get(k_arg)).copied().unwrap_or(false);
+                    if p_carried && k_carried {
+                        continue;
+                    }
+                    let pair = (p_idx, k_idx);
+                    if pair_seen.insert(pair) {
+                        if !is_intra && rec.in_bounds.contains(&(p_arg, k_arg)) {
+                            in_bounds.insert(pair);
+                        }
+                        if rec.upper_bounds.contains(&(p_arg, k_arg)) {
+                            upper_bounds.insert(pair);
+                        }
+                    } else {
+                        if is_intra || !rec.in_bounds.contains(&(p_arg, k_arg)) {
+                            in_bounds.remove(&pair);
+                        }
+                        if !rec.upper_bounds.contains(&(p_arg, k_arg)) {
+                            upper_bounds.remove(&pair);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = EntryFacts::default();
+    for param_idx in 0..param_count {
+        if poisoned[param_idx] || !seen[param_idx] {
+            continue;
+        }
+        let param = &function.parameters[param_idx];
+        if !interval_unknown[param_idx]
+            && let Some(mut iv) = intervals[param_idx]
+            && let Type::Integer(bits, signed) = param.ty
+            && let Some(int_ty) = Int::new(bits, signed)
+        {
+            if widen
+                && let Some(prev_iv) = previous.and_then(|p| p.intervals.get(&param_idx)).copied()
+            {
+                let low = if iv.low < prev_iv.low {
+                    if iv.low >= 0 { 0 } else { int_ty.min() }
+                } else {
+                    iv.low
+                };
+                let high = if iv.high > prev_iv.high {
+                    int_ty.max()
+                } else {
+                    iv.high
+                };
+                iv = Interval::new(low, high);
+            }
+            if let Some(clamped) = iv.meet(int_ty.full())
+                && clamped != int_ty.full()
+            {
+                out.intervals.insert(param_idx, clamped);
+            }
+        }
+        if !min_len_unknown[param_idx]
+            && let Some(len) = min_lengths[param_idx]
+            && len >= 1
+        {
+            let clamped = previous
+                .and_then(|p| p.min_lengths.get(&param_idx).copied())
+                .map_or(len, |prev| prev.min(len));
+            if clamped >= 1 {
+                out.min_lengths.insert(param_idx, clamped);
+            }
+        }
+    }
+
+    for (p, k) in in_bounds {
+        if !poisoned[p] && !poisoned[k] && seen[p] && seen[k] {
+            out.in_bounds.insert((p, k));
+        }
+    }
+    for (p, k) in upper_bounds {
+        if !poisoned[p] && !poisoned[k] && seen[p] && seen[k] {
+            out.upper_bounds.insert((p, k));
+        }
+    }
+    if widen && let Some(prev) = previous {
+        out.in_bounds.retain(|pair| prev.in_bounds.contains(pair));
+        out.upper_bounds
+            .retain(|pair| prev.upper_bounds.contains(pair));
+    }
+
+    out
+}
+
 fn same_lambda_owner(module: &CheckedModule, caller_id: usize, target_id: usize) -> bool {
     let caller = &module.functions[caller_id];
     let target = &module.functions[target_id];
@@ -825,7 +1382,8 @@ fn finalize_function(
     let function = &module.functions[target_id];
     let param_count = function.parameters.len();
     let capture_count = function.capture_count;
-    let can_loop_nonneg = self_tail_plan.is_some_and(|plan| !plan.has_non_jump_self());
+    let can_loop_nonneg = self_tail_plan
+        .is_some_and(|plan| !plan.has_non_jump_self() && !plan.has_multi_arg_pipe_jump());
 
     let mut poisoned = vec![false; param_count];
     let mut self_tail_updated = vec![false; param_count];

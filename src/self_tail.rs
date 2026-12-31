@@ -157,11 +157,16 @@ pub(crate) struct CallPlan {
     passes: Vec<ParamPass>,
     forwarded: Vec<bool>,
     is_jump: bool,
+    is_pipe: bool,
 }
 
 impl CallPlan {
     pub(crate) fn is_jump(&self) -> bool {
         self.is_jump
+    }
+
+    pub(crate) fn is_pipe(&self) -> bool {
+        self.is_pipe
     }
 
     pub(crate) fn pass(&self, index: usize) -> ParamPass {
@@ -317,6 +322,11 @@ impl Plan {
         })
     }
 
+    /// Whether any jumping self-tail call in this plan is a multi-argument pipe call (`lhs |> f a`).
+    pub(crate) fn has_multi_arg_pipe_jump(&self) -> bool {
+        self.params.len() > 1 && self.calls.values().any(|call| call.is_jump && call.is_pipe)
+    }
+
     fn walk_tail_jump(&self, expression: &TypedExpr, pred: impl Fn(&CallPlan) -> bool) -> bool {
         let mut stack = vec![expression];
         while let Some(expr) = stack.pop() {
@@ -325,6 +335,7 @@ impl Plan {
             }
             match &expr.kind {
                 TypedExprKind::Block { result, .. } => stack.push(result),
+                TypedExprKind::Return(value) => stack.push(value),
                 TypedExprKind::If {
                     then_branch,
                     else_branch,
@@ -467,30 +478,45 @@ impl Wraps<'_> {
 }
 
 /// What the match subjects and the immutable pattern bindings on the way to a call name, by local.
-/// A local that several alternatives bind names nothing here.
+/// A local that several alternatives bind names nothing here. The boolean marks bindings emitted
+/// strictly as in-place views (`arm.views(local, types)` or a `ref` match subject) so shared
+/// sub-borrow forwarding never aliases a frame-local copy.
 #[derive(Default)]
-struct Aliases<'a>(BTreeMap<usize, Option<&'a TypedExpr>>);
+struct Aliases<'a>(BTreeMap<usize, Option<(&'a TypedExpr, bool)>>);
 
 impl<'a> Aliases<'a> {
-    fn bind(&mut self, local: &Local, value: &'a TypedExpr) {
-        let named = (!local.mutable).then_some(value);
+    fn bind(&mut self, local: &Local, value: &'a TypedExpr, is_view: bool) {
+        let named = (!local.mutable).then_some((value, is_view));
         self.0
             .entry(local.id)
             .and_modify(|seen| *seen = None)
             .or_insert(named);
     }
 
-    fn bind_match(&mut self, matched: &'a TypedMatch) {
-        self.bind(&matched.local, &matched.value);
-        for alternative in matched.arms.iter().flat_map(|arm| &arm.alternatives) {
-            for (local, value) in &alternative.bindings {
-                self.bind(local, value);
+    fn bind_match(&mut self, matched: &'a TypedMatch, types: &TypeContext<'_>) {
+        let subject_is_view = matches!(matched.value.ty, Type::Reference(_, false));
+        self.bind(&matched.local, &matched.value, subject_is_view);
+        for arm in &matched.arms {
+            let single_alt = arm.alternatives.len() == 1;
+            for alternative in &arm.alternatives {
+                for (local, value) in &alternative.bindings {
+                    let is_view = single_alt && arm.views(local, types);
+                    self.bind(local, value, is_view);
+                }
             }
         }
     }
 
     fn get(&self, id: usize) -> Option<&'a TypedExpr> {
-        self.0.get(&id).copied().flatten()
+        self.0.get(&id).copied().flatten().map(|(expr, _)| expr)
+    }
+
+    fn get_view(&self, id: usize) -> Option<&'a TypedExpr> {
+        self.0
+            .get(&id)
+            .copied()
+            .flatten()
+            .and_then(|(expr, is_view)| is_view.then_some(expr))
     }
 }
 
@@ -499,6 +525,50 @@ fn is_self_callee(callee: &TypedExpr, function_id: usize, allow_generic: bool) -
         TypedExprKind::Function(FunctionRef::User(id)) => *id == function_id,
         TypedExprKind::GenericFunction(id, _) if allow_generic => *id == function_id,
         _ => false,
+    }
+}
+
+/// Extracts `(arguments_in_param_order, is_pipe)` when `expression` is a direct or piped call
+/// targeting `function_id` (PS21 / FP-E07: supports multi-argument pipes `lhs |> f a b`).
+pub(crate) fn self_call_args(
+    expression: &TypedExpr,
+    function_id: usize,
+) -> Option<(Vec<&TypedExpr>, bool)> {
+    extract_self_call_args(expression, function_id, false)
+}
+
+fn extract_self_call_args<'a>(
+    expression: &'a TypedExpr,
+    function_id: usize,
+    allow_generic: bool,
+) -> Option<(Vec<&'a TypedExpr>, bool)> {
+    match &expression.kind {
+        TypedExprKind::Call(callee, arguments)
+            if is_self_callee(callee, function_id, allow_generic) =>
+        {
+            Some((arguments.iter().collect(), false))
+        }
+        TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+            if is_self_callee(rhs, function_id, allow_generic) {
+                return Some((vec![lhs.as_ref()], true));
+            }
+            let mut groups: Vec<&'a [TypedExpr]> = Vec::new();
+            let mut current = rhs.as_ref();
+            while let TypedExprKind::Call(callee, arguments) = &current.kind {
+                groups.push(arguments.as_slice());
+                current = callee;
+            }
+            if !groups.is_empty() && is_self_callee(current, function_id, allow_generic) {
+                let mut args = Vec::new();
+                for group in groups.into_iter().rev() {
+                    args.extend(group.iter());
+                }
+                args.push(lhs.as_ref());
+                return Some((args, true));
+            }
+            None
+        }
+        _ => None,
     }
 }
 
@@ -542,101 +612,61 @@ fn build_plan(
             stack.push((wrapped.call, true));
             continue;
         }
+        if let Some((arguments, is_pipe)) =
+            extract_self_call_args(expression, function_id, allow_generic)
+        {
+            let mut recorded = false;
+            if tail && arguments.len() == function.parameters.len() {
+                if let Some((passes, forwarded)) =
+                    classify_arguments(function, &arguments, &aliases, &views, types)
+                {
+                    for (role, &fwd) in params.iter_mut().zip(&forwarded) {
+                        if !fwd {
+                            *role = ParamRole::Carried;
+                        }
+                    }
+                    for (&arg, &pass) in arguments.iter().zip(&passes) {
+                        if pass == ParamPass::FunctionCarrier
+                            && matches!(arg.kind, TypedExprKind::Local(_))
+                        {
+                            skipped.insert(address(arg));
+                        }
+                    }
+                    jump_count += 1;
+                    calls.insert(
+                        address(expression),
+                        CallPlan {
+                            span: expression.span,
+                            passes,
+                            forwarded,
+                            is_jump: true,
+                            is_pipe,
+                        },
+                    );
+                    recorded = true;
+                }
+            }
+            if !recorded {
+                has_non_jump_self = true;
+            }
+            copied_parts.extend(copies_of_parts(
+                function,
+                &arguments,
+                calls.get(&address(expression)),
+                &aliases,
+            ));
+            stack.extend(arguments.into_iter().map(|argument| (argument, false)));
+            continue;
+        }
         match &expression.kind {
-            TypedExprKind::Call(callee, arguments)
-                if is_self_callee(callee, function_id, allow_generic) =>
-            {
-                let mut recorded = false;
-                if tail && arguments.len() == function.parameters.len() {
-                    if let Some((passes, forwarded)) =
-                        classify_arguments(function, arguments, &aliases, &views, types)
-                    {
-                        for (role, &fwd) in params.iter_mut().zip(&forwarded) {
-                            if !fwd {
-                                *role = ParamRole::Carried;
-                            }
-                        }
-                        for (arg, &pass) in arguments.iter().zip(&passes) {
-                            if pass == ParamPass::FunctionCarrier
-                                && matches!(arg.kind, TypedExprKind::Local(_))
-                            {
-                                skipped.insert(address(arg));
-                            }
-                        }
-                        jump_count += 1;
-                        calls.insert(
-                            address(expression),
-                            CallPlan {
-                                span: expression.span,
-                                passes,
-                                forwarded,
-                                is_jump: true,
-                            },
-                        );
-                        recorded = true;
-                    }
-                }
-                if !recorded {
-                    has_non_jump_self = true;
-                }
-                copied_parts.extend(copies_of_parts(
-                    function,
-                    arguments,
-                    calls.get(&address(expression)),
-                    &aliases,
-                ));
-                stack.extend(arguments.iter().map(|argument| (argument, false)));
-                continue;
-            }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee)
-                if is_self_callee(callee, function_id, allow_generic) =>
-            {
-                let arguments = std::slice::from_ref(argument.as_ref());
-                let mut recorded = false;
-                if tail && function.parameters.len() == 1 {
-                    if let Some((passes, forwarded)) =
-                        classify_arguments(function, arguments, &aliases, &views, types)
-                    {
-                        for (role, &fwd) in params.iter_mut().zip(&forwarded) {
-                            if !fwd {
-                                *role = ParamRole::Carried;
-                            }
-                        }
-                        for (arg, &pass) in arguments.iter().zip(&passes) {
-                            if pass == ParamPass::FunctionCarrier
-                                && matches!(arg.kind, TypedExprKind::Local(_))
-                            {
-                                skipped.insert(address(arg));
-                            }
-                        }
-                        jump_count += 1;
-                        calls.insert(
-                            address(expression),
-                            CallPlan {
-                                span: expression.span,
-                                passes,
-                                forwarded,
-                                is_jump: true,
-                            },
-                        );
-                        recorded = true;
-                    }
-                }
-                if !recorded {
-                    has_non_jump_self = true;
-                }
-                copied_parts.extend(copies_of_parts(
-                    function,
-                    arguments,
-                    calls.get(&address(expression)),
-                    &aliases,
-                ));
-                stack.push((argument, false));
-                continue;
-            }
             TypedExprKind::Block { bindings, result } => {
                 stack.extend(bindings.iter().map(|(_, value)| (value, false)));
                 stack.push((result, tail));
+                continue;
+            }
+            TypedExprKind::Return(value) => {
+                // PS21 / FP-E12: an explicit `return f x` is in tail position of the function.
+                stack.push((value, true));
                 continue;
             }
             TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
@@ -655,7 +685,7 @@ fn build_plan(
                 continue;
             }
             TypedExprKind::Match(m) => {
-                aliases.bind_match(m);
+                aliases.bind_match(m, types);
                 stack.push((&m.value, false));
                 for arm in &m.arms {
                     for alternative in &arm.alternatives {
@@ -703,21 +733,23 @@ fn build_plan(
 /// the plan of the call if it jumps, does not pass as a view.
 fn copies_of_parts<'a>(
     function: &'a CheckedFunction,
-    arguments: &'a [TypedExpr],
+    arguments: &'a [&'a TypedExpr],
     call: Option<&'a CallPlan>,
     aliases: &'a Aliases<'_>,
-) -> impl Iterator<Item = Span> + 'a {
-    let saturated = arguments.len() == function.parameters.len();
+) -> Vec<Span> {
+    if arguments.len() != function.parameters.len() {
+        return Vec::new();
+    }
     arguments
         .iter()
         .zip(&function.parameters)
         .enumerate()
-        .filter(move |(index, (argument, parameter))| {
-            saturated
-                && call.is_none_or(|call| call.passes[*index] != ParamPass::ArrayView)
+        .filter(|&(index, (argument, parameter))| {
+            call.is_none_or(|call| call.passes[index] != ParamPass::ArrayView)
                 && array_part(argument, parameter, aliases) == Some(Part::FixedCount)
         })
         .map(|(_, (argument, _))| argument.span)
+        .collect()
 }
 
 /// Classifies a full tail call of `function` with `arguments`, returning `Some((passes, forwarded))`
@@ -730,7 +762,7 @@ fn copies_of_parts<'a>(
 ///   `&*` shared reborrows of the same type) keep the caller's borrow unchanged (PR35).
 fn classify_arguments(
     function: &CheckedFunction,
-    arguments: &[TypedExpr],
+    arguments: &[&TypedExpr],
     aliases: &Aliases<'_>,
     views: &BTreeSet<usize>,
     types: &TypeContext<'_>,
@@ -747,7 +779,7 @@ fn classify_arguments(
         .zip(&function.parameters)
         .enumerate()
     {
-        let argument = &arguments[index];
+        let argument = arguments[index];
         let same_local = !parameter.mutable
             && matches!(argument.kind, TypedExprKind::Local(id) if id == parameter.id);
         if !ty.carries_loans(types) {
@@ -798,13 +830,79 @@ fn classify_arguments(
             forwarded.push(false);
             continue;
         }
+        if !parameter.mutable && is_projected_shared_borrow(ty, argument, function, aliases, types)
+        {
+            // Rule 9 (PS21 / FP-E02 / FP-E08): a shared borrow of a field, union payload, or
+            // element projected from an immutable rule-3 parameter points into caller-owned
+            // storage (e.g. a recursive union node on the heap), never into this frame.
+            passes.push(ParamPass::Evaluated);
+            forwarded.push(false);
+            continue;
+        }
         return None;
     }
     Some((passes, forwarded))
 }
 
+/// Whether `argument` is a shared borrow of a sub-object (field, recursive-union payload, or
+/// element) projected strictly through in-place views from an immutable rule-3 parameter of
+/// `function` (PS21 / FP-E02 / FP-E08). Because every step stays inside storage owned by the
+/// caller, the resulting pointer remains valid across loop iterations after this frame is reused.
+fn is_projected_shared_borrow(
+    ty: &Type,
+    argument: &TypedExpr,
+    function: &CheckedFunction,
+    aliases: &Aliases<'_>,
+    types: &TypeContext<'_>,
+) -> bool {
+    if argument.ty != *ty || !is_rule3_type(ty, types) {
+        return false;
+    }
+    let mut saw_borrow = false;
+    let mut saw_projection = false;
+    let mut current = argument;
+    loop {
+        match &current.kind {
+            TypedExprKind::Borrow(inner, false) => {
+                saw_borrow = true;
+                current = inner;
+            }
+            TypedExprKind::BorrowOperand(inner)
+                if matches!(current.ty, Type::Reference(_, false)) =>
+            {
+                saw_borrow = true;
+                current = inner;
+            }
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::UnionPayload { value: inner, .. }
+            | TypedExprKind::Index(inner, _) => {
+                saw_projection = true;
+                current = inner;
+            }
+            TypedExprKind::Dereference(base) | TypedExprKind::ReferenceOperand(base) => {
+                if !is_rule3_type(&base.ty, types) {
+                    return false;
+                }
+                current = base;
+            }
+            TypedExprKind::Local(id) => {
+                if let Some(named) = aliases.get_view(*id) {
+                    current = named;
+                    continue;
+                }
+                return saw_borrow
+                    && saw_projection
+                    && function.parameters.iter().any(|param| {
+                        param.id == *id && !param.mutable && is_rule3_type(&param.ty, types)
+                    });
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// Whether `ty` is an immutable shared reference eligible for PR35 rule 3 forwarding.
-fn is_rule3_type(ty: &Type, types: &TypeContext<'_>) -> bool {
+pub(crate) fn is_rule3_type(ty: &Type, types: &TypeContext<'_>) -> bool {
     matches!(
         ty,
         Type::Reference(target, false)

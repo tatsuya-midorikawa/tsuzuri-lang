@@ -90,6 +90,25 @@ def main :: unit -> i32 = \\() ->
     IO.puts (sum (ref xs))
     0
 `),
+  // PS21: mutual tail recursion (both scalar `even`/`odd` and shared-borrow state machine) runs
+  // 10,000,000 rounds in constant stack inside 8 MiB at -O0 and -O3.
+  mutual_10m: project("mutual_10m", `def rec even :: own i64 -> bool = \\n ->
+    if n == 0 then true else odd (n - 1)
+and odd :: own i64 -> bool = \\n ->
+    if n == 0 then false else even (n - 1)
+
+def rec borrow_a :: ref i64 -> own i64 -> own i64 -> i64 = \\k n acc ->
+    if n == 0 then acc else borrow_b k (n - 1) (acc + (deref k))
+and borrow_b :: ref i64 -> own i64 -> own i64 -> i64 = \\k n acc ->
+    if n == 0 then acc else borrow_a k (n - 1) (acc + 1)
+
+def main :: unit -> i32 = \\() ->
+    let ok = even 10000000
+    let step = 2
+    let total = borrow_a (ref step) 10000000 0
+    IO.puts (if ok then total else -1)
+    0
+`),
   hello: project("hello", "let value = 6 * 7\nvalue\n"),
   foreign: project("foreign", `${depth}extern "e14_crash" def crash :: i64 -> i64\n\ncrash (depth 4)\n`),
   signals: project("signals", `${depth}extern "e14_signal" def signal :: i64 -> i64\n\nsignal (depth 4)\n`),
@@ -184,6 +203,13 @@ try {
     const summed = executeWith8MiBStack(wrapped, []);
     assert.equal(summed.status, 0, `wrapped ${optimization}: ${summed.signal} ${summed.status}\n${summed.stderr}`);
     assert.equal(summed.stdout.trim(), "499999500000");
+    cases++;
+    // PS21: 10,000,000 mutual tail rounds (scalar and shared-borrow) run in constant stack within 8 MiB.
+    const mutual10m = join(root, `mutual_10m${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.mutual_10m, optimization, "--stack-size", "8MiB", "-o", mutual10m]);
+    const mutualRes = executeWith8MiBStack(mutual10m, []);
+    assert.equal(mutualRes.status, 0, `mutual_10m ${optimization}: ${mutualRes.signal} ${mutualRes.status}\n${mutualRes.stderr}`);
+    assert.equal(mutualRes.stdout.trim(), "15000000");
     cases++;
     const run = execute(compiler, ["run", projects.deep, optimization], false);
     assert.equal(run.status, 1);

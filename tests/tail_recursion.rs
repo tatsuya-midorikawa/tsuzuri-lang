@@ -1659,27 +1659,36 @@ fn ps02_list_suffix_views_loop_and_other_lists_stay_calls() {
         let body = function_ir(source, "f");
         assert!(body.contains("br label %loop"), "{label}\n{body}");
         assert!(!body.contains("@tz.fn.Main.f("), "{label}\n{body}");
-        // The frame holds the descriptor of the suffix: the entry block copies the list that the
-        // caller lent into one slot, and the jump writes the suffix there.
         let entry = body.split("loop:").next().unwrap();
         assert!(
             entry.contains("load %tz.list, ptr %arg0"),
             "{label}\n{body}"
         );
-        let slot = entry
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("store %tz.list "))
-            .and_then(|stored| stored.split_once(", ptr "))
-            .unwrap_or_else(|| panic!("{label}\n{body}"))
-            .1;
-        let stores = body
-            .lines()
-            .filter(|line| {
-                line.trim().starts_with("store %tz.list ")
-                    && line.ends_with(&format!(", ptr {slot}"))
-            })
-            .count();
-        assert_eq!(stores, 2, "{label}\n{body}");
+        if label == "rest of the parameter" {
+            // PS21 (FP-H03): single-element `v :: rest` lowers into a two-level outer-chunk +
+            // inner-slice loop with no per-element descriptor-slot stores.
+            assert!(
+                body.contains("add nuw i64 ") && !body.contains("store %tz.list "),
+                "{label}\n{body}"
+            );
+        } else {
+            // The frame holds the descriptor of the suffix: the entry block copies the list that
+            // the caller lent into one slot, and the jump writes the suffix there.
+            let slot = entry
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("store %tz.list "))
+                .and_then(|stored| stored.split_once(", ptr "))
+                .unwrap_or_else(|| panic!("{label}\n{body}"))
+                .1;
+            let stores = body
+                .lines()
+                .filter(|line| {
+                    line.trim().starts_with("store %tz.list ")
+                        && line.ends_with(&format!(", ptr {slot}"))
+                })
+                .count();
+            assert_eq!(stores, 2, "{label}\n{body}");
+        }
     }
 
     // A parameter that the body rebinds and a list that the frame owns keep the ordinary call.
@@ -3594,5 +3603,427 @@ test "rational field scalarization pads unused r64 slot with zeroinitializer" =
                 res.failure
             );
         }
+    }
+}
+
+#[test]
+fn ps21_two_level_list_loops_owned_borrowed_and_by_tail() {
+    let source = r#"
+def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
+    if n == 0 then acc else build (n - 1) (List.cons n acc)
+
+def rec sum_rec :: own [|i64|] -> i64 = \xs ->
+    match xs with
+    | [||] -> 0
+    | v :: rest -> (v * 3 + 1) + sum_rec rest
+
+def rec by_pattern :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> by_pattern rest (acc + v)
+
+def rec by_tail :: own [|i64|] -> own i64 -> i64 = \xs acc ->
+    if List.is_empty (ref xs) then acc
+    else
+        let v = List.head (ref xs)
+        by_tail (List.tail xs) (acc + v)
+
+def rec by_ref_pattern :: ref [|i64|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | v :: rest -> by_ref_pattern (ref rest) (acc + v)
+
+def rec find_owned :: own [|i64|] -> own i64 -> i64 = \xs target ->
+    match xs with
+    | [||] -> -1
+    | v :: rest -> if v == target then v else find_owned rest target
+
+def rec sum_strings :: own [|string|] -> own i64 -> i64 = \xs acc ->
+    match xs with
+    | [||] -> acc
+    | s :: rest -> sum_strings rest (acc + s.length)
+
+def rec find_string :: own [|string|] -> own i64 -> i64 = \xs want ->
+    match xs with
+    | [||] -> -1
+    | s :: rest -> if s.length == want then s.length else find_string rest want
+
+def pop_non_copy :: own [|string|] -> i64 = \xs ->
+    match xs with
+    | [||] -> 0
+    | head :: tail -> head.length + tail.length
+
+def rec build_strings :: own i64 -> own [|string|] -> [|string|] = \n acc ->
+    if n == 0 then acc else build_strings (n - 1) (List.cons (str n) acc)
+
+test "two-level list loops match across chunks and early exits" =
+    let xs = build 5000 [||]
+    let expected = 5000 * 5001 / 2
+    assert (by_ref_pattern (ref xs) 0 == expected)
+    assert (by_pattern (List.copy (ref xs)) 0 == expected)
+    assert (by_tail (List.copy (ref xs)) 0 == expected)
+    assert (sum_rec (List.copy (ref xs)) == expected * 3 + 5000)
+    assert (find_owned (List.copy (ref xs)) 2500 == 2500)
+    assert (find_owned (List.copy (ref xs)) 99999 == -1)
+    assert (sum_rec [||] == 0)
+    assert (by_pattern [||] 7 == 7)
+    assert (by_tail [||] 9 == 9)
+    assert (sum_strings (build_strings 300 [||]) 0 == 792)
+    assert (find_string (build_strings 300 [||]) 3 == 3)
+    assert (find_string (build_strings 300 [||]) 9 == -1)
+    assert (pop_non_copy (build_strings 300 [||]) == 300)
+"#;
+    let ir = native(source);
+    for (name, expect_free) in [
+        ("sum_rec", true),
+        ("by_pattern", true),
+        ("by_tail", true),
+        ("by_ref_pattern", false),
+    ] {
+        let body = definition(&ir, name);
+        assert!(body.contains("br label %loop"), "{name}\n{body}");
+        assert!(
+            body.contains("add nuw i64 "),
+            "{name} should emit inner counted slice loop:\n{body}"
+        );
+        assert!(
+            !body.contains("call fastcc") && !body.contains("llvm.trap"),
+            "{name} should have no per-element list helper calls or bounds traps:\n{body}"
+        );
+        assert_eq!(
+            body.contains("call void @tz.free("),
+            expect_free,
+            "{name}\n{body}"
+        );
+    }
+    let module = analyze(source).unwrap();
+    for opt in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(res.failure.is_none(), "O{opt}: {:?}", res.failure);
+        }
+    }
+}
+
+#[test]
+fn ps21_projected_shared_borrow_and_multibranch_unroll() {
+    let source = r#"
+union Tree = Leaf | Node of Tree * i64 * Tree
+
+def rec member :: ref Tree -> own i64 -> bool = \tree key ->
+    match tree with
+    | Leaf -> false
+    | Node (l, k, r) ->
+        if key == k then true
+        elif key < k then member (ref l) key
+        else member (ref r) key
+
+def rec tree_sum :: ref Tree -> i64 = \tree ->
+    match tree with
+    | Leaf -> 0
+    | Node (l, k, r) -> tree_sum (ref l) + k + tree_sum (ref r)
+
+def rec dc :: ref [i64] -> own i64 -> own i64 -> i64 = \xs lo hi ->
+    if hi - lo <= 8 then
+        let mut t = 0
+        for i in lo ..< hi do t = t + xs[i]
+        t
+    else
+        let mid = lo + (hi - lo) / 2
+        dc xs lo mid + dc xs mid hi
+
+def rec build_right_skewed :: own i64 -> own Tree -> Tree = \n acc ->
+    if n == 0 then acc else build_right_skewed (n - 1) (Node (Leaf, n, acc))
+
+def rec build_balanced :: own i64 -> own i64 -> Tree = \lo hi ->
+    if lo >= hi then Leaf
+    else
+        let mid = lo + (hi - lo) / 2
+        Node (build_balanced lo mid, mid, build_balanced (mid + 1) hi)
+
+test "projected sub-borrow loops and unrolled multi-branch recursion" =
+    let bal = build_balanced 0 200
+    assert (member (ref bal) 137)
+    assert (!member (ref bal) 999)
+    assert (tree_sum (ref bal) == 200 * 199 / 2)
+    let skewed = build_right_skewed 5000 Leaf
+    assert (member (ref skewed) 5000)
+    assert (tree_sum (ref skewed) == 5000 * 5001 / 2)
+    let xs = new [i64](1000, \i -> i + 1)
+    assert (dc (ref xs) 0 xs.length == 1000 * 1001 / 2)
+"#;
+    let module = analyze(source).unwrap();
+    let ir = llvm::emit_simplified(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+    let member_ir = definition(&ir, "member");
+    assert!(member_ir.contains("br label %loop"), "{member_ir}");
+    assert!(
+        !member_ir.contains("@tz.fn.Main.member("),
+        "member should loop with zero recursive calls:\n{member_ir}"
+    );
+    let tree_sum_ir = definition(&ir, "tree_sum");
+    assert!(
+        tree_sum_ir.contains("br label %loop"),
+        "tree_sum right branch should jump to loop:\n{tree_sum_ir}"
+    );
+    assert!(
+        tree_sum_ir.matches("icmp eq ptr ").count() >= 2,
+        "tree_sum left branch should inline 1-level Leaf check:\n{tree_sum_ir}"
+    );
+    let dc_ir = definition(&ir, "dc");
+    assert!(dc_ir.contains("br label %loop"), "{dc_ir}");
+    assert!(
+        dc_ir.matches("icmp sle i64 ").count() >= 2,
+        "dc left branch should inline 1-level base-case check:\n{dc_ir}"
+    );
+    for opt in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(res.failure.is_none(), "O{opt}: {:?}", res.failure);
+        }
+    }
+}
+
+#[test]
+fn ps21_multi_arg_pipe_and_explicit_return_self_tail() {
+    let source = r#"
+def rec sum_pipe :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc else (acc + xs[i]) |> sum_pipe xs (i + 1)
+
+def mark :: ref Atomic<i64> -> own i64 -> i64 = \log digit ->
+    let cur = Atomic.load log
+    Atomic.store log (cur * 10 + digit)
+    cur * 10 + digit
+
+def rec pipe_order :: ref Atomic<i64> -> own i64 -> own i64 -> own i64 -> i64 = \log n a b ->
+    if n == 0 then Atomic.load log + a * 0 + b * 0
+    else (mark log 1) |> pipe_order log (n - 1) (mark log 2)
+
+def rec sum_return :: own i64 -> own i64 -> i64 = \n acc ->
+    if n == 0 then return acc
+    let label = (if n > 0 then "ab" else "abc") + "z"
+    return sum_return (n - 1) (acc + n + label.length - 3)
+
+test "multi-arg pipe preserves left-first order and return self-tail loops" =
+    let xs = new [i64](1000, \i -> i + 1)
+    assert (sum_pipe (ref xs) 0 0 == 1000 * 1001 / 2)
+    let log = Atomic.create 0
+    assert (pipe_order (ref log) 2 0 0 == 1212)
+    assert (sum_return 50000 0 == 50000 * 50001 / 2)
+"#;
+    let ir = native(source);
+    for name in ["sum_pipe", "pipe_order", "sum_return"] {
+        let body = definition(&ir, name);
+        assert!(body.contains("br label %loop"), "{name}\n{body}");
+        assert!(
+            !body.contains(&format!("@tz.fn.Main.{name}(")),
+            "{name} should loop without recursive calls:\n{body}"
+        );
+    }
+    let sum_pipe_ir = definition(&ir, "sum_pipe");
+    assert!(
+        !sum_pipe_ir.contains("llvm.trap"),
+        "SCC entry range fixed-point should eliminate xs[i] bounds check in sum_pipe:\n{sum_pipe_ir}"
+    );
+    let module = analyze(source).unwrap();
+    for opt in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(res.failure.is_none(), "O{opt}: {:?}", res.failure);
+        }
+    }
+}
+
+#[test]
+fn ps21_mutual_tail_scc_fusion_and_range_bounds() {
+    let source = r#"
+def rec st_a :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc
+    else
+        let v = xs[i]
+        if (v & 3) == 0 then st_b xs (i + 1) (acc + v) else st_a xs (i + 1) (acc + v)
+and st_b :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc
+    else
+        let v = xs[i]
+        if (v & 3) == 1 then st_a xs (i + 1) (acc ^ v) else st_b xs (i + 1) (acc ^ v)
+
+def run_machine :: ref [i64] -> i64 = \xs -> st_a xs 0 0
+
+test "fused shared-borrow mutual state machine matches imperative loop" =
+    let xs = new [i64](5000, \i -> i * 7 + 3)
+    let mut state = 0
+    let mut acc = 0
+    for v in xs do
+        if state == 0 then
+            acc = acc + v
+            if (v & 3) == 0 then state = 1
+        else
+            acc = acc ^ v
+            if (v & 3) == 1 then state = 0
+    assert (run_machine (ref xs) == acc)
+"#;
+    let ir = native(source);
+    let worker_hdr = ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tz.fn.Main.$mutual.st_a."))
+        .unwrap_or_else(|| panic!("expected fused $mutual.st_a worker:\n{ir}"));
+    let worker_name = worker_hdr
+        .split("@tz.fn.Main.")
+        .nth(1)
+        .unwrap()
+        .split('(')
+        .next()
+        .unwrap();
+    let worker_ir = definition(&ir, worker_name);
+    assert!(worker_ir.contains("br label %loop"), "{worker_ir}");
+    assert!(worker_ir.contains("switch i32 "), "{worker_ir}");
+    assert!(
+        !worker_ir.contains("call fastcc"),
+        "fused worker should have zero inter-function calls:\n{worker_ir}"
+    );
+    assert!(
+        !worker_ir.contains("icmp ult i64 %p2"),
+        "fused worker with dead secondary wrapper pruned should eliminate xs[i] bounds checks:\n{worker_ir}"
+    );
+
+    // On WebAssembly without tail calls, `even`/`odd` also fuse into a single state-machine loop.
+    let wasm_module = analyze(EVEN_ODD).unwrap();
+    let wasm_ir = llvm::emit_target(&wasm_module, llvm::Entry::Library, true).unwrap();
+    assert!(!wasm_ir.contains("musttail"), "{wasm_ir}");
+    assert!(
+        wasm_ir.contains("@tz.fn.Main.$mutual.even.") && wasm_ir.contains("switch i32 "),
+        "Wasm mutual recursion should fuse into a single switch loop:\n{wasm_ir}"
+    );
+
+    let module = analyze(source).unwrap();
+    for opt in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(res.failure.is_none(), "O{opt}: {:?}", res.failure);
+        }
+    }
+}
+
+#[test]
+fn ps21_linear_recurrence_dp_and_scc_escape_precision() {
+    let source = r#"
+def rec fib :: own i64 -> i64 = \n ->
+    if n <= 1 then n else fib (n - 1) + fib (n - 2)
+
+def rec helper :: ref [i64] -> own i64 -> own i64 -> i64 = \xs i acc ->
+    if i >= xs.length then acc else helper xs (i + 1) (acc + xs[i])
+
+def rec outer :: own i64 -> own i64 -> i64 = \n acc ->
+    if n == 0 then acc
+    else
+        let local_arr = [1, 2, 3, 4]
+        outer (n - 1) (acc + helper (ref local_arr) 0 0)
+
+test "linear recurrence runs in O(n) and cross-SCC local array stays on stack" =
+    assert (fib 20 == 6765)
+    assert (fib 0 == 0)
+    assert (fib 1 == 1)
+    assert (fib (-3) == -3)
+    assert (outer 10 0 == 100)
+"#;
+    let module = analyze(source).unwrap();
+    let ir = llvm::emit_simplified(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+    let fib_ir = definition(&ir, "fib");
+    assert!(
+        !fib_ir.contains("@tz.fn.Main.fib("),
+        "fib should lower to an iterative DP loop:\n{fib_ir}"
+    );
+    let outer_ir = definition(&ir, "outer");
+    assert!(
+        !outer_ir.contains("@tz.alloc("),
+        "local_arr passed only to independent recursive SCC `helper` should stay on the stack:\n{outer_ir}"
+    );
+    for opt in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: opt,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for res in &report.results {
+            assert!(res.failure.is_none(), "O{opt}: {:?}", res.failure);
+        }
+    }
+    // At -O3 (with simplification enabled), `fib 50` completes instantaneously via the DP loop.
+    let fib50 = analyze(
+        "def rec fib :: own i64 -> i64 = \\n -> if n <= 1 then n else fib (n - 1) + fib (n - 2)\n\
+         test \"fib 50\" = assert (fib 50 == 12586269025)\n",
+    )
+    .unwrap();
+    let report = tsuzuri::driver::run_tests(
+        &fib50,
+        &tsuzuri::driver::TestOptions {
+            target: tsuzuri::driver::Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for res in &report.results {
+        assert!(res.failure.is_none(), "fib 50 O3: {:?}", res.failure);
     }
 }

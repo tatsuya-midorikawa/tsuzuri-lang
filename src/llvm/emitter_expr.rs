@@ -107,6 +107,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ranges: crate::ranges::RangeFacts::default(),
             self_tail: None,
             wrap: None,
+            two_level_list: None,
             array_bases: BTreeMap::new(),
             borrowed_worker: false,
             join_sink: false,
@@ -282,23 +283,32 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .get(self.function_id)
             .copied()
             .unwrap_or(false);
-        let recursive_callees = is_recursive.then_some(&*self.globals.recursive_functions);
+        let recursive_components = std::sync::Arc::clone(&self.globals.recursive_components);
+        let cycle = is_recursive
+            .then(|| {
+                recursive_components
+                    .get(self.function_id)
+                    .copied()
+                    .map(|caller_component| escape::CycleScope {
+                        caller_component,
+                        components: &recursive_components,
+                    })
+            })
+            .flatten();
         self.staying_arrays =
-            escape::staying_array_locals_in(&self.function.body, self.module, recursive_callees);
-        self.staying_vecs =
-            escape::staying_vec_locals_in(&self.function.body, self.module, recursive_callees);
+            escape::staying_array_locals_in(&self.function.body, self.module, cycle);
+        self.staying_vecs = escape::staying_vec_locals_in(&self.function.body, self.module, cycle);
         self.plan_drops();
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
         // and whose store is the line that a debugger stops at (G16 D7).
         if self.globals.debug.is_none() {
             self.addressed_locals = Some(escape::addressed_locals(&self.function.body));
         }
-        let recursive_callees = is_recursive.then_some(&*self.globals.recursive_functions);
         self.staying = escape::staying_locals_in(
             &self.function.body,
             self.module,
             &self.specializations.eligible,
-            recursive_callees,
+            cycle,
         );
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         let entry = self.globals.entry_facts.get(self.function_id);
@@ -311,15 +321,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             entry,
             static_entry,
         );
-        self.has_loop_prologue = self.debug_scope.is_some() || self.may_self_tail_call();
-        self.open_wrap();
         self.convention = self.own_convention();
+        let two_level = self.detect_list_two_level();
+        let two_level_unchanged: Option<Vec<bool>> = two_level.as_ref().map(|tl| {
+            let plan = self.self_tail.as_ref().expect("two-level requires plan");
+            (0..self.function.parameters.len())
+                .map(|i| {
+                    i != tl.list_param
+                        && plan.param_role(i) == crate::self_tail::ParamRole::Invariant
+                })
+                .collect()
+        });
+        self.has_loop_prologue =
+            two_level.is_none() && (self.debug_scope.is_some() || self.may_self_tail_call());
+        self.open_wrap();
         self.block = if self.has_loop_prologue {
             "loop".into()
         } else {
             "entry".into()
         };
-        if let TypedExprKind::DynDispatch { slot, slots } = self.function.body.kind {
+        if let Some(plan) = two_level {
+            self.emit_list_two_level_body(plan);
+        } else if let TypedExprKind::DynDispatch { slot, slots } = self.function.body.kind {
             // A14: the parameters pass on to the slot, which owns them; nothing drops here.
             self.dyn_dispatch(slot, slots);
         } else {
@@ -385,7 +408,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
         debug_assert!(self.has_loop_prologue || self.back_edges.is_empty());
         self.remove_dead_stores();
-        let unchanged_params: Vec<bool> = if self.back_edges.is_empty() {
+        let unchanged_params: Vec<bool> = if let Some(flags) = two_level_unchanged {
+            flags
+        } else if self.back_edges.is_empty() {
             Vec::new()
         } else {
             (0..self.function.parameters.len())
@@ -404,7 +429,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.function,
             &self.allocas,
             &mut self.lines,
-            (!self.back_edges.is_empty()).then_some(unchanged_params.as_slice()),
+            (!unchanged_params.is_empty()).then_some(unchanged_params.as_slice()),
             self.globals,
             self.intrinsics,
         );
@@ -843,7 +868,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
     }
 
-    fn may_self_tail_call(&self) -> bool {
+    pub(super) fn may_self_tail_call(&self) -> bool {
         let Some(plan) = &self.self_tail else {
             return false;
         };
@@ -2780,17 +2805,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let mut rebinds = false;
         let mut stack = vec![&self.function.body];
         while let Some(expr) = stack.pop() {
-            let args = match &expr.kind {
-                TypedExprKind::Call(_, args) if self.is_self_expr(expr) => Some(args.as_slice()),
-                TypedExprKind::Binary(BinaryOp::Pipe, arg, _) if self.is_self_expr(expr) => {
-                    Some(std::slice::from_ref(arg.as_ref()))
-                }
-                _ => None,
-            };
+            let args = self
+                .is_self_expr(expr)
+                .then(|| crate::self_tail::self_call_args(expr, self.function_id))
+                .flatten()
+                .map(|(args, _)| args);
             if let Some(args) = args
                 && args.len() == self.function.parameters.len()
             {
-                let arg = &args[param_index];
+                let arg = args[param_index];
                 let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
                     || (!param_mutable
                         && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
@@ -3475,10 +3498,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     pub(in crate::llvm) fn emit_self_tail_jump(
         &mut self,
         expression: &TypedExpr,
-        arguments: &[TypedExpr],
+        arguments: &[&TypedExpr],
+        before_drops: impl FnOnce(&mut Self),
+    ) {
+        self.emit_self_tail_jump_with_exit(
+            expression,
+            arguments,
+            Exit::Tail(last_use::key(self.current_span)),
+            false,
+            before_drops,
+        );
+    }
+
+    fn emit_self_tail_jump_with_exit(
+        &mut self,
+        expression: &TypedExpr,
+        arguments: &[&TypedExpr],
+        exit: Exit,
+        drop_temporaries: bool,
         before_drops: impl FnOnce(&mut Self),
     ) {
         enum Argument {
+            Unset,
             Value(String),
             Arithmetic(String),
             PromotedDirect(String),
@@ -3494,10 +3535,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             .and_then(|plan| plan.call(expression))
             .cloned()
             .expect("self-tail jump must exist in self_tail plan");
-        let mut pending = Vec::with_capacity(arguments.len());
+        let n = arguments.len();
+        let eval_order: Vec<usize> = if call_plan.is_pipe() && n > 1 {
+            std::iter::once(n - 1).chain(0..n - 1).collect()
+        } else {
+            (0..n).collect()
+        };
+        let mut pending: Vec<Argument> = (0..n).map(|_| Argument::Unset).collect();
         let mut forwarded_slots = BTreeSet::new();
         let mut temp_borrowed = Vec::new();
-        let mut skip_eval = Vec::with_capacity(arguments.len());
+        let mut skip_eval = Vec::with_capacity(n);
         for (index, parameter) in self.function.parameters.iter().enumerate() {
             let pass = call_plan.pass(index);
             let direct_carrier = matches!(
@@ -3521,23 +3568,32 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             skip_eval.push(skip);
         }
+        let two_level_skip_param = self.two_level_list.as_ref().map(|s| s.list_param);
         // A23: under the overflow report a helper of the program (`def plus a b = a + b`) stays a
         // call, so its arithmetic is reported by the helper's own body and policy; the compiler's
         // `Add.add` is the operator itself, as in `binary`.
         let reporting = self.globals.overflow.is_some();
-        for (index, argument) in arguments.iter().enumerate() {
+        for (step, &index) in eval_order.iter().enumerate() {
+            if two_level_skip_param == Some(index) {
+                pending[index] = Argument::Left;
+                continue;
+            }
+            let argument = arguments[index];
+            let later_has_jump = eval_order[step + 1..]
+                .iter()
+                .any(|&later| Self::expr_contains_jump(arguments[later]));
             if skip_eval[index] {
                 if self.homes.contains_key(&index) {
-                    pending.push(Argument::Left);
+                    pending[index] = Argument::Left;
                 } else if matches!(
                     facts::promoted_param(&self.function.signature.parameters[index], self.module),
                     Some(facts::PromotedParam::OwnedMove { .. })
                 ) {
                     let pname = self.param_name(index);
                     forwarded_slots.insert(pname.clone());
-                    pending.push(Argument::PromotedDirect(pname));
+                    pending[index] = Argument::PromotedDirect(pname);
                 } else {
-                    pending.push(Argument::Value(self.param_name(index)));
+                    pending[index] = Argument::Value(self.param_name(index));
                 }
                 continue;
             }
@@ -3550,7 +3606,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     .expect("a list view is passed by reference");
                 let pointer = self.expression(argument);
                 let view = self.value(format!("load {}, ptr {pointer}", self.ty(&list)));
-                pending.push(Argument::PromotedValue(index, list, 16, view));
+                pending[index] = Argument::PromotedValue(index, list, 16, view);
                 continue;
             }
             if call_plan.pass(index) == crate::self_tail::ParamPass::ArrayView
@@ -3558,19 +3614,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             {
                 // PS03: the part stays where it lies, in the array that `whole` keeps.
                 forwarded_slots.insert(whole.clone());
-                pending.push(Argument::Value(self.expression_mode(argument, false)));
+                pending[index] = Argument::Value(self.expression_mode(argument, false));
                 continue;
             }
             // No jump may leave the value behind in a slot that no local has any more.
-            let left = self.parameter_holding(argument) == Some(index)
-                && !arguments[index + 1..].iter().any(Self::expr_contains_jump);
+            let left = self.parameter_holding(argument) == Some(index) && !later_has_jump;
             if let Some(home) = self.homes.get(&index).cloned() {
                 if left {
                     self.leave_in_slot(argument, &home);
-                    pending.push(Argument::Left);
+                    pending[index] = Argument::Left;
                 } else {
                     let value = self.expression(argument);
-                    pending.push(Argument::Home(home, argument.ty.clone(), value));
+                    pending[index] = Argument::Home(home, argument.ty.clone(), value);
                 }
                 continue;
             }
@@ -3580,18 +3635,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     if !param.mutable
                         && matches!(argument.kind, TypedExprKind::Local(id) if id == param.id)
                     {
-                        pending.push(Argument::PromotedDirect(self.param_name(index)));
+                        pending[index] = Argument::PromotedDirect(self.param_name(index));
                     } else if matches!(argument.kind, TypedExprKind::Static(_)) {
                         let ptr = self.place(argument);
-                        pending.push(Argument::PromotedDirect(ptr));
+                        pending[index] = Argument::PromotedDirect(ptr);
                     } else {
                         let value = self.expression(argument);
-                        pending.push(Argument::PromotedValue(
-                            index,
-                            argument.ty.clone(),
-                            align,
-                            value,
-                        ));
+                        pending[index] =
+                            Argument::PromotedValue(index, argument.ty.clone(), align, value);
                     }
                     continue;
                 }
@@ -3602,37 +3653,33 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         && !arguments.iter().enumerate().any(|(other, arg)| {
                             other != index && call_specialization::mentions_local(arg, param.id)
                         })
-                        && !arguments[index + 1..].iter().any(Self::expr_contains_jump)
+                        && !later_has_jump
                     {
                         // Forward unchanged `OwnedMove` slot directly across the back-edge with
                         // zero loads, stores, or drops (keeps hot loops like `dfa_fwd_loop` O(1)).
                         let pname = self.param_name(index);
                         forwarded_slots.insert(pname.clone());
-                        pending.push(Argument::PromotedDirect(pname));
+                        pending[index] = Argument::PromotedDirect(pname);
                         continue;
                     }
                     if left {
                         let pname = self.param_name(index);
                         self.leave_in_slot(argument, &pname);
-                        pending.push(Argument::PromotedDirect(pname));
+                        pending[index] = Argument::PromotedDirect(pname);
                         continue;
                     }
                     // Evaluate (moving out of `%p{index}` if consumed) BEFORE `drop_all()`, then
                     // store into `self_tail_slots[index]` AFTER `drop_all()` so iteration >= 2
                     // where `%p{index} == self_tail_slots[index]` never drops the new value.
                     let value = self.expression(argument);
-                    pending.push(Argument::PromotedValue(
-                        index,
-                        argument.ty.clone(),
-                        align,
-                        value,
-                    ));
+                    pending[index] =
+                        Argument::PromotedValue(index, argument.ty.clone(), align, value);
                     continue;
                 }
                 None => {}
             }
             if self.globals.wasm {
-                pending.push(Argument::Value(self.expression(argument)));
+                pending[index] = Argument::Value(self.expression(argument));
                 continue;
             }
             let operation = call_specialization::binary_operation(argument, self.module).filter(
@@ -3671,12 +3718,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.overflow_check(operation, &argument.ty, argument.span, anchor, &lhs, &rhs);
                 }
                 let words = self.arithmetic_flags(operator, left, right, &lhs, &rhs);
-                pending.push(Argument::Arithmetic(format!(
+                pending[index] = Argument::Arithmetic(format!(
                     "{opcode} {words}{} {lhs}, {rhs}",
                     self.ty(&argument.ty)
-                )));
+                ));
             } else {
-                pending.push(Argument::Value(self.expression(argument)));
+                pending[index] = Argument::Value(self.expression(argument));
             }
         }
         for id in temp_borrowed {
@@ -3685,20 +3732,53 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // Compute arithmetic operands before drops, then drop all frame locals (including any
         // unconsumed old `OwnedMove` parameter slots), then write promoted values into their
         // entry-block self-tail slots for the back-edge phi.
-        for argument in &mut pending {
-            if let Argument::Arithmetic(instruction) = argument {
-                *argument = Argument::Value(self.value(std::mem::take(instruction)));
+        for &index in &eval_order {
+            if let Argument::Arithmetic(instruction) = &mut pending[index] {
+                let text = std::mem::take(instruction);
+                pending[index] = Argument::Value(self.value(text));
             }
         }
         before_drops(self);
-        if forwarded_slots.is_empty() {
-            self.drop_all();
+        if let Some(two_level) = self.two_level_list.as_ref().cloned() {
+            // PS21 / FP-H03: drop only the inner-iteration scopes (keeping invariant entry-scope
+            // parameters alive) and jump to the inner slice latch.
+            let mut combined = self.moved_slots.clone();
+            combined.extend(forwarded_slots.iter().cloned());
+            for scope in self.scopes[two_level.inner_scope_base..]
+                .to_vec()
+                .iter()
+                .rev()
+            {
+                for owned in scope.iter().rev() {
+                    if !combined.contains(&owned.slot) {
+                        self.drop_slot(owned, Some(exit));
+                    }
+                }
+            }
+            let carried_vals: Vec<String> = two_level
+                .carried_indices
+                .iter()
+                .map(|&idx| match &pending[idx] {
+                    Argument::Value(v) | Argument::PromotedDirect(v) => v.clone(),
+                    _ => unreachable!("two-level carried parameter produces an SSA value"),
+                })
+                .collect();
+            let block = self.block.clone();
+            if let Some(state) = self.two_level_list.as_mut() {
+                state.inner_back_edges.push((block, carried_vals));
+            }
+            self.jump(&two_level.inner_latch);
+            return;
+        }
+        if drop_temporaries {
+            self.drop_on_jump_except(0, 0, &forwarded_slots, Some(exit));
         } else {
-            self.drop_all_except(&forwarded_slots);
+            self.drop_all_except_with_exit(&forwarded_slots, Some(exit));
         }
         let values: Vec<String> = pending
             .into_iter()
             .map(|argument| match argument {
+                Argument::Unset => unreachable!("every self-tail argument is evaluated"),
                 Argument::Value(value) | Argument::PromotedDirect(value) => value,
                 Argument::Arithmetic(_) => unreachable!("computed before the drops"),
                 // The slot of the parameter holds the value of the next round, not a `phi`.
@@ -3826,20 +3906,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.scopes.pop();
                 self.ranges.leave_condition(facts);
             }
-            TypedExprKind::Call(_, arguments)
-                if self.is_self_expr(expression)
-                    && arguments.len() == self.function.parameters.len() =>
+            _ if self.is_self_expr(expression)
+                && let Some((arguments, _)) =
+                    crate::self_tail::self_call_args(expression, self.function_id)
+                && arguments.len() == self.function.parameters.len() =>
             {
-                self.emit_self_tail_jump(expression, arguments, |_| {});
-            }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, _)
-                if self.is_self_expr(expression) && self.function.parameters.len() == 1 =>
-            {
-                self.emit_self_tail_jump(
-                    expression,
-                    std::slice::from_ref(argument.as_ref()),
-                    |_| {},
-                );
+                self.emit_self_tail_jump(expression, &arguments, |_| {});
             }
             _ if self.wrapped_jump(expression).is_some() => {
                 let wrapped = self.wrapped_jump(expression).unwrap();
@@ -3894,6 +3966,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             _ => {
                 let value = self.expression(expression);
                 self.drop_all();
+                if let Some(state) = self.two_level_list.as_ref().cloned()
+                    && state.owned
+                {
+                    self.list_drop_remaining(&state);
+                }
                 let value = self.finish_wrap(value);
                 self.instruction(format!("ret {} {value}", self.ty(&expression.ty)));
                 self.note_union_return(expression);
@@ -3992,12 +4069,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let TypedExprKind::Call(_, arguments) = &wrapped.call.kind else {
             unreachable!("a wrapped self call is a full call")
         };
+        let arg_refs: Vec<&TypedExpr> = arguments.iter().collect();
         let mut operands: Vec<String> = wrapped
             .before
             .iter()
             .map(|operand| self.expression(operand))
             .collect();
-        self.emit_self_tail_jump(wrapped.call, arguments, |emitter| {
+        self.emit_self_tail_jump(wrapped.call, &arg_refs, |emitter| {
             operands.extend(
                 wrapped
                     .after
@@ -4878,6 +4956,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "0".into()
             }
             TypedExprKind::Return(value) => {
+                if self.ensures_target.is_none()
+                    && !self.join_sink
+                    && self.convention.is_none()
+                    && self
+                        .self_tail
+                        .as_ref()
+                        .is_some_and(|plan| plan.wrap().is_none())
+                    && self.is_self_expr(value)
+                    && let Some((arguments, _)) =
+                        crate::self_tail::self_call_args(value, self.function_id)
+                    && arguments.len() == self.function.parameters.len()
+                {
+                    let exit = Exit::Jump(last_use::key(self.current_span));
+                    self.emit_self_tail_jump_with_exit(value, &arguments, exit, true, |_| {});
+                    let dead = self.label();
+                    self.begin(&dead);
+                    return "poison".into();
+                }
                 if let Some(convention) = self.convention.clone()
                     && self.ensures_target.is_none()
                 {
@@ -5297,6 +5393,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.interpolation(interpolation, &expression.ty)
             }
             TypedExprKind::Call(callee, arguments) => {
+                if let Some(state) = self.two_level_list.as_ref()
+                    && state.by_tail_mode
+                    && self.is_list_head_call_on(expression, state.list_local_id)
+                {
+                    let elem_ty = self.ty(&state.element);
+                    let elem_ptr = state.elem_ptr.clone();
+                    return self.value(format!("load {elem_ty}, ptr {elem_ptr}"));
+                }
                 if self.overflow_counted
                     && let Some(result) = self
                         .fixed_scalar_oei_call(
@@ -5661,6 +5765,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 result
             }
             TypedExprKind::Index(array, index) => {
+                if let Some(state) = self.two_level_list.as_ref()
+                    && state.by_tail_mode
+                    && self.is_list_head_call_on(expression, state.list_local_id)
+                {
+                    let elem_ty = self.ty(&state.element);
+                    let elem_ptr = state.elem_ptr.clone();
+                    return self.value(format!("load {elem_ty}, ptr {elem_ptr}"));
+                }
                 let proven = self.ranges.index_in_bounds(array, index);
                 if let Some((data, len)) = self.static_array_data(array) {
                     let Type::Array(element) = &array.ty else {
@@ -6213,6 +6325,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.fixed_element_pointer(&value.ty, &base, index, &position)
             }
             TypedExprKind::Index(value, index) => {
+                if let Some(state) = self.two_level_list.as_ref()
+                    && state.by_tail_mode
+                    && self.is_list_head_call_on(expression, state.list_local_id)
+                {
+                    return state.elem_ptr.clone();
+                }
                 let proven = self.ranges.index_in_bounds(value, index);
                 if let Some((data, len)) = self.static_array_data(value) {
                     return self.static_indexed_pointer(
@@ -7594,7 +7712,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.instruction(format!("call void @tz.free(ptr {data})"));
     }
 
-    fn expr_contains_return(expr: &TypedExpr) -> bool {
+    pub(super) fn expr_contains_return(expr: &TypedExpr) -> bool {
         match &expr.kind {
             TypedExprKind::Return(_) => true,
             TypedExprKind::Lambda(_) => false,
@@ -11676,13 +11794,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         scope_base: usize,
         exit: Option<Exit>,
     ) {
+        let empty = BTreeSet::new();
+        self.drop_on_jump_except(temporary_base, scope_base, &empty, exit);
+    }
+
+    fn drop_on_jump_except(
+        &mut self,
+        temporary_base: usize,
+        scope_base: usize,
+        skip: &BTreeSet<String>,
+        exit: Option<Exit>,
+    ) {
         let temporaries = self.temporaries.clone();
-        let moved = self.moved_slots.clone();
+        let mut combined = self.moved_slots.clone();
+        combined.extend(skip.iter().cloned());
         // From the outermost scope in, so that the newest is the last.
         let mut staged: Vec<Owned> = self.scopes[scope_base..]
             .iter()
             .flatten()
-            .filter(|owned| owned.staged.is_some() && !moved.contains(&owned.slot))
+            .filter(|owned| owned.staged.is_some() && !combined.contains(&owned.slot))
             .cloned()
             .collect();
         for (index, (ty, value, frames)) in
@@ -11701,7 +11831,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             self.drop_slot(owned, exit);
         }
         for scope in self.scopes[scope_base..].to_vec().iter().rev() {
-            let moved = self.moved_slots.clone();
+            let mut moved = self.moved_slots.clone();
+            moved.extend(skip.iter().cloned());
             for owned in scope.iter().rev() {
                 if owned.staged.is_none() && !moved.contains(&owned.slot) {
                     self.drop_slot(owned, exit);
@@ -11718,9 +11849,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn drop_all_except(&mut self, skip: &BTreeSet<String>) {
+        let exit = Some(Exit::Tail(last_use::key(self.current_span)));
+        self.drop_all_except_with_exit(skip, exit);
+    }
+
+    fn drop_all_except_with_exit(&mut self, skip: &BTreeSet<String>, exit: Option<Exit>) {
         let mut combined = self.moved_slots.clone();
         combined.extend(skip.iter().cloned());
-        let exit = Some(Exit::Tail(last_use::key(self.current_span)));
         for scope in self.scopes.clone().iter().rev() {
             for owned in scope.iter().rev() {
                 if !combined.contains(&owned.slot) {
