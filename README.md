@@ -77,7 +77,7 @@ def main :: unit -> i32 = \() ->
 
 <!-- rule: CLI-009 -->
 
-現在は **2026.12.30+stable.2 — 単一仕様およびビルド日バージョン（`YYYY.MM.DD+stable.N`）管理版** です。コンソール実行、C ABI、ネイティブのデスクトップ・ホスト、ブラウザでのゲーム実行例を含みます。
+現在は **2027.1.1+stable.1 — 単一仕様およびビルド日バージョン（`YYYY.MM.DD+stable.N`）管理版** です。コンソール実行、C ABI、ネイティブのデスクトップ・ホスト、ブラウザでのゲーム実行例を含みます。
 C/C++ を上回る性能や C#/F# 以上の書きやすさは設計目標であり、現時点での完全な達成を保証するものではありません。
 
 **Tsuzuri は性能を最優先の設計要件の一つとしており、CPU 命令・SIMD・並列 CPU・GPU のうち、プログラムの意味を保ちつつ実処理が最も速くなる経路をコンパイラ内部で選択することを目指しています。**
@@ -710,7 +710,7 @@ tsuzuri serve --stop app/
 
 ```text
 $ tsuzuri repl
-Tsuzuri 2026.12.30+stable.2 REPL; enter :quit to exit
+Tsuzuri 2027.1.1+stable.1 REPL; enter :quit to exit
 > def square :: i64 -> i64 = \x -> x * x
 > square 6
 it: i64 = 36
@@ -1018,7 +1018,7 @@ tsuzuri mcp [--root DIR] [--kg-dir DIR]
 | `--cpu generic\|native` | CPU 命令セットの特化（既定: `generic`。`native` はビルド機の命令セットとスケジューリングに最適化）。 |
 | `--deny-warnings` | 警告が存在する場合にコンパイルを失敗させ、コード生成や実行を行わずに停止します。 |
 | `--debug-output` | WASM の `Debug` 出力の import を有効にします（native は常に出力を書きます）。 |
-| `--version` | コンパイラのバージョン（`tsuzuri 2026.12.30+stable.2` の形式）を出力して終了します。 |
+| `--version` | コンパイラのバージョン（`tsuzuri 2027.1.1+stable.1` の形式）を出力して終了します。 |
 | `--warn implicit-copy` | 配列およびリストの暗黙のディープコピーに `W1006` を報告します。 |
 | `--warn perf` | 実行時間が要素数の 2 乗に比例する追記・配列のコピー・リストの添字アクセスに `W1016` を報告します。 |
 | `--warn stack-escape` | `new` なしで局所束縛した配列・リストリテラルの暗黙のヒープ昇格に `W1015` を報告します。 |
