@@ -20,7 +20,7 @@ Main.tz:
 
 $ tsuzuri run .
 ```
-For a library, build an object instead: `tsuzuri build . --emit object`. A shared library and bindings need at least one `export def`.
+For a library, build an object instead: `tsuzuri build . --emit object`. A shared library and bindings need at least one `export def`. A WebAssembly module needs an `export def`, `def main`, or top-level code that calls an `io def` (`IO.puts "42"`) or ends with `IO<T>`: the result of other top-level code, such as `40 + 2`, is not shown there.
 
 ## See also
 - `missing_input`

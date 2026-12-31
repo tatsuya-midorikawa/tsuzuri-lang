@@ -793,6 +793,7 @@ pub(in crate::check) fn specialize_saving(
         unions: module.unions,
         functions,
         entry,
+        entry_calls_io: module.entry_calls_io,
         tests,
         benches,
         warnings: module.warnings,

@@ -853,6 +853,7 @@ pub(in crate::check) fn recovery_module(
         unions,
         functions,
         entry: None,
+        entry_calls_io: false,
         tests: Vec::new(),
         benches: Vec::new(),
         warnings: Vec::new(),

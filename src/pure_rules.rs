@@ -1732,6 +1732,50 @@ pub(super) fn call_executes_io_stage(mut ty: &Type, mut remaining_args: usize) -
     }
 }
 
+/// Whether the entry calls an `io def` (GE34), in its own statements or in the lambdas, builder
+/// blocks and tzroutines that it writes. It runs on specialized and lifted bodies, where the
+/// instance method that a class method resolves to is known; an effect-polymorphic generic
+/// function (`BufIo`) counts as `io` when it reaches one.
+pub(super) fn entry_calls_io(module: &CheckedModule) -> bool {
+    let Some(entry) = module.entry else {
+        return false;
+    };
+    let mut seen = BTreeSet::from([entry]);
+    let mut pending = vec![&module.functions[entry].body];
+    while let Some(node) = pending.pop() {
+        if has_io_stage(&node.ty) {
+            return true;
+        }
+        if let TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::Closure(id, _) =
+            node.kind
+            && seen.insert(id)
+        {
+            let function = &module.functions[id];
+            if function.origin.purity.is_io() {
+                return true;
+            }
+            if matches!(node.kind, TypedExprKind::Closure(..)) || function.origin.effect_polymorphic
+            {
+                pending.push(&function.body);
+            }
+        }
+        pending.extend(node.children());
+    }
+    false
+}
+
+/// Whether some call stage of a value of type `ty` is `io`.
+fn has_io_stage(mut ty: &Type) -> bool {
+    loop {
+        match ty {
+            Type::Reference(inner, false) => ty = inner,
+            Type::Function(parameters, _) if parameters.purity.is_io() => return true,
+            Type::Function(_, result) => ty = result,
+            _ => return false,
+        }
+    }
+}
+
 fn is_std_sync_ce_op_name(module: &str, name: &str) -> bool {
     let base = name.split(".$mono.").next().unwrap_or(name);
     (matches!(module, "Result" | "Maybe")

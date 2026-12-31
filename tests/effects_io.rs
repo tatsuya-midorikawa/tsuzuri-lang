@@ -964,3 +964,69 @@ def main :: unit -> i32 = \\() ->
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// GE34: a library or a WASM module defines `tsuzuri_main` for top-level code that calls an
+/// `io def`, however the call is written.
+#[test]
+fn top_level_code_that_calls_an_io_def_has_a_host_entry() {
+    const CLASSES: &str = "class Sink<'a> {\n    def emit :: 'a -> i64 -> i64\n}\n";
+    const SINKS: &str = "\
+record Loud { base: i64 }
+record Quiet { base: i64 }
+instance Sink<Loud> {
+    io fn emit s n =
+        IO.puts (s.base + n)
+        n
+}
+instance Sink<Quiet> {
+    fn emit s n = s.base + n
+}
+def both :: Sink<'a> => 'a -> i64 -> i64 = \\s n -> Sink.emit s n
+";
+    let check = |source: &str, expected: bool| {
+        let module = analyze_modules(&[("Classes.tt", CLASSES), ("Main.tz", source)])
+            .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        assert_eq!(llvm::host_entry(&module), expected, "{source}");
+        assert!(!llvm::io_entry(&module), "{source}");
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                ir.matches("define i32 @tsuzuri_main()").count(),
+                usize::from(expected),
+                "{source}\n{ir}"
+            );
+        }
+        assert_eq!(
+            llvm::header(&module).contains("int32_t tsuzuri_main(void);"),
+            expected,
+            "{source}"
+        );
+        // An executable runs the code in `main` itself, which also prints the result.
+        let console = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        assert!(!console.contains("@tsuzuri_main"), "{source}\n{console}");
+    };
+    for source in [
+        "IO.puts 1",
+        "1 |> IO.puts",
+        "File.rm \"a\" |> Result.is_ok",
+        "if true then IO.puts 1 else ()",
+        "for x in [1, 2] do IO.puts x",
+        "let print = \\(x: i64) -> IO.puts x\nprint 3",
+        "io def quiet :: i64 -> i64 = \\n -> n + 1\nquiet 41",
+        "def pick :: i64 -> io (i64 -> unit) = \\_n -> (\\x -> IO.puts x)\npick 1 2",
+        "let r: Result<i64, string> = Result { IO.puts 1; return 1 }\nResult.is_ok (ref r)",
+        &format!("{SINKS}Sink.emit (Loud {{ base: 1 }}) 2"),
+        &format!("{SINKS}both (Loud {{ base: 1 }}) 2"),
+    ] {
+        check(source, true);
+    }
+    for source in [
+        "1 + 41",
+        "Debug.print (ref 42)",
+        "io def unused :: i64 -> unit = \\n -> IO.puts n\n1 + 41",
+        &format!("{SINKS}Sink.emit (Quiet {{ base: 1 }}) 2"),
+        &format!("{SINKS}both (Quiet {{ base: 1 }}) 2"),
+    ] {
+        check(source, false);
+    }
+}

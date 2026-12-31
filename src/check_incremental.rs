@@ -116,6 +116,7 @@ impl ResidentSnapshot {
             unions: Vec::new(),
             functions: Vec::new(),
             entry: self.final_module.entry,
+            entry_calls_io: self.final_module.entry_calls_io,
             tests: Vec::new(),
             benches: Vec::new(),
             warnings: self.final_module.warnings.clone(),
@@ -1647,6 +1648,7 @@ fn update_in_place(
         snap.final_module.compound_assigns = compound_assigns;
     }
     snap.final_module.generic_recursive_children.take();
+    snap.final_module.entry_calls_io = pure_rules::entry_calls_io(&snap.final_module);
 
     // Update SemanticIndex if requested (`lsp`); otherwise clear stale index so a subsequent
     // semantic request rebuilds it lazily from the updated snapshot.

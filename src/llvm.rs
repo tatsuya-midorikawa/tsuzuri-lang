@@ -583,7 +583,7 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
                 .filter(|function| function.exported)
                 .map(|function| format!("tz_{}", function.name)),
         );
-        if io_entry(module) || main_entry(module) {
+        if host_entry(module) {
             exports.insert("tsuzuri_main".into());
         }
     }
@@ -4826,7 +4826,7 @@ entry:\n\
         .entry
         .is_some_and(|id| globals.main_thread.contains(&id))
         && entry == Entry::Library
-        && (main_entry(module) || io_entry(module));
+        && host_entry(module);
     let main_thread_runs: BTreeSet<usize> = match (entry, tests) {
         (Entry::BenchRunner, Some(selected)) => selected
             .iter()
@@ -4882,7 +4882,12 @@ entry:\n\
             &mut specializations,
         ));
     }
-    let io_wrapper = if matches!(entry, Entry::Library | Entry::Console) && io_entry(module) {
+    let wraps_entry = match entry {
+        Entry::Library => host_entry(module) && !main_entry(module),
+        Entry::Console => io_entry(module),
+        Entry::TestRunner | Entry::BenchRunner => false,
+    };
+    let io_wrapper = if wraps_entry {
         Some(io::entry(FunctionEmitter::new(
             module,
             &module.functions[module.entry.unwrap()],
@@ -6290,7 +6295,7 @@ fn header_full(module: &CheckedModule, trap_return: bool, allocator: Allocator) 
     }
     output.push_str(&host_abi::handle_typedefs(module));
     output.push_str(&host_abi::header_types(module));
-    if io_entry(module) || main_entry(module) {
+    if host_entry(module) {
         output.push_str("int32_t tsuzuri_main(void);\n");
     }
     output.push_str(&imports::header(module));
@@ -10110,6 +10115,7 @@ fn abi_type(ty: &Type) -> String {
     }
 }
 
+/// Whether the entry's result is an `IO<T>` action, which `tsuzuri_main` runs.
 pub fn io_entry(module: &CheckedModule) -> bool {
     let Some(main) = module.entry.map(|id| &module.functions[id]) else {
         return false;
@@ -10493,6 +10499,13 @@ pub fn main_entry(module: &CheckedModule) -> bool {
     module
         .entry
         .is_some_and(|id| module.functions[id].name == "main")
+}
+
+/// Whether a library or a WASM module defines `tsuzuri_main`, which its host calls to run the
+/// entry: a `def main`, top-level code that ends with an `IO<T>` action, or top-level code that
+/// calls an `io def` (GE34). Other top-level code runs only in an executable.
+pub fn host_entry(module: &CheckedModule) -> bool {
+    main_entry(module) || io_entry(module) || module.entry_calls_io
 }
 
 /// Whether `main` takes the command-line arguments.
