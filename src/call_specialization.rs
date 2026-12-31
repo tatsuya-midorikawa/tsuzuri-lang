@@ -166,6 +166,13 @@ fn collect_callback_slots(
                 path.pop();
             }
         }
+        Type::Tuple(elements) if depth < 8 => {
+            for (field_index, field_ty) in elements.iter().enumerate() {
+                path.push(field_index);
+                collect_callback_slots(ctx, field_ty, path, depth + 1, false, out);
+                path.pop();
+            }
+        }
         _ => {}
     }
 }
@@ -285,19 +292,21 @@ impl Specializations {
     pub fn can_borrow(&mut self, target: ClosureTarget, module: &CheckedModule) -> bool {
         *self.readable.entry(target).or_insert_with(|| {
             let function = &module.functions[target.function];
+            let types = module.types();
             let forwards = forwards_all_parameters(function);
+            let result_loans_safe = !function.signature.result.carries_loans(&types)
+                || function.parameters[..target.bound]
+                    .iter()
+                    .all(|parameter| !parameter.ty.needs_drop(&types));
             !function.is_once
                 && !function.owned_captures
                 && target.bound <= function.parameters.len()
-                && !function.signature.result.carries_loans(&module.types())
+                && result_loans_safe
                 && function.parameters[..target.bound].iter().all(|parameter| {
-                    parameter.ty.can_capture_in_env(&module.types())
-                        && (!parameter.ty.needs_drop(&module.types())
+                    parameter.ty.can_capture_in_env(&types)
+                        && (!parameter.ty.needs_drop(&types)
                             || (!forwards
-                                && function
-                                    .body
-                                    .consuming_use(parameter.id, &module.types())
-                                    .is_none()))
+                                && function.body.consuming_use(parameter.id, &types).is_none()))
                 })
         })
     }
@@ -1246,6 +1255,15 @@ pub(super) fn extract_callback_expr_at_path<'a>(
         }
         return Some((cb, trailing));
     }
+    if let TypedExprKind::Tuple(elements) = &expression.kind {
+        let pos = path[0];
+        let elem = elements.get(pos)?;
+        let (cb, mut trailing) = extract_callback_expr_at_path(elem, &path[1..], module)?;
+        for after in &elements[pos + 1..] {
+            trailing.push(after);
+        }
+        return Some((cb, trailing));
+    }
     if let Some(sat) = as_saturated_direct_call(expression, module)
         && let Some(param_idx) =
             record_wrapper_field_param(&module.functions[sat.function], path[0], module)
@@ -1329,6 +1347,13 @@ pub(super) fn sibling_drop_runs_code(
                 }
             })
         }
+        Type::Tuple(elements) => elements.iter().enumerate().any(|(idx, elem_ty)| {
+            if idx == path[0] {
+                sibling_drop_runs_code(elem_ty, &path[1..], types)
+            } else {
+                elem_ty.drop_runs_code(types)
+            }
+        }),
         _ => true,
     }
 }
@@ -1486,6 +1511,29 @@ fn keeps_slot_in_expr(
             keeps_slot_in_expr(inner, local, path, keeps, module, false)
         }
         Block { bindings, result } => {
+            if path.is_empty()
+                && let Some(index) = bindings.iter().position(|(binding, value)| {
+                    !binding.mutable && matches!(value.kind, Local(id) if id == local)
+                })
+            {
+                let alias_id = bindings[index].0.id;
+                let other_drops = bindings
+                    .iter()
+                    .enumerate()
+                    .any(|(i, (l, _))| i != index && l.ty.drop_runs_code(&types));
+                let local_used_elsewhere = bindings[..index]
+                    .iter()
+                    .chain(&bindings[index + 1..])
+                    .any(|(_, init)| mentions_local(init, local))
+                    || mentions_local(result, local);
+                if !other_drops && !local_used_elsewhere {
+                    return bindings[index + 1..].iter().all(|(_, init)| {
+                        keeps_slot_in_expr(init, alias_id, path, keeps, module, false)
+                    }) && keeps_slot_in_expr(
+                        result, alias_id, path, keeps, module, in_tail,
+                    );
+                }
+            }
             let binds_drop_code = bindings.iter().any(|(l, _)| l.ty.drop_runs_code(&types));
             bindings
                 .iter()
@@ -1860,6 +1908,114 @@ fn non_escaping_slot(
     }
     match &expression.kind {
         Local(id) => *id != local,
+        Block { bindings, result } => {
+            for (index, (binding, value)) in bindings.iter().enumerate() {
+                if !in_loop && !binding.mutable && matches!(value.kind, Local(id) if id == local) {
+                    let rest_ok_alias = bindings[index + 1..].iter().all(|(_, v)| {
+                        non_escaping_slot(v, binding.id, path, eligible, module, in_loop, true)
+                    }) && non_escaping_slot(
+                        result, binding.id, path, eligible, module, in_loop, true,
+                    );
+                    let rest_ok_orig = bindings[index + 1..].iter().all(|(_, v)| {
+                        non_escaping_slot(v, local, path, eligible, module, in_loop, single_mention)
+                    }) && non_escaping_slot(
+                        result,
+                        local,
+                        path,
+                        eligible,
+                        module,
+                        in_loop,
+                        single_mention,
+                    );
+                    return rest_ok_alias && rest_ok_orig;
+                }
+                if !non_escaping_slot(
+                    value,
+                    local,
+                    path,
+                    eligible,
+                    module,
+                    in_loop,
+                    single_mention,
+                ) {
+                    return false;
+                }
+            }
+            non_escaping_slot(
+                result,
+                local,
+                path,
+                eligible,
+                module,
+                in_loop,
+                single_mention,
+            )
+        }
+        While { condition, body } => {
+            non_escaping_slot(
+                condition,
+                local,
+                path,
+                eligible,
+                module,
+                true,
+                single_mention,
+            ) && non_escaping_slot(body, local, path, eligible, module, true, single_mention)
+        }
+        ForRange(fr) => {
+            non_escaping_slot(
+                &fr.start,
+                local,
+                path,
+                eligible,
+                module,
+                in_loop,
+                single_mention,
+            ) && non_escaping_slot(
+                &fr.step,
+                local,
+                path,
+                eligible,
+                module,
+                in_loop,
+                single_mention,
+            ) && non_escaping_slot(
+                &fr.finish,
+                local,
+                path,
+                eligible,
+                module,
+                in_loop,
+                single_mention,
+            ) && non_escaping_slot(
+                &fr.body,
+                local,
+                path,
+                eligible,
+                module,
+                true,
+                single_mention,
+            )
+        }
+        ForEach(fe) => {
+            non_escaping_slot(
+                &fe.source,
+                local,
+                path,
+                eligible,
+                module,
+                in_loop,
+                single_mention,
+            ) && non_escaping_slot(
+                &fe.body,
+                local,
+                path,
+                eligible,
+                module,
+                true,
+                single_mention,
+            )
+        }
         NewArray(length, initializer) | NewList(length, initializer) => {
             if !non_escaping_slot(
                 length,
