@@ -168,7 +168,8 @@ for (const optimization of ["0", "3"]) {
   };
   // In the order that the program wraps them for the first time without the passes.
   const wrapped = [site("v * k", 2, "mul"), site("acc + v", 4, "add"), site("acc * v", 4, "mul"), site("a - b", 2, "sub")];
-  const builds = [["0", "on"], ["1", "on"], ["3", "on"], ["3", "off"]];
+  // PB58: the light rules of -O0 and the size level run the passes too.
+  const builds = [["0", "on"], ["0", "light"], ["1", "on"], ["3", "on"], ["3", "off"], ["s", "on"]];
   for (const [optimization, simplify] of builds) {
     const env = { ...process.env, TSUZURI_SIMPLIFY: simplify };
     for (const report of [false, true]) {

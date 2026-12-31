@@ -5336,6 +5336,15 @@ fn build_complete_keyed_inner(
     // inline (PM02) is for `-O1` to `-O3`; the other levels of native code leave the inlining to the compiler. The
     // notes of a WebAssembly build tell whoever compiles the IR by hand which flags its instructions need.
     let simplify_mode = llvm::SimplifyMode::from_environment()?;
+    // PB58: `-Os` and `-Oz` run the passes with a smaller budget of growth, and `-O0` runs the light rules when
+    // `TSUZURI_SIMPLIFY=light` asks for them; a debugger at `-O0` reads the code as it is written.
+    let simplify_effort = match options.optimization {
+        OptLevel::O1 | OptLevel::O2 | OptLevel::O3 => Some(llvm::SimplifyEffort::Full),
+        OptLevel::Os | OptLevel::Oz => Some(llvm::SimplifyEffort::Size),
+        OptLevel::O0 => (simplify_mode == llvm::SimplifyMode::Light && !options.debug_info)
+            .then_some(llvm::SimplifyEffort::Light),
+    };
+    let _simplify_effort = simplify_effort.map(llvm::SimplifyEffortScope::enter);
     let finish = llvm::Finish {
         suppress_closure_inlining: options.target == Target::Native
             && !(options.emit == Emit::Header || options.emit.is_kernel())
@@ -5348,12 +5357,9 @@ fn build_complete_keyed_inner(
             tail_call: options.target.is_wasm() && options.wasm_tail_call,
         },
         partition_numeric_runtime: allow_numeric_partition,
-        simplify: simplify_mode == llvm::SimplifyMode::On
+        simplify: simplify_mode != llvm::SimplifyMode::Off
             && !(options.emit == Emit::Header || options.emit.is_kernel())
-            && matches!(
-                options.optimization,
-                OptLevel::O1 | OptLevel::O2 | OptLevel::O3
-            ),
+            && simplify_effort.is_some(),
     };
     // The emitter of `--trap-mode return` and `Domain.run` keeps the attribute, and the driver takes it off after the
     // passes below, as before PB22: `cpu::multiversion` copies the lambdas of a `@cpu` function under quoted names,
@@ -6898,8 +6904,17 @@ fn build_complete_keyed_inner(
                         identity: clang_identity.as_deref(),
                         profile: staged_profile.as_ref(),
                     };
-                    let bucket_caps =
-                        can_split_thinlto.then(|| units::thinlto_buckets(effective_ir_len));
+                    let libraries: BTreeSet<&str> = module
+                        .functions
+                        .iter()
+                        .filter(|function| function.origin.module == ModuleOrigin::Std)
+                        .map(|function| function.module.as_str())
+                        .collect();
+                    let libraries: Vec<&str> = libraries.into_iter().collect();
+                    let thin = can_split_thinlto.then(|| units::ThinSplit {
+                        buckets: units::thinlto_buckets(effective_ir_len),
+                        libraries: &libraries,
+                    });
                     let built = match &direct_sections {
                         Some(secs) => {
                             let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
@@ -6908,7 +6923,7 @@ fn build_complete_keyed_inner(
                                 &names,
                                 &temporary.path,
                                 backend,
-                                bucket_caps,
+                                thin,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,
                             )?
@@ -6932,7 +6947,7 @@ fn build_complete_keyed_inner(
                                 &names,
                                 &temporary.path,
                                 backend,
-                                bucket_caps,
+                                thin,
                                 reachability,
                                 runtime_jobs.slots(),
                                 &mut unit_messages,

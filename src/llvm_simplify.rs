@@ -48,6 +48,8 @@ pub enum SimplifyMode {
     Off,
     #[default]
     On,
+    /// `on`, and a build at `-O0` without `-g` runs the passes with [`Effort::Light`] (PB58).
+    Light,
 }
 
 impl SimplifyMode {
@@ -57,11 +59,12 @@ impl SimplifyMode {
         match self {
             Self::Off => "off",
             Self::On => "on",
+            Self::Light => "light",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Off, Self::On]
+        [Self::Off, Self::On, Self::Light]
             .into_iter()
             .find(|mode| mode.name() == text)
     }
@@ -71,7 +74,7 @@ impl SimplifyMode {
         let invalid = |value: &str| {
             Diagnostic::of(
                 DiagnosticKind::EnvironmentSettingInvalid,
-                format!("{ENVIRONMENT_VARIABLE} must be off or on, not '{value}'"),
+                format!("{ENVIRONMENT_VARIABLE} must be off, on or light, not '{value}'"),
                 Span::default(),
             )
         };
@@ -81,6 +84,56 @@ impl SimplifyMode {
             Err(std::env::VarError::NotPresent) => Ok(Self::DEFAULT),
             Err(std::env::VarError::NotUnicode(value)) => Err(invalid(&value.to_string_lossy())),
         }
+    }
+}
+
+/// How much the passes do for the optimization level of a build (PB58).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Effort {
+    /// `-O1` to `-O3`: every rule.
+    #[default]
+    Full,
+    /// `-Os` and `-Oz`: only a function in which a pipeline is fused keeps what the passes made
+    /// of it. Simplification adds no more nodes than the function has, fusion copies neither the
+    /// element of a producer nor the body of a consumer, and no accumulator gets a buffer (PS01).
+    Size,
+    /// `-O0` with `TSUZURI_SIMPLIFY=light`: every rule but the buffers of accumulators (PS01).
+    Light,
+}
+
+impl Effort {
+    /// The nodes that the rewrite of a body of `base_nodes` nodes may add.
+    fn added_nodes(self, base_nodes: usize) -> usize {
+        match self {
+            Self::Full | Self::Light => base_nodes.saturating_mul(4).max(MIN_ADDED_NODES_BUDGET),
+            Self::Size => base_nodes.max(MIN_ADDED_NODES_BUDGET / 4),
+        }
+    }
+
+    /// The effort of the build that this thread emits ([`EffortScope`]).
+    pub(super) fn current() -> Self {
+        EFFORT.get()
+    }
+}
+
+thread_local! {
+    static EFFORT: std::cell::Cell<Effort> = const { std::cell::Cell::new(Effort::Full) };
+}
+
+/// While it is alive, the passes of an emission on this thread run with the effort it was entered
+/// with. The driver and the test runner enter it for a build whose level is not `-O1` to `-O3`.
+#[must_use = "the effort applies only while the scope is alive"]
+pub struct EffortScope(Effort);
+
+impl EffortScope {
+    pub fn enter(effort: Effort) -> Self {
+        Self(EFFORT.replace(effort))
+    }
+}
+
+impl Drop for EffortScope {
+    fn drop(&mut self) {
+        EFFORT.set(self.0);
     }
 }
 
@@ -96,6 +149,7 @@ pub(super) struct Options {
     /// The integer overflow report is on (PB57): fusion keeps the arithmetic that the report
     /// covers in the order that it runs without fusion.
     pub overflow: bool,
+    pub effort: Effort,
 }
 
 impl Options {
@@ -287,7 +341,7 @@ struct FnState {
 }
 
 impl FnState {
-    fn new(mutated: BTreeSet<usize>, base_nodes: usize, disable_field_tracking: bool) -> Self {
+    fn new(mutated: BTreeSet<usize>, max_added_nodes: usize, disable_field_tracking: bool) -> Self {
         Self {
             mutated,
             env_known: BTreeMap::new(),
@@ -302,7 +356,7 @@ impl FnState {
             caught: false,
             depth: 0,
             added_nodes: 0,
-            max_added_nodes: base_nodes.saturating_mul(4).max(MIN_ADDED_NODES_BUDGET),
+            max_added_nodes,
             budget_exhausted: false,
             changed: false,
         }
@@ -410,10 +464,10 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         if self.options.keeps(func) {
             return None;
         }
-        let base_nodes = self.body_nodes[id];
+        let budget = self.options.effort.added_nodes(self.body_nodes[id]);
         let saved_lambdas = self.new_lambdas.len();
         let base_mutated = call_specialization::mutated_locals(func);
-        let mut state = FnState::new(base_mutated.clone(), base_nodes, false);
+        let mut state = FnState::new(base_mutated.clone(), budget, false);
         let body = self.rewrite(func.body.clone(), &mut state);
         if state.budget_exhausted {
             let limit = state.max_added_nodes;
@@ -422,7 +476,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         if !state.used_fields.is_empty() && has_field_violation(&body, &state.used_fields) {
             // Discard this function's rewrite and retry once without field path tracking.
             self.new_lambdas.truncate(saved_lambdas);
-            let mut retry_state = FnState::new(base_mutated, base_nodes, true);
+            let mut retry_state = FnState::new(base_mutated, budget, true);
             let retried = self.rewrite(func.body.clone(), &mut retry_state);
             if retry_state.changed {
                 self.changed = true;
@@ -2257,9 +2311,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         );
         add_mutated_roots(&body, &mut new_mutated);
 
-        let body_nodes = count_nodes(&body);
+        let budget = self.options.effort.added_nodes(count_nodes(&body));
         let saved_lambdas = self.new_lambdas.len();
-        let mut lambda_state = FnState::new(new_mutated, body_nodes, false);
+        let mut lambda_state = FnState::new(new_mutated, budget, false);
         lambda_state.depth = state.depth + 1;
         for (local, known) in &embedded_entries {
             lambda_state.env_known.insert(local.id, known.clone());
@@ -4375,6 +4429,7 @@ mod tests {
     fn mode_parses_on_and_off() {
         assert_eq!(SimplifyMode::parse("on"), Some(SimplifyMode::On));
         assert_eq!(SimplifyMode::parse("off"), Some(SimplifyMode::Off));
+        assert_eq!(SimplifyMode::parse("light"), Some(SimplifyMode::Light));
         assert_eq!(SimplifyMode::parse("maybe"), None);
     }
 
@@ -4730,9 +4785,9 @@ def huge_arm_not_duplicated :: i64 -> i64 = \\x ->
         );
     }
 
-    #[test]
-    fn triggers_4_and_5_collapse_custom_union_chain() {
-        let source = "\
+    /// A chain over a union of the program: `obind` receives a function, and `step1` and `oor`
+    /// meet a `match` once they are inlined.
+    const OPT_CHAIN: &str = "\
 union Opt<'a> = ONone | OSome of 'a
 
 def step1 :: i64 -> Opt<i64> = \\v -> if v > 0 then OSome (v * 2) else ONone
@@ -4749,7 +4804,10 @@ def oor :: i64 -> Opt<i64> -> i64 = \\fallback m ->
 def run :: i64 -> i64 = \\x ->
     step1 x |> obind step2 |> oor (-1)
 ";
-        let (_orig, sim) = simplify_source(source, Options::default());
+
+    #[test]
+    fn triggers_4_and_5_collapse_custom_union_chain() {
+        let (_orig, sim) = simplify_source(OPT_CHAIN, Options::default());
         let run_fn = sim.functions.iter().find(|f| f.name == "run").unwrap();
         assert!(
             !has_kind(&run_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
@@ -4764,6 +4822,41 @@ def run :: i64 -> i64 = \\x ->
             "triggers 4/5 + Rules G/H must eliminate Opt constructors: {:?}",
             run_fn.body
         );
+    }
+
+    /// PB58: the size effort of `-Os` and `-Oz` bounds the growth of a body by its own size. Every
+    /// effort runs every rule: the light one of `-O0` needs the ones that inline a function for the
+    /// `match` around its call (triggers 4, 5), which take the `next` of an `Iter` adapter apart.
+    #[test]
+    fn the_effort_of_a_build_bounds_the_rules() {
+        assert_eq!(Effort::Full.added_nodes(100), MIN_ADDED_NODES_BUDGET);
+        assert_eq!(Effort::Full.added_nodes(1000), 4000);
+        assert_eq!(Effort::Light.added_nodes(1000), 4000);
+        assert_eq!(Effort::Size.added_nodes(100), MIN_ADDED_NODES_BUDGET / 4);
+        assert_eq!(Effort::Size.added_nodes(1000), 1000);
+        // Whether `run` keeps a `match`, a call of `obind`, and a call of `oor`.
+        let run_of = |effort: Effort| {
+            let options = Options {
+                effort,
+                ..Options::default()
+            };
+            let (_orig, sim) = simplify_source(OPT_CHAIN, options);
+            let run_fn = sim.functions.iter().find(|f| f.name == "run").unwrap();
+            let calls = |name: &str| {
+                has_kind(
+                    &run_fn.body,
+                    &|k| matches!(k, TypedExprKind::Call(callee, _) if matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(id)) if sim.functions[id].name == name)),
+                )
+            };
+            (
+                has_kind(&run_fn.body, &|k| matches!(k, TypedExprKind::Match(_))),
+                calls("obind"),
+                calls("oor"),
+            )
+        };
+        for effort in [Effort::Full, Effort::Size, Effort::Light] {
+            assert_eq!(run_of(effort), (false, false, false), "{effort:?}");
+        }
     }
 
     #[test]

@@ -412,8 +412,16 @@ def main :: unit -> i32 = \() ->
         program
     };
     let reference = build("-O0", "on");
-    // `off` is the build that PB57 replaced: no pass copies a body.
-    let programs = [build("-O3", "on"), build("-O3", "off"), build("-O1", "on")];
+    // `off` is the build that PB57 replaced: no pass copies a body. PB58: the size levels and
+    // the light rules of `-O0` copy bodies too.
+    let programs = [
+        build("-O3", "on"),
+        build("-O3", "off"),
+        build("-O1", "on"),
+        build("-Os", "on"),
+        build("-Oz", "on"),
+        build("-O0", "light"),
+    ];
     let run = |program: &std::path::Path, mode: &str| {
         let output = Command::new(program).arg(mode).output().unwrap();
         (
@@ -461,7 +469,7 @@ def main :: unit -> i32 = \() ->
     fs::write(&file, format!("{source}{library}")).unwrap();
     let script = root.join("check.mjs");
     fs::write(&script, "import assert from 'node:assert/strict'; import {readFileSync} from 'node:fs';\nconst module = new WebAssembly.Module(readFileSync(process.argv[2])); const sites = JSON.parse(readFileSync(process.argv[2] + '.trap.json')).sites; const fresh = () => new WebAssembly.Instance(module).exports; assert.equal(fresh().tz_trap(0n), 121n); for (const [mode, kind, line, column] of JSON.parse(process.argv[3])) { const api = fresh(); assert.throws(() => api.tz_trap(BigInt(mode)), WebAssembly.RuntimeError, `mode ${mode}`); const site = sites.find(site => site.id === api.tsuzuri_trap_site()); assert.ok(site, `mode ${mode}`); assert.deepEqual([site.kind, site.span.line, site.span.column], [kind, line, column], `mode ${mode}`); }\n").unwrap();
-    for optimization in ["-O0", "-O1", "-O3"] {
+    for optimization in ["-O0", "-O1", "-O3", "-Os"] {
         let module = root.join(format!("module{optimization}.wasm"));
         let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .arg("build")

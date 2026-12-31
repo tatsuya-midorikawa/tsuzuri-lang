@@ -143,18 +143,22 @@ impl<'a> AliasEnv<'a> {
     }
 }
 
-/// Runs single-law fusion across all eligible functions in `module`.
+/// Runs single-law fusion across all eligible functions in `module`: the module, and the functions
+/// whose bodies the run fused, in id order (PB58: a size build keeps the passes' result for those).
 /// Returns `Cow::Borrowed(module)` without computing `FusionEffects` when no candidate is found.
-pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_, CheckedModule> {
+pub(super) fn run(
+    module: &CheckedModule,
+    options: simplify::Options,
+) -> (Cow<'_, CheckedModule>, Vec<usize>) {
     if module.functions.is_empty() {
-        return Cow::Borrowed(module);
+        return (Cow::Borrowed(module), Vec::new());
     }
     let mut recursive: Option<Vec<bool>> = None;
     let mut effects: Option<FusionEffects> = None;
     let mut next_local: Option<usize> = None;
     let mut inlined: Option<Inlined> = None;
     let mut new_bodies: Vec<Option<TypedExpr>> = Vec::with_capacity(module.functions.len());
-    let mut changed = false;
+    let mut fused = Vec::new();
 
     for id in 0..module.functions.len() {
         let func = &module.functions[id];
@@ -198,15 +202,15 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
             }
         }
         if fn_changed {
-            changed = true;
+            fused.push(id);
             new_bodies.push(Some(body.into_owned()));
         } else {
             new_bodies.push(None);
         }
     }
 
-    if !changed {
-        return Cow::Borrowed(module);
+    if fused.is_empty() {
+        return (Cow::Borrowed(module), fused);
     }
     let mut cloned = module.clone();
     if let Some(inlined) = inlined {
@@ -217,7 +221,7 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
             cloned.replace_body(id, body);
         }
     }
-    Cow::Owned(cloned)
+    (Cow::Owned(cloned), fused)
 }
 
 struct FusionCtx<'a> {
@@ -2734,11 +2738,14 @@ impl<'a> FusionCtx<'a> {
         }
 
         self.trace.checking(FusionCheck::EarlyExit);
+        // PB58: a build for size fuses only what runs in one loop, with one copy of the element
+        // and of `K`: a copy at each exit or read can cost more than the array it saves.
+        let one_copy = self.options.effort == simplify::Effort::Size;
         // E5 duplication limit for multi-push builders.
         let k_body_nodes = plan.consumer.body_nodes();
         if let Producer::Builder { push_count, .. } = &producer
             && *push_count > 1
-            && k_body_nodes > DUPLICATE_BODY_NODES
+            && (one_copy || k_body_nodes > DUPLICATE_BODY_NODES)
         {
             return None;
         }
@@ -3163,6 +3170,7 @@ impl<'a> FusionCtx<'a> {
             // and a read in a loop would run the full check of a trapping P next to that loop.
             let passes = *ranges + usize::from(!p_is_silent);
             if owns_capture
+                || (one_copy && *sites + usize::from(!p_is_silent) > 1)
                 || (!p_is_silent && (!p_trap_only || *in_loop))
                 || (*sites > 1 && *sites * count_nodes(elem_body) > DUPLICATE_BODY_NODES)
                 || (passes > 1 && !is_cheap_element(elem_body))
@@ -3180,7 +3188,8 @@ impl<'a> FusionCtx<'a> {
                 return None;
             };
             // A `WasmHeapFits` check or a drop deferred past the loop would be skipped by `return`.
-            if !p_trap_only
+            if one_copy
+                || !p_trap_only
                 || owns_capture
                 || (residual_exits > 1
                     && residual_exits * count_nodes(elem_body) > DUPLICATE_BODY_NODES)

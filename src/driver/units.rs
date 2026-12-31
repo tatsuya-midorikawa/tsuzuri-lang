@@ -135,6 +135,29 @@ pub(crate) fn thinlto_buckets(ir_bytes: usize) -> (u64, u64) {
     }
 }
 
+/// How a `--lto thin` build is cut into units (PB37, PB58).
+#[derive(Clone, Copy)]
+pub(crate) struct ThinSplit<'a> {
+    /// The most module buckets and the generic buckets ([`thinlto_buckets`]).
+    pub buckets: (u64, u64),
+    /// The modules of the standard library, whose small functions are defined where their only users are
+    /// (`SplitOptions::follow_users`).
+    pub libraries: &'a [&'a str],
+}
+
+/// The options of the split of a build: the units of the fast backend keep their tail marks, and the units of
+/// `thin` are those of a ThinLTO link.
+fn split_options(is_fast: bool, thin: Option<ThinSplit<'_>>) -> SplitOptions<'_> {
+    SplitOptions {
+        mark_tail: is_fast,
+        max_module_buckets: thin.map(|thin| thin.buckets.0),
+        generic_buckets: thin.map(|thin| thin.buckets.1),
+        promote_dominant_modules: thin.is_some(),
+        literal_structs: thin.is_some(),
+        follow_users: thin.map(|thin| thin.libraries),
+    }
+}
+
 /// Whether a `--lto thin` build can split into ThinLTO bitcode units (PB13, PR19).
 pub(super) fn thinlto_eligible(
     options: BuildOptions,
@@ -464,7 +487,7 @@ pub(crate) fn build_sections_with_backend(
     modules: &[&str],
     parent_directory: &Path,
     backend: CompileBackend<'_>,
-    bucket_caps: Option<(u64, u64)>,
+    thin: Option<ThinSplit<'_>>,
     slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
@@ -472,13 +495,7 @@ pub(crate) fn build_sections_with_backend(
     let split_time = crate::timings::Phase::start("split");
     let units = match crate::llvm::split::split_sections(
         &crate::llvm::split::SplitSections { sections, modules },
-        SplitOptions {
-            mark_tail: is_fast,
-            max_module_buckets: bucket_caps.map(|(m, _)| m),
-            generic_buckets: bucket_caps.map(|(_, g)| g),
-            promote_dominant_modules: bucket_caps.is_some(),
-            literal_structs: bucket_caps.is_some(),
-        },
+        split_options(is_fast, thin),
     ) {
         Ok(units) => units,
         Err(_) => return Ok(None),
@@ -493,7 +510,7 @@ pub(crate) fn build_with_options(
     modules: &[&str],
     parent_directory: &Path,
     backend: CompileBackend<'_>,
-    bucket_caps: Option<(u64, u64)>,
+    thin: Option<ThinSplit<'_>>,
     reachability: Option<&BTreeMap<String, u8>>,
     slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
@@ -506,20 +523,11 @@ pub(crate) fn build_with_options(
         ir: &stripped,
         modules,
     };
-    let mut units = match split_with_reachability(
-        &split_input,
-        SplitOptions {
-            mark_tail: is_fast,
-            max_module_buckets: bucket_caps.map(|(m, _)| m),
-            generic_buckets: bucket_caps.map(|(_, g)| g),
-            promote_dominant_modules: bucket_caps.is_some(),
-            literal_structs: bucket_caps.is_some(),
-        },
-        reachability,
-    ) {
-        Ok(units) => units,
-        Err(_) => return Ok(None),
-    };
+    let mut units =
+        match split_with_reachability(&split_input, split_options(is_fast, thin), reachability) {
+            Ok(units) => units,
+            Err(_) => return Ok(None),
+        };
     if had_coff_comdats && !is_fast {
         for unit in &mut units {
             unit.text = crate::llvm::with_coff_comdats(&unit.text);

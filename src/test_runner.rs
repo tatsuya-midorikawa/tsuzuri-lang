@@ -972,6 +972,13 @@ fn build_runner(
         .map(|(path, text)| crate::trap::TrapSource { path, text })
         .collect();
     let simplify_mode = llvm::SimplifyMode::from_environment()?;
+    // PB58: a runner at `-O0` runs the light rules when `TSUZURI_SIMPLIFY=light` asks for them.
+    let simplify_effort = if options.optimization >= 1 {
+        Some(llvm::SimplifyEffort::Full)
+    } else {
+        (simplify_mode == llvm::SimplifyMode::Light).then_some(llvm::SimplifyEffort::Light)
+    };
+    let _simplify_effort = simplify_effort.map(llvm::SimplifyEffortScope::enter);
     let mut text = llvm::emit_test_runner_with(
         module,
         selected,
@@ -990,7 +997,7 @@ fn build_runner(
                 Cpu::Generic,
             ),
             trap_sources: (!trap_sources.is_empty()).then_some(trap_sources.as_slice()),
-            simplify: simplify_mode == llvm::SimplifyMode::On && options.optimization >= 1,
+            simplify: simplify_mode != llvm::SimplifyMode::Off && simplify_effort.is_some(),
         },
     )?;
     let specialization_refusals = llvm::take_specialization_refusals();

@@ -6,7 +6,10 @@
 //! - A function `@tz.fn.<module>.<name>` (and its `tz.apply.`/`tz.env.` helpers) lives in the unit `m.<module>`.
 //!   The runtime and the helpers that the emitter names after a type live in one of 16 buckets `g.<hex digit>`
 //!   chosen by a hash of the name. A generated function (a lambda, an instance of a generic function) lives where the
-//!   functions that use it live when they are all in one unit, and in a bucket otherwise.
+//!   functions that use it live when they are all in one unit, and in a bucket otherwise. In a ThinLTO split
+//!   ([`SplitOptions::follow_users`], PB58) a small helper of the runtime, a small helper named after a type and a
+//!   small function of the standard library do the same when only the modules of the program use them, so that
+//!   Clang optimizes them with their only users before the link.
 //! - A name that holds a serial number (`$lambda.10`, `$mono.3`, `tz.specialized.4`) shifts when some other part of the
 //!   program changes. Such a function is renamed by the hash of its own text, with the callee names it calls
 //!   replaced by their own new names first (strongly connected components, callees first), so the name changes only
@@ -99,7 +102,7 @@ pub struct SplitSections<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SplitOptions {
+pub struct SplitOptions<'a> {
     /// Preserve `"tz-tail"` marks across units for the fast backend (PB09).
     pub mark_tail: bool,
     /// Cap module-owned units into at most `N` deterministic buckets for ThinLTO (PB13 / PB37).
@@ -113,7 +116,18 @@ pub struct SplitOptions {
     /// Inline named non-opaque struct/alias definitions as literal structural types in every unit
     /// so ThinLTO `IRMover` never mismatches caller and callee signatures across units (GC18).
     pub literal_structs: bool,
+    /// The modules of the standard library, in a split whose units Clang optimizes one by one before a
+    /// ThinLTO link (PB58). A function of at most [`FOLLOW_MAX_BYTES`] that the text keeps to itself and
+    /// that belongs to no module (the runtime, a helper named after a type) or to one of these modules is
+    /// then defined where its users are when they are all in one unit, as a generated function is, if those
+    /// users are functions of the other modules (the program) or functions that follow them.
+    pub follow_users: Option<&'a [&'a str]>,
 }
+
+/// The most IR text of a function that follows its users (`SplitOptions::follow_users`): about the 100
+/// instructions up to which ThinLTO imports a function. A larger one stays in the unit of its name, so a
+/// program of one module still compiles its runtime in the units beside that module's.
+pub(crate) const FOLLOW_MAX_BYTES: usize = 4096;
 
 /// Minimum module-owned IR bytes to receive a dedicated `m.<module>` unit instead of colliding
 /// inside hashed `b.*` ThinLTO module buckets (PB49 D3(a)). Fixed per-module threshold so edits
@@ -1252,7 +1266,7 @@ pub(super) fn strongly_connected(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
     components
 }
 
-/// The unstable functions that `text` refers to, directly or through the constants it copies.
+/// The followers (`nodes`) that `text` refers to, directly or through the constants it copies.
 fn function_edges(parsed: &Parsed<'_>, text: &str, nodes: &FastMap<usize, usize>) -> Vec<usize> {
     let mut targets = BTreeSet::new();
     let mut seen = FastSet::default();
@@ -1314,6 +1328,17 @@ impl<'a> Users<'a> {
     }
 }
 
+/// The functions that `place` defines where their users are.
+#[derive(Clone, Copy)]
+struct Followers<'p> {
+    /// The generated functions, then the helpers of `SplitOptions::follow_users`.
+    ids: &'p [usize],
+    /// How many of `ids` are generated functions.
+    generated: usize,
+    /// Per function of the text: its name puts it in a module of the program, not of the standard library.
+    program: &'p [bool],
+}
+
 struct Plan<'a> {
     /// The new name of a function whose name holds a serial number.
     renamed: Vec<Option<String>>,
@@ -1332,13 +1357,18 @@ struct Plan<'a> {
 /// the functions that use it: when all of them are in one unit it goes there, so that an edit to a module changes the
 /// unit of that module alone however many lambdas it has; when they are in several it goes to the bucket that its
 /// name hashes to. The functions are placed users first, so a lambda inside a lambda follows the outer one.
+/// `followers` are the generated functions and the helpers that `SplitOptions::follow_users` places the same way; a
+/// helper whose users are in several units stays in the unit of its name, and so does one that a function of the
+/// runtime or of the standard library uses from the unit of its own name (PB58): beside such a function Clang
+/// inlines the helper before the link, and the link then copies the function into every unit that calls it
+/// (`tz.integer.digits` with `tz.integer.pair` into each module of the 200 of `syn200`, two thirds more code).
 #[allow(clippy::too_many_arguments)]
 fn place<'a>(
     parsed: &Parsed<'a>,
     owners: &[Option<&'a str>],
     renamed: &[Option<String>],
     canonical: &[usize],
-    unstable: &[usize],
+    followers: Followers<'_>,
     nodes: &FastMap<usize, usize>,
     edges: &[Vec<usize>],
     module_buckets: Option<u64>,
@@ -1378,26 +1408,35 @@ fn place<'a>(
         })
         .collect();
     place_entries(parsed, owners, &mut homes);
-    if unstable.is_empty() {
+    let Followers {
+        ids: followers,
+        generated,
+        program,
+    } = followers;
+    if followers.is_empty() {
         return homes;
     }
     // A function that is merged into another one is not defined, so it uses nothing; what it referred to is
     // referred to by the function that defines it.
-    let representative = |node: usize| nodes[&canonical[unstable[node]]];
-    let mut users = vec![Users::Nobody; unstable.len()];
+    let representative = |node: usize| nodes[&canonical[followers[node]]];
+    let mut users = vec![Users::Nobody; followers.len()];
+    // Whether a function that is not the program's own uses the follower.
+    let mut shared = vec![false; followers.len()];
     for id in 0..count {
         if canonical[id] == id && !nodes.contains_key(&id) {
             for &target in &edges[id] {
-                users[representative(target)].add(homes[id]);
+                let node = representative(target);
+                users[node].add(homes[id]);
+                shared[node] |= !program[id];
             }
         }
     }
-    let graph: Vec<Vec<usize>> = (0..unstable.len())
+    let graph: Vec<Vec<usize>> = (0..followers.len())
         .map(|node| {
-            if canonical[unstable[node]] != unstable[node] {
+            if canonical[followers[node]] != followers[node] {
                 return Vec::new();
             }
-            let mut targets: Vec<usize> = edges[unstable[node]]
+            let mut targets: Vec<usize> = edges[followers[node]]
                 .iter()
                 .map(|&target| representative(target))
                 .collect();
@@ -1406,29 +1445,36 @@ fn place<'a>(
             targets
         })
         .collect();
-    let mut component_of = vec![usize::MAX; unstable.len()];
+    let mut component_of = vec![usize::MAX; followers.len()];
     // The components come callees first; the users of a function are placed before it when they run the other way.
     for (number, component) in strongly_connected(&graph).into_iter().enumerate().rev() {
         let members: Vec<usize> = component
             .into_iter()
-            .filter(|&node| canonical[unstable[node]] == unstable[node])
+            .filter(|&node| canonical[followers[node]] == followers[node])
             .collect();
         for &node in &members {
             component_of[node] = number;
         }
         let mut together = Users::Nobody;
+        let mut library = false;
         for &node in &members {
             together.merge(users[node]);
+            library |= shared[node];
         }
         for &node in &members {
-            if let Users::One(home) = together {
-                homes[unstable[node]] = home;
+            if let Users::One(home) = together
+                && (node < generated || !library)
+            {
+                homes[followers[node]] = home;
             }
         }
+        // What the members use is the program's own when they are: in the unit of their users, who are.
+        let own = matches!(together, Users::One(_)) && !library;
         for &node in &members {
             for &target in &graph[node] {
                 if component_of[target] != number {
-                    users[target].add(homes[unstable[node]]);
+                    users[target].add(homes[followers[node]]);
+                    shared[target] |= !own;
                 }
             }
         }
@@ -1475,10 +1521,15 @@ fn plan<'a>(
     generic_buckets: u64,
     promote_dominant_modules: bool,
     reachability: Option<&BTreeMap<String, u8>>,
+    libraries: Option<&FastSet<&str>>,
 ) -> Result<Plan<'a>, SplitError> {
     let count = parsed.functions.len();
     let mut owners = Vec::with_capacity(count);
     let mut unstable = Vec::new();
+    // The functions with a stable name that are placed like the generated ones (`SplitOptions::follow_users`).
+    let mut helpers = Vec::new();
+    // The functions that a module of the program defines under a stable name (`Followers::program`).
+    let mut program = Vec::with_capacity(count);
     let mut renamed: Vec<Option<String>> = vec![None; count];
     // The names that are taken, with the digest of the text they stand for and the function that has it.
     let mut used: FastMap<String, ([u8; 32], usize)> = FastMap::default();
@@ -1493,6 +1544,17 @@ fn plan<'a>(
         match classify(function.name, modules) {
             Naming::Stable { module } => {
                 owners.push(module);
+                let library = module.is_none_or(|module| {
+                    libraries.is_some_and(|libraries| libraries.contains(module))
+                });
+                program.push(!library);
+                if function.linkage.local
+                    && function.text.len() <= FOLLOW_MAX_BYTES
+                    && libraries.is_some()
+                    && library
+                {
+                    helpers.push(id);
+                }
                 if function.linkage.word.is_some()
                     && let Some(name) = promoted_name(function.name)
                 {
@@ -1506,19 +1568,23 @@ fn plan<'a>(
             }
             Naming::Unstable => {
                 owners.push(None);
+                program.push(false);
                 unstable.push(id);
             }
         }
     }
     let mut canonical: Vec<usize> = (0..count).collect();
-    let nodes: FastMap<usize, usize> = unstable
+    // The functions that are placed where their users are: the generated ones, whose numbers come first because
+    // their names are made from the edges between them, then the helpers.
+    let followers: Vec<usize> = unstable.iter().chain(&helpers).copied().collect();
+    let nodes: FastMap<usize, usize> = followers
         .iter()
         .enumerate()
         .map(|(node, id)| (*id, node))
         .collect();
-    // The generated functions that each function refers to. They name the generated functions (what a function
-    // calls decides its own name) and place them (who calls a function decides where it is defined).
-    let edges: Vec<Vec<usize>> = if unstable.is_empty() {
+    // The followers that each function refers to. They name the generated functions (what a function calls decides
+    // its own name) and place every follower (who calls a function decides where it is defined).
+    let edges: Vec<Vec<usize>> = if followers.is_empty() {
         Vec::new()
     } else {
         let workers = if count < 64 {
@@ -1541,7 +1607,17 @@ fn plan<'a>(
         collected
     };
     if !unstable.is_empty() {
-        let graph: Vec<Vec<usize>> = unstable.iter().map(|id| edges[*id].clone()).collect();
+        // A helper keeps its name, so the name of a generated function does not depend on it.
+        let graph: Vec<Vec<usize>> = unstable
+            .iter()
+            .map(|id| {
+                edges[*id]
+                    .iter()
+                    .copied()
+                    .filter(|node| *node < unstable.len())
+                    .collect()
+            })
+            .collect();
         let edges = graph;
         for component in strongly_connected(&edges) {
             let members: Vec<usize> = component.iter().map(|node| unstable[*node]).collect();
@@ -1644,7 +1720,11 @@ fn plan<'a>(
         &owners,
         &renamed,
         &canonical,
-        &unstable,
+        Followers {
+            ids: &followers,
+            generated: unstable.len(),
+            program: &program,
+        },
         &nodes,
         &edges,
         module_buckets,
@@ -2325,7 +2405,7 @@ pub fn split_for_fast(input: &SplitInput<'_>) -> Result<Vec<Unit>, SplitError> {
 
 pub fn split_with_options(
     input: &SplitInput<'_>,
-    options: SplitOptions,
+    options: SplitOptions<'_>,
 ) -> Result<Vec<Unit>, SplitError> {
     split_with_reachability(input, options, None)
 }
@@ -2334,7 +2414,7 @@ pub fn split_with_options(
 /// symbol hashes and recorded on each [`Unit::reachability`] for PB07 object-cache invalidation.
 pub fn split_with_reachability(
     input: &SplitInput<'_>,
-    options: SplitOptions,
+    options: SplitOptions<'_>,
     reachability: Option<&BTreeMap<String, u8>>,
 ) -> Result<Vec<Unit>, SplitError> {
     let parsed = parse(input.ir)?;
@@ -2344,7 +2424,7 @@ pub fn split_with_reachability(
 /// PB10 Phase 2: cuts structured IR sections directly into units without building a single concatenated IR string.
 pub fn split_sections(
     input: &SplitSections<'_>,
-    options: SplitOptions,
+    options: SplitOptions<'_>,
 ) -> Result<Vec<Unit>, SplitError> {
     let parsed = parse_sections(input.sections)?;
     split_parsed(parsed, input.modules, options, None)
@@ -2504,10 +2584,13 @@ fn resolve_type_bodies(
 fn split_parsed(
     mut parsed: Parsed<'_>,
     module_list: &[&str],
-    options: SplitOptions,
+    options: SplitOptions<'_>,
     reachability: Option<&BTreeMap<String, u8>>,
 ) -> Result<Vec<Unit>, SplitError> {
     let modules: FastSet<&str> = module_list.iter().copied().collect();
+    let libraries: Option<FastSet<&str>> = options
+        .follow_users
+        .map(|names| names.iter().copied().collect());
     let effective_buckets = options
         .max_module_buckets
         .filter(|&limit| (modules.len() as u64) > limit);
@@ -2519,6 +2602,7 @@ fn split_parsed(
         generic_buckets,
         options.promote_dominant_modules,
         reachability,
+        libraries.as_ref(),
     )?;
     if options.literal_structs && !parsed.types.is_empty() {
         parsed.type_bodies = resolve_type_bodies(&parsed, &plan.canonical)?;
@@ -2818,7 +2902,7 @@ entry:
         }
         let original = parse(ir).unwrap();
         let modules: FastSet<&str> = modules.iter().copied().collect();
-        let plan = plan(&original, &modules, None, BUCKETS, false, None).unwrap();
+        let plan = plan(&original, &modules, None, BUCKETS, false, None, None).unwrap();
         let duplicates = (0..original.functions.len())
             .filter(|id| plan.canonical[*id] != *id)
             .count();
@@ -3668,6 +3752,112 @@ entry:
         }
     }
 
+    /// PB58: in a ThinLTO split, a small helper of the runtime, a small helper named after a type and a small
+    /// function of the standard library are defined where their only users are when those are functions of the
+    /// program, and what only they use follows them. A helper with users in two units, a function of a module of
+    /// the program, a helper over `FOLLOW_MAX_BYTES` and a helper that a function of the runtime or of the
+    /// standard library uses from the unit of its own name stay where their names put them, as all of them do
+    /// without the option.
+    #[test]
+    fn small_helpers_follow_their_only_users_in_a_thin_split() {
+        const MODULES: [&str; 3] = ["Helper", "Main", "String"];
+        let function = |name: &str, body: &str| {
+            format!("define internal i64 @{name}(i64 %x) {{\nentry:\n{body}  ret i64 %r\n}}\n")
+        };
+        let padding: String = (0..FOLLOW_MAX_BYTES / 16)
+            .map(|index| format!("  %p{index} = add i64 %x, {index}\n"))
+            .collect();
+        let ir = [
+            function(
+                "tz.builtin.List.foldr.i64",
+                "  %g = call i64 @tz.vec.grow(i64 %x)\n  %r = add i64 %g, 7\n",
+            ),
+            function("tz.vec.grow", "  %r = add i64 %x, 1\n"),
+            function("tz.string.shared", "  %r = add i64 %x, 2\n"),
+            function(
+                "tz.fn.String.decode_at",
+                "  %l = call i64 @tz.fn.$lambda.9(i64 %x)\n  %r = add i64 %l, 3\n",
+            ),
+            function("tz.fn.$lambda.9", "  %r = add i64 %x, 6\n"),
+            function("tz.fn.Helper.small", "  %r = add i64 %x, 4\n"),
+            function("tz.string.large", &format!("{padding}  %r = add i64 %x, 5\n")),
+            // A function of the runtime that two modules call, and the helper that it alone calls.
+            function(
+                "tz.integer.digits",
+                "  %p = call i64 @tz.integer.pair(i64 %x)\n  %r = add i64 %p, 10\n",
+            )
+            .replacen("internal", "hidden", 1),
+            function("tz.integer.pair", "  %r = add i64 %x, 8\n"),
+            // The same for a function of the standard library.
+            function(
+                "tz.fn.String.width",
+                "  %t = call i64 @tz.string.tiny(i64 %x)\n  %r = add i64 %t, 11\n",
+            ),
+            function("tz.string.tiny", "  %r = add i64 %x, 9\n"),
+            function(
+                "tz.fn.Main.run",
+                "  %a = call i64 @tz.builtin.List.foldr.i64(i64 %x)\n  %b = call i64 @tz.string.shared(i64 %a)\n  %c = call i64 @tz.fn.String.decode_at(i64 %b)\n  %d = call i64 @tz.fn.Helper.small(i64 %c)\n  %e = call i64 @tz.integer.digits(i64 %d)\n  %f = call i64 @tz.fn.String.width(i64 %e)\n  %r = call i64 @tz.string.large(i64 %f)\n",
+            ),
+            function(
+                "tz.fn.Helper.run",
+                "  %s = call i64 @tz.string.shared(i64 %x)\n  %t = call i64 @tz.integer.digits(i64 %s)\n  %r = call i64 @tz.fn.String.width(i64 %t)\n",
+            ),
+        ]
+        .concat();
+        let split = |follow_users| {
+            let units = split_with_options(
+                &SplitInput {
+                    ir: &ir,
+                    modules: &MODULES,
+                },
+                SplitOptions {
+                    follow_users,
+                    ..SplitOptions::default()
+                },
+            )
+            .unwrap();
+            let found = check(&ir, &MODULES, &units);
+            assert!(found.is_empty(), "{}", found.join("\n"));
+            units
+        };
+        // The unit that holds the body whose result is `add i64 <value>, <number>`.
+        let home = |units: &[Unit], number: u32| -> String {
+            let result = format!(", {number}\n  ret i64 %r\n");
+            let homes: Vec<&str> = units
+                .iter()
+                .filter(|unit| unit.text.contains(&result))
+                .map(|unit| unit.name.as_str())
+                .collect();
+            assert_eq!(homes.len(), 1, "{number}: {homes:?}");
+            homes[0].to_owned()
+        };
+        let plain = split(None);
+        for number in [1, 2, 5, 7, 8, 9, 10] {
+            let unit = home(&plain, number);
+            assert!(unit.starts_with("g."), "{number}: {unit}");
+        }
+        assert_ne!(home(&plain, 8), home(&plain, 10));
+        for number in [3, 6, 11] {
+            assert_eq!(home(&plain, number), "m.String", "{number}");
+        }
+        assert_eq!(home(&plain, 4), "m.Helper");
+
+        let libraries: &[&str] = &["String"];
+        let thin = split(Some(libraries));
+        // The helper named after a type, the helper that it alone calls, the function of the standard library
+        // and its lambda: `Main.run` is the only user of each chain.
+        for number in [7, 1, 3, 6] {
+            assert_eq!(home(&thin, number), "m.Main", "{number}");
+        }
+        // The helper of two modules, the large one, and the functions that two modules call with the helpers
+        // that those call from the units of their own names.
+        for number in [2, 5, 8, 9, 10, 11] {
+            assert_eq!(home(&thin, number), home(&plain, number), "{number}");
+        }
+        assert_eq!(home(&thin, 4), "m.Helper");
+        assert_eq!(thin, split(Some(libraries)));
+    }
+
     /// The debugger finds the function that a function value calls by cutting the index off the adapter's name
     /// (`tz.apply.<symbol>.<index>` to `tz.fn.<symbol>`): a renamed adapter keeps that.
     #[test]
@@ -4374,6 +4564,7 @@ entry:
                 None,
                 BUCKETS,
                 false,
+                None,
                 None,
             )
             .unwrap();

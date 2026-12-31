@@ -145,6 +145,131 @@ section("the level changes only the inline attribute of the closure functions of
   assert.equal(withoutGenerated(emit("-O0", wasm)), withoutGenerated(reference), "wasm32 -O0");
 });
 
+section("-Os and -Oz fuse a pipeline as -O3 does, and -O0 does with TSUZURI_SIMPLIFY=light (PB58)", () => {
+  const project = join(directory, "pb58-pipeline");
+  mkdirSync(project, { recursive: true });
+  writeFileSync(
+    join(project, "Main.tz"),
+    [
+      "export def total :: ref [i64] -> i64 = \\xs ->",
+      "    Array.map (\\x -> x * 2) xs |> Array.sum",
+      "",
+      "def main :: own unit -> i32 = \\() ->",
+      "    IO.puts (total [1, 2, 3, 4])",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  // A closure that -O3 inlines, and no pipeline.
+  const plain = join(directory, "pb58-plain");
+  mkdirSync(plain, { recursive: true });
+  writeFileSync(
+    join(plain, "Main.tz"),
+    [
+      "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f (f x)",
+      "",
+      "export def twice :: i64 -> i64 = \\x -> apply (\\v -> v + 1) x",
+      "",
+      "def main :: own unit -> i32 = \\() ->",
+      "    IO.puts (twice 5)",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  // Pipelines that -O3 fuses with a copy of the element: the elements that an early exit skips, and two reads.
+  const copies = join(directory, "pb58-copies");
+  mkdirSync(copies, { recursive: true });
+  writeFileSync(
+    join(copies, "Main.tz"),
+    [
+      "export def until :: ref [i64] -> i64 = \\xs ->",
+      "    let ys = Array.map (\\x -> 100 / x) xs",
+      "    let mut total = 0",
+      "    for y in ys do",
+      "        if y > 50 then return total",
+      "        total = total + y",
+      "    total",
+      "",
+      "export def ends :: ref [i64] -> i64 = \\xs ->",
+      "    let ys = Array.map (\\x -> x * 3) xs",
+      "    ys[0] + ys[1]",
+      "",
+      "def main :: own unit -> i32 = \\() ->",
+      "    IO.puts (until [5, 4] + ends [1, 2])",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  // A test that passes only when the pipeline allocates no array.
+  const tests = join(directory, "pb58-tests");
+  mkdirSync(tests, { recursive: true });
+  writeFileSync(
+    join(tests, "Main.tz"),
+    [
+      "def total :: ref [i64] -> i64 = \\xs ->",
+      "    Array.map (\\x -> x * 2) xs |> Array.sum",
+      "",
+      'test "the pipeline allocates no array" =',
+      "    let values = [1, 2, 3, 4]",
+      "    let start = Alloc.snapshot ()",
+      "    let sum = total values",
+      "    let used = Alloc.since start",
+      "    assert (sum == 20)",
+      "    assert (used.allocs == 0)",
+      "",
+    ].join("\n"),
+  );
+  const environment = (simplify) => (simplify === undefined ? env : { ...env, TSUZURI_SIMPLIFY: simplify });
+  const emitOf = (source, args, simplify) => {
+    const output = join(directory, `ir${counter++}.ll`);
+    tsuzuri(["build", source, ...args, "--emit", "llvm", "-o", output], { environment: environment(simplify) });
+    return readFileSync(output, "utf8");
+  };
+  const emit = (args, simplify) => emitOf(project, args, simplify);
+  // The functions of the program and of the standard library that `total` calls: the map and the sum, or none once
+  // the pipeline is one loop.
+  const calls = (ir) => {
+    const body = /^define [^\n]*@tz\.fn\.Main\.total\([^\n]*\n(?:(?!\})[^\n]*\n)*\}/m.exec(ir);
+    assert.ok(body, "the IR defines Main.total");
+    return (body[0].match(/call [^@\n]*@"?tz\.(?:specialized|fn)\./g) ?? []).length;
+  };
+  for (const target of [[], ["--target", "wasm32"]]) {
+    const label = target.join(" ") || "native";
+    assert.equal(calls(emit(["-O3", ...target])), 0, `${label} -O3 fuses the pipeline`);
+    for (const level of ["-Os", "-Oz"]) {
+      assert.equal(calls(emit([level, ...target])), 0, `${label} ${level} fuses the pipeline`);
+      assert.equal(calls(emit([level, ...target], "off")), 2, `${label} ${level} with TSUZURI_SIMPLIFY=off calls the map and the sum`);
+    }
+    assert.equal(calls(emit(["-O0", ...target])), 2, `${label} -O0 calls the map and the sum`);
+    assert.equal(calls(emit(["-O0", ...target], "light")), 0, `${label} -O0 with TSUZURI_SIMPLIFY=light fuses the pipeline`);
+    // A debugger at -O0 reads the code as it is written, whatever the variable says.
+    assert.equal(calls(emit(["-O0", "-g", ...target], "light")), 2, `${label} -g -O0 keeps the calls`);
+    assert.equal(emit(["-O3", ...target], "light"), emit(["-O3", ...target]), `${label}: light is on at -O3`);
+    // The size levels rewrite only a function with a fused pipeline: a program without one compiles to the IR of a
+    // build without the passes, which -O3 does not.
+    for (const level of ["-Os", "-Oz"]) {
+      assert.equal(emitOf(plain, [level, ...target]), emitOf(plain, [level, ...target], "off"), `${label} ${level}: no pipeline, the IR of TSUZURI_SIMPLIFY=off`);
+    }
+    assert.notEqual(emitOf(plain, ["-O3", ...target]), emitOf(plain, ["-O3", ...target], "off"), `${label} -O3 inlines the closure`);
+    // The size levels leave a pipeline whose loop would need a second copy of the element.
+    const full = emitOf(copies, ["-O3", ...target], "off");
+    assert.ok((full.match(/call [^@\n]*@"?tz\.specialized\./g) ?? []).length >= 2, `${label}: both functions of the program call a map`);
+    assert.equal((emitOf(copies, ["-O3", ...target]).match(/call [^@\n]*@"?tz\.specialized\./g) ?? []).length, 0, `${label} -O3 fuses both`);
+    for (const level of ["-Os", "-Oz"]) {
+      assert.equal(emitOf(copies, [level, ...target]), emitOf(copies, [level, ...target], "off"), `${label} ${level} copies no element`);
+    }
+  }
+  for (const [level, simplify] of [["-O3"], ["-Os"], ["-Oz"], ["-O0"], ["-O0", "light"], ["-Os", "off"]]) {
+    const result = execute(build(project, [level], suffix, environment(simplify)));
+    assert.deepEqual([result.status, result.stdout], [0, "20\n"], `${level} ${simplify ?? ""}`);
+  }
+  for (const [level, simplify, status] of [["-O0", "on", 1], ["-O0", "light", 0], ["-O3", "on", 0]]) {
+    tsuzuri(["test", tests, level, "--allocator", "counting"], { environment: environment(simplify), status });
+  }
+  const invalid = tsuzuri(["build", project, "--emit", "llvm", "-o", join(directory, "invalid.ll")], { environment: environment("fast"), status: 1 });
+  assert.ok(invalid.stderr.includes("error[E2000]: TSUZURI_SIMPLIFY must be off, on or light, not 'fast'"), invalid.stderr);
+});
+
 section("-O1 and above keep one definition of equal generated functions, and every level prints the same (PB15)", () => {
   // Two pairs of lambdas with one body each (one pair captures), and `Array.len` over two records of one layout.
   const library = [

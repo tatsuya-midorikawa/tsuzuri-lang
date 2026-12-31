@@ -3149,6 +3149,63 @@ def unused :: i64 -> i64 = \\x ->\n\
             }),
             0
         );
+        // PB58: the passes read the effort of the build from the scope that the driver enters.
+        // A size build and a light build fuse the pipeline too, and a scope ends with its value.
+        for effort in [simplify::Effort::Size, simplify::Effort::Light] {
+            let scope = simplify::EffortScope::enter(effort);
+            assert_eq!(simplify::Effort::current(), effort);
+            assert_eq!(calls(plain), 0, "{effort:?}");
+            drop(scope);
+            assert_eq!(simplify::Effort::current(), simplify::Effort::Full);
+        }
+    }
+
+    /// PB58: a size build (`-Os`, `-Oz`) keeps what the passes made of a function only where they
+    /// fused a pipeline. `total` becomes a loop that calls no function. `twice`, into which the
+    /// other builds inline `apply` for the lambda that it receives, keeps its call, and a module
+    /// without a pipeline comes back as it was checked.
+    #[test]
+    fn pb58_a_size_build_rewrites_only_the_functions_with_a_fused_pipeline() {
+        const APPLY: &str = "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f (f x)\n\
+             def twice :: i64 -> i64 = \\x -> apply (\\v -> v + 1) x\n";
+        let plain = Instrumentation {
+            simplify: true,
+            ..Instrumentation::default()
+        };
+        // The calls of a function of the program in `name`, and the functions of the module.
+        let lowered = |module: &CheckedModule, name: &str| {
+            let (lowered, groups) = lower_std_builders(module, plain, false, FUSION_ROUNDS);
+            assert_eq!(groups.unwrap().len(), lowered.functions.len());
+            let function = lowered
+                .functions
+                .iter()
+                .find(|function| function.name == name)
+                .unwrap();
+            let mut pending = vec![&function.body];
+            let mut calls = 0;
+            while let Some(expression) = pending.pop() {
+                calls += usize::from(matches!(
+                    &expression.kind,
+                    TypedExprKind::Call(callee, _) | TypedExprKind::Binary(BinaryOp::Pipe, _, callee)
+                        if matches!(callee.kind, TypedExprKind::Function(FunctionRef::User(_)))
+                ));
+                pending.extend(expression.children());
+            }
+            (calls, lowered.functions.len())
+        };
+        let source = format!(
+            "def total :: ref [i64] -> i64\n\
+             fn total xs = Array.map (\\x -> x * 2) xs |> Array.sum\n{APPLY}"
+        );
+        let with_pipeline = analyze(&source).unwrap();
+        let without = analyze(APPLY).unwrap();
+        assert_eq!(lowered(&with_pipeline, "twice").0, 0);
+        assert_eq!(lowered(&without, "twice").0, 0);
+
+        let _size = simplify::EffortScope::enter(simplify::Effort::Size);
+        assert_eq!(lowered(&with_pipeline, "total").0, 0);
+        assert_eq!(lowered(&with_pipeline, "twice").0, 1);
+        assert_eq!(lowered(&without, "twice"), (1, without.functions.len()));
     }
 
     #[test]
