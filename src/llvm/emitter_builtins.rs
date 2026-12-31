@@ -1396,6 +1396,901 @@ impl FunctionEmitter<'_, '_> {
         self.vector_copy_slots(&Type::Integer(8, false), &data, &buffer, &count, false);
         count
     }
+
+    /// PS14 (FP-I15 / FP-I16): lowers `Array.sort_mut` and `Array.sort` for total-order primitive
+    /// types (`i8`..`i128`, `i8u`..`i128u`, `bool`, `char`, `utf8char`) to 0-allocation in-place
+    /// introsort and LSD radix sort respectively. Returns whether it emitted the function body.
+    pub(in crate::llvm) fn array_specialized_body(&mut self) -> bool {
+        let Some((kind, element)) = array_sort_specialization(self.function) else {
+            return false;
+        };
+        let p0 = self.param_name(0);
+        match kind {
+            ArraySortKind::IntrosortMut => {
+                let data = self.value(format!("extractvalue %tz.array {p0}, 0"));
+                let length = self.value(format!("extractvalue %tz.array {p0}, 1"));
+                self.emit_integer_introsort_in_place(&element, &data, &length);
+                self.instruction("ret i8 0");
+            }
+            ArraySortKind::RadixSort => {
+                self.emit_integer_radix_sort(&element, &p0);
+            }
+        }
+        true
+    }
+
+    /// PS14 (FP-I15): 0-allocation, non-recursive in-place introsort (median-of-3 Hoare quicksort
+    /// with 2*floor(log2(n)) depth budget, max-heapsort fallback, and shift-based insertion sort
+    /// for partitions of at most 24 elements). Uses a fixed 128-frame stack on the call frame and
+    /// always pushes the larger partition so stack depth is at most floor(log2(n)) <= 63.
+    fn emit_integer_introsort_in_place(&mut self, element: &Type, data: &str, length: &str) {
+        let elem_ty = self.ty(element);
+        let align = layout_bound(element, self.module, true).1.max(1);
+        let pred = if matches!(element, Type::Integer(_, true)) {
+            "slt"
+        } else {
+            "ult"
+        };
+
+        let stack_lo = self.fresh();
+        let stack_hi = self.fresh();
+        let stack_depth = self.fresh();
+        let sp_slot = self.fresh();
+        let lo_slot = self.fresh();
+        let hi_slot = self.fresh();
+        let depth_slot = self.fresh();
+        let i_slot = self.fresh();
+        let j_slot = self.fresh();
+        let heap_end_slot = self.fresh();
+        let key_slot = self.fresh();
+        let pivot_slot = self.fresh();
+        self.allocas
+            .push(format!("{stack_lo} = alloca [128 x i64], align 16"));
+        self.allocas
+            .push(format!("{stack_hi} = alloca [128 x i64], align 16"));
+        self.allocas
+            .push(format!("{stack_depth} = alloca [128 x i64], align 16"));
+        self.allocas
+            .push(format!("{sp_slot} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{lo_slot} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{hi_slot} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{depth_slot} = alloca i64, align 8"));
+        self.allocas.push(format!("{i_slot} = alloca i64, align 8"));
+        self.allocas.push(format!("{j_slot} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{heap_end_slot} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{key_slot} = alloca {elem_ty}, align {align}"));
+        self.allocas
+            .push(format!("{pivot_slot} = alloca {elem_ty}, align {align}"));
+
+        let init_blk = self.label();
+        let pop_blk = self.label();
+        let pop_frame = self.label();
+        let loop_range = self.label();
+        let ins_init = self.label();
+        let ins_outer = self.label();
+        let ins_check = self.label();
+        let ins_shift_init = self.label();
+        let ins_inner = self.label();
+        let ins_inner_cmp = self.label();
+        let ins_inner_shift = self.label();
+        let ins_place = self.label();
+        let ins_next = self.label();
+        let check_depth = self.label();
+        let heap_init = self.label();
+        let heap_build_cond = self.label();
+        let heap_build_body = self.label();
+        let heap_extract_cond = self.label();
+        let heap_extract_body = self.label();
+        let qsort_pivot = self.label();
+        let hoare_inc_i = self.label();
+        let hoare_dec_j = self.label();
+        let hoare_check = self.label();
+        let hoare_swap = self.label();
+        let hoare_split = self.label();
+        let done_blk = self.label();
+
+        let trivial = self.value(format!("icmp ule i64 {length}, 1"));
+        self.branch(&trivial, &done_blk, &init_blk);
+
+        // Initialize explicit stack with [0, length) and depth limit 2 * floor(log2(length)).
+        self.begin(&init_blk);
+        self.intrinsics
+            .insert("declare i64 @llvm.ctlz.i64(i64, i1)".into());
+        let lz = self.value(format!("call i64 @llvm.ctlz.i64(i64 {length}, i1 false)"));
+        let log2 = self.value(format!("sub i64 63, {lz}"));
+        let max_depth = self.value(format!("shl i64 {log2}, 1"));
+        self.instruction(format!("store i64 0, ptr {stack_lo}, align 8"));
+        self.instruction(format!("store i64 {length}, ptr {stack_hi}, align 8"));
+        self.instruction(format!("store i64 {max_depth}, ptr {stack_depth}, align 8"));
+        self.instruction(format!("store i64 1, ptr {sp_slot}, align 8"));
+        self.jump(&pop_blk);
+
+        self.begin(&pop_blk);
+        let sp = self.value(format!("load i64, ptr {sp_slot}, align 8"));
+        let has_work = self.value(format!("icmp ne i64 {sp}, 0"));
+        self.branch(&has_work, &pop_frame, &done_blk);
+
+        self.begin(&pop_frame);
+        let sp_dec = self.value(format!("sub i64 {sp}, 1"));
+        self.instruction(format!("store i64 {sp_dec}, ptr {sp_slot}, align 8"));
+        let p_lo = self.value(format!(
+            "getelementptr inbounds i64, ptr {stack_lo}, i64 {sp_dec}"
+        ));
+        let p_hi = self.value(format!(
+            "getelementptr inbounds i64, ptr {stack_hi}, i64 {sp_dec}"
+        ));
+        let p_dp = self.value(format!(
+            "getelementptr inbounds i64, ptr {stack_depth}, i64 {sp_dec}"
+        ));
+        let f_lo = self.value(format!("load i64, ptr {p_lo}, align 8"));
+        let f_hi = self.value(format!("load i64, ptr {p_hi}, align 8"));
+        let f_dp = self.value(format!("load i64, ptr {p_dp}, align 8"));
+        self.instruction(format!("store i64 {f_lo}, ptr {lo_slot}, align 8"));
+        self.instruction(format!("store i64 {f_hi}, ptr {hi_slot}, align 8"));
+        self.instruction(format!("store i64 {f_dp}, ptr {depth_slot}, align 8"));
+        self.jump(&loop_range);
+
+        self.begin(&loop_range);
+        let lo = self.value(format!("load i64, ptr {lo_slot}, align 8"));
+        let hi = self.value(format!("load i64, ptr {hi_slot}, align 8"));
+        let depth = self.value(format!("load i64, ptr {depth_slot}, align 8"));
+        let range_len = self.value(format!("sub i64 {hi}, {lo}"));
+        let is_small = self.value(format!("icmp ule i64 {range_len}, 24"));
+        self.branch(&is_small, &ins_init, &check_depth);
+
+        // Shift-based insertion sort on [lo, hi).
+        self.begin(&ins_init);
+        let i_start = self.value(format!("add i64 {lo}, 1"));
+        self.instruction(format!("store i64 {i_start}, ptr {i_slot}, align 8"));
+        self.jump(&ins_outer);
+
+        self.begin(&ins_outer);
+        let idx_i = self.value(format!("load i64, ptr {i_slot}, align 8"));
+        let more_i = self.value(format!("icmp ult i64 {idx_i}, {hi}"));
+        self.branch(&more_i, &ins_check, &pop_blk);
+
+        self.begin(&ins_check);
+        let im1 = self.value(format!("sub i64 {idx_i}, 1"));
+        let cur_ptr = self.element_pointer(element, data, &idx_i);
+        let prev_ptr = self.element_pointer(element, data, &im1);
+        let cur_val = self.value(format!("load {elem_ty}, ptr {cur_ptr}, align {align}"));
+        let prev_val = self.value(format!("load {elem_ty}, ptr {prev_ptr}, align {align}"));
+        let need_shift = self.value(format!("icmp {pred} {elem_ty} {cur_val}, {prev_val}"));
+        self.branch(&need_shift, &ins_shift_init, &ins_next);
+
+        self.begin(&ins_shift_init);
+        self.instruction(format!(
+            "store {elem_ty} {cur_val}, ptr {key_slot}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {prev_val}, ptr {cur_ptr}, align {align}"
+        ));
+        self.instruction(format!("store i64 {im1}, ptr {j_slot}, align 8"));
+        self.jump(&ins_inner);
+
+        self.begin(&ins_inner);
+        let idx_j = self.value(format!("load i64, ptr {j_slot}, align 8"));
+        let can_shift = self.value(format!("icmp ugt i64 {idx_j}, {lo}"));
+        self.branch(&can_shift, &ins_inner_cmp, &ins_place);
+
+        self.begin(&ins_inner_cmp);
+        let jm1 = self.value(format!("sub i64 {idx_j}, 1"));
+        let jm1_ptr = self.element_pointer(element, data, &jm1);
+        let jm1_val = self.value(format!("load {elem_ty}, ptr {jm1_ptr}, align {align}"));
+        let key_val = self.value(format!("load {elem_ty}, ptr {key_slot}, align {align}"));
+        let shift_more = self.value(format!("icmp {pred} {elem_ty} {key_val}, {jm1_val}"));
+        self.branch(&shift_more, &ins_inner_shift, &ins_place);
+
+        self.begin(&ins_inner_shift);
+        let j_ptr = self.element_pointer(element, data, &idx_j);
+        self.instruction(format!(
+            "store {elem_ty} {jm1_val}, ptr {j_ptr}, align {align}"
+        ));
+        self.instruction(format!("store i64 {jm1}, ptr {j_slot}, align 8"));
+        self.jump(&ins_inner);
+
+        self.begin(&ins_place);
+        let final_j = self.value(format!("load i64, ptr {j_slot}, align 8"));
+        let final_ptr = self.element_pointer(element, data, &final_j);
+        let key_final = self.value(format!("load {elem_ty}, ptr {key_slot}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {key_final}, ptr {final_ptr}, align {align}"
+        ));
+        self.jump(&ins_next);
+
+        self.begin(&ins_next);
+        let i_cur = self.value(format!("load i64, ptr {i_slot}, align 8"));
+        let i_next = self.value(format!("add i64 {i_cur}, 1"));
+        self.instruction(format!("store i64 {i_next}, ptr {i_slot}, align 8"));
+        self.jump(&ins_outer);
+
+        // Depth budget check: fall back to 0-allocation heapsort when depth == 0.
+        self.begin(&check_depth);
+        let no_depth = self.value(format!("icmp eq i64 {depth}, 0"));
+        self.branch(&no_depth, &heap_init, &qsort_pivot);
+
+        // In-place max-heapsort on [lo, hi) with base pointer base_ptr = &data[lo].
+        self.begin(&heap_init);
+        let heap_base = self.element_pointer(element, data, &lo);
+        let build_start = self.value(format!("lshr i64 {range_len}, 1"));
+        self.instruction(format!("store i64 {build_start}, ptr {i_slot}, align 8"));
+        self.instruction(format!(
+            "store i64 {range_len}, ptr {heap_end_slot}, align 8"
+        ));
+        self.jump(&heap_build_cond);
+
+        self.begin(&heap_build_cond);
+        let b_cur = self.value(format!("load i64, ptr {i_slot}, align 8"));
+        let more_build = self.value(format!("icmp ugt i64 {b_cur}, 0"));
+        self.branch(&more_build, &heap_build_body, &heap_extract_cond);
+
+        self.begin(&heap_build_body);
+        let b_root = self.value(format!("sub i64 {b_cur}, 1"));
+        self.instruction(format!("store i64 {b_root}, ptr {i_slot}, align 8"));
+        self.emit_introsort_sift_down(
+            element,
+            &elem_ty,
+            align,
+            pred,
+            &heap_base,
+            &b_root,
+            &range_len,
+            &j_slot,
+            &key_slot,
+            &heap_build_cond,
+        );
+
+        self.begin(&heap_extract_cond);
+        let h_end = self.value(format!("load i64, ptr {heap_end_slot}, align 8"));
+        let more_extract = self.value(format!("icmp ugt i64 {h_end}, 1"));
+        self.branch(&more_extract, &heap_extract_body, &pop_blk);
+
+        self.begin(&heap_extract_body);
+        let new_end = self.value(format!("sub i64 {h_end}, 1"));
+        self.instruction(format!("store i64 {new_end}, ptr {heap_end_slot}, align 8"));
+        let end_ptr = self.element_pointer(element, &heap_base, &new_end);
+        let root_val = self.value(format!("load {elem_ty}, ptr {heap_base}, align {align}"));
+        let end_val = self.value(format!("load {elem_ty}, ptr {end_ptr}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {end_val}, ptr {heap_base}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {root_val}, ptr {end_ptr}, align {align}"
+        ));
+        self.emit_introsort_sift_down(
+            element,
+            &elem_ty,
+            align,
+            pred,
+            &heap_base,
+            "0",
+            &new_end,
+            &j_slot,
+            &key_slot,
+            &heap_extract_cond,
+        );
+
+        // Median-of-3 pivot selection establishing sentinels data[lo] <= pivot <= data[hi - 1].
+        self.begin(&qsort_pivot);
+        let half = self.value(format!("lshr i64 {range_len}, 1"));
+        let mid = self.value(format!("add i64 {lo}, {half}"));
+        let last = self.value(format!("sub i64 {hi}, 1"));
+        let p_lo = self.element_pointer(element, data, &lo);
+        let p_mid = self.element_pointer(element, data, &mid);
+        let p_last = self.element_pointer(element, data, &last);
+        let v_lo = self.value(format!("load {elem_ty}, ptr {p_lo}, align {align}"));
+        let v_mid = self.value(format!("load {elem_ty}, ptr {p_mid}, align {align}"));
+        let v_last = self.value(format!("load {elem_ty}, ptr {p_last}, align {align}"));
+        let c1 = self.value(format!("icmp {pred} {elem_ty} {v_mid}, {v_lo}"));
+        let a1 = self.value(format!(
+            "select i1 {c1}, {elem_ty} {v_mid}, {elem_ty} {v_lo}"
+        ));
+        let b1 = self.value(format!(
+            "select i1 {c1}, {elem_ty} {v_lo}, {elem_ty} {v_mid}"
+        ));
+        let c2 = self.value(format!("icmp {pred} {elem_ty} {v_last}, {b1}"));
+        let b2 = self.value(format!(
+            "select i1 {c2}, {elem_ty} {v_last}, {elem_ty} {b1}"
+        ));
+        let c_hi = self.value(format!(
+            "select i1 {c2}, {elem_ty} {b1}, {elem_ty} {v_last}"
+        ));
+        let c3 = self.value(format!("icmp {pred} {elem_ty} {b2}, {a1}"));
+        let c_lo = self.value(format!("select i1 {c3}, {elem_ty} {b2}, {elem_ty} {a1}"));
+        let c_mid = self.value(format!("select i1 {c3}, {elem_ty} {a1}, {elem_ty} {b2}"));
+        self.instruction(format!("store {elem_ty} {c_lo}, ptr {p_lo}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {c_mid}, ptr {p_mid}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {c_hi}, ptr {p_last}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {c_mid}, ptr {pivot_slot}, align {align}"
+        ));
+        self.instruction(format!("store i64 {lo}, ptr {i_slot}, align 8"));
+        self.instruction(format!("store i64 {last}, ptr {j_slot}, align 8"));
+        self.jump(&hoare_inc_i);
+
+        // Hoare 2-way partition with strict `<` so equal-element inputs split 50/50.
+        self.begin(&hoare_inc_i);
+        let cur_i = self.value(format!("load i64, ptr {i_slot}, align 8"));
+        let next_i = self.value(format!("add i64 {cur_i}, 1"));
+        self.instruction(format!("store i64 {next_i}, ptr {i_slot}, align 8"));
+        let pi = self.element_pointer(element, data, &next_i);
+        let vi = self.value(format!("load {elem_ty}, ptr {pi}, align {align}"));
+        let piv_i = self.value(format!("load {elem_ty}, ptr {pivot_slot}, align {align}"));
+        let keep_i = self.value(format!("icmp {pred} {elem_ty} {vi}, {piv_i}"));
+        self.branch(&keep_i, &hoare_inc_i, &hoare_dec_j);
+
+        self.begin(&hoare_dec_j);
+        let cur_j = self.value(format!("load i64, ptr {j_slot}, align 8"));
+        let next_j = self.value(format!("sub i64 {cur_j}, 1"));
+        self.instruction(format!("store i64 {next_j}, ptr {j_slot}, align 8"));
+        let pj = self.element_pointer(element, data, &next_j);
+        let vj = self.value(format!("load {elem_ty}, ptr {pj}, align {align}"));
+        let piv_j = self.value(format!("load {elem_ty}, ptr {pivot_slot}, align {align}"));
+        let keep_j = self.value(format!("icmp {pred} {elem_ty} {piv_j}, {vj}"));
+        self.branch(&keep_j, &hoare_dec_j, &hoare_check);
+
+        self.begin(&hoare_check);
+        let chk_i = self.value(format!("load i64, ptr {i_slot}, align 8"));
+        let chk_j = self.value(format!("load i64, ptr {j_slot}, align 8"));
+        let crossed = self.value(format!("icmp uge i64 {chk_i}, {chk_j}"));
+        self.branch(&crossed, &hoare_split, &hoare_swap);
+
+        self.begin(&hoare_swap);
+        let sw_pi = self.element_pointer(element, data, &chk_i);
+        let sw_pj = self.element_pointer(element, data, &chk_j);
+        let sw_vi = self.value(format!("load {elem_ty}, ptr {sw_pi}, align {align}"));
+        let sw_vj = self.value(format!("load {elem_ty}, ptr {sw_pj}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {sw_vj}, ptr {sw_pi}, align {align}"
+        ));
+        self.instruction(format!(
+            "store {elem_ty} {sw_vi}, ptr {sw_pj}, align {align}"
+        ));
+        self.jump(&hoare_inc_i);
+
+        self.begin(&hoare_split);
+        let split = self.value(format!("add i64 {chk_j}, 1"));
+        let next_depth = self.value(format!("sub i64 {depth}, 1"));
+        let left_len = self.value(format!("sub i64 {split}, {lo}"));
+        let right_len = self.value(format!("sub i64 {hi}, {split}"));
+        let left_bigger = self.value(format!("icmp ugt i64 {left_len}, {right_len}"));
+        let push_lo = self.value(format!("select i1 {left_bigger}, i64 {lo}, i64 {split}"));
+        let push_hi = self.value(format!("select i1 {left_bigger}, i64 {split}, i64 {hi}"));
+        let next_lo = self.value(format!("select i1 {left_bigger}, i64 {split}, i64 {lo}"));
+        let next_hi = self.value(format!("select i1 {left_bigger}, i64 {hi}, i64 {split}"));
+        let sp_cur = self.value(format!("load i64, ptr {sp_slot}, align 8"));
+        let push_lo_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {stack_lo}, i64 {sp_cur}"
+        ));
+        let push_hi_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {stack_hi}, i64 {sp_cur}"
+        ));
+        let push_dp_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {stack_depth}, i64 {sp_cur}"
+        ));
+        self.instruction(format!("store i64 {push_lo}, ptr {push_lo_ptr}, align 8"));
+        self.instruction(format!("store i64 {push_hi}, ptr {push_hi_ptr}, align 8"));
+        self.instruction(format!(
+            "store i64 {next_depth}, ptr {push_dp_ptr}, align 8"
+        ));
+        let sp_inc = self.value(format!("add i64 {sp_cur}, 1"));
+        self.instruction(format!("store i64 {sp_inc}, ptr {sp_slot}, align 8"));
+        self.instruction(format!("store i64 {next_lo}, ptr {lo_slot}, align 8"));
+        self.instruction(format!("store i64 {next_hi}, ptr {hi_slot}, align 8"));
+        self.instruction(format!("store i64 {next_depth}, ptr {depth_slot}, align 8"));
+        self.jump(&loop_range);
+
+        self.begin(&done_blk);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_introsort_sift_down(
+        &mut self,
+        element: &Type,
+        elem_ty: &str,
+        align: usize,
+        pred: &str,
+        base: &str,
+        root: &str,
+        end: &str,
+        cur_slot: &str,
+        val_slot: &str,
+        done_label: &str,
+    ) {
+        let root_ptr = self.element_pointer(element, base, root);
+        let root_val = self.value(format!("load {elem_ty}, ptr {root_ptr}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {root_val}, ptr {val_slot}, align {align}"
+        ));
+        self.instruction(format!("store i64 {root}, ptr {cur_slot}, align 8"));
+
+        let sift_loop = self.label();
+        let sift_has_left = self.label();
+        let sift_has_right = self.label();
+        let sift_cmp = self.label();
+        let sift_promote = self.label();
+        let sift_place = self.label();
+        self.jump(&sift_loop);
+
+        self.begin(&sift_loop);
+        let cur = self.value(format!("load i64, ptr {cur_slot}, align 8"));
+        let doubled = self.value(format!("shl i64 {cur}, 1"));
+        let left = self.value(format!("add i64 {doubled}, 1"));
+        let in_bounds = self.value(format!("icmp ult i64 {left}, {end}"));
+        self.branch(&in_bounds, &sift_has_left, &sift_place);
+
+        self.begin(&sift_has_left);
+        let left_ptr = self.element_pointer(element, base, &left);
+        let left_val = self.value(format!("load {elem_ty}, ptr {left_ptr}, align {align}"));
+        let right = self.value(format!("add i64 {left}, 1"));
+        let has_right = self.value(format!("icmp ult i64 {right}, {end}"));
+        let left_only_blk = self.block.clone();
+        self.branch(&has_right, &sift_has_right, &sift_cmp);
+
+        self.begin(&sift_has_right);
+        let right_ptr = self.element_pointer(element, base, &right);
+        let right_val = self.value(format!("load {elem_ty}, ptr {right_ptr}, align {align}"));
+        let right_bigger = self.value(format!("icmp {pred} {elem_ty} {left_val}, {right_val}"));
+        let best_r_idx = self.value(format!("select i1 {right_bigger}, i64 {right}, i64 {left}"));
+        let best_r_val = self.value(format!(
+            "select i1 {right_bigger}, {elem_ty} {right_val}, {elem_ty} {left_val}"
+        ));
+        let right_blk = self.block.clone();
+        self.jump(&sift_cmp);
+
+        self.begin(&sift_cmp);
+        let best_idx = self.value(format!(
+            "phi i64 [ {left}, %{left_only_blk} ], [ {best_r_idx}, %{right_blk} ]"
+        ));
+        let best_val = self.value(format!(
+            "phi {elem_ty} [ {left_val}, %{left_only_blk} ], [ {best_r_val}, %{right_blk} ]"
+        ));
+        let saved = self.value(format!("load {elem_ty}, ptr {val_slot}, align {align}"));
+        let need_sift = self.value(format!("icmp {pred} {elem_ty} {saved}, {best_val}"));
+        self.branch(&need_sift, &sift_promote, &sift_place);
+
+        self.begin(&sift_promote);
+        let cur_ptr = self.element_pointer(element, base, &cur);
+        self.instruction(format!(
+            "store {elem_ty} {best_val}, ptr {cur_ptr}, align {align}"
+        ));
+        self.instruction(format!("store i64 {best_idx}, ptr {cur_slot}, align 8"));
+        self.jump(&sift_loop);
+
+        self.begin(&sift_place);
+        let final_cur = self.value(format!("load i64, ptr {cur_slot}, align 8"));
+        let final_ptr = self.element_pointer(element, base, &final_cur);
+        let final_val = self.value(format!("load {elem_ty}, ptr {val_slot}, align {align}"));
+        self.instruction(format!(
+            "store {elem_ty} {final_val}, ptr {final_ptr}, align {align}"
+        ));
+        self.jump(done_label);
+    }
+
+    /// PS14 (FP-I16): LSD radix sort for `Array.sort` on 8..64-bit integers and characters.
+    /// Computes all byte-pass histograms in a single input scan, skips constant byte passes,
+    /// and uses 0 scratch buffers when <= 1 pass is active (or when falling back to introsort
+    /// below the radix threshold or for `i128`/`i128u`/`bool`).
+    fn emit_integer_radix_sort(&mut self, element: &Type, p0: &str) {
+        let in_data = self.value(format!("extractvalue %tz.array {p0}, 0"));
+        let length = self.value(format!("extractvalue %tz.array {p0}, 1"));
+        let radix_spec = match *element {
+            Type::Integer(bits @ (8 | 16 | 32 | 64), signed) => Some((bits, signed)),
+            Type::Char => Some((16, false)),
+            Type::Utf8Char => Some((32, false)),
+            _ => None,
+        };
+        let Some((bits, signed)) = radix_spec else {
+            let (out_arr, out_data) = self.allocate_array(element, &length);
+            self.vector_copy_slots(element, &out_data, &in_data, &length, false);
+            self.emit_integer_introsort_in_place(element, &out_data, &length);
+            self.instruction(format!("ret %tz.array {out_arr}"));
+            return;
+        };
+
+        let elem_ty = self.ty(element);
+        let align = layout_bound(element, self.module, true).1.max(1);
+        let passes = usize::from(bits / 8);
+        let threshold: u64 = if passes <= 2 { 128 } else { 256 };
+
+        let hist = self.fresh();
+        let active = self.fresh();
+        let active_count = self.fresh();
+        let r_idx = self.fresh();
+        let b_idx = self.fresh();
+        let sum_slot = self.fresh();
+        let src_slot = self.fresh();
+        let dst_slot = self.fresh();
+        let k_slot = self.fresh();
+        self.allocas.push(format!(
+            "{hist} = alloca [{} x i64], align 16",
+            passes * 256
+        ));
+        self.allocas
+            .push(format!("{active} = alloca [8 x i64], align 16"));
+        self.allocas
+            .push(format!("{active_count} = alloca i64, align 8"));
+        self.allocas.push(format!("{r_idx} = alloca i64, align 8"));
+        self.allocas.push(format!("{b_idx} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{sum_slot} = alloca i64, align 8"));
+        self.allocas
+            .push(format!("{src_slot} = alloca ptr, align 8"));
+        self.allocas
+            .push(format!("{dst_slot} = alloca ptr, align 8"));
+        self.allocas.push(format!("{k_slot} = alloca i64, align 8"));
+
+        let small_blk = self.label();
+        let radix_blk = self.label();
+        let is_small = self.value(format!("icmp ult i64 {length}, {threshold}"));
+        self.branch(&is_small, &small_blk, &radix_blk);
+
+        // Small-array path: 1 output allocation + 0-alloc in-place introsort.
+        self.begin(&small_blk);
+        let (small_arr, small_data) = self.allocate_array(element, &length);
+        self.vector_copy_slots(element, &small_data, &in_data, &length, false);
+        self.emit_integer_introsort_in_place(element, &small_data, &length);
+        self.instruction(format!("ret %tz.array {small_arr}"));
+
+        // Radix path (length >= threshold >= 128).
+        self.begin(&radix_blk);
+        let hist_bytes = (passes * 256 * 8).to_string();
+        self.memset_bytes(&hist, "0", &hist_bytes);
+        self.instruction(format!("store i64 0, ptr {r_idx}, align 8"));
+
+        let hist_cond = self.label();
+        let hist_body = self.label();
+        let hist_done = self.label();
+        self.jump(&hist_cond);
+
+        self.begin(&hist_cond);
+        let hi_i = self.value(format!("load i64, ptr {r_idx}, align 8"));
+        let hi_more = self.value(format!("icmp ult i64 {hi_i}, {length}"));
+        self.branch(&hi_more, &hist_body, &hist_done);
+
+        self.begin(&hist_body);
+        let in_ptr = self.element_pointer(element, &in_data, &hi_i);
+        let val = self.value(format!("load {elem_ty}, ptr {in_ptr}, align {align}"));
+        for p in 0..passes {
+            let bucket = self.emit_radix_bucket(&elem_ty, bits, signed, p, passes, &val);
+            let slot_idx = if p == 0 {
+                bucket
+            } else {
+                self.value(format!("add i64 {bucket}, {}", p * 256))
+            };
+            let slot_ptr = self.value(format!(
+                "getelementptr inbounds i64, ptr {hist}, i64 {slot_idx}"
+            ));
+            let count = self.value(format!("load i64, ptr {slot_ptr}, align 8"));
+            let next_count = self.value(format!("add i64 {count}, 1"));
+            self.instruction(format!("store i64 {next_count}, ptr {slot_ptr}, align 8"));
+        }
+        let hi_next = self.value(format!("add i64 {hi_i}, 1"));
+        self.instruction(format!("store i64 {hi_next}, ptr {r_idx}, align 8"));
+        self.jump(&hist_cond);
+
+        // Identify non-trivial passes and convert their histograms to exclusive prefix sums.
+        self.begin(&hist_done);
+        self.instruction(format!("store i64 0, ptr {active_count}, align 8"));
+        let first_val = self.value(format!("load {elem_ty}, ptr {in_data}, align {align}"));
+        for p in 0..passes {
+            let fb = self.emit_radix_bucket(&elem_ty, bits, signed, p, passes, &first_val);
+            let fb_idx = if p == 0 {
+                fb
+            } else {
+                self.value(format!("add i64 {fb}, {}", p * 256))
+            };
+            let fb_ptr = self.value(format!(
+                "getelementptr inbounds i64, ptr {hist}, i64 {fb_idx}"
+            ));
+            let fb_cnt = self.value(format!("load i64, ptr {fb_ptr}, align 8"));
+            let trivial_pass = self.value(format!("icmp eq i64 {fb_cnt}, {length}"));
+            let p_prefix = self.label();
+            let p_loop = self.label();
+            let p_body = self.label();
+            let p_record = self.label();
+            let p_next = self.label();
+            self.branch(&trivial_pass, &p_next, &p_prefix);
+
+            self.begin(&p_prefix);
+            self.instruction(format!("store i64 0, ptr {b_idx}, align 8"));
+            self.instruction(format!("store i64 0, ptr {sum_slot}, align 8"));
+            self.jump(&p_loop);
+
+            self.begin(&p_loop);
+            let b = self.value(format!("load i64, ptr {b_idx}, align 8"));
+            let more_b = self.value(format!("icmp ult i64 {b}, 256"));
+            self.branch(&more_b, &p_body, &p_record);
+
+            self.begin(&p_body);
+            let idx = if p == 0 {
+                b.clone()
+            } else {
+                self.value(format!("add i64 {b}, {}", p * 256))
+            };
+            let ptr = self.value(format!("getelementptr inbounds i64, ptr {hist}, i64 {idx}"));
+            let cnt = self.value(format!("load i64, ptr {ptr}, align 8"));
+            let acc = self.value(format!("load i64, ptr {sum_slot}, align 8"));
+            self.instruction(format!("store i64 {acc}, ptr {ptr}, align 8"));
+            let next_acc = self.value(format!("add i64 {acc}, {cnt}"));
+            self.instruction(format!("store i64 {next_acc}, ptr {sum_slot}, align 8"));
+            let next_b = self.value(format!("add i64 {b}, 1"));
+            self.instruction(format!("store i64 {next_b}, ptr {b_idx}, align 8"));
+            self.jump(&p_loop);
+
+            self.begin(&p_record);
+            let ac = self.value(format!("load i64, ptr {active_count}, align 8"));
+            let ac_ptr = self.value(format!(
+                "getelementptr inbounds i64, ptr {active}, i64 {ac}"
+            ));
+            self.instruction(format!("store i64 {p}, ptr {ac_ptr}, align 8"));
+            let ac_next = self.value(format!("add i64 {ac}, 1"));
+            self.instruction(format!("store i64 {ac_next}, ptr {active_count}, align 8"));
+            self.jump(&p_next);
+
+            self.begin(&p_next);
+        }
+
+        let ac_total = self.value(format!("load i64, ptr {active_count}, align 8"));
+        let all_equal_blk = self.label();
+        let non_const_blk = self.label();
+        let is_zero_ac = self.value(format!("icmp eq i64 {ac_total}, 0"));
+        self.branch(&is_zero_ac, &all_equal_blk, &non_const_blk);
+
+        // 0 active passes: all elements are identical, copy input once.
+        self.begin(&all_equal_blk);
+        let (eq_arr, eq_data) = self.allocate_array(element, &length);
+        self.vector_copy_slots(element, &eq_data, &in_data, &length, false);
+        self.instruction(format!("ret %tz.array {eq_arr}"));
+
+        self.begin(&non_const_blk);
+        if passes == 1 {
+            let (out_arr, out_data) = self.allocate_array(element, &length);
+            self.emit_radix_scatter(
+                element, &elem_ty, align, bits, signed, passes, &hist, &in_data, &out_data,
+                &length, "0", &r_idx,
+            );
+            self.instruction(format!("ret %tz.array {out_arr}"));
+            return;
+        }
+
+        let one_pass_blk = self.label();
+        let multi_pass_blk = self.label();
+        let is_one_ac = self.value(format!("icmp eq i64 {ac_total}, 1"));
+        self.branch(&is_one_ac, &one_pass_blk, &multi_pass_blk);
+
+        // 1 active pass: 1 output allocation, 0 scratch allocations.
+        self.begin(&one_pass_blk);
+        let (one_arr, one_data) = self.allocate_array(element, &length);
+        let p_only = self.value(format!("load i64, ptr {active}, align 8"));
+        self.emit_radix_scatter(
+            element, &elem_ty, align, bits, signed, passes, &hist, &in_data, &one_data, &length,
+            &p_only, &r_idx,
+        );
+        self.instruction(format!("ret %tz.array {one_arr}"));
+
+        // >= 2 active passes: allocate output + scratch, ping-pong so final pass lands in output.
+        self.begin(&multi_pass_blk);
+        let (out_arr, out_data) = self.allocate_array(element, &length);
+        let (_, tmp_data) = self.allocate_array(element, &length);
+        let odd_bit = self.value(format!("and i64 {ac_total}, 1"));
+        let is_odd = self.value(format!("icmp ne i64 {odd_bit}, 0"));
+        let first_dst = self.value(format!(
+            "select i1 {is_odd}, ptr {out_data}, ptr {tmp_data}"
+        ));
+        let next_dst = self.value(format!(
+            "select i1 {is_odd}, ptr {tmp_data}, ptr {out_data}"
+        ));
+        let p_first = self.value(format!("load i64, ptr {active}, align 8"));
+        self.emit_radix_scatter(
+            element, &elem_ty, align, bits, signed, passes, &hist, &in_data, &first_dst, &length,
+            &p_first, &r_idx,
+        );
+        self.instruction(format!("store ptr {first_dst}, ptr {src_slot}, align 8"));
+        self.instruction(format!("store ptr {next_dst}, ptr {dst_slot}, align 8"));
+        self.instruction(format!("store i64 1, ptr {k_slot}, align 8"));
+
+        let pass_cond = self.label();
+        let pass_body = self.label();
+        let pass_done = self.label();
+        self.jump(&pass_cond);
+
+        self.begin(&pass_cond);
+        let cur_k = self.value(format!("load i64, ptr {k_slot}, align 8"));
+        let more_k = self.value(format!("icmp ult i64 {cur_k}, {ac_total}"));
+        self.branch(&more_k, &pass_body, &pass_done);
+
+        self.begin(&pass_body);
+        let cur_src = self.value(format!("load ptr, ptr {src_slot}, align 8"));
+        let cur_dst = self.value(format!("load ptr, ptr {dst_slot}, align 8"));
+        let p_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {active}, i64 {cur_k}"
+        ));
+        let p_dyn = self.value(format!("load i64, ptr {p_ptr}, align 8"));
+        self.emit_radix_scatter(
+            element, &elem_ty, align, bits, signed, passes, &hist, &cur_src, &cur_dst, &length,
+            &p_dyn, &r_idx,
+        );
+        self.instruction(format!("store ptr {cur_dst}, ptr {src_slot}, align 8"));
+        self.instruction(format!("store ptr {cur_src}, ptr {dst_slot}, align 8"));
+        let next_k = self.value(format!("add i64 {cur_k}, 1"));
+        self.instruction(format!("store i64 {next_k}, ptr {k_slot}, align 8"));
+        self.jump(&pass_cond);
+
+        self.begin(&pass_done);
+        self.instruction(format!("call void @tz.free(ptr {tmp_data})"));
+        self.instruction(format!("ret %tz.array {out_arr}"));
+    }
+
+    fn emit_radix_bucket(
+        &mut self,
+        elem_ty: &str,
+        bits: u16,
+        signed: bool,
+        pass: usize,
+        passes: usize,
+        val: &str,
+    ) -> String {
+        let shifted = if pass == 0 {
+            val.to_owned()
+        } else {
+            self.value(format!("lshr {elem_ty} {val}, {}", pass * 8))
+        };
+        let wide = if bits == 64 {
+            shifted
+        } else {
+            self.value(format!("zext {elem_ty} {shifted} to i64"))
+        };
+        let masked = if bits == 8 {
+            wide
+        } else {
+            self.value(format!("and i64 {wide}, 255"))
+        };
+        if signed && pass == passes - 1 {
+            self.value(format!("xor i64 {masked}, 128"))
+        } else {
+            masked
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_radix_scatter(
+        &mut self,
+        element: &Type,
+        elem_ty: &str,
+        align: usize,
+        bits: u16,
+        signed: bool,
+        passes: usize,
+        hist: &str,
+        src: &str,
+        dst: &str,
+        length: &str,
+        pass_val: &str,
+        idx_slot: &str,
+    ) {
+        let base_off = self.value(format!("shl i64 {pass_val}, 8"));
+        let hist_base = self.value(format!(
+            "getelementptr inbounds i64, ptr {hist}, i64 {base_off}"
+        ));
+        let shift_i64 = self.value(format!("shl i64 {pass_val}, 3"));
+        let shift_ty = if bits == 8 {
+            String::new()
+        } else if bits == 64 {
+            shift_i64
+        } else {
+            self.value(format!("trunc i64 {shift_i64} to {elem_ty}"))
+        };
+        let flip = if signed {
+            let is_top = self.value(format!("icmp eq i64 {pass_val}, {}", passes - 1));
+            Some(self.value(format!("select i1 {is_top}, i64 128, i64 0")))
+        } else {
+            None
+        };
+
+        self.instruction(format!("store i64 0, ptr {idx_slot}, align 8"));
+        let sc_cond = self.label();
+        let sc_body = self.label();
+        let sc_done = self.label();
+        self.jump(&sc_cond);
+
+        self.begin(&sc_cond);
+        let i = self.value(format!("load i64, ptr {idx_slot}, align 8"));
+        let more = self.value(format!("icmp ult i64 {i}, {length}"));
+        self.branch(&more, &sc_body, &sc_done);
+
+        self.begin(&sc_body);
+        let src_ptr = self.element_pointer(element, src, &i);
+        let val = self.value(format!("load {elem_ty}, ptr {src_ptr}, align {align}"));
+        let shifted = if bits == 8 {
+            val.clone()
+        } else {
+            self.value(format!("lshr {elem_ty} {val}, {shift_ty}"))
+        };
+        let wide = if bits == 64 {
+            shifted
+        } else {
+            self.value(format!("zext {elem_ty} {shifted} to i64"))
+        };
+        let masked = if bits == 8 {
+            wide
+        } else {
+            self.value(format!("and i64 {wide}, 255"))
+        };
+        let bucket = match &flip {
+            Some(f) => self.value(format!("xor i64 {masked}, {f}")),
+            None => masked,
+        };
+        let pos_ptr = self.value(format!(
+            "getelementptr inbounds i64, ptr {hist_base}, i64 {bucket}"
+        ));
+        let pos = self.value(format!("load i64, ptr {pos_ptr}, align 8"));
+        let next_pos = self.value(format!("add i64 {pos}, 1"));
+        self.instruction(format!("store i64 {next_pos}, ptr {pos_ptr}, align 8"));
+        let dst_ptr = self.element_pointer(element, dst, &pos);
+        self.instruction(format!(
+            "store {elem_ty} {val}, ptr {dst_ptr}, align {align}"
+        ));
+        let next_i = self.value(format!("add i64 {i}, 1"));
+        self.instruction(format!("store i64 {next_i}, ptr {idx_slot}, align 8"));
+        self.jump(&sc_cond);
+
+        self.begin(&sc_done);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::llvm) enum ArraySortKind {
+    IntrosortMut,
+    RadixSort,
+}
+
+/// PS14 (FP-I15 / FP-I16): returns whether `function` is `Array.sort_mut` or `Array.sort`
+/// specialized to a total-order primitive type whose equal values are bit-identical
+/// (`i8`..`i128`, `i8u`..`i128u`, `bool`, `char`, `utf8char`). Floating-point types and compound
+/// types stay on the stable merge paths so `-0.0`/`+0.0`, `NaN`, and stability are preserved.
+pub(in crate::llvm) fn array_sort_specialization(
+    function: &CheckedFunction,
+) -> Option<(ArraySortKind, Type)> {
+    if function.origin.module != ModuleOrigin::Std || function.module != "Array" {
+        return None;
+    }
+    let base = function.name.split(".$mono.").next()?;
+    let (kind, element) = match (base, function.signature.parameters.as_slice()) {
+        ("sort_mut", [Type::Reference(inner, true)]) if function.signature.result == Type::Unit => {
+            let Type::ArrayView(element) = inner.as_ref() else {
+                return None;
+            };
+            (ArraySortKind::IntrosortMut, element.as_ref())
+        }
+        ("sort", [Type::Reference(inner, false)]) => {
+            let Type::Array(element) = inner.as_ref() else {
+                return None;
+            };
+            if function.signature.result != Type::Array(Box::new(element.as_ref().clone())) {
+                return None;
+            }
+            (ArraySortKind::RadixSort, element.as_ref())
+        }
+        _ => return None,
+    };
+    if matches!(
+        element,
+        Type::Integer(8 | 16 | 32 | 64 | 128, _) | Type::Bool | Type::Char | Type::Utf8Char
+    ) {
+        Some((kind, element.clone()))
+    } else {
+        None
+    }
 }
 
 pub(in crate::llvm) fn emit_character_conversion(

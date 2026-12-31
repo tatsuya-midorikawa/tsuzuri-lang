@@ -659,6 +659,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/llvm/emitter_builtins.rs",
+        function: "array_sort_specialization",
+        kinds: "K1 K3",
+        names: &["Array"],
+        class: Class::Kept(SEMANTICS),
+    },
+    Entry {
+        file: "src/llvm/emitter_builtins.rs",
         function: "emit_character_conversion",
         kinds: "K6",
         names: &["None", "Some"],
