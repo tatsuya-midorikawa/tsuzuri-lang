@@ -6366,8 +6366,9 @@ fn emit_program_sections_direct(
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     // Apply the same builder lowering to structured-section codegen-unit emission as
     // `emit_program_tracked_with_reachability`.
+    let hosted = drop_undisplayed_result(module, entry);
     let (inlined_module, tail_groups) =
-        lower_std_builders(module, instrumentation, wasm, FUSION_ROUNDS);
+        lower_std_builders(&hosted, instrumentation, wasm, FUSION_ROUNDS);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(
