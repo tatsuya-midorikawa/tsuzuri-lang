@@ -2300,3 +2300,276 @@ export def chain_sum :: ref [i64] -> ref [i64] -> i64 = \a b ->
         assert_eq!(ir1, ir2, "deterministic PS10 chain IR (wasm={wasm})");
     }
 }
+
+#[test]
+fn c27_seq_terminals_iter_adapters_reductions_and_zero_alloc_window_views() {
+    use tsuzuri::diagnostic::DiagnosticKind;
+
+    let source = r#"
+test "C27 Phase 1: Seq.fold, Seq.each, Seq.take, Seq.any, and Seq.find" =
+    let inf = \() -> Seq.unfold (\n -> Maybe.Some (n, n + 1)) 0
+    let finite = \() -> Seq.unfold (\n -> if n < 6 then Maybe.Some (n, n + 1) else Maybe.None) 1
+
+    let taken = inf () |> Seq.take 5 |> Seq.to_array
+    let taken_zero = inf () |> Seq.take 0 |> Seq.to_array
+    let taken_neg = inf () |> Seq.take (-3) |> Seq.to_array
+    let taken_more = finite () |> Seq.take 20 |> Seq.to_array
+    let folded = finite () |> Seq.fold (\acc x -> acc * 10 + x) 0
+    let any_inf = inf () |> Seq.any (\x -> deref x == 7)
+    let any_miss = finite () |> Seq.any (\x -> deref x > 99)
+    let found_inf = inf () |> Seq.find (\x -> deref x > 10 && deref x % 3 == 0) |> Maybe.or (-1)
+    let found_miss = finite () |> Seq.find (\x -> deref x > 99) |> Maybe.or (-1)
+
+    let mut each_sum = 0
+    finite () |> Seq.each (\x -> each_sum += x * 2)
+
+    // GB52: reference elements and function elements in Seq terminals.
+    let words = ["aa", "bbb", "cccc"]
+    let ref_len = Array.to_seqr words |> Seq.fold (\acc s -> acc + s.length) 0
+    let ref_found = Array.to_seqr words |> Seq.find (\s -> s.length == 3) |> Maybe.map (\s -> s.length) |> Maybe.or 0
+    let fn_seq = Seq.once (\x -> x + 10)
+    let fn_val = fn_seq |> Seq.fold (\acc f -> f acc) 5
+
+    // Owned strings drop cleanly on early short-circuit in Seq.take / Seq.any / Seq.find.
+    let mark = Alloc.snapshot ()
+    let _hit = Seq.unfold (\n -> Maybe.Some ($"val-{n}", n + 1)) 0 |> Seq.any (\s -> s.length > 5)
+    let _t = Seq.unfold (\n -> Maybe.Some ($"val-{n}", n + 1)) 0 |> Seq.take 3 |> Seq.fold (\acc s -> acc + s.length) 0
+    let used = Alloc.since mark
+
+    Test.is_true (
+        taken == [0, 1, 2, 3, 4]
+        && taken_zero.length == 0
+        && taken_neg.length == 0
+        && taken_more == [1, 2, 3, 4, 5]
+        && folded == 12345
+        && any_inf && !any_miss
+        && found_inf == 12 && found_miss == -1
+        && each_sum == 30
+        && ref_len == 9 && ref_found == 3 && fn_val == 15
+        && used.allocs == used.frees
+    )
+
+test "C27 Phase 2: Iter.take_while, skip_while, flat_map, and scan" =
+    let xs = [1, 2, 5, 2, 1]
+    let tw = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.take_while (\x -> deref x < 4) |> Iter.to_array
+    let sw = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.skip_while (\x -> deref x < 4) |> Iter.to_array
+
+    // take_while must stay fused after returning None.
+    let polls = Atomic.create 0
+    let polls_ref = ref polls
+    let mut tw_it = Iter.range 0 10
+        |> Iter.map (\x -> { let _ = Atomic.fetch_add polls_ref 1; x })
+        |> Iter.take_while (\x -> deref x < 2)
+    let a = Iter.next tw_it |> Maybe.or (-1)
+    let b = Iter.next tw_it |> Maybe.or (-1)
+    let c = Iter.next tw_it |> Maybe.is_none
+    let d = Iter.next tw_it |> Maybe.is_none
+
+    let fm = Iter.range 0 4 |> Iter.flat_map (\n -> Iter.range 0 n) |> Iter.to_array
+    let fm_take = Iter.range 1 10 |> Iter.flat_map (\n -> Iter.range 0 n) |> Iter.take 5 |> Iter.to_array
+    let fm_mark = Alloc.snapshot ()
+    let fm_sum = Iter.range 0 20 |> Iter.flat_map (\n -> Iter.range 0 n) |> Iter.fold (\acc x -> acc + x) 0
+    let fm_used = Alloc.since fm_mark
+
+    let sc = Iter.range 1 4 |> Iter.scan (\acc x -> acc + x) 0 |> Iter.to_array
+    let empty_it: Iter.EmptyIter<i64> = Iter.empty()
+    let sc_empty = empty_it |> Iter.scan (\acc x -> acc + x) 7 |> Iter.to_array
+    let arr_sc = Array.scan (\acc x -> acc + x) 0 [1, 2, 3]
+
+    Test.is_true (
+        tw == [1, 2]
+        && sw == [5, 2, 1]
+        && a == 0 && b == 1 && c && d && Atomic.load polls == 3
+        && fm == [0, 0, 1, 0, 1, 2]
+        && fm_take == [0, 0, 1, 0, 1]
+        && fm_sum == 1140 && fm_used.allocs == 0
+        && sc == arr_sc && sc_empty == [7]
+    )
+
+test "C27 Phase 2: Iter.windows zero-alloc views match Array.windowed" =
+    let xs = Array.init 64 (\i -> i * 3 + 1)
+    let empty: [i64] = []
+
+    let mark = Alloc.snapshot ()
+    let win_sum = Iter.windows 2 xs |> Iter.fold (\acc w -> acc + w[0] * 7 + w[1]) 0
+    let win_eq_len = Iter.windows 64 xs |> Iter.count
+    let win_too_big = Iter.windows 65 xs |> Iter.count
+    let win_empty = Iter.windows 2 empty |> Iter.count
+    let used = Alloc.since mark
+
+    let ref_win_sum = Array.windowed 2 xs |> Array.foldr (\acc w -> acc + w[0] * 7 + w[1]) 0
+
+    Test.is_true (
+        win_sum == ref_win_sum
+        && win_eq_len == 1 && win_too_big == 0 && win_empty == 0
+        && used.allocs == 0 && used.bytes == 0
+    )
+
+test "C27 Phase 2: Iter.windows on non-Copy strings zero-alloc" =
+    let words = ["one", "two", "three", "four", "five"]
+    let mark = Alloc.snapshot ()
+    let win_words = Iter.windows 2 words |> Iter.fold (\acc w -> acc + w[0].length + w[1].length) 0
+    let used = Alloc.since mark
+    Test.is_true (win_words == 31 && used.allocs == 0 && used.bytes == 0)
+
+test "C27 Phase 2: Iter.chunks zero-alloc views match Array.chunk_by_size" =
+    let xs = Array.init 64 (\i -> i * 3 + 1)
+    let empty: [i64] = []
+    let words = ["one", "two", "three", "four", "five"]
+
+    let mark = Alloc.snapshot ()
+    let chunk_sum = Iter.chunks 5 xs |> Iter.fold (\acc c -> acc + c.length * 100 + c[0] + c[c.length - 1]) 0
+    let chunk_big = Iter.chunks 100 xs |> Iter.count
+    let chunk_empty = Iter.chunks 3 empty |> Iter.count
+    let chunk_words = Iter.chunks 2 words |> Iter.count
+    let used = Alloc.since mark
+
+    let ref_chunk_sum = Array.chunk_by_size 5 xs |> Array.foldr (\acc c -> acc + c.length * 100 + c[0] + c[c.length - 1]) 0
+
+    Test.is_true (
+        chunk_sum == ref_chunk_sum
+        && chunk_big == 1 && chunk_empty == 0 && chunk_words == 3
+        && used.allocs == 0 && used.bytes == 0
+    )
+
+test "C27 Phase 2: Iter.sum, Iter.min, Iter.max, and Iter.reduce" =
+    let xs = [4, 1, 9, 1, 5]
+    let fs = [10000000000000000.0, 1.0, 1.0, -10000000000000000.0]
+    let words = ["beta", "alpha", "gamma"]
+    let empty_i: Iter.EmptyIter<i64> = Iter.empty()
+    let empty_min: Iter.EmptyIter<i64> = Iter.empty()
+    let empty_max: Iter.EmptyIter<i64> = Iter.empty()
+    let empty_red: Iter.EmptyIter<i64> = Iter.empty()
+
+    let mark = Alloc.snapshot ()
+    let s_i = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.sum
+    let s_empty = Iter.sum empty_i
+    let s_f = Iter.slice fs |> Iter.map (\x -> deref x) |> Iter.sum
+    let arr_s_f = Array.sum fs
+    let mn = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.min |> Maybe.or (-1)
+    let mx = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.max |> Maybe.or (-1)
+    let mn_e = Iter.min empty_min |> Maybe.is_none
+    let mx_e = Iter.max empty_max |> Maybe.is_none
+    let red = Iter.range 1 5 |> Iter.reduce (\acc x -> acc - x) |> Maybe.or 0
+    let red_one = Iter.once 42 |> Iter.reduce (\acc x -> acc + x) |> Maybe.or 0
+    let red_e = Iter.reduce (\acc x -> acc + x) empty_red |> Maybe.is_none
+    let used = Alloc.since mark
+
+    // Non-Copy Ord<string> works with min/max without Copy bound, and borrowed ref string works with take_while/skip_while.
+    let tw_words = Iter.slice words |> Iter.take_while (\r -> (deref r).length >= 4) |> Iter.count
+    let sw_words = Iter.slice words |> Iter.skip_while (\r -> (deref r).length < 5) |> Iter.count
+    let mut wv1 = Vec.of_array ["beta", "alpha", "gamma"]
+    let mut wv2 = Vec.of_array ["beta", "alpha", "gamma"]
+    let mn_str = Iter.drain_back wv1 |> Iter.min |> Maybe.or ""
+    let mx_str = Iter.drain_back wv2 |> Iter.max |> Maybe.or ""
+
+    // GB52: function elements in Iter.reduce.
+    let composed = Iter.range 0 3
+        |> Iter.map (\i -> if i == 0 then (\x -> x + 1) elif i == 1 then (\x -> x * 2) else (\x -> x + 3))
+        |> Iter.reduce (\f g -> \x -> g (f x))
+    let f_res = match composed with
+        | Maybe.Some h -> h 4
+        | Maybe.None -> -1
+
+    Test.is_true (
+        s_i == 20 && s_empty == 0 && s_f == arr_s_f
+        && mn == 1 && mx == 9 && mn_e && mx_e
+        && red == -8 && red_one == 42 && red_e
+        && used.allocs == 0
+        && tw_words == 3 && sw_words == 2
+        && mn_str == "alpha" && mx_str == "gamma"
+        && f_res == 13
+    )
+"#;
+    run_native_and_wasm(source, 6);
+
+    // GE03 opacity (E1022) for all 6 new Iter records.
+    for (label, bad_src) in [
+        (
+            "Iter.Windows field",
+            "let xs = [1, 2, 3]\nlet w = Iter.windows 2 xs\nw.size",
+        ),
+        (
+            "Iter.Chunks field",
+            "let xs = [1, 2, 3]\nlet c = Iter.chunks 2 xs\nc.size",
+        ),
+        (
+            "Iter.TakeWhile field",
+            "let it = Iter.range 0 5 |> Iter.take_while (\\x -> deref x < 3)\nit.done",
+        ),
+        (
+            "Iter.SkipWhile field",
+            "let it = Iter.range 0 5 |> Iter.skip_while (\\x -> deref x < 3)\nit.skipping",
+        ),
+        (
+            "Iter.FlatMap field",
+            "let it = Iter.range 0 3 |> Iter.flat_map (\\n -> Iter.range 0 n)\nit.current",
+        ),
+        (
+            "Iter.Scan field",
+            "let it = Iter.range 0 3 |> Iter.scan (\\a x -> a + x) 0\nit.started",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(bad_src, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(&format!("{label} must fail with E1022"));
+        assert_eq!(err.code, "E1022", "{label}: {}: {}", err.code, err.message);
+        assert_eq!(
+            err.kind,
+            Some(DiagnosticKind::OpaqueTypeRepresentation.id()),
+            "{label}: {:?}",
+            err.kind
+        );
+    }
+
+    // Borrow/escape safety for Iter.windows and Iter.chunks (E1013 / E1014).
+    for (label, bad_src, code) in [
+        (
+            "windows escape",
+            "def bad :: unit -> Iter.Windows<i64> = \\() -> { let xs = [1, 2, 3]; Iter.windows 2 xs }\n0",
+            "E1013",
+        ),
+        (
+            "chunks escape",
+            "def bad :: unit -> Iter.Chunks<i64> = \\() -> { let xs = [1, 2, 3]; Iter.chunks 2 xs }\n0",
+            "E1013",
+        ),
+        (
+            "windows mutate while borrowed",
+            "let mut xs = [1, 2, 3]\nlet mut w = Iter.windows 2 xs\nxs[0] = 9\nIter.count w",
+            "E1014",
+        ),
+        (
+            "Seq.take rejects Rc<i64> (GC79)",
+            "let s = Seq.once (Rc.new 7) |> Seq.take 1\nSeq.fold (\\acc r -> acc + Rc.strong_count r) 0 s",
+            "E1005",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(bad_src, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(&format!("{label} must fail with {code}"));
+        assert_eq!(err.code, code, "{label}: {}: {}", err.code, err.message);
+    }
+
+    // Trap verification for Iter.windows 0 and Iter.chunks 0.
+    for bad_view in [
+        "test \"windows 0 traps\" =\n    let xs = [1, 2, 3]\n    Test.is_true (Iter.count (Iter.windows 0 xs) == 0)",
+        "test \"windows -1 traps\" =\n    let xs = [1, 2, 3]\n    Test.is_true (Iter.count (Iter.windows (-1) xs) == 0)",
+        "test \"chunks 0 traps\" =\n    let xs = [1, 2, 3]\n    Test.is_true (Iter.count (Iter.chunks 0 xs) == 0)",
+        "test \"chunks -2 traps\" =\n    let xs = [1, 2, 3]\n    Test.is_true (Iter.count (Iter.chunks (-2) xs) == 0)",
+    ] {
+        let m = tsuzuri::analyze_with_edition(bad_view, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|e| panic!("{bad_view}\n{}: {}", e.code, e.message));
+        let report = tsuzuri::driver::run_tests(
+            &m,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.results[0].failure.is_some(),
+            "expected trap for: {bad_view}"
+        );
+    }
+}

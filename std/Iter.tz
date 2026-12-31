@@ -42,6 +42,18 @@ record SliceIter<'a> { r } {
     index: i64
 }
 
+record Windows<'a> { r } {
+    items: ref { r } ['a],
+    size: i64,
+    index: i64
+}
+
+record Chunks<'a> { r } {
+    items: ref { r } ['a],
+    size: i64,
+    index: i64
+}
+
 record DrainBack<'a> { r } {
     values: ref mut { r } Vec<'a>
 }
@@ -148,6 +160,31 @@ record Zip<'first, 'it> {
     second: 'it
 }
 
+record TakeWhile<'it, 'a> {
+    inner: 'it,
+    predicate: ref 'a -> bool,
+    done: bool
+}
+
+record SkipWhile<'it, 'a> {
+    inner: 'it,
+    predicate: ref 'a -> bool,
+    skipping: bool
+}
+
+record FlatMap<'it, 'a, 'inner> {
+    inner: 'it,
+    transform: 'a -> 'inner,
+    current: Maybe<'inner>
+}
+
+record Scan<'it, 'state, 'a> {
+    inner: 'it,
+    state: 'state,
+    folder: 'state -> 'a -> 'state,
+    started: bool
+}
+
 instance Iterator<EmptyIter<'a>, 'a> {
     fn next _self = Maybe.None
 }
@@ -183,6 +220,29 @@ instance Iterator<SliceIter<'a>, ref 'a> {
         if i >= 0 && i < self.items.length then
             self.index = i + 1
             Maybe.Some (ref self.items[i])
+        else Maybe.None
+}
+
+instance Iterator<Windows<'a>, ref ['a]> {
+    fn next self =
+        let i = self.index
+        let n = self.items.length
+        let size = self.size
+        if i >= 0 && size > 0 && i <= n - size then
+            self.index = i + 1
+            Maybe.Some (ref self.items[i ..< i + size])
+        else Maybe.None
+}
+
+instance Iterator<Chunks<'a>, ref ['a]> {
+    fn next self =
+        let i = self.index
+        let n = self.items.length
+        let size = self.size
+        if i >= 0 && i < n && size > 0 then
+            let end = if n - i < size then n else i + size
+            self.index = end
+            Maybe.Some (ref self.items[i ..< end])
         else Maybe.None
 }
 
@@ -534,6 +594,86 @@ instance (Iterator<'first, 'a>, Iterator<'it, 'b>) => Iterator<Zip<'first, 'it>,
         | Step.Done -> Step.Done
 }
 
+instance Iterator<'it, 'a> => Iterator<TakeWhile<'it, 'a>, 'a> {
+    fn next self = __next_from_step self
+    fn __step self =
+        if self.done then Step.Done
+        else
+            match Iterator.__step self.inner with
+            | Step.Yield item ->
+                if self.predicate (ref item) then Step.Yield item
+                else
+                    self.done = true
+                    Step.Done
+            | Step.Skipped -> Step.Skipped
+            | Step.Done ->
+                self.done = true
+                Step.Done
+}
+
+instance Iterator<'it, 'a> => Iterator<SkipWhile<'it, 'a>, 'a> {
+    fn next self = __next_from_step self
+    fn __step self =
+        if self.skipping then
+            match Iterator.__step self.inner with
+            | Step.Yield item ->
+                if self.predicate (ref item) then Step.Skipped
+                else
+                    self.skipping = false
+                    Step.Yield item
+            | Step.Skipped -> Step.Skipped
+            | Step.Done ->
+                self.skipping = false
+                Step.Done
+        else Iterator.__step self.inner
+}
+
+instance (Iterator<'it, 'a>, Iterator<'inner, 'b>) => Iterator<FlatMap<'it, 'a, 'inner>, 'b> {
+    fn next self = __next_from_step self
+    fn __step self =
+        match ref mut self.current with
+        | Maybe.Some cur ->
+            match Iterator.__step cur with
+            | Step.Yield item -> Step.Yield item
+            | Step.Skipped -> Step.Skipped
+            | Step.Done ->
+                self.current = Maybe.None
+                Step.Skipped
+        | Maybe.None ->
+            match Iterator.__step self.inner with
+            | Step.Yield item ->
+                self.current = Maybe.Some (self.transform item)
+                Step.Skipped
+            | Step.Skipped -> Step.Skipped
+            | Step.Done -> Step.Done
+}
+
+instance (Iterator<'it, 'a>, Copy<'state>) => Iterator<Scan<'it, 'state, 'a>, 'state> {
+    fn next self =
+        if !self.started then
+            self.started = true
+            Maybe.Some self.state
+        else
+            match Iterator.next self.inner with
+            | Maybe.Some item ->
+                let next_state = self.folder self.state item
+                self.state = next_state
+                Maybe.Some next_state
+            | Maybe.None -> Maybe.None
+    fn __step self =
+        if !self.started then
+            self.started = true
+            Step.Yield self.state
+        else
+            match Iterator.__step self.inner with
+            | Step.Yield item ->
+                let next_state = self.folder self.state item
+                self.state = next_state
+                Step.Yield next_state
+            | Step.Skipped -> Step.Skipped
+            | Step.Done -> Step.Done
+}
+
 /// A stack-value iterator with no elements.
 ///
 /// ```tsuzuri run=[]
@@ -572,6 +712,26 @@ pure def range :: own i64 -> own i64 -> RangeIter = \start finish -> RangeIter {
 /// total
 /// ```
 def slice { r } :: ref { r } ['a] -> SliceIter<'a> { r } = \items -> SliceIter { items, index: 0 }
+
+/// A zero-allocation iterator yielding overlapping sub-slices of length `size` over `items`; traps when `size <= 0`.
+///
+/// ```tsuzuri run=10
+/// let xs = [1, 2, 3, 4]
+/// Iter.windows 2 xs |> Iter.fold (\acc w -> acc + w[0] + w[1]) 0
+/// ```
+pure def windows { r } :: own i64 -> ref { r } ['a] -> Windows<'a> { r } = \size items ->
+    assert (size > 0)
+    Windows { items, size, index: 0 }
+
+/// A zero-allocation iterator yielding consecutive sub-slices of at most `size` elements over `items`; traps when `size <= 0`.
+///
+/// ```tsuzuri run=3
+/// let xs = [1, 2, 3, 4, 5]
+/// Iter.chunks 2 xs |> Iter.count
+/// ```
+pure def chunks { r } :: own i64 -> ref { r } ['a] -> Chunks<'a> { r } = \size items ->
+    assert (size > 0)
+    Chunks { items, size, index: 0 }
 
 /// A zero-allocation iterator popping owned elements from the back of `values` via `Vec.pop_mut`.
 ///
@@ -754,6 +914,38 @@ def chain :: (Iterator<'first, 'a>, Iterator<'it, 'a>) => own 'first -> own 'it 
 /// ```
 def zip :: (Iterator<'first, 'a>, Iterator<'it, 'b>) => own 'first -> own 'it -> Zip<'first, 'it> = \first iter -> Zip { first, second: iter }
 
+/// Yields elements of `iter` while `predicate` returns `true`, stopping permanently at the first `false`.
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// Iter.range 1 10 |> Iter.take_while (\x -> deref x < 4) |> Iter.to_array
+/// ```
+def take_while :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> TakeWhile<'it, 'a> = \predicate iter ->
+    TakeWhile { inner: iter, predicate, done: false }
+
+/// Skips leading elements of `iter` while `predicate` returns `true`, then yields the rest.
+///
+/// ```tsuzuri run=[4,%205,%206]
+/// Iter.range 1 7 |> Iter.skip_while (\x -> deref x < 4) |> Iter.to_array
+/// ```
+def skip_while :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> SkipWhile<'it, 'a> = \predicate iter ->
+    SkipWhile { inner: iter, predicate, skipping: true }
+
+/// Maps each element of `iter` to an inner iterator with `transform` and flattens all yielded elements in order.
+///
+/// ```tsuzuri run=[0,%200,%201,%200,%201,%202]
+/// Iter.range 1 4 |> Iter.flat_map (\n -> Iter.range 0 n) |> Iter.to_array
+/// ```
+def flat_map :: (Iterator<'it, 'a>, Iterator<'inner, 'b>) => own ('a -> 'inner) -> own 'it -> FlatMap<'it, 'a, 'inner> = \transform iter ->
+    FlatMap { inner: iter, transform, current: Maybe.None }
+
+/// Yields `state` and each subsequent accumulator produced by applying `folder` to the elements of `iter`.
+///
+/// ```tsuzuri run=[0,%201,%203,%206]
+/// Iter.range 1 4 |> Iter.scan (\acc x -> acc + x) 0 |> Iter.to_array
+/// ```
+def scan :: (Iterator<'it, 'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'state -> own 'it -> Scan<'it, 'state, 'a> = \folder state iter ->
+    Scan { inner: iter, state, folder, started: false }
+
 /// Consumes `iter` and returns the number of elements yielded.
 ///
 /// ```tsuzuri run=5
@@ -921,3 +1113,87 @@ def to_vec :: Iterator<'it, 'a> => own 'it -> Vec<'a> = \iter ->
 /// Iter.range 1 4 |> Iter.map (\x -> x * 10) |> Iter.to_array
 /// ```
 def to_array :: Iterator<'it, 'a> => own 'it -> ['a] = \iter -> Vec.to_array (to_vec iter)
+
+/// Sums every element of `iter` left-to-right from `0`, returning `0` when empty.
+///
+/// ```tsuzuri run=10
+/// Iter.range 1 5 |> Iter.sum
+/// ```
+def sum :: (Iterator<'it, 'a>, Numeric<'a>) => own 'it -> 'a = \iter ->
+    let mut it = iter
+    let mut total = 0 as 'a
+    while true do
+        match Iterator.__step it with
+        | Step.Yield item -> total = total + item
+        | Step.Skipped -> ()
+        | Step.Done -> break
+    total
+
+/// Returns the smallest element of `iter` (the first among equal values), or `None` when empty.
+///
+/// ```tsuzuri run=1%20-1
+/// let xs = [3, 1, 2]
+/// let hit = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.min |> Maybe.or (-1)
+/// let empty_it: Iter.EmptyIter<i64> = Iter.empty()
+/// let miss = Iter.min empty_it |> Maybe.or (-1)
+/// $"{hit} {miss}"
+/// ```
+def min :: (Iterator<'it, 'a>, Ord<'a>) => own 'it -> Maybe<'a> = \iter ->
+    let mut it = iter
+    let mut best: Maybe<'a> = Maybe.None
+    while true do
+        match Iterator.__step it with
+        | Step.Yield item ->
+            match best with
+            | Maybe.None -> best = Maybe.Some item
+            | Maybe.Some current ->
+                if item < current then best = Maybe.Some item
+                else best = Maybe.Some current
+        | Step.Skipped -> ()
+        | Step.Done -> break
+    best
+
+/// Returns the largest element of `iter` (the first among equal values), or `None` when empty.
+///
+/// ```tsuzuri run=3%20-1
+/// let xs = [3, 1, 2]
+/// let hit = Iter.slice xs |> Iter.map (\x -> deref x) |> Iter.max |> Maybe.or (-1)
+/// let empty_it: Iter.EmptyIter<i64> = Iter.empty()
+/// let miss = Iter.max empty_it |> Maybe.or (-1)
+/// $"{hit} {miss}"
+/// ```
+def max :: (Iterator<'it, 'a>, Ord<'a>) => own 'it -> Maybe<'a> = \iter ->
+    let mut it = iter
+    let mut best: Maybe<'a> = Maybe.None
+    while true do
+        match Iterator.__step it with
+        | Step.Yield item ->
+            match best with
+            | Maybe.None -> best = Maybe.Some item
+            | Maybe.Some current ->
+                if item > current then best = Maybe.Some item
+                else best = Maybe.Some current
+        | Step.Skipped -> ()
+        | Step.Done -> break
+    best
+
+/// Folds `iter` left-to-right using the first element as the initial accumulator, or `None` when empty.
+///
+/// ```tsuzuri run=-8%200
+/// let hit = Iter.range 1 5 |> Iter.reduce (\acc x -> acc - x) |> Maybe.or 0
+/// let empty_it: Iter.EmptyIter<i64> = Iter.empty()
+/// let miss = Iter.reduce (\acc x -> acc + x) empty_it |> Maybe.or 0
+/// $"{hit} {miss}"
+/// ```
+def reduce :: Iterator<'it, 'a> => own ('a -> 'a -> 'a) -> own 'it -> Maybe<'a> = \folder iter ->
+    let mut it = iter
+    let mut acc: Maybe<'a> = Maybe.None
+    while true do
+        match Iterator.__step it with
+        | Step.Yield item ->
+            match acc with
+            | Maybe.None -> acc = Maybe.Some item
+            | Maybe.Some current -> acc = Maybe.Some (folder current item)
+        | Step.Skipped -> ()
+        | Step.Done -> break
+    acc

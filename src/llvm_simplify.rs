@@ -8373,18 +8373,20 @@ fn match_option_state_machine(
         return None;
     }
     let mut some_arm: Option<(usize, Local, TypedExpr)> = None;
-    let mut none_arm: Option<(usize, TypedExpr)> = None;
+    let mut none_arm: Option<(Option<usize>, TypedExpr)> = None;
     for arm in &m.arms {
         let alt = &arm.alternatives[0];
-        let [step] = alt.steps.as_slice() else {
-            return None;
+        let step_case = match alt.steps.as_slice() {
+            [step] => Some(union_tag_test_case(step, m.local.id)?),
+            [] => None,
+            _ => return None,
         };
-        let case_id = union_tag_test_case(step, m.local.id)?;
         if alt.bindings.is_empty() {
-            if none_arm.replace((case_id, arm.body.clone())).is_some() {
+            if none_arm.replace((step_case, arm.body.clone())).is_some() {
                 return None;
             }
         } else if alt.bindings.len() == 1 {
+            let case_id = step_case?;
             let (cur_local, proj) = &alt.bindings[0];
             if cur_local.mutable || !matches!(cur_local.ty, Type::Reference(_, true)) {
                 return None;
@@ -8411,7 +8413,8 @@ fn match_option_state_machine(
         }
     }
     let (some_case, cur_local, inner_body) = some_arm?;
-    let (none_case, outer_body) = none_arm?;
+    let (none_case_opt, outer_body) = none_arm?;
+    let none_case = none_case_opt.unwrap_or(1 - some_case);
     Some((
         opt_key, union_id, some_case, none_case, cur_local, inner_body, outer_body,
     ))
@@ -8941,45 +8944,70 @@ impl<'a, 'g> Simplifier<'a, 'g> {
     /// 3. Nests 2-state option loops (`FlatMap`) into inner/outer loops without per-element tags.
     /// 4. Pre-reserves `Vec.empty()` with exact trip-count capacity for exact-push collect loops.
     fn optimize_state_machine_loops(&mut self, expr: TypedExpr, state: &mut FnState) -> TypedExpr {
+        let empty_bools = BTreeMap::new();
+        let empty_ctors = BTreeMap::new();
+        self.optimize_state_machine_loops_with(expr, &empty_bools, &empty_ctors, state)
+    }
+
+    fn optimize_state_machine_loops_with(
+        &mut self,
+        expr: TypedExpr,
+        outer_bools: &BTreeMap<FieldPath, bool>,
+        outer_ctors: &BTreeMap<FieldPath, (usize, usize)>,
+        state: &mut FnState,
+    ) -> TypedExpr {
         match expr.kind {
             TypedExprKind::Block {
                 mut bindings,
                 result,
             } => {
-                for (_, init) in &mut bindings {
+                let mut cur_bools = outer_bools.clone();
+                let mut cur_ctors = outer_ctors.clone();
+                for (local, init) in &mut bindings {
                     if let TypedExprKind::While { condition, body } = &mut init.kind {
                         let c_ph = make_bool(false, condition.span);
                         let b_ph = make_unit(body.span);
                         let old_c = std::mem::replace(condition.as_mut(), c_ph);
                         let old_b = std::mem::replace(body.as_mut(), b_ph);
-                        *condition.as_mut() = self.optimize_state_machine_loops(old_c, state);
-                        *body.as_mut() = self.optimize_state_machine_loops(old_b, state);
+                        let empty_b = BTreeMap::new();
+                        let empty_c = BTreeMap::new();
+                        *condition.as_mut() = self
+                            .optimize_state_machine_loops_with(old_c, &empty_b, &empty_c, state);
+                        *body.as_mut() = self
+                            .optimize_state_machine_loops_with(old_b, &empty_b, &empty_c, state);
                     } else {
                         let placeholder = make_unit(init.span);
                         let taken = std::mem::replace(init, placeholder);
-                        *init = self.optimize_state_machine_loops(taken, state);
+                        *init = self.optimize_state_machine_loops_with(
+                            taken, &cur_bools, &cur_ctors, state,
+                        );
                     }
+                    invalidate_facts(init, &mut cur_bools, &mut cur_ctors);
+                    record_init_facts(local.id, init, &mut cur_bools, &mut cur_ctors);
                 }
                 let mut res = if let TypedExprKind::While { condition, body } = result.kind {
                     let span = result.span;
+                    let empty_b = BTreeMap::new();
+                    let empty_c = BTreeMap::new();
                     TypedExpr {
                         kind: TypedExprKind::While {
-                            condition: Box::new(
-                                self.optimize_state_machine_loops(*condition, state),
-                            ),
-                            body: Box::new(self.optimize_state_machine_loops(*body, state)),
+                            condition: Box::new(self.optimize_state_machine_loops_with(
+                                *condition, &empty_b, &empty_c, state,
+                            )),
+                            body: Box::new(self.optimize_state_machine_loops_with(
+                                *body, &empty_b, &empty_c, state,
+                            )),
                         },
                         ty: result.ty,
                         span,
                     }
                 } else {
-                    self.optimize_state_machine_loops(*result, state)
+                    self.optimize_state_machine_loops_with(*result, &cur_bools, &cur_ctors, state)
                 };
                 for _ in 0..8 {
                     let mut pass_changed = false;
-                    let mut init_bools: BTreeMap<(usize, Vec<usize>), bool> = BTreeMap::new();
-                    let mut init_ctors: BTreeMap<(usize, Vec<usize>), (usize, usize)> =
-                        BTreeMap::new();
+                    let mut init_bools = outer_bools.clone();
+                    let mut init_ctors = outer_ctors.clone();
                     let mut next_bindings: Vec<(Local, TypedExpr)> =
                         Vec::with_capacity(bindings.len());
                     let total = bindings.len();
@@ -9058,8 +9086,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     span: expr.span,
                 };
                 if let TypedExprKind::While { condition, body } = rebuilt.kind {
-                    let new_cond = self.optimize_state_machine_loops(*condition, state);
-                    let new_body = self.optimize_state_machine_loops(*body, state);
+                    let new_cond = self.optimize_state_machine_loops_with(
+                        *condition,
+                        &empty_bools,
+                        &empty_ctors,
+                        state,
+                    );
+                    let new_body = self.optimize_state_machine_loops_with(
+                        *body,
+                        &empty_bools,
+                        &empty_ctors,
+                        state,
+                    );
                     rebuilt.kind = TypedExprKind::While {
                         condition: Box::new(new_cond),
                         body: Box::new(new_body),
@@ -9097,7 +9135,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 let _ = rebuilt.try_for_each_child_mut(&mut |child| {
                     let placeholder = make_unit(child.span);
                     let taken = std::mem::replace(child, placeholder);
-                    *child = self.optimize_state_machine_loops(taken, state);
+                    *child = self.optimize_state_machine_loops_with(
+                        taken,
+                        outer_bools,
+                        outer_ctors,
+                        state,
+                    );
                     Ok(())
                 });
                 rebuilt
@@ -10920,6 +10963,11 @@ def chain_to_array :: ref [i64] -> ref [i64] -> [i64] = \a b ->
 def zip_fold :: ref [i64] -> ref [i64] -> i64 = \a b ->
     Iter.zip (Iter.slice a) (Iter.slice b |> Iter.map (\v -> deref v * 2))
         |> Iter.fold (\acc (x, y) -> acc + deref x + y) 0
+
+def flat_map_fold :: ref [i64] -> i64 = \xs ->
+    Iter.slice xs
+        |> Iter.flat_map (\v -> Iter.range 0 (deref v))
+        |> Iter.fold (\acc x -> acc + x) 0
 "#;
         let (_orig, sim) = simplify_source(source, Options::default());
         let find_fn = |name: &str| {
@@ -11048,6 +11096,24 @@ def zip_fold :: ref [i64] -> ref [i64] -> i64 = \a b ->
                 "zip_fold whiles={}, union_match={}, calls={zip_calls:?}",
                 count_whiles(&zip.body),
                 has_kind(&zip.body, &is_union_match)
+            ));
+        }
+
+        // FP-G12 (C27): flat_map_fold must nest into 2 While loops with 0 union/ref-union Matches.
+        let fm = find_fn("flat_map_fold");
+        let is_any_union_match = |k: &TypedExprKind| match k {
+            TypedExprKind::Match(m) => match &m.value.ty {
+                Type::Union(..) => true,
+                Type::Reference(inner, _) => matches!(inner.as_ref(), Type::Union(..)),
+                _ => false,
+            },
+            _ => false,
+        };
+        if count_whiles(&fm.body) != 2 || has_kind(&fm.body, &is_any_union_match) {
+            failures.push(format!(
+                "flat_map_fold whiles={}, union_match={}",
+                count_whiles(&fm.body),
+                has_kind(&fm.body, &is_any_union_match)
             ));
         }
         assert!(
