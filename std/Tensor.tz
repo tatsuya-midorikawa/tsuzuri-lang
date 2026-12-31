@@ -6663,7 +6663,7 @@ private def slice_prod :: Numeric<'a> => ref ['a] -> 'a = \values ->
     total
 
 private def slice_mean :: Float<'a> => ref ['a] -> 'a = \values ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         if values.length == 0 then (0.0 / 0.0) as 'a
         else
             let mut total = 0.0
@@ -6675,7 +6675,7 @@ private def slice_mean :: Float<'a> => ref ['a] -> 'a = \values ->
         else slice_sum values / (values.length as 'a)
 
 private def slice_var :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof values ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let n = values.length
         if n == 0 || n - ddof <= 0 then (0.0 / 0.0) as 'a
         else
@@ -6777,7 +6777,7 @@ private def slice_nanprod :: Float<'a> => ref ['a] -> 'a = \values ->
     total
 
 private def slice_nanmean :: Float<'a> => ref ['a] -> 'a = \values ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let mut total = 0.0
         let mut cnt = 0
         for x in values do
@@ -6796,7 +6796,7 @@ private def slice_nanmean :: Float<'a> => ref ['a] -> 'a = \values ->
         if cnt == 0 then zero / zero else total / (cnt as 'a)
 
 private def slice_nanvar :: Float<'a> => own i64 -> ref ['a] -> 'a = \ddof values ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let mut total = 0.0
         let mut cnt = 0
         for x in values do
@@ -7260,7 +7260,7 @@ private def f16_average_axis_slices :: Float<'a> => own i64 -> own i64 -> own i6
 /// Tensor.average (Tensor.view w) (Tensor.view x)
 /// ```
 def average :: Float<'a> => ref View<'a> -> ref View<'a> -> 'a = \weights view ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         match broadcast_to (Array.copy view.shape) weights with
         | Result.Error _ ->
             assert false
@@ -7300,7 +7300,7 @@ def average :: Float<'a> => ref View<'a> -> ref View<'a> -> 'a = \weights view -
 /// Tensor.to_array (Tensor.average_axis 1 (Tensor.view w) (Tensor.view x))
 /// ```
 def average_axis :: Float<'a> => own i64 -> ref View<'a> -> ref View<'a> -> Tensor<'a> = \axis weights view ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let rank = view.shape.length
         let norm = normalize_axis axis rank
         let out_shape = new [i64](rank - 1, \i -> if i < norm then view.shape[i] else view.shape[i + 1])
@@ -8723,7 +8723,7 @@ def cov :: Float<'a> => ref View<'a> -> Tensor<'a> = \view -> cov_with true 1 vi
 /// Tensor.to_array (Tensor.cov_with false 1 (Tensor.view m))
 /// ```
 def cov_with :: Float<'a> => own bool -> own i64 -> ref View<'a> -> Tensor<'a> = \rowvar ddof view ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let rank = view.shape.length
         assert (rank == 1 || rank == 2)
         let n_vars = if rank == 1 then 1 elif rowvar then view.shape[0] else view.shape[1]

@@ -291,37 +291,13 @@ fn std_tensor_operator_instances_share_or_trap_kernels_and_use_half_open_slices(
     let nc06 = &src[nc06_start..];
 
     for (class, method, helper) in [
-        (
-            "Add",
-            "add",
-            "add_or_trap (ref (view left)) (ref (view right))",
-        ),
-        (
-            "Sub",
-            "sub",
-            "sub_or_trap (ref (view left)) (ref (view right))",
-        ),
-        (
-            "Mul",
-            "mul",
-            "mul_or_trap (ref (view left)) (ref (view right))",
-        ),
-        (
-            "Div",
-            "div",
-            "div_or_trap (ref (view left)) (ref (view right))",
-        ),
-        (
-            "Rem",
-            "rem",
-            "rem_or_trap (ref (view left)) (ref (view right))",
-        ),
-        (
-            "Pow",
-            "pow",
-            "pow_or_trap (ref (view left)) (ref (view right))",
-        ),
-        ("Neg", "neg", "Tensor.neg (ref (view value))"),
+        ("Add", "add", "add_or_trap (view left) (view right)"),
+        ("Sub", "sub", "sub_or_trap (view left) (view right)"),
+        ("Mul", "mul", "mul_or_trap (view left) (view right)"),
+        ("Div", "div", "div_or_trap (view left) (view right)"),
+        ("Rem", "rem", "rem_or_trap (view left) (view right)"),
+        ("Pow", "pow", "pow_or_trap (view left) (view right)"),
+        ("Neg", "neg", "Tensor.neg (view value)"),
     ] {
         let needle = if class == "Neg" {
             format!(

@@ -1108,7 +1108,7 @@ def sum_by :: (Copy<'a>, Numeric<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \pro
 /// ```
 def average :: Float<'a> => ref ['a] -> 'a = \values ->
     assert (values.length > 0)
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let mut total = 0.0
         for value in values do total = total + (value as f64)
         (total / (values.length as f64)) as 'a
@@ -1123,7 +1123,7 @@ def average :: Float<'a> => ref ['a] -> 'a = \values ->
 /// ```
 def average_by :: (Copy<'a>, Float<'b>) => own ('a -> 'b) -> ref ['a] -> 'b = \projection values ->
     assert (values.length > 0)
-    if Math.is_infinite (65520 as 'b) then
+    if Math.is_infinite (65520il as 'b) then
         let mut total = 0.0
         for value in values do total = total + ((projection value) as f64)
         (total / (values.length as f64)) as 'b
