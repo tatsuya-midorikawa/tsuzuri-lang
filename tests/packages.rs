@@ -474,7 +474,7 @@ fn manifest_rejects_invalid_git_dependencies() {
         ),
         (
             format!("{{ «url» = \"{url}\" }}"),
-            "expected a path, git, version, or tzlib dependency",
+            "expected a path, git, version, tzlib, or tzapi dependency",
         ),
     ];
     for (value, message) in cases {
@@ -10354,7 +10354,7 @@ def combine :: Pair -> i64 = \\p -> p.a * 10 + p.b
         decoded_default.header.content_sha256,
         expected_content_digest
     );
-    assert_eq!(decoded_default.header.api_sha256, [0; 32]);
+    assert_ne!(decoded_default.header.api_sha256, [0; 32]);
     assert_eq!(decoded_default.header.opt_level, 0);
     assert!(
         decoded_default
@@ -10472,6 +10472,7 @@ def main :: unit -> i32 = \\() ->
             cache: false,
             ..BuildOptions::default()
         },
+        tsuzuri::check::contracts::ContractMode::Off,
     )
     .expect("build in-process fast tzmod");
     scratch.write(
@@ -10748,5 +10749,1469 @@ def main :: unit -> i32 = \\() ->
         stderr(&bad_flag).contains("E2000") && stderr(&bad_flag).contains("tzmod"),
         "{}",
         stderr(&bad_flag)
+    );
+}
+
+#[test]
+fn e45_inlinable_opaque_and_tzapi_end_to_end() {
+    use tsuzuri::diagnostic::Span;
+    use tsuzuri::tzapi::TzapiArchive;
+    use tsuzuri::tzmod::TzmodArchive;
+
+    let scratch = Scratch::new("e45-tzapi");
+
+    // 1. Parser & checker validation for `@inlinable` and `@opaque`.
+    scratch.write(
+        "bad_inlinable_arg/Main.tz",
+        "@inlinable(always)\ndef f :: i64 -> i64 = \\x -> x\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch.path("bad_inlinable_arg/Main.tz").to_str().unwrap(),
+        ]),
+        "E0002",
+        "inlinable",
+    );
+
+    scratch.write(
+        "bad_inlinable_never/Main.tz",
+        "@inlinable\n@inline(never)\ndef f :: i64 -> i64 = \\x -> x\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch
+                .path("bad_inlinable_never/Main.tz")
+                .to_str()
+                .unwrap(),
+        ]),
+        "E0002",
+        "@inline(never)",
+    );
+
+    scratch.write(
+        "bad_inlinable_priv/Main.tz",
+        "@inlinable\nprivate def secret :: i64 -> i64 = \\x -> x\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch.path("bad_inlinable_priv/Main.tz").to_str().unwrap(),
+        ]),
+        "E1004",
+        "private",
+    );
+
+    scratch.write(
+        "bad_inlinable_ref_priv/Main.tz",
+        "private def hidden :: i64 -> i64 = \\x -> x + 1\n@inlinable\ndef expose :: i64 -> i64 = \\x -> hidden x\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch
+                .path("bad_inlinable_ref_priv/Main.tz")
+                .to_str()
+                .unwrap(),
+        ]),
+        "E1004",
+        "private",
+    );
+
+    scratch.write(
+        "bad_inlinable_opaque/Main.tz",
+        "@opaque\nrecord Box { secret: i64 }\n@inlinable\ndef leak :: ref Box -> i64 = \\b -> b.secret\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch
+                .path("bad_inlinable_opaque/Main.tz")
+                .to_str()
+                .unwrap(),
+        ]),
+        "E1004",
+        "@opaque",
+    );
+
+    scratch.write(
+        "bad_opaque_generic/Main.tz",
+        "@opaque\nrecord Gen<'a> { value: 'a }\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch.path("bad_opaque_generic/Main.tz").to_str().unwrap(),
+        ]),
+        "E0002",
+        "generic",
+    );
+
+    scratch.write(
+        "bad_opaque_clayout/Main.tz",
+        "@opaque\n@c_layout\nrecord Raw { x: i64 }\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "check",
+            scratch.path("bad_opaque_clayout/Main.tz").to_str().unwrap(),
+        ]),
+        "E0002",
+        "@c_layout",
+    );
+
+    // 2. `--emit tzapi` rejects public generics, `const def`, and `.tc` builders without `@inlinable` (`E1011`).
+    scratch.write(
+        "non_inlinable_gen/Tsuzuri.toml",
+        "[package]\nname = \"badgen\"\nversion = \"0.1.0\"\n",
+    );
+    scratch.write(
+        "non_inlinable_gen/Lib.tz",
+        "def id<'a> :: 'a -> 'a = \\x -> x\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "build",
+            scratch.path("non_inlinable_gen").to_str().unwrap(),
+            "--emit",
+            "tzapi",
+        ]),
+        "E1011",
+        "@inlinable",
+    );
+
+    scratch.write(
+        "non_inlinable_const/Tsuzuri.toml",
+        "[package]\nname = \"badconst\"\nversion = \"0.1.0\"\n",
+    );
+    scratch.write(
+        "non_inlinable_const/Lib.tz",
+        "const def doubled :: i64 -> i64 = \\x -> x * 2\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "build",
+            scratch.path("non_inlinable_const").to_str().unwrap(),
+            "--emit",
+            "tzapi",
+        ]),
+        "E1011",
+        "@inlinable",
+    );
+
+    scratch.write(
+        "non_inlinable_tc/Tsuzuri.toml",
+        "[package]\nname = \"badtc\"\nversion = \"0.1.0\"\n",
+    );
+    scratch.write(
+        "non_inlinable_tc/BoxComp.tc",
+        "def Return :: i64 -> i64 = \\x -> x\n",
+    );
+    assert_error(
+        &scratch.tsuzuri(&[
+            "build",
+            scratch.path("non_inlinable_tc").to_str().unwrap(),
+            "--emit",
+            "tzapi",
+        ]),
+        "E1011",
+        "@inlinable",
+    );
+
+    // 3. Build a rich closed-source package (`vault`) with `@opaque` Copy/non-Copy/Drop types,
+    //    `@opaque` union, `@inlinable` generic & `const def`, private helpers, tests, and capabilities.
+    scratch.write(
+        "vault/Tsuzuri.toml",
+        "[package]\nname = \"vault\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "vault/Core.tz",
+        "\
+private const SECRET_SALT: i64 = 987654321
+
+private def mix_secret :: i64 -> i64 = \\n -> n * 10 + (SECRET_SALT % 10)
+
+@opaque
+record Key {
+    raw_secret_key: i64,
+}
+
+@opaque
+record Session {
+    secret_label: string,
+    secret_code: i64,
+}
+
+instance Drop<Session> {
+    fn drop s =
+        IO.puts $\"drop:{s.secret_label}\"
+}
+
+@opaque
+union Status =
+    | InternalActive of i64
+    | InternalLocked
+
+def make_key :: i64 -> Key = \\n -> Key { raw_secret_key: mix_secret n }
+
+def key_value :: Key -> i64 = \\k -> k.raw_secret_key
+
+def open_session :: own string -> i64 -> Session = \\label code ->
+    Session { secret_label: label, secret_code: mix_secret code }
+
+def session_code :: ref Session -> i64 = \\s -> s.secret_code
+
+def active_status :: i64 -> Status = \\n -> InternalActive (n + 1)
+
+def status_score :: Status -> i64 = \\s ->
+    match s with
+    | InternalActive v -> v * 2
+    | InternalLocked -> 0
+
+io def read_env_flag :: string -> Result<Maybe<string>, Os.Error> = \\name -> Env.var name
+
+@inlinable
+def pair_first<'a, 'b> :: 'a -> 'b -> 'a = \\a _ -> a
+
+@inlinable
+const def scale_const :: i64 -> i64 = \\x -> x + 3
+
+test \"internal salt check\" =
+    Test.equal (mix_secret 4) 41
+",
+    );
+
+    let vault_dir = scratch.path("vault");
+    let vault_dir_s = vault_dir.to_str().unwrap();
+    let tzapi_path = scratch.path("dist/vault.tzapi");
+    let tzmod_o0_path = scratch.path("dist/vault-o0.tzmod");
+    let tzmod_o3_thin_path = scratch.path("dist/vault-o3-thin.tzmod");
+    let tzmod_o3_full_path = scratch.path("dist/vault-o3-full.tzmod");
+
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        vault_dir_s,
+        "--emit",
+        "tzapi",
+        "-o",
+        tzapi_path.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        vault_dir_s,
+        "--emit",
+        "tzmod",
+        "-O0",
+        "--backend",
+        "llvm",
+        "-o",
+        tzmod_o0_path.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        vault_dir_s,
+        "--emit",
+        "tzmod",
+        "-O3",
+        "--lto",
+        "thin",
+        "-o",
+        tzmod_o3_thin_path.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        vault_dir_s,
+        "--emit",
+        "tzmod",
+        "-O3",
+        "--lto",
+        "full",
+        "-o",
+        tzmod_o3_full_path.to_str().unwrap(),
+    ]));
+
+    // Verify `.tzapi` strips all private source code and opaque field/variant names, and matches `.tzmod.api_sha256`.
+    let tzapi_bytes = fs::read(&tzapi_path).unwrap();
+    for forbidden in [
+        "SECRET_SALT",
+        "987654321",
+        "mix_secret",
+        "raw_secret_key",
+        "secret_label",
+        "secret_code",
+        "InternalActive",
+        "InternalLocked",
+        "internal salt check",
+    ] {
+        assert!(
+            !tzapi_bytes
+                .windows(forbidden.len())
+                .any(|w| w == forbidden.as_bytes()),
+            ".tzapi leaked secret token '{forbidden}'"
+        );
+    }
+    let decoded_api = TzapiArchive::decode(&tzapi_bytes, Span::default()).unwrap();
+    let decoded_o0 = TzmodArchive::read(&tzmod_o0_path, Span::default()).unwrap();
+    let decoded_o3 = TzmodArchive::read(&tzmod_o3_thin_path, Span::default()).unwrap();
+    assert_eq!(decoded_o0.header.api_sha256, decoded_api.api_sha256);
+    assert_eq!(decoded_o3.header.api_sha256, decoded_api.api_sha256);
+    assert!(
+        decoded_api
+            .opaque_layout("Core", "Session")
+            .unwrap()
+            .drop_symbol
+            .is_some()
+    );
+    assert!(decoded_api.opaque_layout("Core", "Key").unwrap().is_copy);
+
+    // 4. Standalone `.tzapi` check, doc, audit, and api-diff work without `.tzmod`.
+    assert_success(&scratch.tsuzuri(&["check", tzapi_path.to_str().unwrap()]));
+    let doc_dir = scratch.path("vault-doc");
+    assert_success(&scratch.tsuzuri(&[
+        "doc",
+        tzapi_path.to_str().unwrap(),
+        "-o",
+        doc_dir.to_str().unwrap(),
+    ]));
+    let doc_html = fs::read_to_string(doc_dir.join("Core.html")).unwrap_or_default();
+    assert!(
+        !doc_html.contains("raw_secret_key") && !doc_html.contains("InternalActive"),
+        "doc leaked opaque internals"
+    );
+    let audit_out = scratch.tsuzuri(&["audit", tzapi_path.to_str().unwrap(), "--json"]);
+    assert_success(&audit_out);
+    let audit_stdout = String::from_utf8_lossy(&audit_out.stdout);
+    assert!(audit_stdout.contains("\"env\""), "{audit_stdout}");
+    assert_success(&scratch.tsuzuri(&[
+        "api-diff",
+        tzapi_path.to_str().unwrap(),
+        tzapi_path.to_str().unwrap(),
+    ]));
+
+    // 5. Cross-package `@opaque` restrictions (`E1004` `opaque_type_internals_private`) on `.tzapi` consumer.
+    for (case_name, body) in [
+        (
+            "construct",
+            "let _ = Vault::Core.Key { raw_secret_key: 1 }\n0\n",
+        ),
+        (
+            "field",
+            "let k = Vault::Core.make_key 4\nlet _ = k.raw_secret_key\n0\n",
+        ),
+        (
+            "update",
+            "let k = Vault::Core.make_key 4\nlet _ = { k with raw_secret_key = 9 }\n0\n",
+        ),
+        (
+            "pattern",
+            "let k = Vault::Core.make_key 4\nmatch k with | Vault::Core.Key { raw_secret_key = v } -> v as i32\n",
+        ),
+        (
+            "union_ctor",
+            "let _ = Vault::Core.Status.InternalLocked\n0\n",
+        ),
+        (
+            "union_match",
+            "let s = Vault::Core.active_status 5\nmatch s with | Vault::Core.InternalActive v -> v as i32 | _ -> 0\n",
+        ),
+    ] {
+        let dir = format!("opaque_denied_{case_name}");
+        scratch.write(
+            &format!("{dir}/Tsuzuri.toml"),
+            "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n[dependencies]\nvault = { path = \"vendor/vault.tzapi\" }\n",
+        );
+        let indented: String = body.lines().map(|line| format!("    {line}\n")).collect();
+        scratch.write(
+            &format!("{dir}/Main.tz"),
+            &format!("def main :: unit -> i32 = \\() ->\n{indented}"),
+        );
+        fs::create_dir_all(scratch.path(&format!("{dir}/vendor"))).unwrap();
+        fs::copy(
+            &tzapi_path,
+            scratch.path(&format!("{dir}/vendor/vault.tzapi")),
+        )
+        .unwrap();
+        let out = scratch.tsuzuri(&["check", scratch.path(&dir).to_str().unwrap(), "--json"]);
+        assert_ne!(out.status.code(), Some(0), "case {case_name} should fail");
+        let err_s = stderr(&out);
+        assert!(
+            err_s.contains("E1004") && err_s.contains("opaque_type_internals_private"),
+            "case {case_name}: {err_s}"
+        );
+    }
+
+    // 6. Consumer `check` & `[capabilities]` (`E1036`) work without `.tzmod`; `build` without `.tzmod` fails with `E2007`.
+    let app_main = "\
+def main :: unit -> i32 = \\() ->
+    let k = Vault::Core.make_key 4
+    let st = Vault::Core.active_status 5
+    let s = Vault::Core.open_session \"ok\" 2
+    let code = Vault::Core.session_code (ref s)
+    let first = Vault::Core.pair_first (Vault::Core.key_value k) \"ignored\"
+    let total = first + code + Vault::Core.status_score st + Vault::Core.scale_const 1
+    IO.puts $\"total={total}\"
+    0
+";
+    scratch.write(
+        "app_nomod/Tsuzuri.toml",
+        "[package]\nname = \"app-nomod\"\nversion = \"0.1.0\"\n[dependencies]\nvault = { path = \"vendor/vault.tzapi\" }\n",
+    );
+    scratch.write("app_nomod/Main.tz", app_main);
+    fs::create_dir_all(scratch.path("app_nomod/vendor")).unwrap();
+    fs::copy(&tzapi_path, scratch.path("app_nomod/vendor/vault.tzapi")).unwrap();
+    assert_success(&scratch.tsuzuri(&["check", scratch.path("app_nomod").to_str().unwrap()]));
+    let missing_mod = scratch.tsuzuri(&[
+        "build",
+        scratch.path("app_nomod").to_str().unwrap(),
+        "-O0",
+        "--json",
+    ]);
+    assert_ne!(missing_mod.status.code(), Some(0));
+    assert!(
+        stderr(&missing_mod).contains("E2007") && stderr(&missing_mod).contains("tzmod_missing"),
+        "{}",
+        stderr(&missing_mod)
+    );
+
+    // Capability enforcement (`E1036`) on `.tzapi` dependency without `.tzmod`.
+    scratch.write(
+        "app_cap/Tsuzuri.toml",
+        "[package]\nname = \"app-cap\"\nversion = \"0.1.0\"\n[dependencies]\nvault = { path = \"vendor/vault.tzapi\" }\n[capabilities]\nallow = [\"stdio\"]\n",
+    );
+    scratch.write(
+        "app_cap/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    let _ = Vault::Core.read_env_flag \"HOME\"\n    0\n",
+    );
+    fs::create_dir_all(scratch.path("app_cap/vendor")).unwrap();
+    fs::copy(&tzapi_path, scratch.path("app_cap/vendor/vault.tzapi")).unwrap();
+    let cap_out = scratch.tsuzuri(&["audit", scratch.path("app_cap").to_str().unwrap(), "--json"]);
+    assert_ne!(cap_out.status.code(), Some(0));
+    assert!(
+        stderr(&cap_out).contains("E1036") && stderr(&cap_out).contains("capability_denied"),
+        "{}",
+        stderr(&cap_out)
+    );
+
+    // 7. Consumer builds and runs at `-O0` (transparent LLVM routing!), `-O3 --lto thin`, and `-O3 --lto full`.
+    //    Expected output: mix_secret(4)=41, mix_secret(2)=21, status_score(active(5))=12, scale_const(1)=4 -> total=78, followed by `drop:ok`.
+    for (tag, tzmod_src, flags) in [
+        ("o0", &tzmod_o0_path, &["-O0"][..]),
+        (
+            "o3_thin",
+            &tzmod_o3_thin_path,
+            &["-O3", "--lto", "thin"][..],
+        ),
+        (
+            "o3_full",
+            &tzmod_o3_full_path,
+            &["-O3", "--lto", "full"][..],
+        ),
+    ] {
+        let dir = format!("app_{tag}");
+        scratch.write(
+            &format!("{dir}/Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nvault = { path = \"vendor/vault.tzapi\", tzmod = \"vendor/vault.tzmod\" }\n",
+        );
+        scratch.write(&format!("{dir}/Main.tz"), app_main);
+        fs::create_dir_all(scratch.path(&format!("{dir}/vendor"))).unwrap();
+        fs::copy(
+            &tzapi_path,
+            scratch.path(&format!("{dir}/vendor/vault.tzapi")),
+        )
+        .unwrap();
+        fs::copy(
+            tzmod_src,
+            scratch.path(&format!("{dir}/vendor/vault.tzmod")),
+        )
+        .unwrap();
+        let dir_path = scratch.path(&dir);
+        let out_bin = scratch.path(&format!("{dir}/app_bin"));
+        let mut args = vec!["build", dir_path.to_str().unwrap()];
+        args.extend_from_slice(flags);
+        args.extend(["-o", out_bin.to_str().unwrap()]);
+        assert_success(&scratch.tsuzuri(&args));
+        let run = Command::new(&out_bin).output().unwrap();
+        assert_success(&run);
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "total=78\ndrop:ok\n",
+            "case {tag}"
+        );
+    }
+
+    // 8. Incompatible `.tzmod` (wrong opt level or fast-backend `.tzmod`) is rejected with `E2007` (`tzmod_incompatible`).
+    let mismatch = scratch.tsuzuri(&[
+        "build",
+        scratch.path("app_o0").to_str().unwrap(),
+        "-O3",
+        "--json",
+    ]);
+    assert_ne!(mismatch.status.code(), Some(0));
+    assert!(
+        stderr(&mismatch).contains("E2007") && stderr(&mismatch).contains("tzmod_incompatible"),
+        "{}",
+        stderr(&mismatch)
+    );
+
+    // 9. Two `.tzapi` + `.tzmod` dependencies linked simultaneously without duplicate symbols.
+    scratch.write(
+        "extra/Tsuzuri.toml",
+        "[package]\nname = \"extra\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "extra/Util.tz",
+        "def bonus :: string -> i64 = \\s -> String.len s + 10\n",
+    );
+    let extra_api = scratch.path("dist/extra.tzapi");
+    let extra_mod = scratch.path("dist/extra-o3.tzmod");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        scratch.path("extra").to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        extra_api.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        scratch.path("extra").to_str().unwrap(),
+        "--emit",
+        "tzmod",
+        "-O3",
+        "--lto",
+        "thin",
+        "-o",
+        extra_mod.to_str().unwrap(),
+    ]));
+    scratch.write(
+        "app_multi/Tsuzuri.toml",
+        "[package]\nname = \"app-multi\"\nversion = \"0.1.0\"\n[dependencies]\nvault = { path = \"vendor/vault.tzapi\" }\nextra = { path = \"vendor/extra.tzapi\" }\n",
+    );
+    scratch.write(
+        "app_multi/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    let k = Vault::Core.make_key 4\n    let b = Extra::Util.bonus \"hi\"\n    IO.puts (str (Vault::Core.key_value k + b))\n    0\n",
+    );
+    fs::create_dir_all(scratch.path("app_multi/vendor")).unwrap();
+    fs::copy(&tzapi_path, scratch.path("app_multi/vendor/vault.tzapi")).unwrap();
+    fs::copy(
+        &tzmod_o3_thin_path,
+        scratch.path("app_multi/vendor/vault.tzmod"),
+    )
+    .unwrap();
+    fs::copy(&extra_api, scratch.path("app_multi/vendor/extra.tzapi")).unwrap();
+    fs::copy(&extra_mod, scratch.path("app_multi/vendor/extra.tzmod")).unwrap();
+    let multi_bin = scratch.path("app_multi/multi_bin");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        scratch.path("app_multi").to_str().unwrap(),
+        "-O3",
+        "--lto",
+        "thin",
+        "-o",
+        multi_bin.to_str().unwrap(),
+    ]));
+    let multi_run = Command::new(&multi_bin).output().unwrap();
+    assert_success(&multi_run);
+    assert_eq!(String::from_utf8_lossy(&multi_run.stdout), "53\n");
+
+    // 10. URL `.tzapi` + `.tzmod` fetch -> lockfile format 3 -> offline build & run.
+    let mut mod_hash = tsuzuri::cache::Sha256::new();
+    mod_hash.update(&fs::read(&tzmod_o3_thin_path).unwrap());
+    let mod_sha: String = mod_hash
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let api_sha = decoded_api.content_sha256();
+    let api_url = file_url(&tzapi_path);
+    let mod_url = file_url(&tzmod_o3_thin_path);
+    scratch.write(
+        "app_url/Tsuzuri.toml",
+        &format!(
+            "[package]\nname = \"app-url\"\nversion = \"0.1.0\"\n[dependencies]\nvault = {{ tzapi = \"{api_url}\", sha256 = \"{api_sha}\", tzmod = \"{mod_url}\", tzmod_sha256 = \"{mod_sha}\" }}\n"
+        ),
+    );
+    scratch.write("app_url/Main.tz", app_main);
+    let app_url_dir = scratch.path("app_url");
+    assert_success(&scratch.tsuzuri(&["fetch", app_url_dir.to_str().unwrap()]));
+    let lock_text = fs::read_to_string(app_url_dir.join("Tsuzuri.lock")).unwrap();
+    assert!(
+        lock_text.contains("\"format\": 3")
+            && lock_text.contains("\"tzapi\": ")
+            && lock_text.contains("\"tzmod\": "),
+        "{lock_text}"
+    );
+    let url_bin = scratch.path("app_url/url_bin");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        app_url_dir.to_str().unwrap(),
+        "-O3",
+        "--lto",
+        "thin",
+        "-o",
+        url_bin.to_str().unwrap(),
+    ]));
+    let url_run = Command::new(&url_bin).output().unwrap();
+    assert_success(&url_run);
+    assert_eq!(
+        String::from_utf8_lossy(&url_run.stdout),
+        "total=78\ndrop:ok\n"
+    );
+}
+
+#[test]
+fn e45_copilot_review_soundness_and_abi_regressions() {
+    use tsuzuri::diagnostic::Span;
+    use tsuzuri::tzapi::TzapiArchive;
+
+    let scratch = Scratch::new("e45-copilot-regressions");
+
+    // 1. `@opaque` storing a borrowed reference is rejected (`E0002` `invalid_opaque_attribute`).
+    scratch.write(
+        "bad_opaque_ref/Main.tz",
+        "@opaque\nrecord BorrowHolder { r: ref [i64] }\n",
+    );
+    let bad_ref = scratch.tsuzuri(&[
+        "check",
+        scratch.path("bad_opaque_ref/Main.tz").to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(bad_ref.status.code(), Some(0));
+    assert!(
+        stderr(&bad_ref).contains("E0002") && stderr(&bad_ref).contains("invalid_opaque_attribute"),
+        "{}",
+        stderr(&bad_ref)
+    );
+
+    // 2. Build a `.tzapi` + `.tzmod` library exercising all Round 1 ABI, ownership, capability,
+    //    must_consume, weak_odr `@inlinable`, separate-signature `@inlinable`, and instance fixes.
+    scratch.write(
+        "safebox/Tsuzuri.toml",
+        "[package]\nname = \"safebox\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "safebox/Core.tz",
+        "\
+private const SECRET_BASE: i64 = 40
+
+const PUBLIC_ANSWER: i64 = SECRET_BASE + 2
+
+@cfg(not(os = \"windows\"))
+@link(\"m\")
+private extern \"cos\" def c_cos :: f64 -> f64
+
+@cfg(os = \"windows\")
+private extern \"cos\" def c_cos :: f64 -> f64
+
+private def secret_fmt :: i64 -> string = \\n -> $\"pub:{n * 3}\"
+
+private record PrivItem {
+    hidden: i64,
+}
+
+instance Display<PrivItem> {
+    fn display p = $\"priv:{p.hidden}\"
+}
+
+record PubItem {
+    v: i64,
+}
+
+instance Display<PubItem> {
+    fn display p = secret_fmt p.v
+}
+
+@opaque
+record HeapCopy {
+    nums: [i64],
+    count: i64,
+}
+
+@opaque
+union Choice =
+    | First of i64
+    | Second of string
+
+@opaque
+record SmallFlag {
+    active: bool,
+}
+
+@must_consume
+@opaque
+record InnerTicket {
+    id: i64,
+}
+
+@opaque
+record Receipt {
+    ticket: InnerTicket,
+}
+
+@opaque
+record EnvGuard {
+    key: string,
+}
+
+instance Drop<EnvGuard> {
+    fn drop g =
+        let _ = Env.var g.key
+        ()
+}
+
+@opaque
+record ClosureBox {
+    f: i64 -> i64,
+}
+
+@opaque
+record OpaqueVal {
+    n: i64,
+} deriving (Eq, Ord, Display)
+
+@opaque
+record WideSimd {
+    half: f16,
+    quad: f128,
+    n: i64,
+}
+
+def make_wide :: i64 -> WideSimd = \\n ->
+    WideSimd { half: 1.5f16, quad: 2.5f128, n: n }
+
+def wide_n :: WideSimd -> i64 = \\w -> w.n
+
+def answer :: i64
+fn answer = 42
+
+def swap_pair :: (i64 * i64) -> (i64 * i64) = \\p ->
+    let (a, b) = p
+    (b, a)
+
+@no_alloc
+def apply_cb :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x
+
+def run_domain :: i64 -> i64 = \\n ->
+    match Domain.run (\\() -> n + 1) with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+
+def safe_cos_zero :: unit -> i64 = \\() -> (c_cos 0.0) as i64
+
+def make_heap_copy :: i64 -> HeapCopy = \\n ->
+    HeapCopy { nums: [n, n + 1, n + 2, n + 3], count: n }
+
+def heap_copy_len :: HeapCopy -> i64 = \\h -> Array.len h.nums + h.count + h.nums[0]
+
+def maybe_choice :: bool -> Maybe<Choice> = \\flag ->
+    if flag then Maybe.Some (First 42) else Maybe.None
+
+def read_maybe_choice :: Maybe<Choice> -> i64 = \\m ->
+    match m with
+    | Maybe.Some (First n) -> n
+    | Maybe.Some (Second s) -> String.len s
+    | Maybe.None -> -1
+
+def maybe_flag :: bool -> Maybe<SmallFlag> = \\flag ->
+    if flag then Maybe.Some (SmallFlag { active: true }) else Maybe.None
+
+def read_maybe_flag :: Maybe<SmallFlag> -> i64 = \\m ->
+    match m with
+    | Maybe.Some f -> if f.active then 1 else 0
+    | Maybe.None -> -1
+
+def retain_len :: ref string -> (unit -> i64) = \\s -> { \\() -> String.len s }
+
+def make_receipt :: i64 -> Receipt = \\n -> Receipt { ticket: InnerTicket { id: n } }
+
+def finish_receipt :: own Receipt -> i64 = \\r ->
+    let InnerTicket { id } = r.ticket
+    id
+
+def make_env_guard :: own string -> EnvGuard = \\k -> EnvGuard { key: k }
+
+def make_closure_box :: own (i64 -> i64) -> ClosureBox = \\f -> ClosureBox { f: f }
+
+def run_closure_box :: ref ClosureBox -> i64 -> i64 = \\b x -> b.f x
+
+def make_opaque_val :: i64 -> OpaqueVal = \\n -> OpaqueVal { n: n }
+
+@inlinable
+def mono_add :: i64 -> i64 = \\x -> x + 7
+
+@inlinable
+def id_sep<'a> :: 'a -> 'a
+fn id_sep x = x
+",
+    );
+
+    let safebox_dir = scratch.path("safebox");
+    let safebox_api = scratch.path("dist/safebox.tzapi");
+    let safebox_mod = scratch.path("dist/safebox-o0.tzmod");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        safebox_dir.to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        safebox_api.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        safebox_dir.to_str().unwrap(),
+        "--emit",
+        "tzmod",
+        "-O0",
+        "--backend",
+        "llvm",
+        "-o",
+        safebox_mod.to_str().unwrap(),
+    ]));
+
+    let api_bytes = fs::read(&safebox_api).unwrap();
+    for forbidden in ["secret_fmt", "PrivItem", "SECRET_BASE", "c_cos"] {
+        assert!(
+            !api_bytes
+                .windows(forbidden.len())
+                .any(|w| w == forbidden.as_bytes()),
+            ".tzapi leaked private symbol '{forbidden}'"
+        );
+    }
+    let decoded_api = TzapiArchive::decode(&api_bytes, Span::default()).unwrap();
+    assert!(
+        decoded_api
+            .opaque_layout("Core", "HeapCopy")
+            .unwrap()
+            .clone_symbol
+            .is_some()
+    );
+    assert!(
+        decoded_api
+            .opaque_layout("Core", "Receipt")
+            .unwrap()
+            .must_consume
+    );
+    assert!(
+        decoded_api
+            .opaque_layout("Core", "ClosureBox")
+            .unwrap()
+            .carries_loans
+    );
+
+    // 3. Consumer app exercising HeapCopy clone/drop, Maybe<Opaque> ABI, monomorphic + separate
+    //    `@inlinable` under split CGUs (`weak_odr`), handwritten + derived instances, and `tsuzuri test`.
+    scratch.write(
+        "app/Tsuzuri.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = { path = \"vendor/safebox.tzapi\" }\n",
+    );
+    scratch.write(
+        "app/Main.tz",
+        "\
+def main :: unit -> i32 = \\() ->
+    let hc = Safebox::Core.make_heap_copy 5
+    let h1 = Safebox::Core.heap_copy_len hc
+    let h2 = Safebox::Core.heap_copy_len hc
+    let c1 = Safebox::Core.read_maybe_choice (Safebox::Core.maybe_choice true)
+    let c0 = Safebox::Core.read_maybe_choice (Safebox::Core.maybe_choice false)
+    let f1 = Safebox::Core.read_maybe_flag (Safebox::Core.maybe_flag true)
+    let f0 = Safebox::Core.read_maybe_flag (Safebox::Core.maybe_flag false)
+    let r = Safebox::Core.make_receipt 11
+    let rid = Safebox::Core.finish_receipt r
+    let m = Safebox::Core.mono_add (Safebox::Core.id_sep 9)
+    let p_str = str (Safebox::Core.PubItem { v: 7 })
+    let v1 = Safebox::Core.make_opaque_val 2
+    let v2 = Safebox::Core.make_opaque_val 5
+    let cmp_ok = (v1 == v1) && (v1 < v2)
+    let v_str = $\"{v1}\"
+    let cb = Safebox::Core.make_closure_box (\\x -> x + 1)
+    let cv = Safebox::Core.run_closure_box (ref cb) 4
+    let w = Safebox::Core.make_wide 99
+    let wn = Safebox::Core.wide_n w
+    let ans = Safebox::Core.answer() + Safebox::Core.PUBLIC_ANSWER
+    let (sb, sa) = Safebox::Core.swap_pair (3, 8)
+    let dm = Safebox::Core.run_domain 6
+    let cz = Safebox::Core.safe_cos_zero ()
+    IO.puts $\"h={h1},{h2} c={c1},{c0} f={f1},{f0} r={rid} m={m} p={p_str} cmp={cmp_ok} v={v_str} cv={cv} wn={wn} ans={ans} sp={sb},{sa} dm={dm} cz={cz}\"
+    0
+
+test \"tzapi test runner integration\" =
+    let hc = Safebox::Core.make_heap_copy 3
+    Test.equal (Safebox::Core.heap_copy_len hc) (Safebox::Core.heap_copy_len hc)
+    Test.equal (Safebox::Core.mono_add (Safebox::Core.id_sep 10)) 17
+    Test.equal (str (Safebox::Core.PubItem { v: 4 })) \"pub:12\"
+",
+    );
+    fs::create_dir_all(scratch.path("app/vendor")).unwrap();
+    fs::copy(&safebox_api, scratch.path("app/vendor/safebox.tzapi")).unwrap();
+    fs::copy(&safebox_mod, scratch.path("app/vendor/safebox.tzmod")).unwrap();
+
+    let app_bin = scratch.path("app/app_bin");
+    assert_success(&scratch.tsuzuri_with(
+        &[
+            "build",
+            scratch.path("app").to_str().unwrap(),
+            "-O0",
+            "--backend",
+            "llvm",
+            "-o",
+            app_bin.to_str().unwrap(),
+        ],
+        &[("TSUZURI_CODEGEN_UNITS", Path::new("split"))],
+    ));
+    let app_run = Command::new(&app_bin).output().unwrap();
+    assert_success(&app_run);
+    let stdout = String::from_utf8_lossy(&app_run.stdout);
+    assert_eq!(
+        stdout,
+        "h=14,14 c=42,-1 f=1,-1 r=11 m=16 p=pub:21 cmp=true v=OpaqueVal { n: 2 } cv=5 wn=99 ans=84 sp=8,3 dm=7 cz=1\n"
+    );
+
+    // `tsuzuri test` runs against the `.tzapi` + `.tzmod` dependency seamlessly.
+    let test_out = scratch.tsuzuri(&["test", scratch.path("app").to_str().unwrap()]);
+    assert_success(&test_out);
+
+    // 4. Negative ownership, must_consume, and drop capability checks across `.tzapi`.
+    // 4a. Wrapper around precompiled retaining function rejects dangling local borrow (`E1013`/`E1014`).
+    scratch.write(
+        "neg_borrow/Tsuzuri.toml",
+        "[package]\nname = \"neg-borrow\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = { path = \"vendor/safebox.tzapi\" }\n",
+    );
+    scratch.write(
+        "neg_borrow/Main.tz",
+        "\
+def wrap :: ref string -> (unit -> i64) = \\s -> Safebox::Core.retain_len s
+def leak :: unit -> (unit -> i64) = \\() ->
+    let local = \"secret\"
+    wrap (ref local)
+def main :: unit -> i32 = \\() ->
+    let f = leak ()
+    f () as i32
+",
+    );
+    fs::create_dir_all(scratch.path("neg_borrow/vendor")).unwrap();
+    fs::copy(
+        &safebox_api,
+        scratch.path("neg_borrow/vendor/safebox.tzapi"),
+    )
+    .unwrap();
+    let neg_borrow = scratch.tsuzuri(&["check", scratch.path("neg_borrow").to_str().unwrap()]);
+    assert_ne!(neg_borrow.status.code(), Some(0));
+    let neg_borrow_err = stderr(&neg_borrow);
+    assert!(
+        neg_borrow_err.contains("E1013") || neg_borrow_err.contains("E1014"),
+        "{neg_borrow_err}"
+    );
+
+    // 4b. `@opaque` ClosureBox preserves captured-loan lifetime tracking (`E1013`/`E1014`).
+    scratch.write(
+        "neg_closure/Tsuzuri.toml",
+        "[package]\nname = \"neg-closure\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = { path = \"vendor/safebox.tzapi\" }\n",
+    );
+    scratch.write(
+        "neg_closure/Main.tz",
+        "\
+def leak_box :: unit -> Safebox::Core.ClosureBox = \\() ->
+    let local = \"ephemeral\"
+    let r = ref local
+    Safebox::Core.make_closure_box (\\x -> x + String.len r)
+def main :: unit -> i32 = \\() ->
+    let b = leak_box ()
+    Safebox::Core.run_closure_box (ref b) 1 as i32
+",
+    );
+    fs::create_dir_all(scratch.path("neg_closure/vendor")).unwrap();
+    fs::copy(
+        &safebox_api,
+        scratch.path("neg_closure/vendor/safebox.tzapi"),
+    )
+    .unwrap();
+    let neg_closure = scratch.tsuzuri(&["check", scratch.path("neg_closure").to_str().unwrap()]);
+    assert_ne!(neg_closure.status.code(), Some(0));
+    let neg_closure_err = stderr(&neg_closure);
+    assert!(
+        neg_closure_err.contains("E1013") || neg_closure_err.contains("E1014"),
+        "{neg_closure_err}"
+    );
+
+    // 4c. Transitive `@must_consume` inside `@opaque Receipt` is enforced (`E1012`).
+    scratch.write(
+        "neg_mc/Tsuzuri.toml",
+        "[package]\nname = \"neg-mc\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = { path = \"vendor/safebox.tzapi\" }\n",
+    );
+    scratch.write(
+        "neg_mc/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    let _r = Safebox::Core.make_receipt 1\n    0\n",
+    );
+    fs::create_dir_all(scratch.path("neg_mc/vendor")).unwrap();
+    fs::copy(&safebox_api, scratch.path("neg_mc/vendor/safebox.tzapi")).unwrap();
+    let neg_mc = scratch.tsuzuri(&["check", scratch.path("neg_mc").to_str().unwrap()]);
+    assert_ne!(neg_mc.status.code(), Some(0));
+    assert!(stderr(&neg_mc).contains("E1012"), "{}", stderr(&neg_mc));
+
+    // 4d. `@opaque` Drop capabilities enforced by consumer `[capabilities]` (`E1036`).
+    scratch.write(
+        "neg_drop_cap/Tsuzuri.toml",
+        "[package]\nname = \"neg-drop-cap\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = { path = \"vendor/safebox.tzapi\" }\n[capabilities]\nallow = [\"stdio\"]\n",
+    );
+    scratch.write(
+        "neg_drop_cap/Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    let _g = Safebox::Core.make_env_guard \"HOME\"\n    0\n",
+    );
+    fs::create_dir_all(scratch.path("neg_drop_cap/vendor")).unwrap();
+    fs::copy(
+        &safebox_api,
+        scratch.path("neg_drop_cap/vendor/safebox.tzapi"),
+    )
+    .unwrap();
+    let neg_cap = scratch.tsuzuri(&[
+        "audit",
+        scratch.path("neg_drop_cap").to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(neg_cap.status.code(), Some(0));
+    assert!(
+        stderr(&neg_cap).contains("E1036") && stderr(&neg_cap).contains("capability_denied"),
+        "{}",
+        stderr(&neg_cap)
+    );
+
+    // 4e. `@no_alloc` higher-order `.tzapi` function rejects allocating callback (`E1031`).
+    scratch.write(
+        "neg_no_alloc/Tsuzuri.toml",
+        "[package]\nname = \"neg-no-alloc\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = { path = \"vendor/safebox.tzapi\" }\n",
+    );
+    scratch.write(
+        "neg_no_alloc/Main.tz",
+        "\
+def alloc_cb :: i64 -> i64 = \\n ->
+    let s = str n
+    String.len s
+@no_alloc
+def caller :: i64 -> i64 = \\n -> Safebox::Core.apply_cb alloc_cb n
+def main :: unit -> i32 = \\() -> caller 1 as i32
+",
+    );
+    fs::create_dir_all(scratch.path("neg_no_alloc/vendor")).unwrap();
+    fs::copy(
+        &safebox_api,
+        scratch.path("neg_no_alloc/vendor/safebox.tzapi"),
+    )
+    .unwrap();
+    let neg_no_alloc = scratch.tsuzuri(&["check", scratch.path("neg_no_alloc").to_str().unwrap()]);
+    assert_ne!(neg_no_alloc.status.code(), Some(0));
+    assert!(
+        stderr(&neg_no_alloc).contains("E1031"),
+        "{}",
+        stderr(&neg_no_alloc)
+    );
+
+    // 5. Offline locked `tzmod_sha256` tampering in the local store is rejected (`E2007` `tzmod_checksum_mismatch`).
+    let mut mod_hash = tsuzuri::cache::Sha256::new();
+    mod_hash.update(&fs::read(&safebox_mod).unwrap());
+    let mod_sha: String = mod_hash
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let api_sha = decoded_api.content_sha256();
+    let api_url = file_url(&safebox_api);
+    let mod_url = file_url(&safebox_mod);
+    scratch.write(
+        "app_tamper/Tsuzuri.toml",
+        &format!(
+            "[package]\nname = \"app-tamper\"\nversion = \"0.1.0\"\n[dependencies]\nsafebox = {{ tzapi = \"{api_url}\", sha256 = \"{api_sha}\", tzmod = \"{mod_url}\", tzmod_sha256 = \"{mod_sha}\" }}\n"
+        ),
+    );
+    scratch.write(
+        "app_tamper/Main.tz",
+        "def main :: unit -> i32 = \\() -> Safebox::Core.mono_add 1 as i32\n",
+    );
+    let app_tamper_dir = scratch.path("app_tamper");
+    assert_success(&scratch.tsuzuri(&["fetch", app_tamper_dir.to_str().unwrap()]));
+    let stored_tzmod = tsuzuri::tzapi::stored_tzmod_path(
+        &scratch.cache().join("packages/tzapi").join(&api_sha),
+        &mod_sha,
+    );
+    let mut tampered = fs::read(&stored_tzmod).unwrap();
+    tampered[0] ^= 0xff;
+    fs::write(&stored_tzmod, tampered).unwrap();
+    let tamper_out = scratch.tsuzuri(&[
+        "build",
+        app_tamper_dir.to_str().unwrap(),
+        "-O0",
+        "--backend",
+        "llvm",
+        "--json",
+    ]);
+    assert_ne!(tamper_out.status.code(), Some(0));
+    assert!(
+        stderr(&tamper_out).contains("E2007")
+            && stderr(&tamper_out).contains("tzmod_checksum_mismatch"),
+        "{}",
+        stderr(&tamper_out)
+    );
+}
+
+#[test]
+fn e45_round3_regressions() {
+    use tsuzuri::diagnostic::Span;
+    use tsuzuri::resident::{ResidentState, Scope};
+    use tsuzuri::tzapi::TzapiArchive;
+    let scratch = Scratch::new("e45-round3");
+
+    // 1. Consistent `api_sha256` between `--emit tzapi` (default ContractMode::Off) and
+    //    `--emit tzmod` on a package whose public function has `@requires`, plus evaluated
+    //    `utf8string` / `utf8char` constants using prefix `u8"..."` / `u8'...'` syntax.
+    scratch.write(
+        "contract_lib/Tsuzuri.toml",
+        "[package]\nname = \"contractlib\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "contract_lib/Api.tz",
+        "\
+private const PRIV_STR: utf8string = u8\"ok\"
+private const PRIV_CH: utf8char = u8'Z'
+
+const PUB_STR: utf8string = PRIV_STR
+const PUB_CH: utf8char = PRIV_CH
+
+def checked_inc :: i64 -> i64 = \\x ->
+    @requires x > 0
+    x + 1
+",
+    );
+    let clib_dir = scratch.path("contract_lib");
+    let clib_api = scratch.path("dist/contractlib.tzapi");
+    let clib_mod_o0 = scratch.path("dist/contractlib-o0.tzmod");
+    let clib_mod_o3 = scratch.path("dist/contractlib-o3.tzmod");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        clib_dir.to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        clib_api.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        clib_dir.to_str().unwrap(),
+        "--emit",
+        "tzmod",
+        "-O0",
+        "--backend",
+        "llvm",
+        "-o",
+        clib_mod_o0.to_str().unwrap(),
+    ]));
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        clib_dir.to_str().unwrap(),
+        "--emit",
+        "tzmod",
+        "-O3",
+        "--backend",
+        "llvm",
+        "-o",
+        clib_mod_o3.to_str().unwrap(),
+    ]));
+    let clib_api_bytes = fs::read(&clib_api).unwrap();
+    let clib_archive = TzapiArchive::decode(&clib_api_bytes, Span::default()).unwrap();
+    let stub = &clib_archive.files["Api.tz"];
+    assert!(
+        stub.contains("u8\"ok\"") && stub.contains("u8'Z'"),
+        "expected prefix u8 literals in stub:\n{stub}"
+    );
+    assert_success(&scratch.tsuzuri(&["check", clib_api.to_str().unwrap()]));
+
+    // 2. Two consumer projects sharing `TSUZURI_CACHE_DIR` fetch the same `.tzapi` with two
+    //    different `.tzmod` sidecars (`-O0` and `-O3`) without overwriting each other.
+    let clib_api_sha = clib_archive.content_sha256();
+    let sha_of = |p: &std::path::Path| -> String {
+        let mut h = tsuzuri::cache::Sha256::new();
+        h.update(&fs::read(p).unwrap());
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    };
+    let o0_sha = sha_of(&clib_mod_o0);
+    let o3_sha = sha_of(&clib_mod_o3);
+    assert_ne!(o0_sha, o3_sha);
+    let clib_api_url = file_url(&clib_api);
+    let o0_url = file_url(&clib_mod_o0);
+    let o3_url = file_url(&clib_mod_o3);
+    for (name, mod_url, mod_sha, opt) in [
+        ("consumer-o0", &o0_url, &o0_sha, "-O0"),
+        ("consumer-o3", &o3_url, &o3_sha, "-O3"),
+    ] {
+        scratch.write(
+            &format!("{name}/Tsuzuri.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n[dependencies]\ncontractlib = {{ tzapi = \"{clib_api_url}\", sha256 = \"{clib_api_sha}\", tzmod = \"{mod_url}\", tzmod_sha256 = \"{mod_sha}\" }}\n"
+            ),
+        );
+        scratch.write(
+            &format!("{name}/Main.tz"),
+            "\
+def main :: unit -> i32 = \\() ->
+    let _s = Contractlib::Api.PUB_STR
+    let _c = Contractlib::Api.PUB_CH
+    if Contractlib::Api.checked_inc 4 == 5 then 0i32 else 1i32
+",
+        );
+        let dir = scratch.path(name);
+        assert_success(&scratch.tsuzuri(&["fetch", dir.to_str().unwrap()]));
+        let bin = scratch.path(&format!("{name}/app"));
+        assert_success(&scratch.tsuzuri(&[
+            "build",
+            dir.to_str().unwrap(),
+            opt,
+            "--backend",
+            "llvm",
+            "-o",
+            bin.to_str().unwrap(),
+        ]));
+        assert_success(&Command::new(&bin).output().unwrap());
+    }
+    // Re-build consumer-o0 AFTER consumer-o3 fetched its `-O3` sidecar into the shared cache.
+    let bin_o0_again = scratch.path("consumer-o0/app2");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        scratch.path("consumer-o0").to_str().unwrap(),
+        "-O0",
+        "--backend",
+        "llvm",
+        "-o",
+        bin_o0_again.to_str().unwrap(),
+    ]));
+    assert_success(&Command::new(&bin_o0_again).output().unwrap());
+
+    // 3. Transitive `@opaque` destructor effects (`drop_effects`):
+    //    - `AllocGuard` wraps private `AllocInner` whose `Drop` allocates -> `@no_alloc` consumer
+    //      without any local `Drop` impl must fail with `E1031`.
+    //    - `SafeGuard` wraps private `SafeInner` whose `Drop` is `@no_alloc @no_trap` -> `@no_alloc`
+    //      consumer (even with another local `Drop` type) succeeds without false `UNRESOLVED`.
+    scratch.write(
+        "drop_eff/Tsuzuri.toml",
+        "[package]\nname = \"dropeff\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "drop_eff/Guards.tz",
+        "\
+@opaque
+record AllocInner { n: i64 }
+instance Drop<AllocInner> {
+    fn drop g =
+        let base = g.n
+        let xs = Array.init 4 (\\i -> base + i)
+        let _ = xs.length
+        ()
+}
+
+@opaque
+record AllocGuard { inner: AllocInner }
+
+def make_alloc_guard :: i64 -> AllocGuard = \\n -> AllocGuard { inner: AllocInner { n: n } }
+
+@opaque
+record SafeInner { n: i64 }
+instance Drop<SafeInner> {
+    fn drop _ = ()
+}
+
+@opaque
+record SafeGuard { inner: SafeInner }
+
+def make_safe_guard :: i64 -> SafeGuard = \\n -> SafeGuard { inner: SafeInner { n: n } }
+",
+    );
+    let drop_dir = scratch.path("drop_eff");
+    let drop_api = scratch.path("drop_eff/dropeff.tzapi");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        drop_dir.to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        drop_api.to_str().unwrap(),
+    ]));
+
+    scratch.write(
+        "drop_bad/Tsuzuri.toml",
+        "[package]\nname = \"dropbad\"\nversion = \"0.1.0\"\n[dependencies]\ndropeff = { path = \"../drop_eff/dropeff.tzapi\" }\n",
+    );
+    scratch.write(
+        "drop_bad/Main.tz",
+        "\
+@no_alloc
+def consume :: own Dropeff::Guards.AllocGuard -> unit = \\g -> ()
+
+def main :: unit -> i32 = \\() ->
+    consume (Dropeff::Guards.make_alloc_guard 1)
+    0i32
+",
+    );
+    let drop_bad_out = scratch.tsuzuri(&[
+        "check",
+        scratch.path("drop_bad").to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(drop_bad_out.status.code(), Some(0));
+    assert!(
+        stderr(&drop_bad_out).contains("E1031"),
+        "expected E1031 for allocating opaque destructor, got:\n{}",
+        stderr(&drop_bad_out)
+    );
+
+    scratch.write(
+        "drop_ok/Tsuzuri.toml",
+        "[package]\nname = \"dropok\"\nversion = \"0.1.0\"\n[dependencies]\ndropeff = { path = \"../drop_eff/dropeff.tzapi\" }\n",
+    );
+    scratch.write(
+        "drop_ok/Main.tz",
+        "\
+record LocalDrop { id: i64 }
+instance Drop<LocalDrop> {
+    fn drop _ = ()
+}
+
+@no_alloc
+def consume_safe :: own Dropeff::Guards.SafeGuard -> unit = \\g -> ()
+
+def main :: unit -> i32 = \\() ->
+    let _l = LocalDrop { id: 1 }
+    consume_safe (Dropeff::Guards.make_safe_guard 1)
+    0i32
+",
+    );
+    assert_success(&scratch.tsuzuri(&["check", scratch.path("drop_ok").to_str().unwrap()]));
+
+    // 4. Resident semantic-cache invalidation when replacing a `.tzapi` with identical stub text
+    //    but changed `PrecompiledFnMeta` effect summary.
+    scratch.write(
+        "res_lib/Tsuzuri.toml",
+        "[package]\nname = \"reslib\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write("res_lib/Op.tz", "def work :: i64 -> i64 = \\x -> x + 1\n");
+    let res_lib_dir = scratch.path("res_lib");
+    let res_api = scratch.path("res_app/reslib.tzapi");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        res_lib_dir.to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        res_api.to_str().unwrap(),
+    ]));
+    let stub_v1 = TzapiArchive::read(&res_api, Span::default()).unwrap().files["Op.tz"].clone();
+
+    scratch.write(
+        "res_app/Tsuzuri.toml",
+        "[package]\nname = \"resapp\"\nversion = \"0.1.0\"\n[dependencies]\nreslib = { path = \"reslib.tzapi\" }\n",
+    );
+    scratch.write(
+        "res_app/Main.tz",
+        "\
+@no_alloc
+def call_it :: i64 -> i64 = \\x -> Reslib::Op.work x
+
+def main :: unit -> i32 = \\() -> call_it 1 as i32
+",
+    );
+    let res_app_dir = scratch.path("res_app");
+    let mut resident = ResidentState::new();
+    {
+        let _scope = Scope::enter(&mut resident);
+        let p1 = tsuzuri::driver::Project::load(&res_app_dir).unwrap();
+        assert!(p1.analyze_all().is_ok());
+    }
+    // Rebuild `reslib.tzapi` with an allocating body while keeping the stub text identical.
+    scratch.write(
+        "res_lib/Op.tz",
+        "def work :: i64 -> i64 = \\x -> (Array.init 4 (\\i -> x + i))[0]\n",
+    );
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        res_lib_dir.to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        res_api.to_str().unwrap(),
+    ]));
+    let stub_v2 = TzapiArchive::read(&res_api, Span::default()).unwrap().files["Op.tz"].clone();
+    assert_eq!(
+        stub_v1, stub_v2,
+        "stub text must be identical for this regression"
+    );
+    {
+        let _scope = Scope::enter(&mut resident);
+        let p2 = tsuzuri::driver::Project::load(&res_app_dir).unwrap();
+        let err = p2
+            .analyze_all()
+            .expect_err("resident cache must invalidate when .tzapi api_sha256 changes");
+        assert!(
+            err.diagnostics.iter().any(|d| d.code == "E1031"),
+            "expected E1031 after .tzapi metadata update, got: {err:?}"
+        );
+    }
+
+    // 5. `@inlinable` referencing a `private type` alias inside its body (`let y: Hidden = 1`
+    //    and `x as Hidden`) must fail with `E1012` (`inlinable_references_private`).
+    scratch.write(
+        "bad_alias/Tsuzuri.toml",
+        "[package]\nname = \"badalias\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "bad_alias/Lib.tz",
+        "\
+private type Hidden = i64
+
+@inlinable
+def leak_let :: i64 -> i64 = \\x ->
+    let y: Hidden = x + 1
+    y
+",
+    );
+    let bad_alias_out = scratch.tsuzuri(&[
+        "check",
+        scratch.path("bad_alias").to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(bad_alias_out.status.code(), Some(0));
+    assert!(
+        stderr(&bad_alias_out).contains("E1004")
+            && stderr(&bad_alias_out).contains("inlinable_references_private"),
+        "{}",
+        stderr(&bad_alias_out)
+    );
+
+    // 6. Retained `@requires` on a non-inlinable public function referencing a `private` helper
+    //    must be rejected at `--emit tzapi` time with `E1011`.
+    scratch.write(
+        "bad_contract/Tsuzuri.toml",
+        "[package]\nname = \"badcontract\"\nversion = \"1.0.0\"\n",
+    );
+    scratch.write(
+        "bad_contract/Lib.tz",
+        "\
+private pure def positive :: i64 -> bool = \\x -> x > 0
+
+def use_it :: i64 -> i64 = \\x ->
+    @requires positive x
+    x + 1
+",
+    );
+    let bad_contract_out = scratch.tsuzuri(&[
+        "build",
+        scratch.path("bad_contract").to_str().unwrap(),
+        "--emit",
+        "tzapi",
+        "-o",
+        scratch.path("bad_contract/out.tzapi").to_str().unwrap(),
+        "--json",
+    ]);
+    assert_ne!(bad_contract_out.status.code(), Some(0));
+    assert!(
+        stderr(&bad_contract_out).contains("E1011"),
+        "{}",
+        stderr(&bad_contract_out)
     );
 }

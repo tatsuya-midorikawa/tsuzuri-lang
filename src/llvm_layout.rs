@@ -324,6 +324,240 @@ pub(super) fn tag_type(ty: &Type, module: &CheckedModule) -> &'static str {
     }
 }
 
+/// Converts a concrete monomorphic `Type::Record` or `Type::Union` into its anonymized
+/// [`crate::tzapi::OpaqueAbiRepr`] for `.tzapi` packaging (E45).
+pub(crate) fn opaque_abi_repr_of(ty: &Type, module: &CheckedModule) -> crate::tzapi::OpaqueAbiRepr {
+    use crate::tzapi::{OpaqueAbiRepr, OpaqueAbiType};
+
+    fn int_for_bytes(bytes: usize) -> OpaqueAbiType {
+        match bytes {
+            1 => OpaqueAbiType::I8,
+            2 => OpaqueAbiType::I16,
+            4 => OpaqueAbiType::I32,
+            8 => OpaqueAbiType::I64,
+            _ => OpaqueAbiType::I128,
+        }
+    }
+
+    fn tag_abi_type(ty: &Type, module: &CheckedModule) -> OpaqueAbiType {
+        int_for_bytes(tag_width(ty, module))
+    }
+
+    fn widen_bool_abi(ty: &OpaqueAbiType, path: &[usize]) -> OpaqueAbiType {
+        if path.is_empty() {
+            return OpaqueAbiType::I8;
+        }
+        match ty {
+            OpaqueAbiType::Struct(fields) => {
+                let mut next = fields.clone();
+                if let Some(slot) = next.get_mut(path[0]) {
+                    *slot = widen_bool_abi(slot, &path[1..]);
+                }
+                OpaqueAbiType::Struct(next)
+            }
+            OpaqueAbiType::PackedStruct(fields) => {
+                let mut next = fields.clone();
+                if let Some(slot) = next.get_mut(path[0]) {
+                    *slot = widen_bool_abi(slot, &path[1..]);
+                }
+                OpaqueAbiType::PackedStruct(next)
+            }
+            OpaqueAbiType::FixedArray(elem, len) => {
+                OpaqueAbiType::FixedArray(Box::new(widen_bool_abi(elem, &path[1..])), *len)
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn convert(ty: &Type, module: &CheckedModule) -> OpaqueAbiType {
+        match ty {
+            Type::Integer(bits, _) | Type::Decimal(bits) | Type::FixedPoint(bits, _) => {
+                match bits {
+                    8 => OpaqueAbiType::I8,
+                    16 => OpaqueAbiType::I16,
+                    32 => OpaqueAbiType::I32,
+                    64 => OpaqueAbiType::I64,
+                    _ => OpaqueAbiType::I128,
+                }
+            }
+            Type::Binary(16) => OpaqueAbiType::I16,
+            Type::Binary(32) => OpaqueAbiType::F32,
+            Type::Binary(64) => OpaqueAbiType::F64,
+            Type::Binary(128) => OpaqueAbiType::I128,
+            Type::Binary(_) => OpaqueAbiType::F64,
+            Type::Rational(bits) => {
+                let elem = if *bits == 64 {
+                    OpaqueAbiType::I64
+                } else {
+                    OpaqueAbiType::I128
+                };
+                OpaqueAbiType::Struct(vec![elem.clone(), elem])
+            }
+            Type::Simd(vector) => {
+                let elem = match (vector.kind, vector.bits) {
+                    (crate::simd::SimdKind::Float, 16) => OpaqueAbiType::I16,
+                    (crate::simd::SimdKind::Float, 32) => OpaqueAbiType::F32,
+                    (crate::simd::SimdKind::Float, 64) => OpaqueAbiType::F64,
+                    (crate::simd::SimdKind::Mask, _) => OpaqueAbiType::Bool,
+                    (_, 8) => OpaqueAbiType::I8,
+                    (_, 16) => OpaqueAbiType::I16,
+                    (_, 32) => OpaqueAbiType::I32,
+                    (_, _) => OpaqueAbiType::I64,
+                };
+                OpaqueAbiType::Vector(Box::new(elem), u32::from(vector.lanes()))
+            }
+            Type::Bool => OpaqueAbiType::Bool,
+            Type::Char => OpaqueAbiType::I16,
+            Type::Utf8Char => OpaqueAbiType::I32,
+            Type::Unit => OpaqueAbiType::I8,
+            Type::String => OpaqueAbiType::TzString,
+            Type::Utf8String => OpaqueAbiType::TzUtf8String,
+            Type::Array(_) => OpaqueAbiType::TzArray,
+            Type::List(_) => OpaqueAbiType::TzList,
+            Type::Vec(_) => OpaqueAbiType::TzVec,
+            Type::Function(..) | Type::Once(_) => OpaqueAbiType::TzClosure,
+            Type::Dyn(_) => OpaqueAbiType::TzDyn,
+            Type::Reference(..) if ty.slice_element().is_some() => OpaqueAbiType::TzArray,
+            Type::Reference(inner, false) if **inner == Type::Utf8String => {
+                OpaqueAbiType::TzUtf8String
+            }
+            Type::Reference(..) | Type::Handle(..) | Type::FnPtr(_) | Type::Shared(..) => {
+                OpaqueAbiType::Ptr
+            }
+            Type::FixedArray(elem, _) => {
+                OpaqueAbiType::FixedArray(Box::new(convert(elem, module)), fixed_length(ty) as u64)
+            }
+            Type::Tuple(elems) => {
+                OpaqueAbiType::Struct(elems.iter().map(|e| convert(e, module)).collect())
+            }
+            Type::Record(id, _) => {
+                if let Some(layout) = &module.records[*id].opaque_layout {
+                    return match &layout.abi_repr {
+                        OpaqueAbiRepr::Struct(fields) => OpaqueAbiType::Struct(fields.clone()),
+                        OpaqueAbiRepr::Direct(direct) => direct.clone(),
+                    };
+                }
+                if let Some(packed) = &module.records[*id].packed {
+                    return int_for_bytes(packed.backing.bytes());
+                }
+                let fields: Vec<OpaqueAbiType> = physical_fields(ty, module)
+                    .iter()
+                    .map(|(_, fty)| convert(fty, module))
+                    .chain(drop_flag(ty, module).map(|_| OpaqueAbiType::I8))
+                    .collect();
+                match packed_c_layout_kind(ty, module) {
+                    Some(PackedCLayout::Packed1 { .. }) => OpaqueAbiType::PackedStruct(fields),
+                    Some(PackedCLayout::Wrapped { align, .. }) => OpaqueAbiType::Struct(vec![
+                        OpaqueAbiType::FixedArray(Box::new(int_for_bytes(align)), 0),
+                        OpaqueAbiType::PackedStruct(fields),
+                    ]),
+                    None => OpaqueAbiType::Struct(fields),
+                }
+            }
+            Type::Union(id, args) => {
+                if let Some(layout) = &module.unions[*id].opaque_layout {
+                    return match &layout.abi_repr {
+                        OpaqueAbiRepr::Struct(fields) => OpaqueAbiType::Struct(fields.clone()),
+                        OpaqueAbiRepr::Direct(direct) => direct.clone(),
+                    };
+                }
+                if module.types().recursive(ty) {
+                    return OpaqueAbiType::Ptr;
+                }
+                let tag = tag_abi_type(ty, module);
+                let has_flag = drop_flag(ty, module).is_some();
+                match union_layout(*id, args, module) {
+                    UnionLayout::Enum => tag,
+                    UnionLayout::Common(payload) => {
+                        let mut fields = vec![tag, convert(&payload, module)];
+                        if has_flag {
+                            fields.push(OpaqueAbiType::I8);
+                        }
+                        OpaqueAbiType::Struct(fields)
+                    }
+                    UnionLayout::General { unit, units } => {
+                        let mut fields = vec![
+                            tag,
+                            OpaqueAbiType::FixedArray(Box::new(int_for_bytes(unit)), units as u64),
+                        ];
+                        if has_flag {
+                            fields.push(OpaqueAbiType::I8);
+                        }
+                        OpaqueAbiType::Struct(fields)
+                    }
+                    UnionLayout::Niche { niche, .. } if niche.is_bare_bool() => OpaqueAbiType::I8,
+                    UnionLayout::Niche { niche, payload, .. } if niche.needs_widened_type() => {
+                        widen_bool_abi(&convert(&payload, module), &niche.field_path)
+                    }
+                    UnionLayout::Niche { payload, .. } => convert(&payload, module),
+                    UnionLayout::TagInPadding {
+                        unit,
+                        units,
+                        flat_payload,
+                        ..
+                    } => match flat_payload {
+                        Some((payload, tag_field)) => {
+                            let fields = flat_payload_field_types(&payload, module);
+                            let mut parts = Vec::with_capacity(fields.len() + 1);
+                            for (index, field) in fields.iter().enumerate() {
+                                if index == tag_field {
+                                    parts.push(tag.clone());
+                                }
+                                parts.push(convert(field, module));
+                            }
+                            if tag_field >= fields.len() {
+                                parts.push(tag);
+                            }
+                            OpaqueAbiType::Struct(parts)
+                        }
+                        None => OpaqueAbiType::Struct(vec![OpaqueAbiType::FixedArray(
+                            Box::new(int_for_bytes(unit)),
+                            units as u64,
+                        )]),
+                    },
+                }
+            }
+            _ => OpaqueAbiType::I8,
+        }
+    }
+
+    match ty {
+        Type::Record(id, _) => {
+            if let Some(layout) = &module.records[*id].opaque_layout {
+                return layout.abi_repr.clone();
+            }
+            let fields: Vec<OpaqueAbiType> = physical_fields(ty, module)
+                .iter()
+                .map(|(_, fty)| convert(fty, module))
+                .chain(drop_flag(ty, module).map(|_| OpaqueAbiType::I8))
+                .collect();
+            OpaqueAbiRepr::Struct(fields)
+        }
+        Type::Union(id, args) => {
+            if let Some(layout) = &module.unions[*id].opaque_layout {
+                return layout.abi_repr.clone();
+            }
+            if module.types().recursive(ty) {
+                return OpaqueAbiRepr::Direct(OpaqueAbiType::Ptr);
+            }
+            match union_layout(*id, args, module) {
+                UnionLayout::Enum => OpaqueAbiRepr::Direct(tag_abi_type(ty, module)),
+                UnionLayout::Niche { niche, .. } if niche.is_bare_bool() => {
+                    OpaqueAbiRepr::Direct(OpaqueAbiType::I8)
+                }
+                UnionLayout::Niche { niche, payload, .. } if !niche.needs_widened_type() => {
+                    OpaqueAbiRepr::Direct(convert(&payload, module))
+                }
+                _ => match convert(ty, module) {
+                    OpaqueAbiType::Struct(fields) => OpaqueAbiRepr::Struct(fields),
+                    other => OpaqueAbiRepr::Direct(other),
+                },
+            }
+        }
+        other => OpaqueAbiRepr::Direct(convert(other, module)),
+    }
+}
+
 /// Size and alignment in bytes of a type's LLVM representation on 64-bit
 /// targets with 16-byte `i128`, which bound those of wasm32 and older layouts.
 pub(crate) fn storage_layout(ty: &Type, module: &CheckedModule) -> (usize, usize) {
@@ -433,6 +667,12 @@ fn compute_layout(
                 .iter()
                 .map(|ty| compute_layout(ty, module, ptr32, cap_wide_align)),
         ),
+        Type::Record(id, _) if module.records[*id].opaque_layout.is_some() => module.records[*id]
+            .opaque_layout
+            .as_ref()
+            .unwrap()
+            .abi_repr
+            .size_align_with(ptr32, cap_wide_align),
         Type::Record(id, _) if module.records[*id].packed.is_some() => {
             let bits = module.records[*id].packed.as_ref().unwrap().backing.bits();
             compute_layout(&Type::Integer(bits, false), module, ptr32, cap_wide_align)
@@ -446,6 +686,12 @@ fn compute_layout(
                 .map(|(_, field)| compute_layout(field, module, ptr32, cap_wide_align))
                 .chain(drop_flag(ty, module).map(|_| (1, 1))),
         ),
+        Type::Union(id, _) if module.unions[*id].opaque_layout.is_some() => module.unions[*id]
+            .opaque_layout
+            .as_ref()
+            .unwrap()
+            .abi_repr
+            .size_align_with(ptr32, cap_wide_align),
         Type::Union(..) if module.types().recursive(ty) => {
             if ptr32 {
                 (4, 4)
@@ -534,6 +780,12 @@ pub(crate) fn union_layout(id: usize, arguments: &[Type], module: &CheckedModule
 }
 
 fn work_out_union_layout(id: usize, arguments: &[Type], module: &CheckedModule) -> UnionLayout {
+    if let Some(layout) = &module.unions[id].opaque_layout {
+        return match &layout.abi_repr {
+            crate::tzapi::OpaqueAbiRepr::Direct(_) => UnionLayout::Enum,
+            crate::tzapi::OpaqueAbiRepr::Struct(_) => UnionLayout::General { unit: 1, units: 1 },
+        };
+    }
     let cases = module.types().union_payloads(id, arguments);
     if let Some(niche) = niche_layout(id, arguments, &cases, module) {
         return niche;
@@ -638,6 +890,7 @@ fn type_niche_inner(
             field_path: vec![0],
             kind: NicheKind::NullDescriptor,
         }),
+        Type::Union(id, _) if module.unions[*id].is_layout_opaque() => None,
         Type::Union(..) if module.types().recursive(ty) => {
             if !webassembly() && super::recursive::empty_case(ty, module).is_none() {
                 Some(NicheInfo {
@@ -783,7 +1036,10 @@ fn type_niche_inner(
         }
         Type::Record(id, _) => {
             let record = &module.records[*id];
-            if record.packed.is_some() || record.opaque() || packed_c_layout(ty, module).is_some() {
+            if record.packed.is_some()
+                || record.is_layout_opaque()
+                || packed_c_layout(ty, module).is_some()
+            {
                 return None;
             }
             visiting.push(ty.clone());
@@ -932,7 +1188,7 @@ fn mark_live_bytes(
             if record.packed.is_some()
                 || record.user_drop
                 || record.origin != ModuleOrigin::User
-                || record.opaque()
+                || record.is_layout_opaque()
                 || packed_c_layout(ty, module).is_some()
             {
                 mark_all(live);
@@ -969,7 +1225,7 @@ pub(crate) fn type_has_padding(ty: &Type, module: &CheckedModule) -> bool {
             if record.packed.is_some()
                 || record.user_drop
                 || record.origin != ModuleOrigin::User
-                || record.opaque()
+                || record.is_layout_opaque()
                 || packed_c_layout(ty, module).is_some()
             {
                 return false;
@@ -1013,7 +1269,7 @@ fn tag_in_padding_layout(
                 record.packed.is_none()
                     && !record.user_drop
                     && record.origin == ModuleOrigin::User
-                    && !record.opaque()
+                    && !record.is_layout_opaque()
                     && !record.fields.is_empty()
                     && packed_c_layout(payload, module).is_none()
             }
@@ -1710,7 +1966,7 @@ impl FunctionEmitter<'_, '_> {
                 Type::Tuple(elements) => elements.iter().any(|e| visit(e, module, depth + 1)),
                 Type::Record(id, _) => {
                     let record = &module.records[*id];
-                    if record.packed.is_some() || record.opaque() {
+                    if record.packed.is_some() || record.is_layout_opaque() {
                         return false;
                     }
                     physical_fields(ty, module)

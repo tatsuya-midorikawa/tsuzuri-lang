@@ -381,7 +381,7 @@ fn call_facts_inner(
         None,
         growth,
     );
-    CallFacts {
+    let mut result = CallFacts {
         revoked: closed
             .iter()
             .zip(&joint.closed)
@@ -414,7 +414,29 @@ fn call_facts_inner(
         contents_returns: joint.contents_returns,
         serial_callbacks: joint.serial_callbacks,
         seq_state: uses_seq_state(module),
+    };
+    for (id, func) in module.functions.iter().enumerate() {
+        let Some(meta) = &func.precompiled else {
+            continue;
+        };
+        if id >= result.closed.len() {
+            continue;
+        }
+        let saved = &meta.ownership_saved;
+        result.closed[id] = saved.closed;
+        result.retained[id] = saved.retained.as_deref().map(Box::from);
+        result.lending.facts[id] = saved.lending_facts;
+        result.lending.reads[id] = saved.lending_reads;
+        result.lending.opaque[id] = saved.lending_opaque;
+        result.revoked[id] = saved.revoked;
+        result.share_returns[id] = saved.share_returns.as_deref().map(Box::from);
+        result.direct_share_returns[id] = saved.direct_share_returns.as_deref().map(Box::from);
+        result.contents_returns[id] = saved.contents_returns.as_deref().map(Box::from);
+        result.serial_callbacks[id] = saved.serial_callbacks.iter().copied().collect();
+        result.stores[id].top = meta.ownership_effective.store_facts.top;
+        result.stores[id].stores = meta.ownership_effective.store_facts.stores.clone();
     }
+    result
 }
 
 fn callback_function_arity(ty: &Type) -> Option<usize> {
@@ -755,6 +777,14 @@ pub(in crate::ownership) fn compute_serial_callbacks(
     let mut serial: Vec<BTreeSet<usize>> = (0..count)
         .map(|id| {
             let func = &module.functions[id];
+            if let Some(meta) = &func.precompiled {
+                return meta
+                    .ownership_saved
+                    .serial_callbacks
+                    .iter()
+                    .copied()
+                    .collect();
+            }
             if func.module == "$builtin" {
                 if let E::Call(callee, _) = &func.body.kind
                     && let E::Function(crate::check::FunctionRef::Builtin(inst)) = &callee.kind
@@ -790,7 +820,7 @@ pub(in crate::ownership) fn compute_serial_callbacks(
         let mut changed = false;
         for id in 0..count {
             let func = &module.functions[id];
-            if func.module == "$builtin" || serial[id].is_empty() {
+            if func.precompiled.is_some() || func.module == "$builtin" || serial[id].is_empty() {
                 continue;
             }
             let current: Vec<usize> = serial[id].iter().copied().collect();
@@ -1349,6 +1379,19 @@ pub(in crate::ownership) fn store_candidates(
         }
     }
     let mut mentioned_by = vec![Vec::new(); count];
+    for (id, function) in module.functions.iter().enumerate() {
+        if let Some(meta) = &function.precompiled {
+            let store_facts = &meta.ownership_effective.store_facts;
+            if store_facts.top {
+                top[id] = true;
+                may_store[id] = true;
+                seeded = true;
+            } else if !store_facts.stores.is_empty() {
+                may_store[id] = true;
+                seeded = true;
+            }
+        }
+    }
     for (id, mentioned) in mentions.iter().enumerate() {
         for &callee in mentioned {
             mentioned_by[callee].push(id);
@@ -1627,12 +1670,29 @@ fn joint_facts_inner(
     for &id in &retention {
         facts.retained[id] = Some(initial(id));
     }
+    // E45: seed precompiled `.tzapi` ownership facts BEFORE the fixed-point worklist runs so
+    // callers and wrappers propagate the real imported summaries rather than `unreachable ()` stubs.
+    for (id, func) in module.functions.iter().enumerate() {
+        let Some(meta) = &func.precompiled else {
+            continue;
+        };
+        let saved = &meta.ownership_saved;
+        facts.closed[id] = saved.closed;
+        facts.revoked[id] = saved.revoked;
+        facts.retained[id] = saved.retained.as_deref().map(Box::from);
+        facts.share_returns[id] = saved.share_returns.as_deref().map(Box::from);
+        facts.direct_share_returns[id] = saved.direct_share_returns.as_deref().map(Box::from);
+        facts.contents_returns[id] = saved.contents_returns.as_deref().map(Box::from);
+        facts.stores[id].top = meta.ownership_effective.store_facts.top;
+        facts.stores[id].stores = meta.ownership_effective.store_facts.stores.clone();
+    }
     // A store fact stores where a parameter reaches, or runs a function-valued parameter: a
     // function none of whose parameters a store may reach through (`may_reach_store`: an `i64`, a
     // `ref string`) has no store facts to compute, whatever its body stores into its own locals.
     let storing: Vec<bool> = (0..count)
         .map(|id| {
-            candidates.may_store[id]
+            module.functions[id].precompiled.is_none()
+                && candidates.may_store[id]
                 && module.functions[id]
                     .parameters
                     .iter()
@@ -1645,6 +1705,7 @@ fn joint_facts_inner(
         .chain(public_retention.iter().copied())
         .chain(contents_targets.iter().copied())
         .chain((0..count).filter(|id| storing[*id] || (closed[*id] && revocable(*id))))
+        .filter(|id| module.functions[*id].precompiled.is_none())
         .collect();
     // The functions whose checks read the facts of each function.
     let mut dependents: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
@@ -4400,7 +4461,13 @@ impl Lending {
 pub(in crate::ownership) fn lending_bodies(module: &CheckedModule, infer: bool) -> Lending {
     let types = module.types();
     let related = related_bodies(module);
-    let (any, direct) = opaque_bodies(module, &related);
+    let (mut any, mut direct) = opaque_bodies(module, &related);
+    for (id, function) in module.functions.iter().enumerate() {
+        if let Some(meta) = &function.precompiled {
+            any[id] |= meta.ownership_saved.lending_facts;
+            direct[id] |= meta.ownership_saved.lending_opaque;
+        }
+    }
     // Only a body that reads something through, or one related to it, asks `reads`
     // (`Checker::may_read_through`, and the lambdas that `eval_lambda` checks with its answer), so
     // the cells are looked for there alone.
@@ -4442,6 +4509,12 @@ pub(in crate::ownership) fn lending_bodies(module: &CheckedModule, infer: bool) 
     } else {
         (any, or(&cells, &direct))
     };
+    for (id, function) in module.functions.iter().enumerate() {
+        if let Some(meta) = &function.precompiled {
+            facts[id] |= meta.ownership_saved.lending_facts;
+            reads[id] |= meta.ownership_saved.lending_reads;
+        }
+    }
     close_marks(&mut facts, &related);
     close_marks(&mut reads, &related);
     // GC34 (D1): a non-closure function whose body performs no call and lends no cell cannot run
@@ -4462,12 +4535,20 @@ pub(in crate::ownership) fn lending_bodies(module: &CheckedModule, infer: bool) 
             }
         }
         for (id, function) in module.functions.iter().enumerate() {
-            if !cells[id]
+            if function.precompiled.is_none()
+                && !cells[id]
                 && !closure_targets.contains(&id)
                 && body_has_no_calls(&function.body, infer)
             {
                 reads[id] = false;
             }
+        }
+    }
+    for (id, function) in module.functions.iter().enumerate() {
+        if let Some(meta) = &function.precompiled {
+            facts[id] = meta.ownership_saved.lending_facts;
+            reads[id] = meta.ownership_saved.lending_reads;
+            direct[id] = meta.ownership_saved.lending_opaque;
         }
     }
     Lending {

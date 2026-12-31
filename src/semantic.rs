@@ -3211,6 +3211,7 @@ mod migration_tests {
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         }];
         let mut index = SemanticIndex::default();
         crate::analyze_inputs_semantic(&inputs, &mut index).unwrap();
@@ -3241,6 +3242,7 @@ mod migration_tests {
                 target: crate::target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             },
             crate::SourceInput {
                 path: "Dep.tz",
@@ -3253,6 +3255,7 @@ mod migration_tests {
                 target: crate::target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             },
         ];
         let mut cache = Vec::new();
@@ -3280,6 +3283,7 @@ mod migration_tests {
                 target: crate::target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             },
             crate::SourceInput {
                 path: "Dep.tz",
@@ -3292,6 +3296,7 @@ mod migration_tests {
                 target: crate::target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             },
         ];
         let mut warm_v2 = SemanticIndex::default();

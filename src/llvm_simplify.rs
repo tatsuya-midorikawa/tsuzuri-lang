@@ -461,7 +461,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
     fn simplify_function(&mut self, id: usize) -> Option<TypedExpr> {
         self.current_fn = id;
         let func = &self.module.functions[id];
-        if self.options.keeps(func) {
+        if self.options.keeps(func) || func.precompiled.is_some() {
             return None;
         }
         let budget = self.options.effort.added_nodes(self.body_nodes[id]);
@@ -3350,7 +3350,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         call_span: Span,
         state: &mut FnState,
     ) -> Option<TypedExpr> {
-        if self.options.keeps(func) {
+        if self.options.keeps(func) || func.precompiled.is_some() {
             return None;
         }
         let bound_len = known.bound.len();

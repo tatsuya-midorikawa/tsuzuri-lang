@@ -43,6 +43,8 @@ struct Attributes {
     newtype: Option<NewtypeMark>,
     must_consume: Option<MustConsumeMark>,
     consumes: Option<ConsumesMark>,
+    inlinable: Option<InlinableMark>,
+    opaque: Option<OpaqueMark>,
     link: Option<LinkMark>,
     weak: Option<Span>,
     last_error: Option<Span>,
@@ -69,6 +71,16 @@ struct NewtypeMark {
 }
 
 struct MustConsumeMark {
+    span: Span,
+    at: Span,
+}
+
+struct InlinableMark {
+    span: Span,
+    at: Span,
+}
+
+struct OpaqueMark {
     span: Span,
     at: Span,
 }
@@ -256,6 +268,7 @@ fn first_definition(
 struct ConditionalFunction {
     signature: SignatureDecl,
     type_parameters: Vec<Ident>,
+    inlinable: Option<Span>,
     definition: Definition,
     /// The contract lines of the body and the lambdas that their site went through (A21).
     contracts: (Vec<ContractClause>, usize),
@@ -990,7 +1003,8 @@ impl Parser<'_> {
             declaration_starts: Vec::new(),
             aligned_statements: Vec::new(),
         };
-        let mut signatures: BTreeMap<String, (SignatureDecl, Vec<Ident>)> = BTreeMap::new();
+        let mut signatures: BTreeMap<String, (SignatureDecl, Vec<Ident>, Option<Span>)> =
+            BTreeMap::new();
         let mut definitions: Vec<Definition> = Vec::new();
         let mut contracts_by_function: BTreeMap<String, (Vec<ContractClause>, usize)> =
             BTreeMap::new();
@@ -1079,6 +1093,8 @@ impl Parser<'_> {
                     newtype,
                     must_consume,
                     consumes,
+                    inlinable,
+                    opaque,
                     link,
                     weak,
                     last_error,
@@ -1151,6 +1167,67 @@ impl Parser<'_> {
                         "'@consumes' applies to an 'extern def' declaration",
                         mark.span,
                     ));
+                }
+                if let Some(mark) = &opaque {
+                    if !(self.at(&TokenKind::Record) || self.at(&TokenKind::Union)) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidOpaqueAttribute,
+                            "'@opaque' applies to a public 'record' or 'union' declaration",
+                            mark.span,
+                        ));
+                    }
+                    if visibility == Visibility::Private {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidOpaqueAttribute,
+                            "'@opaque' applies only to public 'record' or 'union' declarations",
+                            mark.span,
+                        ));
+                    }
+                    if c_layout.is_some() || packed.is_some() || soa.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidOpaqueAttribute,
+                            "'@opaque' cannot be combined with '@c_layout', '@packed', or '@soa'",
+                            mark.span,
+                        ));
+                    }
+                }
+                if let Some(mark) = &inlinable {
+                    let after_export = self.position + usize::from(self.at(&TokenKind::Export));
+                    let modifier = if self
+                        .tokens
+                        .get(after_export)
+                        .is_some_and(|token| token.kind == TokenKind::Const)
+                    {
+                        1
+                    } else {
+                        self.effect_modifier_len_before(after_export, |k| *k == TokenKind::Def)
+                    };
+                    if self
+                        .tokens
+                        .get(after_export)
+                        .is_some_and(|token| token.kind == TokenKind::Extern)
+                        || self.literal_attribute_ahead()
+                        || !self
+                            .tokens
+                            .get(after_export + modifier)
+                            .is_some_and(|token| token.kind == TokenKind::Def)
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidInlinableAttribute,
+                            "'@inlinable' applies to a top-level 'def' declaration",
+                            mark.span,
+                        ));
+                    }
+                    if codegen
+                        .iter()
+                        .any(|(kind, _)| *kind == CodegenHintKind::Inline(InlineHint::Never))
+                    {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidInlinableAttribute,
+                            "'@inlinable' cannot be combined with '@inline(never)'",
+                            mark.span,
+                        ));
+                    }
                 }
                 if let (Some(packed_mark), Some(c_mark)) = (&packed, &c_layout) {
                     let span = if packed_mark.at.start >= c_mark.at.start {
@@ -1797,9 +1874,20 @@ impl Parser<'_> {
                 record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.benches.push(declaration);
             } else if self.eat(&TokenKind::Union) {
-                let mut declaration = self.union_declaration(visibility, column)?;
+                let mut declaration =
+                    self.union_declaration(visibility, column, opaque.is_some())?;
+                if let Some(mark) = &opaque
+                    && (!declaration.parameters.is_empty() || !declaration.regions.is_empty())
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidOpaqueAttribute,
+                        "'@opaque' cannot be applied to generic or region-parameterized types",
+                        mark.span,
+                    ));
+                }
                 declaration.doc = doc;
                 declaration.must_consume = must_consume.map(|mark| mark.span);
+                declaration.opaque = opaque.map(|mark| mark.span);
                 let index = CfgDeclaration::Union(program.unions.len());
                 record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
                 program.unions.push(declaration);
@@ -1807,6 +1895,15 @@ impl Parser<'_> {
                 let name = self.ident()?;
                 let parameters = self.type_parameters()?;
                 let regions = if self.region_list_ahead() { self.region_list()? } else { Vec::new() };
+                if let Some(mark) = &opaque
+                    && (!parameters.is_empty() || !regions.is_empty())
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidOpaqueAttribute,
+                        "'@opaque' cannot be applied to generic or region-parameterized types",
+                        mark.span,
+                    ));
+                }
                 self.expect(&TokenKind::LeftBrace, "'{' after the record name")?;
                 let fields = self.record_fields(packed.is_some())?;
                 let derives = self.derives()?;
@@ -1825,6 +1922,7 @@ impl Parser<'_> {
                     packed: packed.map(|mark| (mark.width, mark.span)),
                     soa: soa.map(|mark| mark.span),
                     must_consume: must_consume.map(|mark| mark.span),
+                    opaque: opaque.map(|mark| mark.span),
                     name,
                     parameters,
                     regions,
@@ -1845,6 +1943,13 @@ impl Parser<'_> {
                 while !self.eat(&TokenKind::RightBrace) {
                     if let Some((kind, span)) = self.codegen_attribute()? {
                         return Err(Self::misplaced_codegen_attribute(kind, span));
+                    }
+                    if let Some(mark) = self.inlinable_attribute()? {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidInlinableAttribute,
+                            "'@inlinable' applies to a top-level 'def' declaration",
+                            mark.span,
+                        ));
                     }
                     let method_doc = self.take_doc();
                     if self.cfg_ahead() {
@@ -1961,6 +2066,13 @@ impl Parser<'_> {
                 while !self.eat(&TokenKind::RightBrace) {
                     if let Some((kind, span)) = self.codegen_attribute()? {
                         return Err(Self::misplaced_codegen_attribute(kind, span));
+                    }
+                    if let Some(mark) = self.inlinable_attribute()? {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidInlinableAttribute,
+                            "'@inlinable' applies to a top-level 'def' declaration",
+                            mark.span,
+                        ));
                     }
                     if self.cfg_ahead() {
                         return Err(self.misplaced_cfg_here("a method of an instance"));
@@ -2105,7 +2217,7 @@ impl Parser<'_> {
                     if !conditional && (signatures.contains_key(&name.text) || plain_extern(&program, &name.text).is_some()) {
                         let first = signatures
                             .get(&name.text)
-                            .map(|(sig, _)| sig.name.span)
+                            .map(|(sig, _, _)| sig.name.span)
                             .or_else(|| plain_extern(&program, &name.text).map(|signature| signature.name.span));
                         return Err(duplicate_function(
                             DiagnosticKind::DuplicateFunctionSignature,
@@ -2160,11 +2272,13 @@ impl Parser<'_> {
                     for &(kind, span) in &effects {
                         program.effect_attributes.push(EffectAttribute { function: name.clone(), kind, span });
                     }
+                    let inlinable_span = inlinable.map(|mark| mark.span);
                     match conditional_definition {
                         Some(definition) => {
                             conditional_functions.push(ConditionalFunction {
                                 signature,
                                 type_parameters,
+                                inlinable: inlinable_span,
                                 definition,
                                 contracts: (Vec::new(), 0),
                                 predicates,
@@ -2173,7 +2287,10 @@ impl Parser<'_> {
                             conditional_site = true;
                         }
                         None => {
-                            signatures.insert(name.text.clone(), (signature, type_parameters));
+                            signatures.insert(
+                                name.text.clone(),
+                                (signature, type_parameters, inlinable_span),
+                            );
                         }
                     }
                     self.eat(&TokenKind::Semicolon);
@@ -2216,6 +2333,7 @@ impl Parser<'_> {
                     visibility: Visibility::Public,
                     exported,
                     constant: false,
+                    inlinable: None,
                     purity: FnPurity::Normal,
                     parameters,
                     result,
@@ -2320,13 +2438,14 @@ impl Parser<'_> {
                         definition.name.span,
                     )
                 })
-                .and_then(|(signature, type_parameters)| {
+                .and_then(|(signature, type_parameters, inlinable)| {
                     let contracts = contracts_by_function
                         .remove(&definition.name.text)
                         .unwrap_or_default();
                     self.defined_function(
                         signature,
                         type_parameters,
+                        inlinable,
                         definition,
                         contracts,
                         &mut program.unions,
@@ -2353,6 +2472,7 @@ impl Parser<'_> {
             let ConditionalFunction {
                 signature,
                 type_parameters,
+                inlinable,
                 definition,
                 contracts,
                 predicates,
@@ -2362,6 +2482,7 @@ impl Parser<'_> {
             match self.defined_function(
                 signature,
                 type_parameters,
+                inlinable,
                 definition,
                 contracts,
                 &mut program.unions,
@@ -2402,7 +2523,7 @@ impl Parser<'_> {
                 }
             }
         }
-        for (signature, _) in signatures.values() {
+        for (signature, _, _) in signatures.values() {
             if diagnostics.len() == MAX_UNIQUE_DIAGNOSTICS {
                 break;
             }
@@ -2443,12 +2564,13 @@ impl Parser<'_> {
         &self,
         signature: SignatureDecl,
         type_parameters: Vec<Ident>,
+        inlinable: Option<Span>,
         definition: Definition,
         (contracts, depth): (Vec<ContractClause>, usize),
         unions: &mut Vec<UnionDecl>,
     ) -> Result<FunctionDecl, Diagnostic> {
         let lambdas = leading_lambdas(&definition.body);
-        let mut function = Self::define(signature, type_parameters, definition)?;
+        let mut function = Self::define(signature, type_parameters, inlinable, definition)?;
         // A non-pure, non-const definition whose body still starts with a lambda deferred its
         // extra parameter count check until type aliases are expanded (GB48).
         let deferred = function.purity.is_normal()
@@ -2883,6 +3005,24 @@ impl Parser<'_> {
                     ));
                 }
                 attributes.consumes = Some(consumes);
+            } else if let Some(inlinable) = self.inlinable_attribute()? {
+                if attributes.inlinable.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidInlinableAttribute,
+                        "'@inlinable' is written twice; remove one",
+                        inlinable.at,
+                    ));
+                }
+                attributes.inlinable = Some(inlinable);
+            } else if let Some(opaque) = self.opaque_attribute()? {
+                if attributes.opaque.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidOpaqueAttribute,
+                        "'@opaque' is written twice; remove one",
+                        opaque.at,
+                    ));
+                }
+                attributes.opaque = Some(opaque);
             } else if let Some(link) = self.link_attribute()? {
                 if attributes.link.is_some() {
                     return Err(Diagnostic::of(
@@ -3321,6 +3461,64 @@ impl Parser<'_> {
             ));
         }
         Ok(Some(MustConsumeMark { span, at }))
+    }
+
+    /// `@inlinable` before a top-level `def` declaration (E45).
+    fn inlinable_attribute(&mut self) -> Result<Option<InlinableMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "inlinable"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let mut span = at.through(self.take().span);
+        if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+            span = span.through(self.take().span);
+            while !self.at(&TokenKind::RightParen) && !self.at(&TokenKind::End) {
+                span = span.through(self.take().span);
+            }
+            if self.at(&TokenKind::RightParen) {
+                span = span.through(self.take().span);
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidInlinableAttribute,
+                "'@inlinable' takes no arguments; write '@inlinable' before 'def'",
+                span,
+            ));
+        }
+        Ok(Some(InlinableMark { span, at }))
+    }
+
+    /// `@opaque` before a public `record` or `union` declaration (E45).
+    fn opaque_attribute(&mut self) -> Result<Option<OpaqueMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "opaque"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let mut span = at.through(self.take().span);
+        if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+            span = span.through(self.take().span);
+            while !self.at(&TokenKind::RightParen) && !self.at(&TokenKind::End) {
+                span = span.through(self.take().span);
+            }
+            if self.at(&TokenKind::RightParen) {
+                span = span.through(self.take().span);
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidOpaqueAttribute,
+                "'@opaque' takes no arguments; write '@opaque' before 'record' or 'union'",
+                span,
+            ));
+        }
+        Ok(Some(OpaqueMark { span, at }))
     }
 
     /// `@consumes` or `@consumes(1, 3)` before an `extern def` declaration (A63).
@@ -3887,6 +4085,7 @@ impl Parser<'_> {
         &mut self,
         visibility: Visibility,
         column: usize,
+        allow_empty: bool,
     ) -> Result<UnionDecl, Diagnostic> {
         let name = self.ident()?;
         let parameters = self.type_parameters()?;
@@ -3901,33 +4100,40 @@ impl Parser<'_> {
             Vec::new()
         };
         self.expect(&TokenKind::Equal, "'=' after the union name")?;
-        self.eat(&TokenKind::Pipe);
         let outer = self.type_offside.replace(column);
         let mut cases = Vec::new();
-        loop {
-            let json = self.json_attribute("union case")?;
-            if !matches!(self.current().kind, TokenKind::Ident(_)) {
-                return Err(self.error_of(
-                    DiagnosticKind::ExpectedUnionCaseName,
-                    "expected a union case name",
-                ));
-            }
-            let name = self.ident()?;
-            let payload = if matches!(&self.current().kind, TokenKind::Ident(word) if word == "of")
-                && !self.offside()
-            {
-                self.take();
-                Some(self.type_expr()?)
-            } else {
-                None
-            };
-            cases.push(UnionCaseDecl {
-                name,
-                payload,
-                json,
-            });
-            if !self.eat(&TokenKind::Pipe) {
-                break;
+        let has_leading_pipe = self.eat(&TokenKind::Pipe);
+        let is_empty_opaque_stub = allow_empty
+            && !has_leading_pipe
+            && (self.at(&TokenKind::End)
+                || self.at(&TokenKind::Semicolon)
+                || (self.newline_before_current() && self.offside()));
+        if !is_empty_opaque_stub {
+            loop {
+                let json = self.json_attribute("union case")?;
+                if !matches!(self.current().kind, TokenKind::Ident(_)) {
+                    return Err(self.error_of(
+                        DiagnosticKind::ExpectedUnionCaseName,
+                        "expected a union case name",
+                    ));
+                }
+                let name = self.ident()?;
+                let payload = if matches!(&self.current().kind, TokenKind::Ident(word) if word == "of")
+                    && !self.offside()
+                {
+                    self.take();
+                    Some(self.type_expr()?)
+                } else {
+                    None
+                };
+                cases.push(UnionCaseDecl {
+                    name,
+                    payload,
+                    json,
+                });
+                if !self.eat(&TokenKind::Pipe) {
+                    break;
+                }
             }
         }
         self.type_offside = outer;
@@ -3937,6 +4143,7 @@ impl Parser<'_> {
             doc: None,
             visibility,
             must_consume: None,
+            opaque: None,
             name,
             parameters,
             regions,
@@ -4724,6 +4931,7 @@ impl Parser<'_> {
     pub(crate) fn define(
         signature: SignatureDecl,
         type_parameters: Vec<Ident>,
+        inlinable: Option<Span>,
         mut definition: Definition,
     ) -> Result<FunctionDecl, Diagnostic> {
         if signature.recursion != definition.recursion {
@@ -4813,6 +5021,7 @@ impl Parser<'_> {
             visibility: signature.visibility,
             exported: signature.exported,
             constant: signature.constant,
+            inlinable,
             purity: signature.purity,
             parameters: definition
                 .parameters

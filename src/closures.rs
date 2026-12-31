@@ -770,6 +770,8 @@ pub(super) fn lower_saving(
                 is_once: false,
                 owned_captures: false,
                 contracts: Default::default(),
+                precompiled: None,
+                tzapi_instance_key: None,
             });
             function.exported = false;
         }
@@ -910,6 +912,8 @@ pub(super) fn relower_function_in_place(
                         is_once: matches!(expression.ty, Type::Once(_)),
                         owned_captures: *owned,
                         contracts: Default::default(),
+                        precompiled: None,
+                        tzapi_instance_key: None,
                     },
                 ));
                 let span = expression.span;
@@ -1180,6 +1184,8 @@ fn lower_expression(
                 is_once: matches!(expression.ty, Type::Once(_)),
                 owned_captures: *owned,
                 contracts: Default::default(),
+                precompiled: None,
+                tzapi_instance_key: None,
             });
             let span = expression.span;
             expression.kind = Closure(
@@ -1290,6 +1296,8 @@ fn lower_expression(
                     is_once: false,
                     owned_captures: false,
                     contracts: Default::default(),
+                    precompiled: None,
+                    tzapi_instance_key: None,
                 });
                 generated.builtins.insert(key, id);
                 id
@@ -1358,6 +1366,8 @@ fn lower_expression(
                     is_once: false,
                     owned_captures: false,
                     contracts: Default::default(),
+                    precompiled: None,
+                    tzapi_instance_key: None,
                 });
                 generated.cases.insert(key, id);
                 id

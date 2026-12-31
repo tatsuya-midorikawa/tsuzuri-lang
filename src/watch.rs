@@ -64,7 +64,8 @@ struct Entry {
     verify_after: Option<SystemTime>,
 }
 
-/// Reads a regular `.tzlib` file up to `MAX_ARCHIVE_BYTES` and returns its length and SHA-256.
+/// Reads a regular `.tzlib` or `.tzapi` file up to the maximum archive limit and returns its
+/// length and SHA-256.
 fn archive_digest(path: &Path) -> Option<(u64, [u8; 32])> {
     if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return None;
@@ -73,7 +74,7 @@ fn archive_digest(path: &Path) -> Option<(u64, [u8; 32])> {
     let mut hasher = crate::cache::Sha256::new();
     let mut buffer = [0_u8; 64 * 1024];
     let mut total = 0_u64;
-    let limit = crate::tzlib::MAX_ARCHIVE_BYTES as u64;
+    let limit = crate::tzlib::MAX_ARCHIVE_BYTES.max(crate::tzapi::MAX_ARCHIVE_BYTES) as u64;
     loop {
         let count = file.read(&mut buffer).ok()?;
         if count == 0 {
@@ -418,7 +419,7 @@ fn observe(
     let before = previous
         .into_iter()
         .flat_map(|previous| previous.files.keys());
-    let archive_input = crate::tzlib::is_archive(input)
+    let archive_input = (crate::tzlib::is_archive(input) || crate::tzapi::is_archive(input))
         .then(|| fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf()));
     for path in known.chain(before).chain(archive_input.iter()) {
         stamps
@@ -502,6 +503,7 @@ fn observe(
     {
         if let Some(root) = manifest.path.parent()
             && !project.archives.contains_key(root)
+            && !project.tzapi_files.contains_key(root)
         {
             let root = root.to_path_buf();
             cached.insert(root.clone(), crate::package::sources_of(&manifest.text));
@@ -1232,5 +1234,59 @@ mod tests {
                 .any(|path| path.ends_with("Extra.tz"))
         );
         assert!(!polls(&mut watcher, later, DISCOVER_EVERY));
+    }
+
+    #[test]
+    fn a_tzapi_dependency_is_watched_as_archive_and_not_scanned_as_dir() {
+        let (_temporary, root) = project();
+        let lib_dir = root.join("_src_lib");
+        fs::create_dir(&lib_dir).unwrap();
+        fs::write(
+            lib_dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"secret\"\nversion = \"1.0.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            lib_dir.join("Api.tz"),
+            "def add_one :: i64 -> i64 = \\x -> x + 1\n",
+        )
+        .unwrap();
+        let lib_project = Project::load_for_tests(&lib_dir).unwrap();
+        let lib_mod = lib_project.analyze_all().unwrap();
+        let api_bytes = crate::tzapi::package(&lib_project, &lib_mod).unwrap();
+        fs::remove_dir_all(&lib_dir).unwrap();
+
+        let tzapi_path = root.join("secret.tzapi");
+        fs::write(&tzapi_path, &api_bytes).unwrap();
+        fs::write(
+            root.join("Tsuzuri.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nsecret = { path = \"secret.tzapi\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("Main.tz"),
+            "def main :: unit -> i32 = \\() -> Secret::Api.add_one 41 as i32\n",
+        )
+        .unwrap();
+
+        let obs = observe(&root, false, TargetProfile::host(), None);
+        assert_eq!(obs.failure, None);
+        assert!(obs.discovered.is_ok());
+        let canonical_api = fs::canonicalize(&tzapi_path).unwrap();
+        assert!(obs.files.contains_key(&canonical_api));
+        assert!(
+            !obs.files
+                .keys()
+                .any(|p| p.starts_with(&canonical_api) && p != &canonical_api),
+            "virtual .tzapi member paths must not be watched as real files"
+        );
+        assert!(
+            !obs.roots.contains(&canonical_api),
+            ".tzapi archive file must not be added to directory discovery roots"
+        );
+
+        let direct = observe(&tzapi_path, false, TargetProfile::host(), None);
+        assert_eq!(direct.failure, None);
+        assert!(direct.files.contains_key(&canonical_api));
     }
 }

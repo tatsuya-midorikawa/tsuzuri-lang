@@ -392,6 +392,8 @@ fn lower_group(
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         });
         generated.recursive.functions.insert(
             members[position].0.id,

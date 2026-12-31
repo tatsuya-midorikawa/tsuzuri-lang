@@ -67,9 +67,10 @@ test('TextMate grammar tokenizes namespaces, using, error handling, attributes, 
 		for (const word of ['try', 'with', 'is', 'finally']) {
 			assert.ok(scopes('try x with | e is OverflowException -> e finally done', word).includes('keyword.control.tsuzuri'), word);
 		}
-		for (const attribute of ['@checked', '@literal']) {
+		for (const attribute of ['@checked', '@literal', '@inlinable']) {
 			assert.ok(scopes(`${attribute} def x :: i32 = 1`, attribute).includes('storage.modifier.attribute.tsuzuri'), attribute);
 		}
+		assert.ok(scopes('@opaque record Secret { key: i64 }', '@opaque').includes('storage.modifier.attribute.tsuzuri'), '@opaque');
 		const literals = 'let a = [127y, 255uy, 1000s, 1000us, 1200i, 1200u, 1200il, 1200ul, 1200q, 1200iq, 1200uq, 99n, 99I, 1.5hf, 1.5f, 1.5lf, 1.5qf, 1200hm, 1200m, 1200qm, 0.1r, 0.1qr, 12.50fx, 1200fx2, 12.50qfx, 1200qfx4, 0xFFf, 0xFFuy, 0xFFil, 0xFFn, 0xFFbyte, 127sbyte, 255ubyte, 255byte, 1r64, 0.25r128]';
 		const literalTokens = grammar.tokenizeLine(literals, INITIAL).tokens;
 		for (const literal of literals.slice(9, -1).split(', ')) {

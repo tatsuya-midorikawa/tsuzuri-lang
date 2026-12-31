@@ -246,6 +246,10 @@ pub(crate) fn dependency_key(
         if let Some(scope) = input.scope {
             scope.hash(&mut hash);
         }
+        if let Some((rel_mod, archive)) = &input.tzapi {
+            hash.field("tzapi-mod", rel_mod.as_bytes());
+            hash.field("tzapi-sha", &archive.api_sha256);
+        }
         match input.origin {
             // The identity of the compiler covers the text of an embedded std source.
             ModuleOrigin::Std if crate::stdlib::is_embedded_source(input.path, input.text) => {
@@ -2939,6 +2943,7 @@ mod tests {
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 })
                 .collect()
         }
@@ -3360,6 +3365,7 @@ mod tests {
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 });
             }
             let programs = fixture.programs();

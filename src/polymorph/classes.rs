@@ -5422,6 +5422,53 @@ impl Classes {
             .any(|instance| instance.methods.iter().any(|(id, _)| *id == function_id))
     }
 
+    /// E45: deterministic per-module key (`"$inst_<hex16>.<method>"`) for a monomorphic instance
+    /// method `function_id`, invariant to whether the declaring package is analyzed as a root
+    /// package (`pkg_prefix = None`) or under its dependency namespace (`pkg_prefix = Some("Ns.")`).
+    pub(in crate::check) fn tzapi_instance_key(
+        &self,
+        function_id: usize,
+        pkg_prefix: Option<&str>,
+        types: &TypeContext<'_>,
+    ) -> Option<String> {
+        for view in self.instance_views() {
+            let Some(&(_, method_name)) = view.methods.iter().find(|(id, _)| *id == function_id)
+            else {
+                continue;
+            };
+            let class_decl = &self.declarations[view.class];
+            if class_decl
+                .methods
+                .iter()
+                .any(|m| m.default == Some(function_id))
+            {
+                return None;
+            }
+            if class_decl.builtin
+                && matches!(
+                    (class_decl.name.as_str(), method_name),
+                    ("Ord", "__order") | ("Display", "__display_into")
+                )
+            {
+                return None;
+            }
+            if !variables(view.head).is_empty()
+                || view.extra_args.iter().any(|arg| !variables(arg).is_empty())
+            {
+                return None;
+            }
+            return Some(crate::tzapi::instance_method_key(
+                &class_decl.name,
+                view.head,
+                &view.extra_args,
+                method_name,
+                pkg_prefix,
+                types,
+            ));
+        }
+        None
+    }
+
     /// Checks that every instance context entails the class's superclasses. It runs after the
     /// `Drop` marks are set, so `Copy`-like superclasses see the final type properties.
     pub fn check_superclasses(

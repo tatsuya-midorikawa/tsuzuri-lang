@@ -1968,6 +1968,7 @@ fn operator_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
+        inlinable: None,
         purity,
         parameters,
         result: type_expression(output_ty, types, definition.name.span),
@@ -2066,6 +2067,7 @@ fn index_borrow_mut_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
+        inlinable: None,
         purity,
         parameters: vec![key_param, self_param],
         result: res_ty,
@@ -2158,6 +2160,7 @@ fn assign_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
+        inlinable: None,
         purity,
         parameters: vec![rhs_param, target_param],
         result: TypeExpr {
@@ -2331,6 +2334,7 @@ fn iterator_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
+        inlinable: None,
         purity,
         parameters: vec![self_param],
         result,
@@ -2498,6 +2502,7 @@ fn index_instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
+        inlinable: None,
         purity,
         parameters,
         result,
@@ -2626,6 +2631,7 @@ fn instance_function(
         visibility: Visibility::Public,
         exported: false,
         constant: false,
+        inlinable: None,
         purity,
         parameters,
         result: type_expression(
@@ -5048,7 +5054,12 @@ fn captures(
             | TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
                 types: type_args,
                 ..
-            })) => {
+            })) if !matches!(
+                &expression.kind,
+                TypedExprKind::Function(FunctionRef::Builtin(instance))
+                    if instance.builtin == Builtin::Unreachable
+            ) =>
+            {
                 if let Some(ty) = type_args.iter().find(|ty| ty.is_must_consume(types)) {
                     return Err(Diagnostic::of(
                         DiagnosticKind::MustConsumeInGenericType,

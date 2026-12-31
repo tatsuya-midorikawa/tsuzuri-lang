@@ -341,6 +341,7 @@ mod tests {
                         target: crate::target::TargetProfile::host(),
                         orphan_as_dependency: false,
                         preparsed: None,
+                        tzapi: None,
                     })
                     .collect();
                 crate::analyze_inputs_with(
@@ -662,6 +663,7 @@ total
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 })
                 .collect();
             if small_limit {

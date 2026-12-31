@@ -118,6 +118,14 @@ impl CapabilitySet {
         self.0 == 0
     }
 
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_bits(bits: u16) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+
     /// The capabilities of the set, in `Capability::ALL` order.
     pub fn iter(self) -> impl Iterator<Item = Capability> {
         Capability::ALL
@@ -727,6 +735,200 @@ enum Step {
     Explicit,
 }
 
+/// E45: collects all `@opaque` records/unions with destructor capability or untrusted-extern
+/// summaries transitively stored inside `ty` (without traversing behind references).
+fn collect_opaque_drop_layouts(
+    ty: &crate::check::Type,
+    module: &CheckedModule,
+    visited: &mut BTreeSet<crate::check::Type>,
+    out_records: &mut BTreeSet<usize>,
+    out_unions: &mut BTreeSet<usize>,
+) {
+    use crate::check::Type;
+    if !visited.insert(ty.clone()) {
+        return;
+    }
+    match ty {
+        Type::Reference(..) | Type::Function(..) | Type::Once(_) => {}
+        Type::Array(elem)
+        | Type::List(elem)
+        | Type::Vec(elem)
+        | Type::FixedArray(elem, _)
+        | Type::Shared(elem, _) => {
+            collect_opaque_drop_layouts(elem, module, visited, out_records, out_unions);
+        }
+        Type::Tuple(elems) => {
+            for elem in elems {
+                collect_opaque_drop_layouts(elem, module, visited, out_records, out_unions);
+            }
+        }
+        Type::Record(id, args) => {
+            if let Some(layout) = &module.records[*id].opaque_layout {
+                if layout.drop_capabilities != 0 || layout.drop_untrusted_extern {
+                    out_records.insert(*id);
+                }
+            } else {
+                for field in module.types().record_fields(*id, args) {
+                    collect_opaque_drop_layouts(&field, module, visited, out_records, out_unions);
+                }
+            }
+        }
+        Type::Union(id, args) => {
+            if let Some(layout) = &module.unions[*id].opaque_layout {
+                if layout.drop_capabilities != 0 || layout.drop_untrusted_extern {
+                    out_unions.insert(*id);
+                }
+            } else {
+                for payload in module
+                    .types()
+                    .union_payloads(*id, args)
+                    .into_iter()
+                    .flatten()
+                {
+                    collect_opaque_drop_layouts(&payload, module, visited, out_records, out_unions);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// E45: collects all `@opaque` records and unions with destructor capability summaries whose
+/// values are constructed, passed, returned, or held anywhere inside `function`.
+fn function_opaque_drop_types(
+    function: &crate::check::CheckedFunction,
+    module: &CheckedModule,
+) -> (BTreeSet<usize>, BTreeSet<usize>) {
+    let mut visited = BTreeSet::new();
+    let mut out_records = BTreeSet::new();
+    let mut out_unions = BTreeSet::new();
+    for param in &function.parameters {
+        collect_opaque_drop_layouts(
+            &param.ty,
+            module,
+            &mut visited,
+            &mut out_records,
+            &mut out_unions,
+        );
+    }
+    collect_opaque_drop_layouts(
+        &function.signature.result,
+        module,
+        &mut visited,
+        &mut out_records,
+        &mut out_unions,
+    );
+    let mut stack = vec![&function.body];
+    while let Some(expr) = stack.pop() {
+        collect_opaque_drop_layouts(
+            &expr.ty,
+            module,
+            &mut visited,
+            &mut out_records,
+            &mut out_unions,
+        );
+        let _ = expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        });
+    }
+    (out_records, out_unions)
+}
+
+/// Computes the transitive `(CapabilitySet, has_untrusted_extern)` summary for every function
+/// in `module`, used when packaging a `.tzapi` archive (E45).
+pub(crate) fn function_capability_summaries(
+    module: &CheckedModule,
+    sources: &[SourceInfo],
+) -> Result<Vec<(CapabilitySet, bool)>, Diagnostic> {
+    let functions = &module.functions;
+    let count = functions.len();
+    let analysis = analyze(module, sources)?;
+    let mut direct_caps = vec![CapabilitySet::EMPTY; count];
+    let mut direct_untrusted = vec![false; count];
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); count];
+
+    // Map each reported capability site back to its enclosing function via `declared(&qualified_name)`.
+    let mut by_shown: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (id, func) in functions.iter().enumerate() {
+        by_shown
+            .entry(declared(&func.qualified_name()).to_owned())
+            .or_default()
+            .push(id);
+    }
+    for (_, site) in &analysis.sites {
+        if let Some(ids) = by_shown.get(&site.function) {
+            for &id in ids {
+                direct_caps[id].insert(site.capability);
+            }
+        }
+    }
+    for (id, func) in functions.iter().enumerate() {
+        if let Some(meta) = &func.precompiled {
+            direct_caps[id] = direct_caps[id].union(CapabilitySet::from_bits(meta.capabilities));
+            direct_untrusted[id] |= meta.has_untrusted_extern;
+        }
+        let (opaque_recs, opaque_unions) = function_opaque_drop_types(func, module);
+        for rec_id in opaque_recs {
+            if let Some(layout) = &module.records[rec_id].opaque_layout {
+                direct_caps[id] =
+                    direct_caps[id].union(CapabilitySet::from_bits(layout.drop_capabilities));
+                direct_untrusted[id] |= layout.drop_untrusted_extern;
+            }
+        }
+        for union_id in opaque_unions {
+            if let Some(layout) = &module.unions[union_id].opaque_layout {
+                direct_caps[id] =
+                    direct_caps[id].union(CapabilitySet::from_bits(layout.drop_capabilities));
+                direct_untrusted[id] |= layout.drop_untrusted_extern;
+            }
+        }
+        if matches!(func.body.kind, TypedExprKind::HostCall(..))
+            && func.origin.module != ModuleOrigin::Std
+            && func.origin.trusted.is_none()
+        {
+            direct_untrusted[id] = true;
+            direct_caps[id].insert(Capability::Ffi);
+        }
+        let mut stack = vec![&func.body];
+        while let Some(expr) = stack.pop() {
+            match &expr.kind {
+                TypedExprKind::Function(FunctionRef::User(target))
+                | TypedExprKind::GenericFunction(target, _)
+                | TypedExprKind::Closure(target, _) => {
+                    edges[id].push(*target);
+                }
+                _ => {}
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+    }
+    // Transitive fixed-point closure over user/std call graph.
+    let mut caps = direct_caps;
+    let mut untrusted = direct_untrusted;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for id in 0..count {
+            let mut next_caps = caps[id];
+            let mut next_untrusted = untrusted[id];
+            for &target in &edges[id] {
+                next_caps = next_caps.union(caps[target]);
+                next_untrusted |= untrusted[target];
+            }
+            if next_caps != caps[id] || next_untrusted != untrusted[id] {
+                caps[id] = next_caps;
+                untrusted[id] = next_untrusted;
+                changed = true;
+            }
+        }
+    }
+    Ok(caps.into_iter().zip(untrusted).collect())
+}
+
 pub fn analyze(module: &CheckedModule, sources: &[SourceInfo]) -> Result<Analysis, Diagnostic> {
     analyze_with_limits(module, sources, MAX_FUNCTIONS, MAX_NODES)
 }
@@ -1226,6 +1428,89 @@ pub fn analyze_with_limits(
                 primitive: Some(name),
             });
         }
+        if let Some(meta) = &functions[id].precompiled {
+            for capability in CapabilitySet::from_bits(meta.capabilities).iter() {
+                add(Site {
+                    capability,
+                    span: functions[id].span,
+                    callee: shown(id),
+                    function: function.clone(),
+                    scope,
+                    via: Vec::new(),
+                    source_span: Some(functions[id].span),
+                    primitive: None,
+                });
+            }
+        }
+        let (opaque_recs, opaque_unions) = function_opaque_drop_types(&functions[id], module);
+        for rec_id in opaque_recs {
+            let rec = &module.records[rec_id];
+            let Some(layout) = &rec.opaque_layout else {
+                continue;
+            };
+            let drop_name = layout
+                .drop_symbol
+                .clone()
+                .unwrap_or_else(|| format!("Drop.drop<{}>", rec.name));
+            let drop_pkg = rec
+                .span
+                .source
+                .and_then(|src| sources.get(src))
+                .and_then(|src| src.package.clone());
+            for capability in CapabilitySet::from_bits(layout.drop_capabilities).iter() {
+                let key = (
+                    drop_pkg.clone(),
+                    rec.span.source.unwrap_or(usize::MAX),
+                    rec.span.start,
+                    rec.span.end,
+                    capability,
+                );
+                sites.entry(key).or_insert_with(|| Site {
+                    capability,
+                    span: rec.span,
+                    callee: drop_name.clone(),
+                    function: drop_name.clone(),
+                    scope,
+                    via: Vec::new(),
+                    source_span: Some(rec.span),
+                    primitive: None,
+                });
+            }
+        }
+        for union_id in opaque_unions {
+            let union = &module.unions[union_id];
+            let Some(layout) = &union.opaque_layout else {
+                continue;
+            };
+            let drop_name = layout
+                .drop_symbol
+                .clone()
+                .unwrap_or_else(|| format!("Drop.drop<{}>", union.name));
+            let drop_pkg = union
+                .span
+                .source
+                .and_then(|src| sources.get(src))
+                .and_then(|src| src.package.clone());
+            for capability in CapabilitySet::from_bits(layout.drop_capabilities).iter() {
+                let key = (
+                    drop_pkg.clone(),
+                    union.span.source.unwrap_or(usize::MAX),
+                    union.span.start,
+                    union.span.end,
+                    capability,
+                );
+                sites.entry(key).or_insert_with(|| Site {
+                    capability,
+                    span: union.span,
+                    callee: drop_name.clone(),
+                    function: drop_name.clone(),
+                    scope,
+                    via: Vec::new(),
+                    source_span: Some(union.span),
+                    primitive: None,
+                });
+            }
+        }
     }
     // Top-level entry code with a printable result is written to the standard output by the entry
     // that the compiler adds, which no function of the program names.
@@ -1381,7 +1666,98 @@ pub fn analyze_with_limits(
             ))
     });
     let mut extern_uses = Vec::new();
+    let mut seen_opaque_drop_externs: BTreeSet<String> = BTreeSet::new();
     for (id, function) in functions.iter().enumerate() {
+        let (opaque_recs, opaque_unions) = function_opaque_drop_types(function, module);
+        for rec_id in opaque_recs {
+            let rec = &module.records[rec_id];
+            if let Some(layout) = &rec.opaque_layout
+                && layout.drop_untrusted_extern
+            {
+                let symbol = layout
+                    .drop_symbol
+                    .clone()
+                    .unwrap_or_else(|| format!("tz.opaque.drop.{}", rec.name));
+                if seen_opaque_drop_externs.insert(symbol.clone()) {
+                    let pkg = rec
+                        .span
+                        .source
+                        .and_then(|src| sources.get(src))
+                        .and_then(|src| src.package.clone());
+                    extern_uses.push(ExternUse {
+                        function: id,
+                        name: format!("Drop.drop<{}>", rec.name),
+                        symbol,
+                        view: None,
+                        data: None,
+                        package: pkg,
+                        span: rec.span,
+                        trusted: None,
+                        link: None,
+                        framework: None,
+                        weak: false,
+                        uses: vec![function.span],
+                        objc: None,
+                        inactive: None,
+                    });
+                }
+            }
+        }
+        for union_id in opaque_unions {
+            let union = &module.unions[union_id];
+            if let Some(layout) = &union.opaque_layout
+                && layout.drop_untrusted_extern
+            {
+                let symbol = layout
+                    .drop_symbol
+                    .clone()
+                    .unwrap_or_else(|| format!("tz.opaque.drop.{}", union.name));
+                if seen_opaque_drop_externs.insert(symbol.clone()) {
+                    let pkg = union
+                        .span
+                        .source
+                        .and_then(|src| sources.get(src))
+                        .and_then(|src| src.package.clone());
+                    extern_uses.push(ExternUse {
+                        function: id,
+                        name: format!("Drop.drop<{}>", union.name),
+                        symbol,
+                        view: None,
+                        data: None,
+                        package: pkg,
+                        span: union.span,
+                        trusted: None,
+                        link: None,
+                        framework: None,
+                        weak: false,
+                        uses: vec![function.span],
+                        objc: None,
+                        inactive: None,
+                    });
+                }
+            }
+        }
+        if let Some(meta) = &function.precompiled
+            && meta.has_untrusted_extern
+        {
+            extern_uses.push(ExternUse {
+                function: id,
+                name: function.name.clone(),
+                symbol: meta.symbol.clone(),
+                view: None,
+                data: None,
+                package: source_of(id).and_then(|source| source.package.clone()),
+                span: function.span,
+                trusted: None,
+                link: None,
+                framework: None,
+                weak: false,
+                uses: vec![function.span],
+                objc: None,
+                inactive: None,
+            });
+            continue;
+        }
         let TypedExprKind::HostCall(import, _) = &function.body.kind else {
             continue;
         };
@@ -2716,6 +3092,7 @@ mod tests {
                 .collect(),
             archive_files: Vec::new(),
             archive: None,
+            tzapi: None,
             explicit_tzmods: Vec::new(),
             tzlib: false,
             instance: String::new(),

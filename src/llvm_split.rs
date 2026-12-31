@@ -1133,6 +1133,8 @@ fn classify<'a>(name: &'a str, modules: &FastSet<&str>) -> Naming<'a> {
         ("tz.env.clone.", true),
         ("tz.env.drop.", true),
         ("tz.trap.report.", false),
+        ("tz.opaque.drop.", false),
+        ("tz.opaque.clone.", false),
     ] {
         if let Some(rest) = name.strip_prefix(prefix) {
             whole = prefix == "tz.trap.report.";
@@ -2499,9 +2501,543 @@ pub fn external_runtime_symbols(units: &[(&Unit, bool)]) -> Vec<String> {
     external_refs
         .into_iter()
         .filter(|name| {
-            !owned_defs.contains(name) && !name.starts_with("llvm.") && !name.starts_with("tz.fn.")
+            !owned_defs.contains(name)
+                && !name.starts_with("llvm.")
+                && !name.starts_with("tz.fn.")
+                && !name.starts_with("tz.opaque.drop.")
         })
         .collect()
+}
+
+/// Whether `name` is a Tsuzuri runtime symbol supplied once by the final consumer executable
+/// rather than bundled inside a `.tzmod` package helper unit (E45).
+fn is_consumer_runtime_symbol(name: &str) -> bool {
+    name.starts_with("tsuzuri_")
+        || name.starts_with("tzrt_")
+        || name.starts_with("tz.alloc")
+        || name.starts_with("tz.free")
+        || name.starts_with("tz.realloc")
+        || name.starts_with("tz.calloc")
+        || name.starts_with("tz.heap.")
+        || name.starts_with("tz.slab.")
+        || name.starts_with("tz.string.")
+        || name.starts_with("tz.utf8string.")
+        || name.starts_with("tz.utf8.")
+        || name.starts_with("tz.utf16.")
+        || name.starts_with("tz.trap.")
+        || name.starts_with("tz.overflow.")
+        || name.starts_with("tz.closure.")
+        || name.starts_with("tz.dyn.")
+        || name.starts_with("tz.character.")
+        || name.starts_with("tz.unicode.")
+        || name.starts_with("tz.checksum.")
+        || name.starts_with("tz.display.")
+        || name.starts_with("tz.format.")
+        || name.starts_with("tz.integer.")
+        || name.starts_with("tz.debug.")
+        || name.starts_with("tz.debugger.")
+        || name.starts_with("tz.console.")
+        || name.starts_with("tz.jspi.")
+        || name.starts_with("tz.rt.")
+        || name.starts_with("tz.bid")
+        || name.starts_with("tz.fix")
+        || name.starts_with("tz.rat")
+        || name.starts_with("tz.soft")
+        || name.starts_with("tz.stack.")
+        || name.starts_with("tz.tzroutine.")
+        || name.starts_with("tz.wasm.")
+        || name.starts_with("tz.bump.")
+        || name.starts_with("tz.mutex.")
+        || name.starts_with("tz.channel.")
+        || name.starts_with("tz.runtime.")
+        || name.starts_with("tz.rec.")
+        || name.starts_with("tz.cpu.")
+}
+
+/// Rewrites attribute group (`#<id>`) and metadata node (`!<id>`) references in `line`.
+fn remap_attr_and_meta(
+    line: &str,
+    attr_remap: &BTreeMap<usize, usize>,
+    meta_remap: &BTreeMap<usize, usize>,
+) -> String {
+    if (attr_remap.is_empty() || !line.contains('#'))
+        && (meta_remap.is_empty() || !line.contains('!'))
+    {
+        return line.to_owned();
+    }
+    let mut edits: Vec<(usize, usize, char, usize)> = Vec::new();
+    scan(line, |t| match t.class {
+        Class::Attribute => {
+            if let Ok(old) = t.name.parse::<usize>()
+                && let Some(&new) = attr_remap.get(&old)
+            {
+                edits.push((t.start, t.end, '#', new));
+            }
+        }
+        Class::Metadata => {
+            if let Ok(old) = t.name.parse::<usize>()
+                && let Some(&new) = meta_remap.get(&old)
+            {
+                edits.push((t.start, t.end, '!', new));
+            }
+        }
+        _ => {}
+    });
+    if edits.is_empty() {
+        return line.to_owned();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut last = 0;
+    for (start, end, sigil, new) in edits {
+        out.push_str(&line[last..start]);
+        out.push(sigil);
+        out.push_str(&new.to_string());
+        last = end;
+    }
+    out.push_str(&line[last..]);
+    out
+}
+
+/// Rewrites strong `hidden`/`internal` definitions of monomorphic `@inlinable` functions and
+/// co-located shared/content-hashed helpers (`.$mono.*`, `$intrinsic.*`, `$builtin.*`, `$lambda.*`,
+/// stdlib helpers, etc.) inside a `.tzmod` owned unit (`m.<owned_module>`) to `weak_odr hidden`
+/// (E45). When a `.tzapi` consumer compiles its own codegen units (for example under split
+/// ThinLTO or `TSUZURI_CODEGEN_UNITS=split`), the linker coalesces shared definitions cleanly
+/// instead of reporting duplicate strong hidden symbols.
+pub fn weaken_tzapi_owned_unit_shared_defs(
+    unit_text: &mut String,
+    owned_module: &str,
+    inlinable_fn_symbols: &BTreeSet<String>,
+) {
+    fn has_split_hash_suffix(sym: &str) -> bool {
+        let Some((_, tail)) = sym.rsplit_once(".h") else {
+            return false;
+        };
+        let hex_part = tail.split('.').next().unwrap_or("");
+        hex_part.len() == 16 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+    fn is_exclusive_owned_fn(
+        sym: &str,
+        owned_module: &str,
+        inlinable_fn_symbols: &BTreeSet<String>,
+    ) -> bool {
+        if inlinable_fn_symbols.contains(sym)
+            || sym.contains(".$mono.")
+            || has_split_hash_suffix(sym)
+        {
+            return false;
+        }
+        if sym.starts_with("tz.export.")
+            || sym
+                .strip_prefix("tz.opaque.drop.")
+                .and_then(|rest| rest.strip_prefix(owned_module))
+                .is_some_and(|rest| rest.starts_with('.'))
+            || sym
+                .strip_prefix("tz.opaque.clone.")
+                .and_then(|rest| rest.strip_prefix(owned_module))
+                .is_some_and(|rest| rest.starts_with('.'))
+        {
+            return true;
+        }
+        if sym
+            .strip_prefix("tz.fn.")
+            .and_then(|rest| rest.strip_prefix(owned_module))
+            .is_some_and(|rest| rest.starts_with('.'))
+        {
+            return true;
+        }
+        for prefix in ["tz.apply.", "tz.env.clone.", "tz.env.drop."] {
+            if let Some(rest) = sym.strip_prefix(prefix)
+                && let Some((owner, idx)) = rest.rsplit_once('.')
+                && all_digits(idx)
+            {
+                return is_exclusive_owned_fn(
+                    &format!("tz.fn.{owner}"),
+                    owned_module,
+                    inlinable_fn_symbols,
+                );
+            }
+        }
+        false
+    }
+    let static_prefix = format!("tz.static.{owned_module}.");
+    let mut out = String::with_capacity(unit_text.len() + 256);
+    for line in unit_text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("define ") {
+            let mut first_sym = None;
+            scan(trimmed, |t| {
+                if first_sym.is_none() && t.class == Class::Symbol {
+                    first_sym = Some(t.name);
+                }
+            });
+            if first_sym
+                .is_some_and(|sym| !is_exclusive_owned_fn(sym, owned_module, inlinable_fn_symbols))
+            {
+                if let Some(rest) = trimmed.strip_prefix("define hidden ") {
+                    out.push_str("define weak_odr hidden ");
+                    out.push_str(rest);
+                    out.push('\n');
+                    continue;
+                }
+                if let Some(rest) = trimmed.strip_prefix("define internal ") {
+                    out.push_str("define weak_odr hidden ");
+                    out.push_str(rest);
+                    out.push('\n');
+                    continue;
+                }
+            }
+        } else if trimmed.starts_with('@') {
+            let mut first = None;
+            scan_global(trimmed, |t| {
+                if first.is_none() && t.class == Class::Symbol {
+                    first = Some((t.end, t.name));
+                }
+            });
+            if let Some((end, sym)) = first
+                && !sym.starts_with(&static_prefix)
+                && let Some(rhs) = trimmed[end..].trim_start().strip_prefix('=')
+            {
+                let rhs = rhs.trim_start();
+                let sym_prefix = &trimmed[..end];
+                if rhs.starts_with("hidden ") {
+                    out.push_str(sym_prefix);
+                    out.push_str(" = weak_odr ");
+                    out.push_str(rhs);
+                    out.push('\n');
+                    continue;
+                }
+                if let Some(rest) = rhs.strip_prefix("internal ") {
+                    out.push_str(sym_prefix);
+                    out.push_str(" = weak_odr hidden ");
+                    out.push_str(rest);
+                    out.push('\n');
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    *unit_text = out;
+}
+
+/// Extracts a self-contained `linkonce_odr hidden` helper unit (`p.<hex16>`) holding all
+/// non-runtime definitions from non-owned units (`m.<StdMod>`, `g.<k>`) that `package_owned`
+/// units transitively reference (E45). Returns `None` when package-owned units only reference
+/// themselves and consumer runtime symbols.
+pub fn extract_tzapi_helper_unit(
+    units: &[Unit],
+    owned_modules: &BTreeSet<String>,
+    api_sha256: &[u8; 32],
+) -> Option<Unit> {
+    use std::collections::VecDeque;
+
+    let mut owned_defs: BTreeSet<String> = BTreeSet::new();
+    let mut external_needed: BTreeSet<String> = BTreeSet::new();
+    let mut non_owned_text: Vec<&str> = Vec::new();
+
+    for unit in units {
+        let is_owned = unit
+            .name
+            .strip_prefix("m.")
+            .is_some_and(|m| owned_modules.contains(m));
+        if is_owned {
+            for line in unit.text.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("define ") {
+                    let mut first = None;
+                    scan(trimmed, |t| {
+                        if first.is_none() && t.class == Class::Symbol {
+                            first = Some(t.name.to_owned());
+                        }
+                    });
+                    if let Some(name) = first {
+                        owned_defs.insert(name);
+                    }
+                } else if trimmed.starts_with("declare ") {
+                    let mut first = None;
+                    scan(trimmed, |t| {
+                        if first.is_none() && t.class == Class::Symbol {
+                            first = Some(t.name.to_owned());
+                        }
+                    });
+                    if let Some(name) = first {
+                        external_needed.insert(name);
+                    }
+                } else if trimmed.starts_with('@') {
+                    let mut first = None;
+                    scan_global(trimmed, |t| {
+                        if first.is_none() && t.class == Class::Symbol {
+                            first = Some((t.end, t.name.to_owned()));
+                        }
+                    });
+                    if let Some((end, name)) = first {
+                        let after = trimmed[end..].trim_start();
+                        if let Some(rhs) = after.strip_prefix('=') {
+                            if rhs.trim_start().starts_with("external ") {
+                                external_needed.insert(name);
+                            } else {
+                                owned_defs.insert(name);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            non_owned_text.push(&unit.text);
+        }
+    }
+
+    // Parse definitions from non-owned units, remapping each unit's local `#N` attribute groups
+    // into a unified table so definitions merged from multiple units never collide on `#N`.
+    struct ExtractedDef {
+        header_and_body: String,
+        refs: Vec<String>,
+    }
+    let mut available_defs: BTreeMap<String, ExtractedDef> = BTreeMap::new();
+    let mut available_globals: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
+    let mut available_declares: BTreeMap<String, String> = BTreeMap::new();
+    let mut available_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut global_attrs: Vec<String> = Vec::new();
+    let mut attr_by_body: BTreeMap<String, usize> = BTreeMap::new();
+    let mut global_metadata: Vec<String> = Vec::new();
+    let mut header_preamble = String::new();
+
+    for text in non_owned_text {
+        let mut attr_remap: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut local_meta: Vec<(usize, &str)> = Vec::new();
+        let mut meta_remap: BTreeMap<usize, usize> = BTreeMap::new();
+        for line in text.lines() {
+            let trimmed = line.trim_start();
+            if let Some(rest) = trimmed.strip_prefix("attributes #")
+                && let Some((id_str, body)) = rest.split_once(" = ")
+                && let Ok(old_id) = id_str.trim().parse::<usize>()
+            {
+                let new_id = *attr_by_body.entry(body.to_owned()).or_insert_with(|| {
+                    let id = global_attrs.len();
+                    global_attrs.push(body.to_owned());
+                    id
+                });
+                attr_remap.insert(old_id, new_id);
+            } else if let Some(rest) = trimmed.strip_prefix('!')
+                && let Some((id_str, body)) = rest.split_once(" = ")
+                && let Ok(old_id) = id_str.trim().parse::<usize>()
+            {
+                let new_id = global_metadata.len() + local_meta.len();
+                meta_remap.insert(old_id, new_id);
+                local_meta.push((old_id, body));
+            }
+        }
+        let empty_attr = BTreeMap::new();
+        for (_, body) in local_meta {
+            global_metadata.push(remap_attr_and_meta(body, &empty_attr, &meta_remap));
+        }
+        let mut lines = text.lines().peekable();
+        while let Some(line) = lines.next() {
+            let trimmed = line.trim_start();
+            if header_preamble.is_empty()
+                && (trimmed.starts_with("source_filename =")
+                    || trimmed.starts_with("target datalayout =")
+                    || trimmed.starts_with("target triple ="))
+            {
+                header_preamble.push_str(line);
+                header_preamble.push('\n');
+            } else if trimmed.starts_with('%') && trimmed.contains(" = type ") {
+                if let Some((lhs, _)) = trimmed.split_once(" = type ") {
+                    available_types
+                        .entry(lhs.trim().to_owned())
+                        .or_insert_with(|| line.to_owned());
+                }
+            } else if trimmed.starts_with("attributes #") || trimmed.starts_with('!') {
+                // Already merged into `global_attrs` / `global_metadata`.
+            } else if trimmed.starts_with("declare ") {
+                let mut first = None;
+                scan(trimmed, |t| {
+                    if first.is_none() && t.class == Class::Symbol {
+                        first = Some(t.name.to_owned());
+                    }
+                });
+                if let Some(name) = first {
+                    available_declares
+                        .entry(name)
+                        .or_insert_with(|| remap_attr_and_meta(line, &attr_remap, &meta_remap));
+                }
+            } else if trimmed.starts_with("define ") {
+                let mut first = None;
+                scan(trimmed, |t| {
+                    if first.is_none() && t.class == Class::Symbol {
+                        first = Some(t.name.to_owned());
+                    }
+                });
+                let mut body = String::new();
+                // Make helper definitions `weak_odr hidden` so multiple `.tzmod` archives
+                // linking into one consumer coalesce cleanly without duplicate symbols, and
+                // `-O3` GlobalDCE does not discard helpers only referenced from `m.<owned>` units.
+                let remapped_head = remap_attr_and_meta(line, &attr_remap, &meta_remap);
+                let rewritten_header =
+                    if let Some(rest) = remapped_head.strip_prefix("define hidden ") {
+                        format!("define weak_odr hidden {rest}")
+                    } else if let Some(rest) = remapped_head.strip_prefix("define internal ") {
+                        format!("define weak_odr hidden {rest}")
+                    } else {
+                        remapped_head
+                    };
+                body.push_str(&rewritten_header);
+                body.push('\n');
+                let mut refs = Vec::new();
+                for bline in lines.by_ref() {
+                    scan(bline, |t| {
+                        if t.class == Class::Symbol {
+                            refs.push(t.name.to_owned());
+                        }
+                    });
+                    body.push_str(&remap_attr_and_meta(bline, &attr_remap, &meta_remap));
+                    body.push('\n');
+                    if bline.starts_with('}') {
+                        break;
+                    }
+                }
+                if let Some(name) = first
+                    && !owned_defs.contains(&name)
+                    && !is_consumer_runtime_symbol(&name)
+                {
+                    available_defs.entry(name).or_insert(ExtractedDef {
+                        header_and_body: body,
+                        refs,
+                    });
+                }
+            } else if trimmed.starts_with('@') {
+                let mut first = None;
+                scan_global(trimmed, |t| {
+                    if first.is_none() && t.class == Class::Symbol {
+                        first = Some((t.end, t.name.to_owned()));
+                    }
+                });
+                if let Some((end, name)) = first {
+                    let after = trimmed[end..].trim_start();
+                    if let Some(rhs) = after.strip_prefix('=') {
+                        let rhs = rhs.trim_start();
+                        if !rhs.starts_with("external ")
+                            && !owned_defs.contains(&name)
+                            && !is_consumer_runtime_symbol(&name)
+                        {
+                            let mut refs = Vec::new();
+                            scan(rhs, |t| {
+                                if t.class == Class::Symbol {
+                                    refs.push(t.name.to_owned());
+                                }
+                            });
+                            let sym_prefix = &trimmed[..end];
+                            let rewritten = if rhs.starts_with("hidden ") {
+                                format!("{sym_prefix} = weak_odr {rhs}")
+                            } else if let Some(rest) = rhs.strip_prefix("internal ") {
+                                format!("{sym_prefix} = weak_odr hidden {rest}")
+                            } else {
+                                line.to_owned()
+                            };
+                            available_globals.entry(name).or_insert((rewritten, refs));
+                        } else if rhs.starts_with("external ") {
+                            available_declares
+                                .entry(name)
+                                .or_insert_with(|| line.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // BFS transitive closure from symbols referenced by owned units.
+    let mut selected_defs: BTreeSet<String> = BTreeSet::new();
+    let mut selected_globals: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    for sym in external_needed {
+        if !owned_defs.contains(&sym)
+            && !sym.starts_with("llvm.")
+            && !is_consumer_runtime_symbol(&sym)
+        {
+            queue.push_back(sym);
+        }
+    }
+    while let Some(sym) = queue.pop_front() {
+        if available_defs.contains_key(&sym) && selected_defs.insert(sym.clone()) {
+            for r in &available_defs[&sym].refs {
+                if !owned_defs.contains(r)
+                    && !r.starts_with("llvm.")
+                    && !is_consumer_runtime_symbol(r)
+                {
+                    queue.push_back(r.clone());
+                }
+            }
+        } else if available_globals.contains_key(&sym) && selected_globals.insert(sym.clone()) {
+            for r in &available_globals[&sym].1 {
+                if !owned_defs.contains(r)
+                    && !r.starts_with("llvm.")
+                    && !is_consumer_runtime_symbol(r)
+                {
+                    queue.push_back(r.clone());
+                }
+            }
+        }
+    }
+
+    if selected_defs.is_empty() && selected_globals.is_empty() {
+        return None;
+    }
+
+    // Assemble declarations for symbols referenced by selected helpers that are not defined here.
+    let mut needed_decls: BTreeSet<String> = BTreeSet::new();
+    for name in &selected_defs {
+        for r in &available_defs[name].refs {
+            if !selected_defs.contains(r) && !selected_globals.contains(r) {
+                needed_decls.insert(r.clone());
+            }
+        }
+    }
+    for name in &selected_globals {
+        for r in &available_globals[name].1 {
+            if !selected_defs.contains(r) && !selected_globals.contains(r) {
+                needed_decls.insert(r.clone());
+            }
+        }
+    }
+
+    let mut out = String::new();
+    if header_preamble.is_empty() {
+        out.push_str("source_filename = \"tsuzuri\"\n");
+    } else {
+        out.push_str(&header_preamble);
+    }
+    for ty_line in available_types.values() {
+        out.push_str(ty_line);
+        out.push('\n');
+    }
+    for name in &needed_decls {
+        if let Some(decl) = available_declares.get(name) {
+            out.push_str(decl);
+            out.push('\n');
+        }
+    }
+    for name in &selected_globals {
+        out.push_str(&available_globals[name].0);
+        out.push('\n');
+    }
+    for name in &selected_defs {
+        out.push_str(&available_defs[name].header_and_body);
+    }
+    for (id, body) in global_attrs.iter().enumerate() {
+        out.push_str(&format!("attributes #{id} = {body}\n"));
+    }
+    for (id, body) in global_metadata.iter().enumerate() {
+        out.push_str(&format!("!{id} = {body}\n"));
+    }
+    Some(Unit {
+        name: format!("p.{}", hex16(api_sha256)),
+        text: out,
+        localize: Vec::new(),
+        reachability: Vec::new(),
+    })
 }
 
 const MAX_LITERAL_TYPE_BYTES: usize = 64 * 1024;

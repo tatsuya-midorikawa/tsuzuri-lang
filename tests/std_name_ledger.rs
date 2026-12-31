@@ -487,20 +487,6 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(RULE),
     },
     Entry {
-        file: "src/driver.rs",
-        function: "build_complete_keyed_inner",
-        kinds: "K1",
-        names: &["Alloc"],
-        class: Class::Kept(CONFIG),
-    },
-    Entry {
-        file: "src/driver.rs",
-        function: "build_tzmod",
-        kinds: "K1",
-        names: &["Alloc"],
-        class: Class::Kept(CONFIG),
-    },
-    Entry {
         file: "src/effects.rs",
         function: "attribute_span",
         kinds: "K3",
@@ -635,6 +621,13 @@ const LEDGER: &[Entry] = &[
         kinds: "K5",
         names: &["IO.IO"],
         class: Class::Kept(TYPE),
+    },
+    Entry {
+        file: "src/llvm.rs",
+        function: "module_uses_alloc_counter",
+        kinds: "K1",
+        names: &["Alloc"],
+        class: Class::Kept(CONFIG),
     },
     Entry {
         file: "src/llvm.rs",

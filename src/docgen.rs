@@ -539,6 +539,9 @@ fn render_declarations(program: &Program) -> String {
                     }),
             )
             .collect();
+        if let Some(span) = declaration.inlinable {
+            attrs.push((span.start, "@inlinable ".to_owned()));
+        }
         attrs.sort_by_key(|(start, _)| *start);
         let attributes: String = attrs.into_iter().map(|(_, text)| text).collect();
         let prefix = format!(
@@ -762,18 +765,32 @@ fn render_declarations(program: &Program) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let opaque_prefix = if declaration.opaque.is_some() {
+            "@opaque\n"
+        } else {
+            ""
+        };
         let must_consume_prefix = if declaration.must_consume.is_some() {
             "@must_consume\n"
         } else {
             ""
         };
-        let code = format!(
-            "{must_consume_prefix}{layout_prefix}record {}{}{} {{\n{fields}\n}}{}",
-            declaration.name.text,
-            parameters_text(&declaration.parameters),
-            region_text(&declaration.regions),
-            derives_text(&declaration.derives)
-        );
+        let code = if declaration.opaque.is_some() {
+            format!(
+                "{opaque_prefix}{must_consume_prefix}record {}{}{}",
+                declaration.name.text,
+                parameters_text(&declaration.parameters),
+                region_text(&declaration.regions),
+            )
+        } else {
+            format!(
+                "{must_consume_prefix}{layout_prefix}record {}{}{} {{\n{fields}\n}}{}",
+                declaration.name.text,
+                parameters_text(&declaration.parameters),
+                region_text(&declaration.regions),
+                derives_text(&declaration.derives)
+            )
+        };
         declarations.push((
             declaration.name.span.start,
             section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),
@@ -800,18 +817,32 @@ fn render_declarations(program: &Program) -> String {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let opaque_prefix = if declaration.opaque.is_some() {
+            "@opaque\n"
+        } else {
+            ""
+        };
         let must_consume_prefix = if declaration.must_consume.is_some() {
             "@must_consume\n"
         } else {
             ""
         };
-        let code = format!(
-            "{must_consume_prefix}union {}{}{} =\n{cases}{}",
-            declaration.name.text,
-            parameters_text(&declaration.parameters),
-            region_text(&declaration.regions),
-            derives_text(&declaration.derives)
-        );
+        let code = if declaration.opaque.is_some() {
+            format!(
+                "{opaque_prefix}{must_consume_prefix}union {}{}{}",
+                declaration.name.text,
+                parameters_text(&declaration.parameters),
+                region_text(&declaration.regions),
+            )
+        } else {
+            format!(
+                "{must_consume_prefix}union {}{}{} =\n{cases}{}",
+                declaration.name.text,
+                parameters_text(&declaration.parameters),
+                region_text(&declaration.regions),
+                derives_text(&declaration.derives)
+            )
+        };
         declarations.push((
             declaration.name.span.start,
             section(&declaration.name.text, &code, declaration.doc.as_ref(), 2),

@@ -1489,6 +1489,7 @@ impl FunctionEmitter<'_, '_> {
                 .filter(|target| {
                     let func = &self.module.functions[target.function];
                     target.bound + 1 == func.parameters.len()
+                        && func.precompiled.is_none()
                         && func.signature.result == Type::String
                         && !func.owned_captures
                         && !func.is_once

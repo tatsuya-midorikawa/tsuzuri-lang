@@ -75,6 +75,9 @@ impl Convention {
     /// The convention of `function`, whose first `lent` parameters stay the property of its caller;
     /// `None` if it returns its whole result as a value or through an `sret`.
     fn of(function: &CheckedFunction, lent: usize, module: &CheckedModule) -> Option<Self> {
+        if super::is_tzapi_boundary_fn(function) {
+            return None;
+        }
         let parameters = &function.signature.parameters;
         // The captures of an owned function belong to its environment (B07).
         let lent = if function.owned_captures {

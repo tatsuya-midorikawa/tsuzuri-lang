@@ -864,9 +864,15 @@ impl Type {
                     false
                 }
                 Self::Record(id, args) => {
+                    if let Some(layout) = &types.records[*id].opaque_layout {
+                        return layout.is_copy;
+                    }
                     types.record_fields_all(*id, args, |ty| ty.is_copy_with(types, assumed))
                 }
                 Self::Union(id, args) => {
+                    if let Some(layout) = &types.unions[*id].opaque_layout {
+                        return layout.is_copy;
+                    }
                     types.union_payloads_all(*id, args, |ty| ty.is_copy_with(types, assumed))
                 }
                 Self::Array(element) | Self::List(element) | Self::FixedArray(element, _) => {
@@ -902,9 +908,15 @@ impl Type {
                     true
                 }
                 Self::Record(id, args) => {
+                    if let Some(layout) = &types.records[*id].opaque_layout {
+                        return layout.drop_symbol.is_some();
+                    }
                     !types.record_fields_all(*id, args, |ty| !ty.needs_drop(types))
                 }
                 Self::Union(id, args) => {
+                    if let Some(layout) = &types.unions[*id].opaque_layout {
+                        return layout.drop_symbol.is_some();
+                    }
                     !types.union_payloads_all(*id, args, |ty| !ty.needs_drop(types))
                 }
                 Self::Array(_) | Self::List(_) | Self::Vec(_) => true,
@@ -1053,7 +1065,11 @@ impl Type {
     /// Whether destroying a value of this type runs a user `Drop`: the type or a type that it
     /// stores (not through a reference) has one.
     pub(crate) fn holds_user_drop(&self, types: &TypeContext<'_>) -> bool {
-        !types.stored_all(self, |part| !part.has_user_drop(types))
+        !types.stored_all(self, |part| {
+            !part.has_user_drop(types)
+                && !matches!(part, Self::Record(id, _) if types.records[*id].opaque_layout.as_ref().is_some_and(|l| l.holds_user_drop))
+                && !matches!(part, Self::Union(id, _) if types.unions[*id].opaque_layout.as_ref().is_some_and(|l| l.holds_user_drop))
+        })
     }
 
     /// A28: whether destroying a value of this type may run code that the body which drops it
@@ -1172,6 +1188,8 @@ impl Type {
                 return !types.stored_all(self, |ty| {
                     !matches!(ty, Type::Reference(..) | Type::Function(..))
                         && !matches!(ty, Type::Dyn(dyn_type) if dyn_type.borrowed)
+                        && !matches!(ty, Type::Record(id, _) if types.records[*id].opaque_layout.as_ref().is_some_and(|l| l.carries_loans))
+                        && !matches!(ty, Type::Union(id, _) if types.unions[*id].opaque_layout.as_ref().is_some_and(|l| l.carries_loans))
                 });
             }
             match self {
@@ -1184,9 +1202,15 @@ impl Type {
                 | Self::Shared(element, _) => element.carries_loans(types),
                 Self::Tuple(elements) => elements.iter().any(|ty| ty.carries_loans(types)),
                 Self::Record(id, args) => {
+                    if let Some(layout) = &types.records[*id].opaque_layout {
+                        return layout.carries_loans;
+                    }
                     !types.record_fields_all(*id, args, |ty| !ty.carries_loans(types))
                 }
                 Self::Union(id, args) => {
+                    if let Some(layout) = &types.unions[*id].opaque_layout {
+                        return layout.carries_loans;
+                    }
                     !types.union_payloads_all(*id, args, |ty| !ty.carries_loans(types))
                 }
                 _ => false,
@@ -1205,8 +1229,10 @@ impl Type {
             self,
             |ty| {
                 ty.is_owned_function(types)
-                    || !matches!(ty, Type::Reference(..) | Type::Function(..))
+                    || (!matches!(ty, Type::Reference(..) | Type::Function(..))
                         && !matches!(ty, Type::Dyn(dyn_type) if dyn_type.borrowed)
+                        && !matches!(ty, Type::Record(id, _) if types.records[*id].opaque_layout.as_ref().is_some_and(|l| l.carries_loans_no_owned_fn))
+                        && !matches!(ty, Type::Union(id, _) if types.unions[*id].opaque_layout.as_ref().is_some_and(|l| l.carries_loans_no_owned_fn)))
             },
             |ty| ty.is_owned_function(types),
         )
@@ -1221,7 +1247,9 @@ impl Type {
             |ty| {
                 !ty.is_owned_function(types)
                     && (matches!(ty, Self::Function(..) | Self::Reference(_, true))
-                        || matches!(ty, Self::Dyn(dyn_type) if dyn_type.borrowed))
+                        || matches!(ty, Self::Dyn(dyn_type) if dyn_type.borrowed)
+                        || matches!(ty, Self::Record(id, _) if types.records[*id].opaque_layout.as_ref().is_some_and(|l| l.reaches_unproven_fn))
+                        || matches!(ty, Self::Union(id, _) if types.unions[*id].opaque_layout.as_ref().is_some_and(|l| l.reaches_unproven_fn)))
             },
             |ty| ty.is_owned_function(types),
         )
@@ -1561,12 +1589,18 @@ impl Type {
                 | Self::FixedArray(element, _) => element.can_send_with(types, assumed),
                 Self::Tuple(elements) => elements.iter().all(|ty| ty.can_send_with(types, assumed)),
                 Self::Record(id, args) => {
+                    if let Some(layout) = &types.records[*id].opaque_layout {
+                        return layout.is_send;
+                    }
                     types.record_fields_all(*id, args, |ty| ty.can_send_with(types, assumed))
                         && self
                             .objc_weak_target(types)
                             .is_none_or(|target| target.can_send_with(types, assumed))
                 }
                 Self::Union(id, args) => {
+                    if let Some(layout) = &types.unions[*id].opaque_layout {
+                        return layout.is_send;
+                    }
                     types.union_payloads_all(*id, args, |ty| ty.can_send_with(types, assumed))
                 }
                 // Plain data, a tzroutine body (its result was judged where it was made) and a function
@@ -1735,6 +1769,22 @@ impl Type {
             // A Copy dyn value holds plain data; any other may hide a host handle.
             Self::Dyn(dyn_type) => dyn_type.copy && !dyn_type.borrowed,
             Self::Shared(_, kind) => kind.atomic(),
+            Self::Record(id, _)
+                if types.records[*id]
+                    .opaque_layout
+                    .as_ref()
+                    .is_some_and(|layout| !layout.is_sync) =>
+            {
+                false
+            }
+            Self::Union(id, _)
+                if types.unions[*id]
+                    .opaque_layout
+                    .as_ref()
+                    .is_some_and(|layout| !layout.is_sync) =>
+            {
+                false
+            }
             Self::Record(..) if self.is_unsync_record(types) => false,
             _ if assumed.is_some_and(|pred| pred(MarkerClass::Sync, self)) => true,
             Self::Variable(_) | Self::Infer(_) | Self::Partial(_) | Self::Application(..) => false,
@@ -1781,7 +1831,9 @@ impl Type {
     pub(crate) fn is_frozen(&self, types: &TypeContext<'_>) -> bool {
         !types.reaches(self, |ty| {
             ty.is_shared_cell(types)
-                || matches!(ty, Self::Record(id, _) if types.records[*id].opaque())
+                || matches!(ty, Self::Record(id, _) if types.records[*id].opaque()
+                    || types.records[*id].opaque_layout.as_ref().is_some_and(|l| !l.is_frozen))
+                || matches!(ty, Self::Union(id, _) if types.unions[*id].opaque_layout.as_ref().is_some_and(|l| !l.is_frozen))
                 || matches!(
                     ty,
                     Self::Error
@@ -3288,6 +3340,8 @@ pub struct FunctionOrigin {
     pub inline: Option<crate::syntax::InlineHint>,
     /// F18: `@cold` hint on the declaration.
     pub cold: bool,
+    /// E45: `@inlinable` attribute on the declaration (exposes body in `.tzapi`).
+    pub inlinable: bool,
     pub purity: FnPurity,
     pub pure_values: bool,
     /// A64: whether this function is an RAII `Drop::drop` destructor implementation.
@@ -3355,6 +3409,7 @@ impl FunctionOrigin {
             cpu: 0,
             inline: None,
             cold: false,
+            inlinable: false,
             purity: FnPurity::Normal,
             pure_values: false,
             is_drop_method: false,
@@ -3379,6 +3434,7 @@ impl FunctionOrigin {
             cpu: 0,
             inline: None,
             cold: false,
+            inlinable: false,
             purity: FnPurity::Normal,
             is_drop_method: false,
             effect_polymorphic: false,
@@ -3437,6 +3493,9 @@ pub struct ModuleInput<'a> {
     pub scope: Option<&'a crate::package::PackageScope>,
     /// E35: treat the root package as a dependency for the orphan-instance rule only.
     pub orphan_as_dependency: bool,
+    /// E45: `(package_relative_module_name, archive)` when this module comes from a `.tzapi`
+    /// closed-source package archive.
+    pub tzapi: Option<(&'a str, &'a std::sync::Arc<crate::tzapi::TzapiArchive>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -3519,6 +3578,9 @@ pub struct CheckedModule {
     /// PB57: the copies of function bodies that the passes after the checks made. Empty in a
     /// checked module.
     pub(crate) inlined: crate::inlined::Inlined,
+    /// E45: non-root `.tzapi` dependencies attached by [`crate::driver::Project`] so `test` and
+    /// `bench` runners validate and link `.tzmod` sidecars identically to `build`.
+    pub(crate) tzapi_packages: Vec<crate::driver::project::TzapiDependency>,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -3813,6 +3875,10 @@ pub struct CheckedRecord {
     pub user_drop: bool,
     /// A63: declared with `@must_consume`.
     pub must_consume: bool,
+    /// E45: declared with `@opaque` (internals hidden outside the declaring package).
+    pub user_opaque: bool,
+    /// E45: anonymized ABI layout and drop symbol loaded from a `.tzapi` archive.
+    pub opaque_layout: Option<crate::tzapi::OpaqueTypeLayout>,
     /// Explicit C struct layout from `@c_layout` / `@c_layout(pack = N)` (W21).
     pub c_layout: Option<crate::syntax::CLayout>,
     /// Integer-backed bit-packed value layout from `@packed(U)` (A50).
@@ -3852,6 +3918,12 @@ pub struct CheckedRecord {
 impl CheckedRecord {
     pub(crate) fn opaque(&self) -> bool {
         self.origin == ModuleOrigin::Std && crate::stdlib::opaque_record(&self.name)
+    }
+
+    /// E45: whether layout optimizations (niche extraction, `TagInPadding`, byval field
+    /// inspection) must treat this record as opaque so producer and `.tzapi` consumer ABIs match.
+    pub(crate) fn is_layout_opaque(&self) -> bool {
+        self.opaque() || self.user_opaque || self.opaque_layout.is_some()
     }
 
     /// GE03 (D-76): sealed std records are rejected with `E1022` outside their defining module,
@@ -3934,7 +4006,7 @@ fn check_plain_bytes_inner(
         Type::Record(id, args) => {
             let record = &types.records[*id];
             let short = record.name.rsplit('.').next().unwrap_or(&record.name);
-            if record.opaque() || record.sealed() {
+            if record.opaque() || record.sealed() || record.user_opaque {
                 return Err(format!("opaque record '{short}' cannot satisfy 'PlainBytes'"));
             }
             if record.newtype.is_some() {
@@ -4052,6 +4124,10 @@ pub struct CheckedUnion {
     pub user_drop: bool,
     /// A63: declared with `@must_consume`.
     pub must_consume: bool,
+    /// E45: declared with `@opaque` (internals hidden outside the declaring package).
+    pub user_opaque: bool,
+    /// E45: anonymized ABI layout and drop symbol loaded from a `.tzapi` archive.
+    pub opaque_layout: Option<crate::tzapi::OpaqueTypeLayout>,
     /// Declared region count. 0 and 1 both mean one shared region (A46).
     pub(crate) region_count: usize,
     /// Only when `region_count >= 2`: per case in declaration order, the union-region mask of
@@ -4075,6 +4151,12 @@ pub struct CheckedUnion {
 }
 
 impl CheckedUnion {
+    /// E45: whether layout optimizations (niche extraction) must treat this union as opaque so
+    /// producer and `.tzapi` consumer ABIs match.
+    pub(crate) fn is_layout_opaque(&self) -> bool {
+        self.user_opaque || self.opaque_layout.is_some()
+    }
+
     /// The module that declares the union.
     pub fn module(&self) -> &str {
         self.name.rsplit_once('.').map_or("", |(module, _)| module)
@@ -4144,6 +4226,11 @@ pub struct CheckedFunction {
     pub(crate) owned_captures: bool,
     /// A21: how the body weaves in the function's contract lines; empty without them.
     pub contracts: contracts::ContractShape,
+    /// E45: verified metadata when this function is a precompiled `.tzapi` stub.
+    pub precompiled: Option<crate::tzapi::PrecompiledFnMeta>,
+    /// E45: deterministic per-module key (`"$inst_<class>_<types>.<method>"`) for a public
+    /// monomorphic instance method, matching `.tzapi` metadata and `.tzmod` symbol names.
+    pub(crate) tzapi_instance_key: Option<String>,
 }
 
 impl CheckedFunction {
@@ -5314,6 +5401,7 @@ pub fn check(program: &Program) -> Result<CheckedModule, Diagnostic> {
         package: None,
         scope: None,
         orphan_as_dependency: false,
+        tzapi: None,
     }])
 }
 
@@ -5396,6 +5484,12 @@ struct Names {
     /// E30: the `PackageScope::index` of the package of each module that a manifest governs,
     /// by key.
     module_packages: BTreeMap<String, usize>,
+    /// E45: union ids declared with `@opaque`.
+    opaque_unions: BTreeSet<usize>,
+    /// E45: function/constant/extern declaration ids with `Visibility::Private`.
+    private_functions: BTreeSet<usize>,
+    /// E45: `.tzapi` archive metadata indexed by module key `(rel_module_name, archive)`.
+    tzapi_modules: BTreeMap<String, (String, std::sync::Arc<crate::tzapi::TzapiArchive>)>,
     /// E36: the manifest package name of each dependency package, by `PackageScope::index`.
     package_names: BTreeMap<usize, String>,
     /// E37 Item 1: first declaration spans for duplicate-name diagnostics (`E1001`).
@@ -6126,6 +6220,7 @@ fn bench_function(bench: &crate::syntax::BenchDecl, index: usize) -> FunctionDec
         visibility: Visibility::Private,
         exported: false,
         constant: false,
+        inlinable: None,
         purity: FnPurity::Normal,
         parameters: vec![Parameter {
             name: named("$iterations"),
@@ -6999,6 +7094,12 @@ fn check_modules_collect(
         names
             .module_namespaces
             .insert(key.to_owned(), module.namespace.to_owned());
+        if let Some((rel_mod, archive)) = module.tzapi {
+            names.tzapi_modules.insert(
+                key.to_owned(),
+                (rel_mod.to_owned(), std::sync::Arc::clone(archive)),
+            );
+        }
         if let Some(scope) = module.scope {
             names.module_packages.insert(key.to_owned(), scope.index);
             if let Some(package) = module.package {
@@ -7208,6 +7309,7 @@ fn check_modules_collect(
                     visibility: constant.visibility,
                     exported: false,
                     constant: false,
+                    inlinable: None,
                     purity: FnPurity::Normal,
                     parameters: Vec::new(),
                     result: constant.ty.clone(),
@@ -7458,6 +7560,7 @@ fn check_modules_collect(
                     visibility: external.visibility,
                     exported: false,
                     constant: false,
+                    inlinable: None,
                     purity: FnPurity::Normal,
                     parameters: external
                         .parameters
@@ -7524,6 +7627,7 @@ fn check_modules_collect(
                     visibility: Visibility::Private,
                     exported: false,
                     constant: false,
+                    inlinable: None,
                     purity: FnPurity::Normal,
                     parameters: Vec::new(),
                     result: TypeExpr {
@@ -8237,6 +8341,11 @@ fn check_modules_collect(
                     parameter.span,
                 ));
             }
+            let opaque_layout = names
+                .tzapi_modules
+                .get(*module)
+                .and_then(|(rel_mod, archive)| archive.opaque_layout(rel_mod, &record.name.text))
+                .cloned();
             Ok((
                 CheckedRecord {
                     c_layout: c_layout_by_name.get(&qualified).copied(),
@@ -8252,8 +8361,11 @@ fn check_modules_collect(
                     parameters,
                     fields,
                     span: record.name.span,
-                    user_drop: false,
-                    must_consume: record.must_consume.is_some(),
+                    user_drop: opaque_layout.as_ref().is_some_and(|l| l.user_drop),
+                    must_consume: record.must_consume.is_some()
+                        || opaque_layout.as_ref().is_some_and(|l| l.must_consume),
+                    user_opaque: record.opaque.is_some(),
+                    opaque_layout,
                     region_count,
                     field_regions,
                     exclusive_regions: 0,
@@ -8346,6 +8458,49 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    // E45: `@opaque` declarations hide their internal fields across package boundaries, so they
+    // cannot store borrowed references or borrowed `dyn` values whose region slots require field
+    // visibility. Closure fields (`carries_loans` without stored references) remain permitted.
+    {
+        let opaque_types = TypeContext {
+            records: &records,
+            unions: &unions,
+            must_consume_handles: &must_consume_handles,
+        };
+        for (id, record) in records.iter().enumerate() {
+            if record.origin == ModuleOrigin::User
+                && record.user_opaque
+                && record.opaque_layout.is_none()
+                && Type::Record(id, Box::default()).contains_stored_reference(&opaque_types)
+            {
+                let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::InvalidOpaqueAttribute,
+                    format!(
+                        "'@opaque' record '{short}' cannot store borrowed references or borrowed 'dyn' values"
+                    ),
+                    record.span,
+                ));
+            }
+        }
+        for (id, union) in unions.iter().enumerate() {
+            if union.origin == ModuleOrigin::User
+                && union.user_opaque
+                && union.opaque_layout.is_none()
+                && Type::Union(id, Box::default()).contains_stored_reference(&opaque_types)
+            {
+                let short = union.name.rsplit('.').next().unwrap_or(&union.name);
+                diagnostics.push(Diagnostic::of(
+                    DiagnosticKind::InvalidOpaqueAttribute,
+                    format!(
+                        "'@opaque' union '{short}' cannot store borrowed references or borrowed 'dyn' values"
+                    ),
+                    union.span,
+                ));
+            }
+        }
+    }
+    diagnostics.check()?;
     let record_sizes: Vec<_> = (0..records.len())
         .map(|id| {
             layouts
@@ -8543,6 +8698,9 @@ fn check_modules_collect(
         }
         if function.purity.is_pure() {
             names.pure_functions.insert(id);
+        }
+        if function.visibility == Visibility::Private {
+            names.private_functions.insert(id);
         }
         let opt_in_std =
             names.origin(module) == ModuleOrigin::Std && crate::stdlib::is_opt_in(module);
@@ -9900,6 +10058,7 @@ fn check_modules_collect(
     } else {
         None
     };
+    let tzapi_abi_pkg_prefix = crate::llvm::tzapi_abi_pkg_prefix();
     let body_ctx = BodyCheckContext {
         signatures: &signatures,
         names: &names,
@@ -9916,6 +10075,7 @@ fn check_modules_collect(
         cold_by_decl: &cold_by_decl,
         asserts_by_decl: &asserts_by_decl,
         trusted_by_id: &trusted_by_id,
+        tzapi_abi_pkg_prefix: tzapi_abi_pkg_prefix.as_deref(),
     };
     let mut functions = Vec::new();
     let mut ids = Vec::new();
@@ -10125,6 +10285,8 @@ fn check_modules_collect(
                         is_once: false,
                         owned_captures: false,
                         contracts: Default::default(),
+                        precompiled: None,
+                        tzapi_instance_key: None,
                     }));
                 }
                 let (recovered, checked, mut checker) = body_ctx.check_one(id, item)?;
@@ -10361,6 +10523,8 @@ fn check_modules_collect(
                 is_once: false,
                 owned_captures: false,
                 contracts: Default::default(),
+                precompiled: None,
+                tzapi_instance_key: None,
             })
         })();
         diagnostics.extend(std::mem::take(&mut checker.recovered));
@@ -10919,6 +11083,7 @@ fn check_modules_collect(
         derived_ord_fast: BTreeMap::new(),
         must_consume_handles,
         inlined: Default::default(),
+        tzapi_packages: Vec::new(),
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));
@@ -11625,6 +11790,379 @@ struct BodyCheckContext<'a> {
     cold_by_decl: &'a BTreeSet<usize>,
     asserts_by_decl: &'a BTreeMap<usize, Asserts>,
     trusted_by_id: &'a BTreeMap<usize, u8>,
+    tzapi_abi_pkg_prefix: Option<&'a str>,
+}
+
+fn check_inlinable_ast_type_aliases(
+    module: &str,
+    function: &FunctionDecl,
+    names: &Names,
+) -> Result<(), Diagnostic> {
+    fn check_ty(ty: &TypeExpr, module: &str, names: &Names) -> Result<(), Diagnostic> {
+        match &ty.kind {
+            TypeExprKind::Named(name) => {
+                let qualified = format!("{module}.{name}");
+                if let Some((info, _)) = names.type_aliases.get(&qualified)
+                    && info.visibility == Visibility::Private
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InlinableReferencesPrivate,
+                        format!(
+                            "'@inlinable' function cannot reference private type alias '{name}'"
+                        ),
+                        ty.span,
+                    ));
+                }
+            }
+            TypeExprKind::Apply(head, args) => {
+                let qualified = format!("{module}.{}", head.text);
+                if let Some((info, _)) = names.type_aliases.get(&qualified)
+                    && info.visibility == Visibility::Private
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InlinableReferencesPrivate,
+                        format!(
+                            "'@inlinable' function cannot reference private type alias '{}'",
+                            head.text
+                        ),
+                        ty.span,
+                    ));
+                }
+                for arg in args.iter() {
+                    check_ty(arg, module, names)?;
+                }
+            }
+            TypeExprKind::Function(params, result) => {
+                for p in params {
+                    check_ty(p, module, names)?;
+                }
+                check_ty(result, module, names)?;
+            }
+            TypeExprKind::Tuple(elems) => {
+                for elem in elems {
+                    check_ty(elem, module, names)?;
+                }
+            }
+            TypeExprKind::AnonymousUnion(elems) => {
+                for elem in elems.iter() {
+                    check_ty(elem, module, names)?;
+                }
+            }
+            TypeExprKind::Reference(inner, _)
+            | TypeExprKind::Own(inner)
+            | TypeExprKind::Mut(inner)
+            | TypeExprKind::Array(inner)
+            | TypeExprKind::ArrayView(inner)
+            | TypeExprKind::List(inner)
+            | TypeExprKind::Pure(inner)
+            | TypeExprKind::Io(inner)
+            | TypeExprKind::Regions(inner, _)
+            | TypeExprKind::Quantified(_, inner) => check_ty(inner, module, names)?,
+            TypeExprKind::FixedArray(inner, len) => {
+                check_ty(inner, module, names)?;
+                check_ty(len, module, names)?;
+            }
+            TypeExprKind::Refined(refined) => {
+                check_ty(&refined.base, module, names)?;
+                check_expr(&refined.predicate, module, names)?;
+            }
+            TypeExprKind::ConstExpr(expr) => check_expr(expr, module, names)?,
+            TypeExprKind::Dyn(_) | TypeExprKind::Length(_) | TypeExprKind::Variable(_) => {}
+        }
+        Ok(())
+    }
+    fn check_pattern(
+        pat: &crate::syntax::Pattern,
+        module: &str,
+        names: &Names,
+    ) -> Result<(), Diagnostic> {
+        use crate::syntax::PatternKind;
+        match &pat.kind {
+            PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Literal(_) => {}
+            PatternKind::Apply(_, pats)
+            | PatternKind::Tuple(pats)
+            | PatternKind::Array(pats)
+            | PatternKind::List(pats) => {
+                for p in pats {
+                    check_pattern(p, module, names)?;
+                }
+            }
+            PatternKind::ArrayRest(rest) => {
+                for p in rest.prefix.iter().chain(&rest.suffix) {
+                    check_pattern(p, module, names)?;
+                }
+            }
+            PatternKind::Record(_, fields) => {
+                for f in fields {
+                    check_pattern(&f.pattern, module, names)?;
+                }
+            }
+            PatternKind::Cons(a, b) | PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                check_pattern(a, module, names)?;
+                check_pattern(b, module, names)?;
+            }
+            PatternKind::As(inner, _) => check_pattern(inner, module, names)?,
+            PatternKind::Annotated(inner, ty) => {
+                check_ty(ty, module, names)?;
+                check_pattern(inner, module, names)?;
+            }
+            PatternKind::TypeTest(ty, _, _) => check_ty(ty, module, names)?,
+            PatternKind::Argument(_, alt) => {
+                if let Some(p) = alt.as_deref() {
+                    check_pattern(p, module, names)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn check_comp_block(
+        block: &crate::syntax::ComputationBlock,
+        module: &str,
+        names: &Names,
+    ) -> Result<(), Diagnostic> {
+        use crate::syntax::ComputationStatementKind as K;
+        for stmt in &block.statements {
+            match &stmt.kind {
+                K::Let(binding, _) => {
+                    if let Some(ty) = &binding.annotation {
+                        check_ty(ty, module, names)?;
+                    }
+                    if let Some((pat, _)) = binding.pattern.as_deref() {
+                        check_pattern(pat, module, names)?;
+                    }
+                }
+                K::LetAnd(bindings) => {
+                    for binding in bindings {
+                        if let Some(ty) = &binding.annotation {
+                            check_ty(ty, module, names)?;
+                        }
+                        if let Some((pat, _)) = binding.pattern.as_deref() {
+                            check_pattern(pat, module, names)?;
+                        }
+                    }
+                }
+                K::Match(_, arms) => {
+                    for arm in arms {
+                        check_pattern(&arm.pattern, module, names)?;
+                        check_comp_block(&arm.body, module, names)?;
+                    }
+                }
+                K::If(_, then_b, else_b) => {
+                    check_comp_block(then_b, module, names)?;
+                    if let Some(else_b) = else_b {
+                        check_comp_block(else_b, module, names)?;
+                    }
+                }
+                K::IfLet(if_let) => {
+                    check_pattern(&if_let.pattern, module, names)?;
+                    check_comp_block(&if_let.then_branch, module, names)?;
+                    if let Some(else_b) = &if_let.else_branch {
+                        check_comp_block(else_b, module, names)?;
+                    }
+                }
+                K::For(pat, _, body) => {
+                    check_pattern(pat, module, names)?;
+                    check_comp_block(body, module, names)?;
+                }
+                K::While(_, body) => check_comp_block(body, module, names)?,
+                K::WhileLet(wl) => {
+                    check_pattern(&wl.pattern, module, names)?;
+                    check_comp_block(&wl.body, module, names)?;
+                }
+                K::Do(_) | K::Operation(_, _) | K::Expression(_) => {}
+            }
+        }
+        Ok(())
+    }
+    fn check_expr(
+        root: &crate::syntax::Expr,
+        module: &str,
+        names: &Names,
+    ) -> Result<(), Diagnostic> {
+        let mut error: Option<Diagnostic> = None;
+        root.visit(&mut |cur| {
+            if error.is_some() {
+                return;
+            }
+            let res = match &cur.kind {
+                ExprKind::Cast(_, ty) => check_ty(ty, module, names),
+                ExprKind::NewArray(ty, _, _) | ExprKind::NewList(ty, _, _) => {
+                    check_ty(ty, module, names)
+                }
+                ExprKind::TypeApply(_, args) => {
+                    args.iter().try_for_each(|ty| check_ty(ty, module, names))
+                }
+                ExprKind::Block { bindings, .. } => bindings.iter().try_for_each(|binding| {
+                    if let Some(ty) = &binding.annotation {
+                        check_ty(ty, module, names)?;
+                    }
+                    if let Some((pat, _)) = binding.pattern.as_deref() {
+                        check_pattern(pat, module, names)?;
+                    }
+                    Ok(())
+                }),
+                ExprKind::ArenaCyclic(cyclic) => {
+                    cyclic.bindings.iter().try_for_each(|(_, ty, _)| {
+                        if let Some(ty) = ty {
+                            check_ty(ty, module, names)?;
+                        }
+                        Ok(())
+                    })
+                }
+                ExprKind::Match { arms, .. } => arms
+                    .iter()
+                    .try_for_each(|arm| check_pattern(&arm.pattern, module, names)),
+                ExprKind::Try(tried) => tried
+                    .arms
+                    .iter()
+                    .try_for_each(|arm| check_pattern(&arm.pattern, module, names)),
+                ExprKind::IfLet(if_let) => check_pattern(&if_let.pattern, module, names),
+                ExprKind::WhileLet(wl) => check_pattern(&wl.pattern, module, names),
+                ExprKind::For { pattern, .. } => check_pattern(pattern, module, names),
+                ExprKind::Computation(_, block) => check_comp_block(block, module, names),
+                _ => Ok(()),
+            };
+            if let Err(diag) = res {
+                error = Some(diag);
+            }
+        });
+        if let Some(diag) = error {
+            return Err(diag);
+        }
+        Ok(())
+    }
+    for param in &function.parameters {
+        check_ty(&param.ty, module, names)?;
+    }
+    check_ty(&function.result, module, names)?;
+    for constraint in &function.constraints {
+        check_ty(&constraint.ty, module, names)?;
+        for arg in &constraint.extra_args {
+            check_ty(arg, module, names)?;
+        }
+    }
+    for clause in &function.contracts {
+        check_expr(&clause.condition, module, names)?;
+    }
+    check_expr(&function.body, module, names)?;
+    Ok(())
+}
+
+fn check_inlinable_resolved_privacy(
+    signature: &Signature,
+    body: &TypedExpr,
+    fn_span: Span,
+    names: &Names,
+    types: TypeContext<'_>,
+) -> Result<(), Diagnostic> {
+    fn check_resolved_type(
+        ty: &Type,
+        span: Span,
+        names: &Names,
+        types: TypeContext<'_>,
+    ) -> Result<(), Diagnostic> {
+        match ty {
+            Type::Record(id, args) => {
+                let rec = &types.records[*id];
+                if rec.visibility == Visibility::Private {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InlinableReferencesPrivate,
+                        format!(
+                            "'@inlinable' function cannot reference private record '{}'",
+                            type_display(&rec.name)
+                        ),
+                        span,
+                    ));
+                }
+                for arg in args.iter() {
+                    check_resolved_type(arg, span, names, types)?;
+                }
+            }
+            Type::Union(id, args) => {
+                let union = &types.unions[*id];
+                if union.visibility == Visibility::Private {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InlinableReferencesPrivate,
+                        format!(
+                            "'@inlinable' function cannot reference private union '{}'",
+                            type_display(&union.name)
+                        ),
+                        span,
+                    ));
+                }
+                for arg in args.iter() {
+                    check_resolved_type(arg, span, names, types)?;
+                }
+            }
+            Type::Handle(name, _) => {
+                if names
+                    .handles
+                    .get(name.as_ref())
+                    .is_some_and(|info| info.visibility == Visibility::Private)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InlinableReferencesPrivate,
+                        format!(
+                            "'@inlinable' function cannot reference private extern type '{}'",
+                            type_display(name)
+                        ),
+                        span,
+                    ));
+                }
+            }
+            Type::Reference(inner, _)
+            | Type::Array(inner)
+            | Type::ArrayView(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::Shared(inner, _)
+            | Type::Once(inner) => check_resolved_type(inner, span, names, types)?,
+            Type::FixedArray(inner, _) => check_resolved_type(inner, span, names, types)?,
+            Type::Tuple(elems) => {
+                for elem in elems.iter() {
+                    check_resolved_type(elem, span, names, types)?;
+                }
+            }
+            Type::Function(params, result) => {
+                for p in params.iter() {
+                    check_resolved_type(p, span, names, types)?;
+                }
+                check_resolved_type(result, span, names, types)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    for param in &signature.parameters {
+        check_resolved_type(param, fn_span, names, types)?;
+    }
+    check_resolved_type(&signature.result, fn_span, names, types)?;
+
+    let mut stack = vec![body];
+    while let Some(expr) = stack.pop() {
+        check_resolved_type(&expr.ty, expr.span, names, types)?;
+        match &expr.kind {
+            TypedExprKind::Function(FunctionRef::User(callee))
+            | TypedExprKind::GenericFunction(callee, _)
+            | TypedExprKind::Closure(callee, _)
+            | TypedExprKind::Static(callee)
+                if names.private_functions.contains(callee) =>
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InlinableReferencesPrivate,
+                    "'@inlinable' function cannot reference a private declaration",
+                    expr.span,
+                ));
+            }
+            _ => {}
+        }
+        expr.try_for_each_child(&mut |child| {
+            stack.push(child);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 impl<'a> BodyCheckContext<'a> {
@@ -11656,6 +12194,7 @@ impl<'a> BodyCheckContext<'a> {
         );
         checker.indexing = self.indexing;
         checker.function = Some(id);
+        checker.in_inlinable = function.inlinable.is_some();
         if self.names.soa_generated_fns.contains(&id)
             || self.names.newtype_generated_fns.contains(&id)
         {
@@ -11668,6 +12207,16 @@ impl<'a> BodyCheckContext<'a> {
             checker.use_active_result(&signature.result, active);
         }
         let checked = (|| {
+            if let Some(inlinable_span) = function.inlinable {
+                if function.visibility == Visibility::Private {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InlinableReferencesPrivate,
+                        "'@inlinable' cannot be applied to a private function",
+                        inlinable_span,
+                    ));
+                }
+                check_inlinable_ast_type_aliases(module, function, self.names)?;
+            }
             let reads = self.default_reads.get(&id).cloned().unwrap_or_default();
             for (index, parameter) in function.parameters.iter_mut().enumerate() {
                 if let TypeExprKind::Own(inner) = &parameter.ty.kind {
@@ -11750,6 +12299,35 @@ impl<'a> BodyCheckContext<'a> {
                 }
                 body?
             };
+            let tzapi_pkg_prefix_owned = self
+                .names
+                .tzapi_modules
+                .get(module)
+                .and_then(|(rel_mod, _)| module.strip_suffix(rel_mod.as_str()).map(str::to_owned))
+                .or_else(|| self.tzapi_abi_pkg_prefix.map(str::to_owned));
+            let tzapi_instance_key =
+                self.classes
+                    .tzapi_instance_key(id, tzapi_pkg_prefix_owned.as_deref(), &self.types);
+            let precompiled = if let Some(inst_key) = &tzapi_instance_key {
+                self.names
+                    .tzapi_modules
+                    .get(module)
+                    .and_then(|(rel_mod, archive)| archive.function_meta(rel_mod, inst_key))
+                    .cloned()
+            } else if function.inlinable.is_none()
+                && function.visibility == Visibility::Public
+                && function.name.provenance == Provenance::User
+            {
+                self.names
+                    .tzapi_modules
+                    .get(module)
+                    .and_then(|(rel_mod, archive)| {
+                        archive.function_meta(rel_mod, &function.name.text)
+                    })
+                    .cloned()
+            } else {
+                None
+            };
             let const_generic = function
                 .type_parameters
                 .iter()
@@ -11768,6 +12346,7 @@ impl<'a> BodyCheckContext<'a> {
                     cpu: self.cpu_levels.get(&id).copied().unwrap_or(0),
                     inline: self.inline_by_decl.get(&id).copied(),
                     cold: self.cold_by_decl.contains(&id),
+                    inlinable: function.inlinable.is_some(),
                     asserts: self.asserts_by_decl.get(&id).copied().unwrap_or_default(),
                     trusted: self.trusted_by_id.get(&id).copied(),
                     purity: function.purity,
@@ -11799,6 +12378,8 @@ impl<'a> BodyCheckContext<'a> {
                 is_once: false,
                 owned_captures: false,
                 contracts: shape,
+                precompiled,
+                tzapi_instance_key,
             })
         })();
         let recovered: Vec<_> = std::mem::take(&mut checker.recovered)
@@ -11827,6 +12408,15 @@ impl<'a> BodyCheckContext<'a> {
         let mut references = Vec::new();
         let checked = (|| {
             checker.finish(&mut function.body)?;
+            if function.origin.inlinable {
+                check_inlinable_resolved_privacy(
+                    &function.signature,
+                    &function.body,
+                    function.span,
+                    self.names,
+                    self.types,
+                )?;
+            }
             if !checker.local_refinement_exprs.is_empty() {
                 let fn_key = checker.function.unwrap_or(usize::MAX);
                 let pending = std::mem::take(&mut checker.local_refinement_exprs);
@@ -11849,7 +12439,7 @@ impl<'a> BodyCheckContext<'a> {
             }
             references = std::mem::take(&mut checker.reference_borrows);
             let coverage = checker.check_coverage()?;
-            if function.origin.module == ModuleOrigin::User {
+            if function.origin.module == ModuleOrigin::User && function.precompiled.is_none() {
                 function_warnings.extend(coverage);
                 let shorthand_fields: BTreeSet<(Option<usize>, usize)> =
                     checker.shorthand_fields.iter().copied().collect();
@@ -12487,6 +13077,9 @@ fn collect_unions(
                 return Err(names.duplicate_decl(&qualified, name));
             }
             names.decl_spans.insert(qualified.clone(), name.span);
+            if union.opaque.is_some() {
+                names.opaque_unions.insert(id);
+            }
             names.unions.insert(
                 qualified.clone(),
                 NameInfo {
@@ -12676,6 +13269,18 @@ fn check_union(
             parameter.span,
         ));
     }
+    let opaque_layout = names
+        .tzapi_modules
+        .get(module)
+        .and_then(|(rel_mod, archive)| archive.opaque_layout(rel_mod, &union.name.text))
+        .cloned();
+    if union.cases.is_empty() && opaque_layout.is_none() {
+        return Err(Diagnostic::of(
+            DiagnosticKind::ExpectedUnionCaseName,
+            "union must declare at least one case",
+            union.name.span,
+        ));
+    }
     Ok((
         CheckedUnion {
             name: qualified,
@@ -12684,8 +13289,11 @@ fn check_union(
             parameters,
             cases,
             span: union.name.span,
-            user_drop: false,
-            must_consume: union.must_consume.is_some(),
+            user_drop: opaque_layout.as_ref().is_some_and(|l| l.user_drop),
+            must_consume: union.must_consume.is_some()
+                || opaque_layout.as_ref().is_some_and(|l| l.must_consume),
+            user_opaque: union.opaque.is_some(),
+            opaque_layout,
             region_count,
             case_regions,
             exclusive_regions: 0,
@@ -15339,6 +15947,8 @@ struct Checker<'a> {
     pub(super) suppress_implicit_control_at: Option<Span>,
     /// GD38: memoized failed implicit computation trials (survives watermark rollback).
     pub(super) failed_implicit_trials: BTreeSet<computation::ImplicitTrialKey>,
+    /// E45: true when checking an `@inlinable` function's contracts or body.
+    pub(super) in_inlinable: bool,
     /// GD91: memoized builders probed across destructuring `let` statements (survives rollback).
     pub(super) probed_implicit_builders: BTreeMap<(Option<usize>, usize, usize), (String, bool)>,
 }

@@ -2336,6 +2336,7 @@ impl Checker<'_> {
         mode: BindingMode,
         covered_by_as: bool,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
+        self.union_storage(union_id, span)?;
         let mut saw_ref = false;
         let mut all_mut = true;
         let mut cur = matched.ty.clone();
@@ -2804,14 +2805,26 @@ impl Checker<'_> {
         arguments: &[Pattern],
         matched: TypedExpr,
     ) -> Result<(Vec<Alternative>, CoveragePat), Diagnostic> {
-        let (id, active_case) = self.active_recognizer(name)?.ok_or_else(|| {
+        let Some((id, active_case)) = self.active_recognizer(name)? else {
+            let mut cur = self.inference.resolve(&matched.ty);
+            while let Some(inner) = cur.dereferenced() {
+                cur = self.inference.resolve(&inner);
+            }
+            if let Type::Union(union_id, _) = cur {
+                self.union_storage(union_id, name.span)?;
+            }
             let unknown = Diagnostic::of(
                 DiagnosticKind::UnknownCaseOrActivePattern,
                 format!("unknown union case or active pattern '{}'", name.text),
                 name.span,
             );
-            find::with_suggestions(unknown, &name.text, name.span, &self.pattern_pool())
-        })?;
+            return Err(find::with_suggestions(
+                unknown,
+                &name.text,
+                name.span,
+                &self.pattern_pool(),
+            ));
+        };
         let (kind, ty) = self.function(id, name.span)?;
         if ty.contains_error() {
             // The recognizer's signature is poisoned, and its error is reported where it is

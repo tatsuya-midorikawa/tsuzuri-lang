@@ -823,6 +823,7 @@ pub(in crate::check) fn specialize_saving(
         derived_ord_fast,
         must_consume_handles: module.must_consume_handles,
         inlined: module.inlined,
+        tzapi_packages: module.tzapi_packages,
     })
 }
 
@@ -1451,6 +1452,8 @@ impl Specializer<'_> {
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         });
         self.arithmetic_adapters.insert(key, id);
         self.request(id, Vec::new(), span)
@@ -1977,6 +1980,8 @@ impl Specializer<'_> {
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         });
         self.intrinsics.insert(key, id);
         self.request(id, Vec::new(), span)
@@ -2239,6 +2244,8 @@ impl Specializer<'_> {
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         });
         self.quoted_displays.insert(ty.clone(), id);
         self.request(id, Vec::new(), span)
@@ -2333,6 +2340,8 @@ impl Specializer<'_> {
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         });
         self.quoted_displays_into.insert(ty.clone(), id);
         self.request(id, Vec::new(), span)
@@ -2408,6 +2417,8 @@ impl Specializer<'_> {
             is_once: false,
             owned_captures: false,
             contracts: Default::default(),
+            precompiled: None,
+            tzapi_instance_key: None,
         });
         self.to_strings.insert(ty.clone(), id);
         self.request(id, Vec::new(), span)

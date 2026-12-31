@@ -119,6 +119,11 @@ impl RuntimeSymbols {
     }
 
     /// Adds the names of `source`, text that the IR gains.
+    pub(crate) fn insert_symbol(&mut self, symbol: &str) {
+        self.0.insert(symbol.to_owned());
+    }
+
+    /// Adds the names of `source`, text that the IR gains.
     pub(crate) fn extend(&mut self, source: &str) {
         let bytes = source.as_bytes();
         let mut index = 0;

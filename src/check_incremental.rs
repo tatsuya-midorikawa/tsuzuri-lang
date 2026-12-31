@@ -148,6 +148,7 @@ impl ResidentSnapshot {
             derived_ord_fast: BTreeMap::new(),
             must_consume_handles: self.final_module.must_consume_handles.clone(),
             inlined: Default::default(),
+            tzapi_packages: self.final_module.tzapi_packages.clone(),
         }
     }
 }
@@ -195,6 +196,12 @@ pub(super) fn options_key(
             scope.hash(&mut hash);
         }
         hash.field("orphan-dep", &[u8::from(m.orphan_as_dependency)]);
+        if let Some((rel_mod, archive)) = &m.tzapi {
+            hash.field("tzapi-mod", rel_mod.as_bytes());
+            hash.field("tzapi-sha", &archive.api_sha256);
+        } else {
+            hash.field("tzapi-none", &[]);
+        }
     }
     hash.finalize()
 }
@@ -248,6 +255,12 @@ fn inputs_key(
         }
         if let Some(scope) = input.scope {
             scope.hash(&mut hash);
+        }
+        if let Some((rel_mod, archive)) = &input.tzapi {
+            hash.field("tzapi-mod", rel_mod.as_bytes());
+            hash.field("tzapi-sha", &archive.api_sha256);
+        } else {
+            hash.field("tzapi-none", &[]);
         }
     }
     hash.finalize()
@@ -1014,6 +1027,7 @@ pub(super) fn try_reuse_or_update_inputs(
             package: inputs[src].package,
             scope: inputs[src].scope,
             orphan_as_dependency: false,
+            tzapi: None,
         };
         if !warnings::deprecations(std::slice::from_ref(&single)).is_empty() {
             restore(snap);
@@ -1072,6 +1086,7 @@ pub(super) fn try_reuse_or_update_inputs(
                     package: inputs[idx].package,
                     scope: inputs[idx].scope,
                     orphan_as_dependency: false,
+                    tzapi: None,
                 }
             })
             .collect();
@@ -1287,6 +1302,7 @@ fn update_in_place(
                     visibility: Visibility::Private,
                     exported: false,
                     constant: false,
+                    inlinable: None,
                     purity: crate::syntax::FnPurity::Normal,
                     parameters: Vec::new(),
                     result: TypeExpr {
@@ -1340,6 +1356,7 @@ fn update_in_place(
     };
     let function_names = warnings::function_names(&snap.names);
     let active_empty = BTreeMap::new();
+    let tzapi_abi_pkg_prefix = crate::llvm::tzapi_abi_pkg_prefix();
     let ctx = BodyCheckContext {
         signatures: &snap.signatures,
         names: &snap.names,
@@ -1356,6 +1373,7 @@ fn update_in_place(
         cold_by_decl: &snap.cold_by_decl,
         asserts_by_decl: &snap.asserts_by_decl,
         trusted_by_id: &snap.trusted_by_id,
+        tzapi_abi_pkg_prefix: tzapi_abi_pkg_prefix.as_deref(),
     };
     let zstring_present = snap.names.records.contains_key("ZString.ZString");
     let zutf8_present = snap.names.records.contains_key("ZUtf8String.ZUtf8String");
@@ -2202,6 +2220,7 @@ def guarded :: i64 -> i64 = \\n ->
                 target: crate::target::TargetProfile::host(),
                 orphan_as_dependency: false,
                 preparsed: None,
+                tzapi: None,
             })
             .chain(
                 crate::stdlib::SOURCES
@@ -2217,6 +2236,7 @@ def guarded :: i64 -> i64 = \\n ->
                         target: crate::target::TargetProfile::host(),
                         orphan_as_dependency: false,
                         preparsed: None,
+                        tzapi: None,
                     }),
             )
             .collect()

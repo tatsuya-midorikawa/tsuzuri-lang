@@ -2392,6 +2392,7 @@ pub(super) fn pre_evaluate_type_constants(
                 visibility: _,
                 exported: _,
                 constant: _,
+                inlinable: _,
                 purity: _,
                 parameters,
                 result,

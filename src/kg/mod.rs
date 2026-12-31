@@ -66,6 +66,7 @@ pub fn collect_sources(sources: &[(&str, &str)]) -> Result<KgModel, DiagnosticSe
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         })
         .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
             path,
@@ -78,6 +79,7 @@ pub fn collect_sources(sources: &[(&str, &str)]) -> Result<KgModel, DiagnosticSe
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
             preparsed: None,
+            tzapi: None,
         }))
         .collect();
     collect_inputs(&inputs, false)
@@ -146,6 +148,7 @@ mod tests {
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 })
                 .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
                     path,
@@ -158,6 +161,7 @@ mod tests {
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
                     preparsed: None,
+                    tzapi: None,
                 }))
                 .collect();
             let plain = crate::analyze_inputs_all(&inputs).expect(project);

@@ -606,6 +606,13 @@ pub enum DependencySource {
     /// A `.tzlib` at a url and the content hash that it must have (E29). `tsuzuri fetch`
     /// downloads it into the package store and records it in `Tsuzuri.lock`.
     Tzlib { url: String, sha256: String },
+    /// A `.tzapi` at a url with its `api_sha256`, and optional precompiled `.tzmod` url and
+    /// archive SHA-256 (E45).
+    Tzapi {
+        url: String,
+        sha256: String,
+        tzmod: Option<(String, String)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -660,11 +667,15 @@ pub const TZLIB_FORM: &str = "tzlib dependencies are written as { tzlib = \"http
 pub const TZLIB_URL_RULE: &str = "tzlib urls must start with https:// or file:///, end with .tzlib, and must not contain credentials, spaces, '?', or '#'";
 pub const TZLIB_SHA256_RULE: &str = "sha256 must be the 64-character lowercase hex content hash of the .tzlib, as tsuzuri publish prints it";
 
-/// A `.tzlib` url that a manifest, a registry index, or `Tsuzuri.lock` may name (E29): a
-/// [`valid_git_url`] whose path ends with a file name that ends with `.tzlib`, in any case.
-/// The path of an `https://` url starts after its host, which is no file name.
-pub fn valid_tzlib_url(url: &str) -> bool {
-    const SUFFIX: &str = ".tzlib";
+pub const TZAPI_FORM: &str = "tzapi dependencies are written as { tzapi = \"https://.../name.tzapi\", sha256 = \"<64 lowercase hex>\" } (with optional tzmod and tzmod_sha256)";
+pub const TZAPI_URL_RULE: &str = "tzapi urls must start with https:// or file:///, end with .tzapi, and must not contain credentials, spaces, '?', or '#'";
+pub const TZAPI_SHA256_RULE: &str =
+    "sha256 must be the 64-character lowercase hex api_sha256 of the .tzapi";
+pub const TZMOD_URL_RULE: &str = "tzmod urls must start with https:// or file:///, end with .tzmod, and must not contain credentials, spaces, '?', or '#'";
+pub const TZMOD_SHA256_RULE: &str =
+    "tzmod_sha256 must be the 64-character lowercase hex SHA-256 of the .tzmod file";
+
+fn valid_archive_url(url: &str, suffix: &str) -> bool {
     let path = match url.strip_prefix("https://") {
         Some(rest) => rest.split_once('/').map(|(_, path)| path),
         None => url.strip_prefix("file:///"),
@@ -673,9 +684,24 @@ pub fn valid_tzlib_url(url: &str) -> bool {
         && path
             .and_then(|path| path.rsplit('/').next())
             .is_some_and(|file| {
-                file.len() > SUFFIX.len()
-                    && file[file.len() - SUFFIX.len()..].eq_ignore_ascii_case(SUFFIX)
+                file.len() > suffix.len()
+                    && file[file.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
             })
+}
+
+/// A `.tzlib` url that a manifest, a registry index, or `Tsuzuri.lock` may name (E29).
+pub fn valid_tzlib_url(url: &str) -> bool {
+    valid_archive_url(url, ".tzlib")
+}
+
+/// A `.tzapi` url that a manifest or `Tsuzuri.lock` may name (E45).
+pub fn valid_tzapi_url(url: &str) -> bool {
+    valid_archive_url(url, ".tzapi")
+}
+
+/// A `.tzmod` url that a manifest or `Tsuzuri.lock` may name (E45).
+pub fn valid_tzmod_url(url: &str) -> bool {
+    valid_archive_url(url, ".tzmod")
 }
 
 fn lowercase_hex(text: &str, length: usize) -> bool {
@@ -689,8 +715,17 @@ fn lowercase_hex(text: &str, length: usize) -> bool {
 /// a `.tzlib` at a url. A registry index entry names it, and `Tsuzuri.lock` records it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IndexEntrySource {
-    Git { git: String, rev: String },
-    Tzlib { url: String },
+    Git {
+        git: String,
+        rev: String,
+    },
+    Tzlib {
+        url: String,
+    },
+    Tzapi {
+        url: String,
+        tzmod: Option<(String, String)>,
+    },
 }
 
 impl IndexEntrySource {
@@ -698,7 +733,7 @@ impl IndexEntrySource {
     pub fn url(&self) -> &str {
         match self {
             Self::Git { git, .. } => git,
-            Self::Tzlib { url } => url,
+            Self::Tzlib { url } | Self::Tzapi { url, .. } => url,
         }
     }
 
@@ -708,6 +743,7 @@ impl IndexEntrySource {
         match self {
             Self::Git { .. } => "git",
             Self::Tzlib { .. } => crate::tzlib::EXTENSION,
+            Self::Tzapi { .. } => crate::tzapi::EXTENSION,
         }
     }
 }
@@ -809,7 +845,7 @@ pub fn parse_lock(
         if let Some(key) = fields.keys().find(|key| match key.as_str() {
             "name" | "git" | "rev" | "sha256" => false,
             "version" => format == Some(1),
-            "tzlib" => format != Some(3),
+            "tzlib" | "tzapi" | "tzmod" | "tzmod_sha256" => format != Some(3),
             _ => true,
         }) {
             return Err(invalid(
@@ -836,8 +872,44 @@ pub fn parse_lock(
                 invalid(format!("invalid version of '{name}'"), member("version"))
             })?),
         };
-        let source = if fields.contains_key("tzlib") {
-            if let Some(key) = ["git", "rev"]
+        let source = if fields.contains_key("tzapi") {
+            if let Some(key) = ["git", "rev", "tzlib"]
+                .into_iter()
+                .find(|key| fields.contains_key(*key))
+            {
+                return Err(invalid(
+                    format!("'{name}' has both tzapi and {key}"),
+                    at(&[item[0], item[1], Key(key)]),
+                ));
+            }
+            let tzmod = match (
+                fields.contains_key("tzmod"),
+                fields.contains_key("tzmod_sha256"),
+            ) {
+                (true, true) => Some((
+                    field("tzmod")?.to_owned(),
+                    field("tzmod_sha256")?.to_owned(),
+                )),
+                (false, false) => None,
+                (true, false) => {
+                    return Err(invalid(
+                        format!("'{name}' specifies tzmod without tzmod_sha256"),
+                        member("tzmod"),
+                    ));
+                }
+                (false, true) => {
+                    return Err(invalid(
+                        format!("'{name}' specifies tzmod_sha256 without tzmod"),
+                        member("tzmod_sha256"),
+                    ));
+                }
+            };
+            IndexEntrySource::Tzapi {
+                url: field("tzapi")?.to_owned(),
+                tzmod,
+            }
+        } else if fields.contains_key("tzlib") {
+            if let Some(key) = ["git", "rev", "tzmod", "tzmod_sha256"]
                 .into_iter()
                 .find(|key| fields.contains_key(*key))
             {
@@ -850,6 +922,15 @@ pub fn parse_lock(
                 url: field("tzlib")?.to_owned(),
             }
         } else {
+            if let Some(key) = ["tzmod", "tzmod_sha256"]
+                .into_iter()
+                .find(|key| fields.contains_key(*key))
+            {
+                return Err(invalid(
+                    format!("'{name}' has {key} without tzapi"),
+                    at(&[item[0], item[1], Key(key)]),
+                ));
+            }
             IndexEntrySource::Git {
                 git: field("git")?.to_owned(),
                 rev: field("rev")?.to_owned(),
@@ -878,6 +959,28 @@ pub fn parse_lock(
                         format!("invalid tzlib url of '{name}'"),
                         member("tzlib"),
                     ));
+                }
+            }
+            IndexEntrySource::Tzapi { url, tzmod } => {
+                if !valid_tzapi_url(url) {
+                    return Err(invalid(
+                        format!("invalid tzapi url of '{name}'"),
+                        member("tzapi"),
+                    ));
+                }
+                if let Some((tzmod_url, tzmod_sha)) = tzmod {
+                    if !valid_tzmod_url(tzmod_url) {
+                        return Err(invalid(
+                            format!("invalid tzmod url of '{name}'"),
+                            member("tzmod"),
+                        ));
+                    }
+                    if !lowercase_hex(tzmod_sha, 64) {
+                        return Err(invalid(
+                            format!("invalid tzmod_sha256 of '{name}'"),
+                            member("tzmod_sha256"),
+                        ));
+                    }
                 }
             }
         }
@@ -934,10 +1037,12 @@ pub fn render_lock(entries: &BTreeMap<LockKey, LockEntry>) -> String {
         .zip(entries.keys().skip(1))
         .any(|((name, _), (next, _))| name == next);
     let format = if several
-        || entries
-            .values()
-            .any(|entry| matches!(entry.source, IndexEntrySource::Tzlib { .. }))
-    {
+        || entries.values().any(|entry| {
+            matches!(
+                entry.source,
+                IndexEntrySource::Tzlib { .. } | IndexEntrySource::Tzapi { .. }
+            )
+        }) {
         3
     } else if entries.values().any(|entry| entry.version.is_some()) {
         2
@@ -959,6 +1064,17 @@ pub fn render_lock(entries: &BTreeMap<LockKey, LockEntry>) -> String {
             ),
             IndexEntrySource::Tzlib { url } => {
                 format!("      \"tzlib\": {},\n", json_string(url))
+            }
+            IndexEntrySource::Tzapi { url, tzmod } => {
+                let mut part = format!("      \"tzapi\": {},\n", json_string(url));
+                if let Some((tzmod_url, tzmod_sha)) = tzmod {
+                    part += &format!(
+                        "      \"tzmod\": {},\n      \"tzmod_sha256\": {},\n",
+                        json_string(tzmod_url),
+                        json_string(tzmod_sha)
+                    );
+                }
+                part
             }
         };
         text += &format!("      \"sha256\": {}\n    }}", json_string(&entry.sha256));
@@ -1116,6 +1232,11 @@ pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntr
                     return Err(format!("invalid tzlib url of version {number}"));
                 }
             }
+            IndexEntrySource::Tzapi { url, .. } => {
+                if !valid_tzapi_url(url) {
+                    return Err(format!("invalid tzapi url of version {number}"));
+                }
+            }
         }
         if !lowercase_hex(&entry.sha256, 64) {
             return Err(format!("invalid sha256 of version {number}"));
@@ -1158,6 +1279,7 @@ pub fn render_index_entry(version: Version, entry: &IndexEntry) -> String {
             json_string(rev)
         ),
         IndexEntrySource::Tzlib { url } => format!("  \"tzlib\": {},\n", json_string(url)),
+        IndexEntrySource::Tzapi { url, .. } => format!("  \"tzapi\": {},\n", json_string(url)),
     };
     format!(
         "{{\n  \"version\": \"{version}\",\n{source}  \"sha256\": {},\n  \"dependencies\": {}\n}}\n",
@@ -1677,6 +1799,10 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                         let (source, options) = cursor.tzlib_dependency()?;
                         (source, None, false, options)
                     }
+                    "tzapi" => {
+                        let (source, options) = cursor.tzapi_dependency()?;
+                        (source, None, false, options)
+                    }
                     "rev" | "branch" | "tag" => {
                         return Err(Diagnostic::of(
                             DiagnosticKind::InvalidGitDependency,
@@ -1694,7 +1820,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                     _ => {
                         return Err(Diagnostic::of(
                             DiagnosticKind::InvalidDependencyForm,
-                            "expected a path, git, version, or tzlib dependency",
+                            "expected a path, git, version, tzlib, or tzapi dependency",
                             form_span,
                         ));
                     }
@@ -2709,7 +2835,8 @@ impl<'a> Line<'a> {
                 path_span,
             ));
         }
-        let path_is_tzlib = crate::tzlib::has_extension(Path::new(&path));
+        let path_is_archive = crate::tzlib::has_extension(Path::new(&path))
+            || crate::tzapi::has_extension(Path::new(&path));
         let mut tzmod: Option<PathBuf> = None;
         let mut native: Option<bool> = None;
         let mut trusted: Option<bool> = None;
@@ -2728,10 +2855,10 @@ impl<'a> Line<'a> {
                     }
                     self.expect("=")?;
                     let (tzmod_path, tzmod_span) = self.string()?;
-                    if !path_is_tzlib {
+                    if !path_is_archive {
                         return Err(Diagnostic::of(
                             DiagnosticKind::InvalidTzlibDependency,
-                            "tzmod can only be specified for a .tzlib path dependency",
+                            "tzmod can only be specified for a .tzlib or .tzapi path dependency",
                             key_span,
                         ));
                     }
@@ -2800,7 +2927,7 @@ impl<'a> Line<'a> {
                 _ => {
                     return Err(Diagnostic::of(
                         DiagnosticKind::UnknownManifestKey,
-                        if path_is_tzlib { TZLIB_KEYS } else { KEYS },
+                        if path_is_archive { TZLIB_KEYS } else { KEYS },
                         key_span,
                     ));
                 }
@@ -2962,6 +3089,139 @@ impl<'a> Line<'a> {
             return Err(self.error(kind, TZLIB_FORM));
         }
         Ok((DependencySource::Tzlib { url, sha256 }, options))
+    }
+
+    /// The rest of `{ tzapi = "<url>", sha256 = "<api_sha256>", tzmod = "<url>", tzmod_sha256 = "<sha>", ... }` after `tzapi`, through `}`.
+    fn tzapi_dependency(&mut self) -> Result<(DependencySource, DependencyOptions), Diagnostic> {
+        let kind = DiagnosticKind::InvalidTzapiDependency;
+        if !self.take("=") {
+            return Err(self.error(kind, TZAPI_FORM));
+        }
+        let (url, url_span) = self.string()?;
+        if !valid_tzapi_url(&url) {
+            return Err(Diagnostic::of(kind, TZAPI_URL_RULE, url_span));
+        }
+        if !self.take(",") {
+            return Err(self.error(kind, TZAPI_FORM));
+        }
+        match self.key() {
+            Ok((key, _)) if key == "sha256" => {}
+            Ok((_, span)) => return Err(Diagnostic::of(kind, TZAPI_FORM, span)),
+            Err(_) => return Err(self.error(kind, TZAPI_FORM)),
+        }
+        if !self.take("=") {
+            return Err(self.error(kind, TZAPI_FORM));
+        }
+        let (sha256, sha256_span) = self.string()?;
+        if !lowercase_hex(&sha256, 64) {
+            return Err(Diagnostic::of(kind, TZAPI_SHA256_RULE, sha256_span));
+        }
+        let mut tzmod_url: Option<(String, Span)> = None;
+        let mut tzmod_sha: Option<(String, Span)> = None;
+        let mut trusted: Option<bool> = None;
+        let mut namespace: Option<String> = None;
+        let mut capabilities: Option<CapabilitySet> = None;
+        while capabilities.is_none() && self.take(",") {
+            let (key, key_span) = match self.key() {
+                Ok(pair) => pair,
+                Err(_) => return Err(self.error(kind, TZAPI_FORM)),
+            };
+            match key.as_str() {
+                "tzmod" => {
+                    if tzmod_url.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'tzmod' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    self.expect("=")?;
+                    let (u, s) = self.string()?;
+                    if !valid_tzmod_url(&u) {
+                        return Err(Diagnostic::of(kind, TZMOD_URL_RULE, s));
+                    }
+                    tzmod_url = Some((u, key_span));
+                }
+                "tzmod_sha256" => {
+                    if tzmod_sha.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'tzmod_sha256' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    self.expect("=")?;
+                    let (h, s) = self.string()?;
+                    if !lowercase_hex(&h, 64) {
+                        return Err(Diagnostic::of(kind, TZMOD_SHA256_RULE, s));
+                    }
+                    tzmod_sha = Some((h, key_span));
+                }
+                "namespace" => {
+                    if namespace.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'namespace' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    namespace = Some(self.dependency_namespace()?);
+                }
+                "capabilities" => {
+                    if capabilities.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'capabilities' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    capabilities = self.dependency_capabilities()?;
+                }
+                "trusted" => {
+                    if trusted.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'trusted' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    trusted = Some(self.dependency_bool(
+                        DiagnosticKind::InvalidDependencyTrustedFlag,
+                        "trusted must be true or false",
+                    )?);
+                }
+                _ => return Err(Diagnostic::of(kind, TZAPI_FORM, key_span)),
+            }
+        }
+        if !self.take("}") {
+            return Err(self.error(kind, TZAPI_FORM));
+        }
+        let tzmod = match (tzmod_url, tzmod_sha) {
+            (Some((u, _)), Some((h, _))) => Some((u, h)),
+            (None, None) => None,
+            (Some((_, span)), None) => {
+                return Err(Diagnostic::of(
+                    kind,
+                    "tzmod url requires tzmod_sha256 in a tzapi dependency",
+                    span,
+                ));
+            }
+            (None, Some((_, span))) => {
+                return Err(Diagnostic::of(
+                    kind,
+                    "tzmod_sha256 requires tzmod url in a tzapi dependency",
+                    span,
+                ));
+            }
+        };
+        Ok((
+            DependencySource::Tzapi { url, sha256, tzmod },
+            DependencyOptions {
+                trusted: trusted.unwrap_or(false),
+                namespace,
+                capabilities,
+            },
+        ))
     }
 }
 
