@@ -1,18 +1,21 @@
 use super::*;
 
 pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
-    staying_locals_with(body, None)
+    staying_locals_with(body, None, None)
 }
 
-/// Codegen-time staying locals (PM06 + PR27 + PR55): also recognizes non-escaping closure
+/// Codegen-time staying locals (PM06 + PR27 + PR55 + PM37): also recognizes non-escaping closure
 /// arguments passed to synchronous higher-order builtins or eligible specialized functions
-/// across direct calls, nested calls, and `|>` pipelines.
+/// across direct calls, nested calls, and `|>` pipelines, propagates non-escape transitively
+/// into closures captured by non-escaping closures, and excludes closures passed to recursive
+/// calls in the same recursive cycle.
 pub(super) fn staying_locals_in(
     body: &TypedExpr,
     module: &CheckedModule,
     eligible: &[BTreeSet<call_specialization::CallbackSlot>],
+    recursive_callees: Option<&[bool]>,
 ) -> BTreeSet<usize> {
-    staying_locals_with(body, Some((module, eligible)))
+    staying_locals_with(body, Some((module, eligible)), recursive_callees)
 }
 
 /// Computes the per-function `(staying_locals_in, staying_array_locals)` sets for user modules
@@ -24,13 +27,20 @@ pub(crate) fn stack_escape_staying_sets(
         module,
         call_specialization::Limits::default(),
     );
+    let recursive = recursive_functions(module);
     let mut sets = BTreeMap::new();
     for (id, function) in module.functions.iter().enumerate() {
         if function.origin.module != crate::check::ModuleOrigin::User {
             continue;
         }
-        let staying = staying_locals_in(&function.body, module, &specializations.eligible);
-        let staying_arrays = staying_array_locals(&function.body, module);
+        let recursive_callees = recursive[id].then_some(recursive.as_slice());
+        let staying = staying_locals_in(
+            &function.body,
+            module,
+            &specializations.eligible,
+            recursive_callees,
+        );
+        let staying_arrays = staying_array_locals_in(&function.body, module, recursive_callees);
         sets.insert(id, (staying, staying_arrays));
     }
     sets
@@ -65,16 +75,65 @@ fn is_pure_place_arg(expr: &TypedExpr) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+enum EscapeCtx {
+    Escapes,
+    Inspected,
+    /// Initializer of an immutable binding `owner`: closure captures stay if `owner` stays.
+    BindingInit(usize),
+    /// A `Type::Function` capture of a closure belonging to immutable binding `owner`.
+    CaptureOf(usize),
+}
+
+fn is_recursive_callee(callee: &TypedExpr, recursive_callees: Option<&[bool]>) -> bool {
+    let Some(recursive) = recursive_callees else {
+        return false;
+    };
+    match callee.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            recursive.get(id).copied().unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+fn is_recursive_pipe_target(rhs: &TypedExpr, recursive_callees: Option<&[bool]>) -> bool {
+    if is_recursive_callee(rhs, recursive_callees) {
+        return true;
+    }
+    matches!(
+        &rhs.kind,
+        TypedExprKind::Call(callee, _) if is_recursive_callee(callee, recursive_callees)
+    )
+}
+
+fn direct_borrowed_local(mut expr: &TypedExpr) -> Option<usize> {
+    loop {
+        match &expr.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::Field(inner, _)
+            | TypedExprKind::Slice { value: inner, .. } => expr = inner,
+            _ => return None,
+        }
+    }
+}
+
 fn staying_locals_with(
     body: &TypedExpr,
     context: Option<(
         &CheckedModule,
         &[BTreeSet<call_specialization::CallbackSlot>],
     )>,
+    recursive_callees: Option<&[bool]>,
 ) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
-    let mut pending = vec![(body, false)];
+    let mut depends_on: Vec<(usize, usize)> = Vec::new();
+    let mut pending = vec![(body, EscapeCtx::Escapes)];
     let non_escaping_callback =
         |callee_id: usize,
          index: usize,
@@ -84,6 +143,9 @@ fn staying_locals_with(
          module: &CheckedModule,
          eligible: &[BTreeSet<call_specialization::CallbackSlot>]| {
             if !matches!(argument.ty, Type::Function(..)) {
+                return false;
+            }
+            if recursive_callees.is_some_and(|rec| rec.get(callee_id).copied().unwrap_or(false)) {
                 return false;
             }
             let function = &module.functions[callee_id];
@@ -101,26 +163,39 @@ fn staying_locals_with(
                     !is_pure_place_arg(arg) && call_specialization::may_mutate(arg, module)
                 })
         };
-    while let Some((expression, inspected)) = pending.pop() {
+    while let Some((expression, ctx)) = pending.pop() {
         if let TypedExprKind::Local(id) = expression.kind {
-            if !inspected {
-                escaping.insert(id);
+            match ctx {
+                EscapeCtx::Inspected => {}
+                EscapeCtx::CaptureOf(owner) => depends_on.push((owner, id)),
+                EscapeCtx::Escapes | EscapeCtx::BindingInit(_) => {
+                    escaping.insert(id);
+                }
             }
             continue;
         }
-        if let TypedExprKind::Block { bindings, .. } = &expression.kind {
-            candidates.extend(
-                bindings
-                    .iter()
-                    .filter(|(local, _)| !local.mutable)
-                    .map(|(local, _)| local.id),
-            );
+        if let TypedExprKind::Block { bindings, result } = &expression.kind {
+            for (local, init) in bindings {
+                if !local.mutable {
+                    candidates.insert(local.id);
+                    pending.push((init, EscapeCtx::BindingInit(local.id)));
+                } else {
+                    pending.push((init, EscapeCtx::Escapes));
+                }
+            }
+            pending.push((result, ctx));
+            continue;
         }
         if let Some((module, eligible)) = context
             && let Some(sat) = call_specialization::as_saturated_direct_call(expression, module)
         {
+            let recursive_call = recursive_callees
+                .is_some_and(|rec| rec.get(sat.function).copied().unwrap_or(false));
             for (step, &param_index) in sat.eval_order.iter().enumerate() {
                 let argument = sat.arguments[param_index];
+                if recursive_call && let Some(id) = direct_borrowed_local(argument) {
+                    escaping.insert(id);
+                }
                 let stays = non_escaping_callback(
                     sat.function,
                     param_index,
@@ -130,56 +205,166 @@ fn staying_locals_with(
                     module,
                     eligible,
                 );
-                pending.push((argument, stays));
+                pending.push((
+                    argument,
+                    if stays {
+                        EscapeCtx::Inspected
+                    } else {
+                        EscapeCtx::Escapes
+                    },
+                ));
             }
             continue;
         }
+        let capture_ctx = match ctx {
+            EscapeCtx::Inspected => Some(EscapeCtx::Inspected),
+            EscapeCtx::BindingInit(owner) | EscapeCtx::CaptureOf(owner) => {
+                Some(EscapeCtx::CaptureOf(owner))
+            }
+            EscapeCtx::Escapes => None,
+        };
+        if let Some(cap_ctx) = capture_ctx {
+            let captures = match &expression.kind {
+                TypedExprKind::Closure(_, captures) => Some(captures.as_slice()),
+                TypedExprKind::Call(callee, captures)
+                    if let Some((module, _)) = context
+                        && let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
+                        && captures.len() < module.functions[id].parameters.len() =>
+                {
+                    Some(captures.as_slice())
+                }
+                _ => None,
+            };
+            if let Some(captures) = captures {
+                for capture in captures {
+                    let next = if matches!(capture.ty, Type::Function(..)) {
+                        cap_ctx
+                    } else {
+                        EscapeCtx::Escapes
+                    };
+                    pending.push((capture, next));
+                }
+                continue;
+            }
+        }
         match &expression.kind {
+            TypedExprKind::Cast(inner) if expression.ty.function_purity().is_some() => {
+                pending.push((inner, ctx));
+            }
+            TypedExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                pending.push((condition, EscapeCtx::Escapes));
+                pending.push((then_branch, ctx));
+                pending.push((else_branch, ctx));
+            }
+            TypedExprKind::Match(m)
+                if matches!(ctx, EscapeCtx::BindingInit(_) | EscapeCtx::CaptureOf(_)) =>
+            {
+                pending.push((&m.value, EscapeCtx::Escapes));
+                for arm in &m.arms {
+                    for alt in &arm.alternatives {
+                        for step in &alt.steps {
+                            pending.push((step.expression(), EscapeCtx::Escapes));
+                        }
+                        for (_, binding) in &alt.bindings {
+                            pending.push((binding, EscapeCtx::Escapes));
+                        }
+                    }
+                    if let Some(guard) = &arm.guard {
+                        pending.push((guard, EscapeCtx::Escapes));
+                    }
+                    pending.push((&arm.body, ctx));
+                }
+            }
             TypedExprKind::Length(value)
             | TypedExprKind::StringLength(value)
-            | TypedExprKind::ReferenceOperand(value) => pending.push((value, true)),
-            TypedExprKind::BorrowOperand(value) => pending.push((value, inspected)),
-            TypedExprKind::Borrow(value, false) => pending.push((value, value.is_place())),
+            | TypedExprKind::ReferenceOperand(value) => pending.push((value, EscapeCtx::Inspected)),
+            TypedExprKind::BorrowOperand(value) => pending.push((
+                value,
+                if matches!(ctx, EscapeCtx::Inspected) {
+                    EscapeCtx::Inspected
+                } else {
+                    EscapeCtx::Escapes
+                },
+            )),
+            TypedExprKind::Borrow(value, false) => pending.push((
+                value,
+                if value.is_place() {
+                    EscapeCtx::Inspected
+                } else {
+                    EscapeCtx::Escapes
+                },
+            )),
             TypedExprKind::Index(value, index) => {
-                pending.push((value, true));
-                pending.push((index, false));
+                pending.push((value, EscapeCtx::Inspected));
+                pending.push((index, EscapeCtx::Escapes));
             }
             TypedExprKind::ForEach(fe) => {
-                pending.push((&fe.source, true));
-                pending.push((&fe.body, false));
+                pending.push((&fe.source, EscapeCtx::Inspected));
+                pending.push((&fe.body, EscapeCtx::Escapes));
             }
             TypedExprKind::Binary(operator, left, right)
                 if *operator != BinaryOp::Pipe && left.ty.is_string() =>
             {
-                pending.push((left, true));
-                pending.push((right, true));
+                pending.push((left, EscapeCtx::Inspected));
+                pending.push((right, EscapeCtx::Inspected));
             }
             TypedExprKind::Binary(BinaryOp::Pipe, left, right) => {
-                pending.push((left, false));
-                pending.push((right, true));
+                if is_recursive_pipe_target(right, recursive_callees)
+                    && let Some(id) = direct_borrowed_local(left)
+                {
+                    escaping.insert(id);
+                }
+                pending.push((left, EscapeCtx::Escapes));
+                pending.push((right, EscapeCtx::Inspected));
             }
             TypedExprKind::Call(callee, arguments) => {
-                pending.push((callee, true));
-                pending.extend(arguments.iter().map(|argument| (argument, false)));
+                let recursive_call = is_recursive_callee(callee, recursive_callees);
+                pending.push((callee, EscapeCtx::Inspected));
+                for argument in arguments {
+                    if recursive_call && let Some(id) = direct_borrowed_local(argument) {
+                        escaping.insert(id);
+                    }
+                    pending.push((argument, EscapeCtx::Escapes));
+                }
             }
             _ => pending.extend(
                 expression
                     .children()
                     .into_iter()
-                    .map(|child| (child, false)),
+                    .map(|child| (child, EscapeCtx::Escapes)),
             ),
         }
     }
+    while depends_on
+        .iter()
+        .fold(false, |changed, &(owner, captured)| {
+            changed | (escaping.contains(&owner) && escaping.insert(captured))
+        })
+    {}
     candidates.retain(|id| !escaping.contains(id));
     candidates
 }
 
-/// Codegen-time non-escaping array locals (PM12): includes both `let` and `let mut` bindings
-/// because exclusive slices (`ref mut arr[a..b]` / `ref mut arr`) mutate elements in place without
-/// moving, freeing, or replacing the array descriptor. Reassignment (`arr = ...`), bare whole-array
-/// mutable borrows (`ref mut arr` as `ref mut [T]`), returns, moves, and captures mark a local as
-/// escaping so it keeps heap storage without wasted stack-to-heap relocation.
+/// Codegen-time non-escaping array locals (PM12 + PM37): includes both `let` and `let mut`
+/// bindings because exclusive slices (`ref mut arr[a..b]` / `ref mut arr`) mutate elements in
+/// place without moving, freeing, or replacing the array descriptor. Reassignment (`arr = ...`),
+/// bare whole-array mutable borrows (`ref mut arr` as `ref mut [T]`), returns, moves, captures,
+/// and arguments passed into recursive calls mark a local as escaping so it keeps heap storage
+/// without wasted stack-to-heap relocation or cross-frame borrows.
+#[cfg(test)]
 pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> BTreeSet<usize> {
+    staying_array_locals_in(body, module, None)
+}
+
+pub(super) fn staying_array_locals_in(
+    body: &TypedExpr,
+    module: &CheckedModule,
+    recursive_callees: Option<&[bool]>,
+) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
     let mut pending = vec![(body, false)];
@@ -244,6 +429,7 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
             }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
+                let recursive_call = is_recursive_callee(callee, recursive_callees);
                 let in_place_target = matches!(
                     crate::kg::sites::called_builtin(module, callee),
                     Some(
@@ -256,6 +442,9 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
                 );
                 let last = arguments.len().saturating_sub(1);
                 for (index, argument) in arguments.iter().enumerate() {
+                    if recursive_call && let Some(id) = direct_borrowed_local(argument) {
+                        escaping.insert(id);
+                    }
                     if in_place_target && index == last {
                         match &argument.kind {
                             TypedExprKind::Borrow(target, true)
@@ -270,6 +459,11 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if is_recursive_pipe_target(rhs, recursive_callees)
+                    && let Some(id) = direct_borrowed_local(lhs)
+                {
+                    escaping.insert(id);
+                }
                 let in_place_target = match &rhs.kind {
                     TypedExprKind::Call(callee, _) => matches!(
                         crate::kg::sites::called_builtin(module, callee),
@@ -309,16 +503,19 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
     candidates
 }
 
-/// PM29 Phase 2: locals of type `Vec<T>` that never escape `body`, are never whole-reassigned,
-/// and only receive statically bounded `Vec.push_mut` calls at the same loop depth where the local
-/// is declared (returning `id -> max_pushes`). Any loop-deeper push, move, return, capture, whole
-/// assignment, or other `ref mut` borrow disqualifies the local.
-pub(crate) fn staying_vec_locals(
+/// PM29 Phase 2 + PM37: locals of type `Vec<T>` that never escape `body`, are never
+/// whole-reassigned, are not passed into recursive calls, and only receive statically bounded
+/// `Vec.push_mut` calls at the same loop depth where the local is declared (returning
+/// `id -> max_pushes`). Any loop-deeper push, move, return, capture, whole assignment, or other
+/// `ref mut` borrow disqualifies the local.
+pub(crate) fn staying_vec_locals_in(
     body: &TypedExpr,
     module: &CheckedModule,
+    recursive_callees: Option<&[bool]>,
 ) -> BTreeMap<usize, usize> {
     struct State<'m> {
         module: &'m CheckedModule,
+        recursive_callees: Option<&'m [bool]>,
         candidates: BTreeSet<usize>,
         escaping: BTreeSet<usize>,
         declared_depth: BTreeMap<usize, usize>,
@@ -412,11 +609,20 @@ pub(crate) fn staying_vec_locals(
                     visit(&arguments[0], false, depth, state);
                     return;
                 }
+                let recursive_call = is_recursive_callee(callee, state.recursive_callees);
                 for argument in arguments {
+                    if recursive_call && let Some(id) = direct_borrowed_local(argument) {
+                        state.escaping.insert(id);
+                    }
                     visit(argument, false, depth, state);
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if is_recursive_pipe_target(rhs, state.recursive_callees)
+                    && let Some(id) = direct_borrowed_local(lhs)
+                {
+                    state.escaping.insert(id);
+                }
                 if let TypedExprKind::Call(callee, arguments) = &rhs.kind
                     && is_vec_push_mut(state.module, callee)
                     && arguments.len() == 1
@@ -439,6 +645,7 @@ pub(crate) fn staying_vec_locals(
 
     let mut state = State {
         module,
+        recursive_callees,
         candidates: BTreeSet::new(),
         escaping: BTreeSet::new(),
         declared_depth: BTreeMap::new(),
