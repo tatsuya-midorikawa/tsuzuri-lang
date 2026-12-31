@@ -980,3 +980,88 @@ export def loop_growing_vec :: i64 -> i64 = \\n ->
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// PM40: under `--allocator small -O3`, dynamic-size array/Vec builder allocations stay on
+/// `@tz.alloc` (which calls `noinline noalias @tsuzuri_small_alloc`) so LLVM preserves `noalias`
+/// provenance across builder loops and enables SIMD vectorization, while compile-time small cells
+/// (recursive union nodes and `<= 256` B constants) keep the inline `@tz.alloc.fast` fast path.
+#[test]
+fn pm40_dynamic_small_alloc_preserves_noalias_and_inlines_small_cells() {
+    use tsuzuri::driver::OptLevel;
+
+    let source = r#"
+union Tree = Leaf | Node of Tree * i64 * Tree
+
+def rec build_tree :: own i64 -> Tree = \d ->
+    if d == 0 then Leaf else Node (build_tree (d - 1), d, build_tree (d - 1))
+
+@inline(never)
+export def map_f64 :: ref [f64] -> [f64] = \xs -> Array.map (\x -> x * 3.0 + 1.0) xs
+
+@inline(never)
+export def mapi_i64 :: ref [i64] -> [i64] = \xs -> Array.mapi (\i x -> x * 3 + i) xs
+
+@inline(never)
+export def init_i64 :: ref [i64] -> [i64] = \xs -> Array.init xs.length (\i -> xs[i] * 3 + i)
+
+@inline(never)
+export def make_tree :: own i64 -> i64 = \d ->
+    let t = build_tree d
+    match t with
+    | Leaf -> 0
+    | Node (_, k, _) -> k
+"#;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pm40-noalias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    let ll = dir.join("small-o3.ll");
+    let opts = BuildOptions {
+        target: Target::Native,
+        emit: Emit::Llvm,
+        allocator: Allocator::Small,
+        optimization: OptLevel::O3,
+        ..BuildOptions::default()
+    };
+    tsuzuri::driver::build(&checked, &project, &ll, opts).unwrap();
+    let ir = std::fs::read_to_string(&ll).unwrap();
+    let fn_body = |name: &str| -> String {
+        let needle = format!("@tz.fn.Main.{name}(");
+        let at = ir
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {needle}"));
+        let start = ir[..at].rfind("define ").unwrap();
+        let end = start + ir[start..].find("\n}\n").unwrap();
+        ir[start..end].to_owned()
+    };
+
+    for builder in ["map_f64", "mapi_i64"] {
+        let body = fn_body(builder);
+        assert!(
+            body.contains("ptr @tz.alloc(i64 %"),
+            "{builder} must keep dynamic @tz.alloc for noalias:\n{body}"
+        );
+        assert!(
+            !body.contains("@tz.alloc.fast("),
+            "{builder} must not inline @tz.alloc.fast on dynamic buffer size:\n{body}"
+        );
+    }
+    // `init_i64` specializes `Array.init` into a `@tz.specialized.*` helper; neither `init_i64`
+    // nor any helper in the module may rewrite a dynamic `i64 %...` allocation to `@tz.alloc.fast`.
+    assert!(
+        !ir.contains("call ptr @tz.alloc.fast(i64 %")
+            && !ir.contains("call nonnull ptr @tz.alloc.fast(i64 %"),
+        "no dynamic-size allocation call may be rewritten to @tz.alloc.fast"
+    );
+
+    let tree_body = fn_body("build_tree");
+    assert!(
+        tree_body.contains("@tz.alloc.fast(i64 ptrtoint (ptr getelementptr (%\"tz.rec.node."),
+        "build_tree must keep inline @tz.alloc.fast for small recursive union nodes:\n{tree_body}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
