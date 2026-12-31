@@ -1367,3 +1367,109 @@ def f :: unit -> bool = \_ ->
     let err = analyze(cmp_rhs_mut).expect_err("mutating left float operand in comparison RHS");
     assert_eq!(err.code, "E1014");
 }
+
+#[test]
+fn ps18_small_vec_of_array_ref_elements_and_extend_slice_blit() {
+    let source = r#"
+@no_alloc
+def inspect_small_vec :: ref SmallVec<i64, 8> -> i64 = \v ->
+    if SmallVec.is_empty v then SmallVec.cap v + SmallVec.inline_cap v
+    else
+        let s = SmallVec.as_slice v
+        let first = deref (SmallVec.at 0 v)
+        SmallVec.len v + s.length + first + (if SmallVec.is_inline v then 1 else 0)
+
+test "GE16 regression: SmallVec.of_array and extend_slice work with ref i64 elements" =
+    let a = 10
+    let b = 20
+    let c = 30
+    let d = 40
+    let e = 50
+    let refs_inline: [ref i64] = [ref a, ref b, ref c]
+    let mut sv_inline: SmallVec<ref i64, 4> = SmallVec.with_fill (ref a)
+    SmallVec.extend_slice (ref refs_inline) (ref mut sv_inline)
+    Test.is_true (SmallVec.is_inline (ref sv_inline))
+    Test.equal (ref (SmallVec.len (ref sv_inline))) (ref 3)
+    Test.equal (ref (deref (deref (SmallVec.at 0 (ref sv_inline))))) (ref 10)
+    Test.equal (ref (deref (deref (SmallVec.at 2 (ref sv_inline))))) (ref 30)
+
+    let extra_ref: [ref i64] = [ref d]
+    SmallVec.extend_slice (ref extra_ref) (ref mut sv_inline)
+    Test.is_true (SmallVec.is_inline (ref sv_inline))
+    Test.equal (ref (SmallVec.len (ref sv_inline))) (ref 4)
+    Test.equal (ref (deref (deref (SmallVec.at 3 (ref sv_inline))))) (ref 40)
+
+    let spill_ref: [ref i64] = [ref e]
+    SmallVec.extend_slice (ref spill_ref) (ref mut sv_inline)
+    Test.is_true (!(SmallVec.is_inline (ref sv_inline)))
+    Test.equal (ref (SmallVec.len (ref sv_inline))) (ref 5)
+    Test.equal (ref (deref (deref (SmallVec.at 4 (ref sv_inline))))) (ref 50)
+
+    // GE16 / GB52 regression: `SmallVec.of_array` with reference-carrying `Maybe<ref i64>` elements (inline and spilled).
+    let ref_inline_arr: [Maybe<ref i64>] = [Maybe.Some (ref a), Maybe.Some (ref b), Maybe.None]
+    let sv_ref_inline: SmallVec<Maybe<ref i64>, 4> = SmallVec.of_array ref_inline_arr
+    Test.is_true (SmallVec.is_inline (ref sv_ref_inline))
+    Test.equal (ref (SmallVec.len (ref sv_ref_inline))) (ref 3)
+    match deref (SmallVec.at 1 (ref sv_ref_inline)) with
+    | Maybe.Some p -> Test.equal p (ref 20)
+    | Maybe.None -> assert false
+
+    let ref_spill_arr: [Maybe<ref i64>] = [Maybe.Some (ref a), Maybe.Some (ref b), Maybe.Some (ref c), Maybe.Some (ref d), Maybe.Some (ref e)]
+    let sv_ref_spill: SmallVec<Maybe<ref i64>, 4> = SmallVec.of_array ref_spill_arr
+    Test.is_true (!(SmallVec.is_inline (ref sv_ref_spill)))
+    Test.equal (ref (SmallVec.len (ref sv_ref_spill))) (ref 5)
+    match deref (SmallVec.at 4 (ref sv_ref_spill)) with
+    | Maybe.Some p -> Test.equal p (ref 50)
+    | Maybe.None -> assert false
+
+    let v_i64: SmallVec<i64, 8> = SmallVec.of_array [1, 2, 3]
+    Test.is_true (inspect_small_vec (ref v_i64) == 8)
+    let mut v_ext: SmallVec<i64, 8> = SmallVec.of_array [1, 2]
+    let chunk = [3, 4, 5, 6]
+    let before = Alloc.snapshot ()
+    SmallVec.extend_slice (ref chunk) (ref mut v_ext)
+    let after = Alloc.since before
+    Test.equal (ref after.allocs) (ref 0)
+    Test.is_true (SmallVec.is_inline (ref v_ext))
+    Test.equal (ref (SmallVec.to_array v_ext)) (ref [1, 2, 3, 4, 5, 6])
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let outcome = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+        assert_eq!(outcome.results.len(), 1);
+        assert!(
+            outcome.results[0].failure.is_none(),
+            "{target:?} -O{optimization}: {:?}\n{}",
+            outcome.results[0].failure,
+            outcome.results[0].output
+        );
+    }
+
+    // Verify `SmallVec.extend_slice` emits `Array.blit` (and `Array.__blit`) in IR.
+    let blit_source = r#"
+export def run :: i64 =
+    let mut v: SmallVec<i64, 8> = SmallVec.empty()
+    let src = [10, 20, 30, 40]
+    SmallVec.extend_slice (ref src) (ref mut v)
+    SmallVec.len (ref v)
+"#;
+    let ir_mod = analyze(blit_source).unwrap();
+    let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        ir.contains("Array.blit") || ir.contains("Array.__blit"),
+        "expected SmallVec.extend_slice to lower via Array.blit:\n{ir}"
+    );
+}

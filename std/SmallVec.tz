@@ -9,6 +9,8 @@
 
 record SmallVec<'a, const N: i64> { heap: Vec<'a>, len: i64, inline: ['a; N], spilled: bool }
 
+@no_alloc
+@inline
 private def spill_capacity :: own i64 -> own i64 -> i64 = \inline_cap needed ->
     let doubled = if inline_cap < 2 then 4 else inline_cap * 2
     if needed > doubled then needed else doubled
@@ -90,6 +92,8 @@ def of_array :: (Copy<'a>, Default<'a>) => own ['a] -> SmallVec<'a, N> = \items 
 /// let v: SmallVec<i64, 4> = SmallVec.empty() |> SmallVec.push 1 |> SmallVec.push 2
 /// SmallVec.len v
 /// ```
+@no_alloc
+@inline
 def len :: ref SmallVec<'a, N> -> i64 = \values -> values.len
 
 /// The element capacity available without reallocating (`N` while inline, or the heap `Vec` capacity once spilled).
@@ -100,6 +104,8 @@ def len :: ref SmallVec<'a, N> -> i64 = \values -> values.len
 /// let v: SmallVec<i64, 4> = SmallVec.empty()
 /// SmallVec.cap v
 /// ```
+@no_alloc
+@inline
 def cap :: ref SmallVec<'a, N> -> i64 = \values -> if values.spilled then Vec.cap values.heap else values.inline.length
 
 /// The fixed inline capacity `N`.
@@ -110,6 +116,8 @@ def cap :: ref SmallVec<'a, N> -> i64 = \values -> if values.spilled then Vec.ca
 /// let v: SmallVec<i64, 8> = SmallVec.empty()
 /// SmallVec.inline_cap v
 /// ```
+@no_alloc
+@inline
 def inline_cap :: ref SmallVec<'a, N> -> i64 = \values -> values.inline.length
 
 /// Whether no elements are held.
@@ -120,6 +128,8 @@ def inline_cap :: ref SmallVec<'a, N> -> i64 = \values -> values.inline.length
 /// let v: SmallVec<i64, 4> = SmallVec.empty()
 /// SmallVec.is_empty v
 /// ```
+@no_alloc
+@inline
 def is_empty :: ref SmallVec<'a, N> -> bool = \values -> values.len == 0
 
 /// Whether the elements are stored inline without a heap buffer.
@@ -130,6 +140,8 @@ def is_empty :: ref SmallVec<'a, N> -> bool = \values -> values.len == 0
 /// let v: SmallVec<i64, 4> = SmallVec.empty() |> SmallVec.push 1
 /// SmallVec.is_inline v
 /// ```
+@no_alloc
+@inline
 def is_inline :: ref SmallVec<'a, N> -> bool = \values -> !values.spilled
 
 /// Borrows the held elements as a contiguous slice without copying or allocating.
@@ -140,6 +152,8 @@ def is_inline :: ref SmallVec<'a, N> -> bool = \values -> !values.spilled
 /// let v: SmallVec<i64, 4> = SmallVec.of_array [1, 2, 3]
 /// Array.sum (SmallVec.as_slice v)
 /// ```
+@no_alloc
+@inline
 def as_slice :: ref SmallVec<'a, N> -> ref ['a] = \values ->
     if values.spilled then ref (Vec.as_slice values.heap)[0 ..< values.len]
     else ref values.inline[0 ..< values.len]
@@ -165,6 +179,8 @@ def get :: Copy<'a> => own i64 -> ref SmallVec<'a, N> -> Maybe<'a> = \index valu
 /// let v: SmallVec<i64, 4> = SmallVec.of_array [10, 20, 30]
 /// deref (SmallVec.at 2 v)
 /// ```
+@no_alloc
+@inline
 def at :: own i64 -> ref SmallVec<'a, N> -> ref 'a = \index values ->
     assert (index >= 0 && index < values.len)
     if values.spilled then Vec.at index values.heap
@@ -194,6 +210,8 @@ instance Iterator<Iter<'a, N>, ref 'a> {
 /// for x in SmallVec.iter v do total = total + deref x
 /// total
 /// ```
+@no_alloc
+@inline
 def iter { r } :: ref { r } SmallVec<'a, N> -> Iter<'a, N> { r } = \values -> Iter { values, index: 0 }
 
 /// Clones `values`; allocates zero heap memory when inline.
@@ -293,7 +311,7 @@ def extend_slice :: Copy<'a> => ref ['a] -> ref mut SmallVec<'a, N> -> unit = \i
         else
             let count = values.len
             if extra <= values.inline.length - count then
-                for i in 0 ..< extra do Array.write (count + i) items[i] (ref mut values.inline[0 ..])
+                Array.blit 0 count extra items (ref mut values.inline[0 ..])
                 values.len = count + extra
             else
                 Vec.grow_mut (spill_capacity values.inline.length (count + extra)) values.heap
@@ -375,6 +393,8 @@ def set :: Copy<'a> => own i64 -> own 'a -> own SmallVec<'a, N> -> SmallVec<'a, 
 /// SmallVec.clear_mut v
 /// SmallVec.len v
 /// ```
+@no_alloc
+@inline
 def clear_mut :: ref mut SmallVec<'a, N> -> unit = \values -> values.len = 0
 
 /// Clears all elements while keeping any already-allocated capacity.

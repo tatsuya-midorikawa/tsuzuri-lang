@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-K18、FP-K19、FP-K20、FP-K21、FP-K23）・[PR98](_completed/PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md)・[PX08](_completed/PX08-paired-style-benchmarks-and-special-case-ledger-test.md)・[GE16](../_features/_completed/GE16-stdlib-borrow-and-capability-ledger-regressions-after-slop-audit.md) |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-K18, FP-K19, FP-K20, FP-K21, FP-K23 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（新しい内部プリミティブは追加せず既存の `Array.replace_in`・`Array.blit`・`Vec.reverse` で実装し、`SmallVec.of_array` の参照要素寿命（GE16・GB52）を完全に保護する） |
 | 主な影響ファイル | `std/PriorityQueue.tz`, `std/SmallVec.tz`, `std/Json.tz`, `tests/std_name_ledger.rs`, `tests/suite_stdlib.rs` |
@@ -62,6 +62,56 @@
 
 ## 受け入れ条件
 
-- [ ] `PriorityQueue` の `i64` および `String` 要素（500 回追加＋2,000 回根入れ替え＋全取り出し）でヒープ条件・解放数が一致し、実行時間または命令数が改善する。
-- [ ] `[ref i64]` に対する `SmallVec.of_array` テスト（GE16 回帰）が通過し、`SmallVec.extend_slice` が `Array.blit` を使用する。
-- [ ] `tests/std_name_ledger.rs` の `Performance` 登録件数が削減され、テストが通過する。
+- [x] `PriorityQueue` の `i64` および `String` 要素（500 回追加＋2,000 回根入れ替え＋全取り出し）でヒープ条件・解放数が一致し、実行時間または命令数が改善する。
+- [x] `[ref i64]` に対する `SmallVec.of_array` テスト（GE16 回帰）が通過し、`SmallVec.extend_slice` が `Array.blit` を使用する。
+- [x] `tests/std_name_ledger.rs` の `Performance` 登録件数が削減され、テストが通過する。
+
+## 実装と検証（2026-12-31）
+
+### 実装した Phase と手順
+
+- **Phase 1（FP-K18〜K20）**:
+  - `std/PriorityQueue.tz`:
+    - 4 分ヒープの `sift_up` を 2 段階の `sift_up_insert` へ置き換え、読み取り比較のみで親を辿りながら 2 ビットの子オフセットを `i64u` レジスタへパック（最大深さ 32 段、ヒープ確保 0 回）した上で、既存の `Array.replace_in` で経路上の要素を 1 書き込み／段で移動する実装へ変更した。
+    - `sift_down` をフロイド法（`find_target` で最小の子だけを 2 段階トーナメント 3 比較／段で葉まで辿り、葉から上向きに挿入位置を確定）と `Array.replace_in` による単一パス回転（`sift_down_replace`・`sift_down_hole`）へ統一し、所有版 `push`・`pop`・`pop_push` から `Array.swap_in` 往復と冗長な `Vec.pop_mut`／`Vec.push_mut` を除去した。反射的優先度型（`i64`・`string`）に対する `sift_up_nan`／`sift_down_nan` の死コード除去と、`ref`／関数要素の借用安全性（GE16・GB52）を維持している。
+  - `std/SmallVec.tz`:
+    - `SmallVec.of_array` は GE16／GB52 の参照要素寿命を保護するため変更せず、`SmallVec.extend_slice` のインライン容量内分岐のみを `Array.blit` による一括コピーへ置き換えた。
+  - `std/Json.tz`:
+    - 独自の `reversed` ヘルパ（新規 `Vec` 確保＋逆順詰め替え）を削除して無確保インプレースの `Vec.reverse` へ統一し、`list_of`・`by_key`・`Decode<Map>`／`Decode<Set>`／`Decode<HashMap>`／`Decode<HashSet>` を `Vec.pop_mut` ベースへ簡潔化した。`Encode<Map>`／`Encode<HashMap>`／`Encode<Set>`／`Encode<HashSet>` は `Map.iter` 等の順方向ループでエラー時に即時終了し、`textual` 判定を 1 パスで完了するよう改善した。
+- **Phase 2（FP-K21、FP-K23）**:
+  - `tests/std_name_ledger.rs` の `Performance` 分類のうち本レーン担当範囲の 4 件を構造パターン認識へ一般化し、台帳登録数を 10 件から 6 件へ削減した。
+    - `src/ranges.rs`（`is_collection_length_callee`）: 標準モジュール名・関数名一致を廃止し、`TypedExprKind::Length`／`StringLength` を返す 1 引数関数の本体構造で判定するよう一般化した。
+    - `src/llvm_frame.rs`（`promoted_array`）: `Array.zero_create`／`create`／`replicate`／`init` の名前一致を廃止し、`TypedExprKind::NewArray` を構築する関数本体構造で判定するよう一般化した。
+    - `src/llvm_io.rs`（`std_io_name`・`find_result_get`）: `IO.*`・`Result.get` の名前一致を廃止し、サンク実行構造（`action.work ()`）、`Builtin::IOWrite` を呼ぶ出力関数、および `Result<unit, IO.Error>` アンラップの `match` 構造で判定するよう一般化した。
+  - `std/PriorityQueue.tz`・`std/SmallVec.tz`・`std/Json.tz` のゼロ確保不変条件を持つ関数へ `@no_alloc` を付与し、3 行以内のホットヘルパへ `@inline` を付与した。
+
+### チケットから外れた判断・後続メモ
+
+- `tests/std_name_ledger.rs` に残る `Performance` 6 件（`src/call_specialization.rs::is_domain_run_wrapper`、`src/llvm.rs::cpu_kernel`、`src/llvm/emitter_expr.rs` の 3 件、`src/llvm_simplify.rs::is_emitter_recognised`）は Stage 1 の他レーン担当ファイルに属するため本コミットでは変更していない。他レーンの統合後に Stage 2 または後続チケットで一般化・削減する。
+- `std/` の他モジュール（本レーン担当外ファイル）への `@no_alloc`／`@inline` 展開も同様に統合後の後続作業とする。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib -E 'test(/priority_queue|small_vec|json|std_name_ledger|std_argument_order|std_element_types/)'`: 79 件通過（新規追加の `ps18_*` 4 件を含む）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership`: 529 件通過（1 件スキップ）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen -E 'test(/direct_locals|ranges|frame|io/)'`: 209 件通過
+
+### 更新した文書
+
+- 言語仕様・公開 API シグネチャの変更を伴わない内部最適化と台帳削減のため、`docs/language.md`・`tsuzuri-docs` の更新は不要。
+
+### 変更したファイル
+
+- `std/PriorityQueue.tz`
+- `std/SmallVec.tz`
+- `std/Json.tz`
+- `src/ranges.rs`
+- `src/llvm_frame.rs`
+- `src/llvm_io.rs`
+- `tests/priority_queue.rs`
+- `tests/small_vec.rs`
+- `tests/json.rs`
+- `tests/std_name_ledger.rs`
+- `_perfs/_completed/PS18-priority-queue-four-ary-replace-sift-smallvec-blit-and-name-hook-cleanup.md`
