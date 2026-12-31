@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-C12、FP-C21、FP-C24、FP-D14、FP-M08 の本体実装部、FP-M09 の閾値調整部）・[PR73](_completed/PR73-per-function-specialization-budget-and-refusal-report.md)・[GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
 | 親 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 担当提案 ID | FP-C12, FP-C21, FP-C24, FP-D14, FP-M08（予算スケール部）, FP-M09（閾値調整部） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（コンパイル時間とバイナリサイズ悪化なきことを実測検証した上での内部パス順序・予算モデル改善） |
 | 主な影響ファイル | `src/call_specialization.rs`, `src/llvm_simplify.rs`, `src/self_tail.rs`, `src/fusion_law.rs`, `src/last_use.rs`, `std/Iter.tz`, `tests/suite_codegen.rs` |
@@ -58,5 +58,41 @@
 
 ## 受け入れ条件
 
-- [ ] ヘルパ関数越しに書いた末尾再帰・融合パイプラインと、2,500 式規模の大関数内に置かれたパイプライン／所有値ムーブの双方で、小関数直書きと同じ最適化結果が得られる。
-- [ ] `benchmarks/styles` 全体のビルド時間とバイナリサイズが悪化しない。
+- [x] ヘルパ関数越しに書いた末尾再帰・融合パイプラインと、2,500 式規模の大関数内に置かれたパイプライン／所有値ムーブの双方で、小関数直書きと同じ最適化結果が得られる。
+- [x] `benchmarks/styles` 全体のビルド時間とバイナリサイズが悪化しない。
+
+## 実装と検証（2026-12-31）
+
+### 実装内容
+- **Phase 1（FP-C21、FP-D14、FP-C24）**:
+  - `src/llvm_simplify.rs`: 変更フラグ駆動の差分不動点（`MAX_SIMPLIFY_ROUNDS = 4`、変更済み関数および小型変更済み関数の直接呼び出し元のみ再走査）、`record_field_knowns` での `Block`／`Local`／`Field` 経由の既知関数フィールド伝播、`arg_has_known_fields` の可変借用透過、`SCRUTINEE_BODY_NODES = 192` 調整、`apply_subst_only` での使用位置 `Span` 保持を実装。
+  - `std/Iter.tz`: `Unfold` の `Iterator` 実装へ直接の `fn __step` を追加。
+  - `src/fusion_law.rs`: `self_tail::plan` を用いた前方順次走査の自己末尾再帰コンシューマ展開（`expand_self_tail_seq_consumer`、Form 1b／Form 2 共通）、融合後の軽量局所簡約（`post_fusion_simplify`）、および複数プッシュ時の合計複製ノード上限（`push_count * k_body_nodes <= DUPLICATE_BODY_NODES`）を実装。
+- **Phase 2（FP-C12、FP-M08、FP-M09）**:
+  - `src/call_specialization.rs`・`src/llvm/emitter_expr.rs`: 展開先 AST ノード数重み付き特殊化コスト（`SMALL_SPEC_NODES = 32`、プログラム予算はループ深度非依存で並列／直列の決定性を維持）と、ホットループ内のコスト割引および小型コンビネータ（`<= 24` ノード）向けの有界ボーナス（`enter_loop`／`leave_loop`）を実装。
+  - `src/last_use.rs`: 密ローカル ID インデックス（`LocalIndex`）＋ビットセット `Live`（`Vec<u64>`）による線形スケーリングと、`BUDGET` 超過時にトップレベル文／分岐ブロック単位へフォールバックする分割解析（`analyze_partitioned`）を実装。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simplify`: 20 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --lib specialization_limits`: 4 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --lib list_cons_tail_handoff_survives_last_use_budget_exhaustion`: 1 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen simplify`: 21 passed, 0 failed（新規 2 件追加）
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen call_specialization`: 36 passed, 0 failed（新規 1 件追加）
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership last_use`: 45 passed, 0 failed（新規 2 件追加）
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law`: 32 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib std_argument_order`: 24 passed, 0 failed
+- `node scripts/slot.mjs -- node tests/benchmark_styles.mjs target/debug/tsuzuri`: 通過（`hof` 1517 ms / 53,848 B、`lazy` 700 ms / 54,216 B、`fuse` 564 ms / 53,672 B、`reduce` 496 ms / 53,240 B、`arrays` 518 ms / 53,256 B。`fp_user_combinators` の中間配列確保と `fp_iter_unfold`／`fp_iter_range` のループ内間接呼び出しが消滅し IR 行数も減少）
+
+### 変更ファイル
+- `src/call_specialization.rs`
+- `src/fusion_law.rs`
+- `src/last_use.rs`
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_simplify.rs`
+- `std/Iter.tz`
+- `tests/call_specialization.rs`
+- `tests/last_use.rs`
+- `tests/simplify.rs`
+- `_perfs/_completed/PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md`

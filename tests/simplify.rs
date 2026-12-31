@@ -952,3 +952,189 @@ export def nested_pipes :: i64 -> i64 = \k ->
     assert!(sim.contains("@tz.fn.Main.nested_calls("));
     assert!(sim.contains("@tz.fn.Main.nested_pipes("));
 }
+
+#[test]
+fn ps07_iter_unfold_and_range_eliminate_indirect_calls_and_maybe_allocas() {
+    let source = r#"
+def step_range :: own i64 -> ref mut i64 -> Maybe<i64> = \n s ->
+    if (deref s) >= n then Maybe.None
+    else
+        let cur = deref s
+        deref s = cur + 1
+        Maybe.Some cur
+
+export def fp_iter_range :: own i64 -> i64 = \n ->
+    Iter.range 0 n
+        |> Iter.filter (\i -> ((deref i) & 1) == 0)
+        |> Iter.map (\i -> i * 3 + 1)
+        |> Iter.fold (\acc v -> acc + v) 0
+
+export def fp_iter_unfold :: own i64 -> i64 = \n ->
+    Iter.unfold (step_range n) 0
+        |> Iter.filter (\i -> ((deref i) & 1) == 0)
+        |> Iter.map (\i -> i * 3 + 1)
+        |> Iter.fold (\acc v -> acc + v) 0
+
+test "ps07 iter unfold and range match imperative sum" =
+    let mut expected = 0
+    for i in 0 ..< 100 do
+        if (i & 1) == 0 then expected = expected + i * 3 + 1
+    assert (fp_iter_range 100 == expected)
+    assert (fp_iter_unfold 100 == expected)
+    assert (fp_iter_unfold 0 == 0)
+"#;
+    let module = analyze(source).expect("ps07 iter source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    assert_eq!(
+        sim,
+        llvm::emit_simplified(&module, options()).expect("deterministic emit_simplified")
+    );
+    for name in ["fp_iter_range", "fp_iter_unfold"] {
+        let body = function_body(&sim, &format!("@tz.fn.Main.{name}("));
+        let indirect_calls = body
+            .lines()
+            .filter(|line| line.contains("call ") && !line.contains('@'))
+            .count();
+        assert_eq!(
+            indirect_calls, 0,
+            "expected zero indirect closure calls in {name}:\n{body}"
+        );
+        assert!(
+            !body.contains("tz.union.Maybe"),
+            "expected no Maybe union alloca in {name}:\n{body}"
+        );
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .expect("ps07 iter test must run");
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
+
+#[test]
+fn ps07_recursive_consumer_and_pipeline_inside_recursive_fn_both_fuse() {
+    let source = r#"
+def my_map :: own ('a -> 'b) -> ref ['a] -> ['b] = \f xs -> new ['b](xs.length, \i -> f xs[i])
+
+def rec my_fold :: own ('s -> 'a -> 's) -> own 's -> own i64 -> ref ['a] -> 's = \f acc i xs ->
+    if i >= xs.length then acc else my_fold f (f acc xs[i]) (i + 1) xs
+
+export def user_combinators_let :: ref [i64] -> i64 = \xs ->
+    let ys = my_map (\v -> v * 3 + 1) xs
+    let zs = my_map (\v -> (v ^ 5) + 7) (ref ys)
+    my_fold (\acc v -> acc + v) 0 0 (ref zs)
+
+export def user_combinators_pipe :: ref [i64] -> i64 = \xs ->
+    xs |> my_map (\v -> v * 3 + 1) |> my_map (\v -> (v ^ 5) + 7) |> my_fold (\acc v -> acc + v) 0 0
+
+def rec dc_sum :: ref [i64] -> own i64 -> i64 = \xs depth ->
+    if depth <= 0 || xs.length <= 1 then Array.fold (\acc v -> acc + v) 0 xs
+    else
+        let mid = xs.length / 2
+        let pivot = xs[mid]
+        let filtered_sum = xs |> Array.filter (\v -> v >= pivot) |> Array.fold (\acc v -> acc + v) 0
+        filtered_sum + dc_sum (ref xs[0 ..< mid]) (depth - 1)
+
+export def run_dc :: ref [i64] -> i64 = \xs -> dc_sum xs 2
+
+// Caller appears before helpers to verify dirty-only fixpoint across function order (FP-C21).
+export def helper_order_pipeline :: ref [i64] -> i64 = \xs -> outer_helper xs
+
+def outer_helper :: ref [i64] -> i64 = \xs ->
+    let ys = inner_map xs
+    Array.sum (ref ys)
+
+def inner_map :: ref [i64] -> [i64] = \xs -> Array.map (\v -> v * 2 + 1) xs
+
+test "ps07 recursive consumer and recursive body pipeline fuse with zero alloc" =
+    let xs = [1, 2, 3, 4, 5, 6, 7, 8]
+    let mut expected = 0
+    for v in xs do expected = expected + (((v * 3 + 1) ^ 5) + 7)
+    let start = Alloc.snapshot ()
+    let a = user_combinators_let (ref xs)
+    let b = user_combinators_pipe (ref xs)
+    let c = helper_order_pipeline (ref xs)
+    let used = Alloc.since start
+    assert (a == expected)
+    assert (b == expected)
+    assert (c == 80)
+    assert (used.allocs == 0 && used.frees == 0)
+    let d = run_dc (ref xs)
+    assert (d == 36)
+"#;
+    let module = analyze(source).expect("ps07 rec fusion source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    assert_eq!(
+        sim,
+        llvm::emit_simplified(&module, options()).expect("deterministic emit_simplified")
+    );
+    for name in [
+        "user_combinators_let",
+        "user_combinators_pipe",
+        "helper_order_pipeline",
+        "dc_sum",
+    ] {
+        let body = function_body(&sim, &format!("@tz.fn.Main.{name}("));
+        assert!(
+            !body.contains("Vec.with_cap") && !body.contains("Vec.empty"),
+            "expected no intermediate Vec allocation in {name}:\n{body}"
+        );
+    }
+    // On Native (unbounded heap), `dc_sum`'s internal `Array.filter |> Array.fold` also has 0 allocs.
+    let native_dc = format!(
+        "{source}\ntest \"ps07 native dc zero alloc\" =\n    let xs = [1, 2, 3, 4, 5, 6, 7, 8]\n    let start = Alloc.snapshot ()\n    let d = run_dc (ref xs)\n    let used = Alloc.since start\n    assert (d == 36 && used.allocs == 0 && used.frees == 0)\n"
+    );
+    let native_mod = analyze(&native_dc).expect("ps07 native dc source must analyze");
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let native_report = run_tests(
+        &native_mod,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .expect("ps07 native dc test must run");
+    assert_eq!(native_report.results.len(), 2);
+    for r in &native_report.results {
+        assert!(
+            r.failure.is_none(),
+            "Native {}: {:?}\n{}",
+            r.case.name,
+            r.failure,
+            r.output
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .expect("ps07 rec fusion test must run");
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}

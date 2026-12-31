@@ -3289,3 +3289,87 @@ test "ps06 owned tuple callback cleanup and piped choice eval order" =
         }
     }
 }
+
+#[test]
+fn ps07_ast_weighted_specialization_budget_caps_large_callees_and_favors_hot_loops() {
+    // 1. A large callee (> 96 AST nodes) hits the default per-body budget in far fewer distinct
+    //    specializations than a tiny 1-line combinator, preventing code bloat (FP-C12 / FP-M09).
+    let mut big_body = String::from("let mut acc = body value;\n");
+    for i in 0..24 {
+        writeln!(
+            big_body,
+            "acc = acc + ((value * {a} + {b}) ^ {c});",
+            a = i + 3,
+            b = i + 7,
+            c = i + 1
+        )
+        .unwrap();
+    }
+    big_body.push_str("acc");
+
+    let mut large_source = format!(
+        "def big_apply :: (i64 -> i64) -> i64 -> i64\nfn big_apply body value = {{\n{big_body}\n}}\n\
+         def probe_big :: i64 -> i64\nfn probe_big offset = {{\nlet values = [offset];\nlet mut total = 0;\n"
+    );
+    for value in 0..150 {
+        writeln!(
+            large_source,
+            "total = total + big_apply (x -> x + values[0] + {value}) {value};"
+        )
+        .unwrap();
+    }
+    large_source.push_str("total\n}");
+
+    let large_module = analyze(&large_source).unwrap();
+    let large_ir = llvm::emit(&large_module, llvm::Entry::Library).unwrap();
+    let big_specialized = body(&large_ir, "tz.fn.Main.probe_big")
+        .lines()
+        .filter(|line| line.contains("call ") && line.contains("@tz.specialized."))
+        .count();
+    assert!(
+        big_specialized > 0 && big_specialized < 100,
+        "expected AST-weighted budget to cap large callee well below flat 256 (got {big_specialized})"
+    );
+    assert_eq!(
+        large_ir,
+        llvm::emit(&large_module, llvm::Entry::Library).unwrap()
+    );
+
+    // 2. Tiny 1-line combinators inside a hot loop still specialize after 256 cold specializations
+    //    in the same body, bounded by 2 * per_body (FP-C12).
+    let mut hot_source = String::from(
+        "def apply :: (i64 -> i64) -> i64 -> i64\nfn apply body value = body value\n\
+         def probe_hot :: i64 -> i64\nfn probe_hot offset = {\nlet values = [offset];\nlet mut total = 0;\n",
+    );
+    for value in 0..256 {
+        writeln!(
+            hot_source,
+            "total = total + apply (x -> x + values[0] + {value}) {value};"
+        )
+        .unwrap();
+    }
+    hot_source.push_str("for _i in 0 ..< 2 do {\n");
+    for value in 256..270 {
+        writeln!(
+            hot_source,
+            "total = total + apply (x -> x + values[0] + {value}) {value};"
+        )
+        .unwrap();
+    }
+    hot_source.push_str("};\ntotal\n}");
+
+    let hot_module = analyze(&hot_source).unwrap();
+    let hot_ir = llvm::emit(&hot_module, llvm::Entry::Library).unwrap();
+    let hot_specialized = body(&hot_ir, "tz.fn.Main.probe_hot")
+        .lines()
+        .filter(|line| line.contains("call ") && line.contains("@tz.specialized."))
+        .count();
+    assert_eq!(
+        hot_specialized, 270,
+        "expected tiny combinators in hot loop to specialize beyond cold 256 cap (got {hot_specialized})"
+    );
+    assert_eq!(
+        hot_ir,
+        llvm::emit(&hot_module, llvm::Entry::Library).unwrap()
+    );
+}

@@ -1160,3 +1160,109 @@ def inside :: own S -> i64 = \s ->
     .expect_err("reading s.a inside the loop still copies");
     assert_eq!(err.code, "E1031", "{}", err.message);
 }
+
+#[test]
+fn ps07_large_2500_expr_function_keeps_last_use_moves_and_pipeline_fusion() {
+    use std::fmt::Write;
+    // Build a function exceeding 2,500 AST expressions containing both an owned-array move and a
+    // map->sum pipeline, verifying linear scaling and zero extra copies/allocations (FP-M08).
+    let mut source = String::from(
+        r#"
+@inline(never)
+def keep :: own [i64] -> [i64] = \xs -> xs
+
+def large_fn :: own [i64] -> ref [i64] -> i64 = \owned_xs input ->
+    let mut acc = 0
+"#,
+    );
+    for i in 0..650 {
+        writeln!(
+            source,
+            "    acc = acc + (({i} * 3 + 1) ^ 5) - (({i} * 3 + 1) ^ 5)"
+        )
+        .unwrap();
+    }
+    source.push_str(
+        r#"
+    let pipe_sum = input |> Array.map (\v -> v * 2 + 1) |> Array.sum
+    let moved = keep owned_xs
+    acc + pipe_sum + moved.length
+
+test "ps07 large 2500-expr function moves owned array and fuses pipeline" =
+    let input = new [i64](5, \i -> i + 1)
+    let owned = new [i64](3, \i -> i + 10)
+    let start = Alloc.snapshot ()
+    let out = large_fn owned (ref input)
+    let used = Alloc.since start
+    assert (out == 38)
+    assert (used.allocs == 0 && used.frees == 1)
+"#,
+    );
+    allocations(&source, "large_fn", 0);
+    let module = analyze(&source).expect("ps07 large function must analyze");
+    for target in [Target::Native, Target::Wasm32] {
+        let report = driver::run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}
+
+#[test]
+fn ps07_partitioned_last_use_preserves_moves_past_budget_exhaustion() {
+    // 12 nested while loops exhaust `LastUses::BUDGET` in whole-function analysis, but partitioned
+    // fallback still analyzes the independent top-level move statement without cloning (FP-M08).
+    let mut lines = vec![
+        "@inline(never)".to_owned(),
+        "def keep :: own [i64] -> [i64] = \\xs -> xs".to_owned(),
+        "def mixed :: own [i64] -> i64 -> i64 = \\owned_xs flag ->".to_owned(),
+        "    let mut k = 0".to_owned(),
+    ];
+    for level in 0..12 {
+        let indent = "    ".repeat(level + 1);
+        lines.push(format!("{indent}while flag < 0 do"));
+    }
+    lines.push(format!("{}k = k + 2", "    ".repeat(13)));
+    lines.extend([
+        "    let moved = keep owned_xs".to_owned(),
+        "    k + moved.length".to_owned(),
+        "test \"ps07 partitioned fallback preserves move\" =".to_owned(),
+        "    let owned = new [i64](4, \\i -> i + 1)".to_owned(),
+        "    let start = Alloc.snapshot ()".to_owned(),
+        "    let out = mixed owned 0".to_owned(),
+        "    let used = Alloc.since start".to_owned(),
+        "    assert (out == 4)".to_owned(),
+        "    assert (used.allocs == 0 && used.frees == 1)".to_owned(),
+    ]);
+    let source = lines.join("\n");
+    allocations(&source, "mixed", 0);
+    let module = analyze(&source).expect("ps07 partitioned source must analyze");
+    let report = driver::run_tests(
+        &module,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .expect("ps07 partitioned test must run");
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}\n{}",
+        report.results[0].failure,
+        report.results[0].output
+    );
+}
