@@ -394,7 +394,14 @@ instance Iterator<SplitRanges, (i64 * i64)> {
 }
 
 instance Iterator<'it, 'a> => Iterator<Take<'it>, 'a> {
-    fn next self = __next_from_step self
+    fn next self =
+        if self.remaining <= 0 then Maybe.None
+        else
+            match Iterator.next self.inner with
+            | Maybe.Some item ->
+                self.remaining -= 1
+                Maybe.Some item
+            | Maybe.None -> Maybe.None
     fn __step self =
         if self.remaining <= 0 then Step.Done
         else
@@ -443,7 +450,13 @@ instance Iterator<'it, 'a> => Iterator<StepBy<'it>, 'a> {
 }
 
 instance Iterator<'it, 'a> => Iterator<Enumerate<'it>, (i64 * 'a)> {
-    fn next self = __next_from_step self
+    fn next self =
+        match Iterator.next self.inner with
+        | Maybe.Some item ->
+            let idx = self.index
+            self.index = idx + 1
+            Maybe.Some (idx, item)
+        | Maybe.None -> Maybe.None
     fn __step self =
         match Iterator.__step self.inner with
         | Step.Yield item ->
@@ -455,7 +468,10 @@ instance Iterator<'it, 'a> => Iterator<Enumerate<'it>, (i64 * 'a)> {
 }
 
 instance Iterator<'it, 'a> => Iterator<MapIter<'it, 'a, 'b>, 'b> {
-    fn next self = __next_from_step self
+    fn next self =
+        match Iterator.next self.inner with
+        | Maybe.Some item -> Maybe.Some (self.transform item)
+        | Maybe.None -> Maybe.None
     fn __step self =
         match Iterator.__step self.inner with
         | Step.Yield item -> Step.Yield (self.transform item)
@@ -496,12 +512,18 @@ instance (Iterator<'first, 'a>, Iterator<'it, 'a>) => Iterator<Chain<'first, 'it
             | Step.Skipped -> Step.Skipped
             | Step.Done ->
                 self.first_done = true
-                Iterator.__step self.second
+                Step.Skipped
         else Iterator.__step self.second
 }
 
 instance (Iterator<'first, 'a>, Iterator<'it, 'b>) => Iterator<Zip<'first, 'it>, ('a * 'b)> {
-    fn next self = __next_from_step self
+    fn next self =
+        match Iterator.next self.first with
+        | Maybe.Some left ->
+            match Iterator.next self.second with
+            | Maybe.Some right -> Maybe.Some (left, right)
+            | Maybe.None -> Maybe.None
+        | Maybe.None -> Maybe.None
     fn __step self =
         match Iterator.__step self.first with
         | Step.Yield left ->
@@ -840,19 +862,8 @@ def find :: Iterator<'it, 'a> => own (ref 'a -> bool) -> own 'it -> Maybe<'a> = 
 def nth :: Iterator<'it, 'a> => own i64 -> own 'it -> Maybe<'a> = \index iter ->
     if index < 0 then Maybe.None
     else
-        let mut it = iter
-        let mut remaining = index
-        let mut result: Maybe<'a> = Maybe.None
-        while true do
-            match Iterator.__step it with
-            | Step.Yield item ->
-                if remaining == 0 then
-                    result = Maybe.Some item
-                    break
-                remaining -= 1
-            | Step.Skipped -> ()
-            | Step.Done -> break
-        result
+        let mut it = skip index iter
+        next it
 
 /// Consumes `iter` and returns its final element, or `None` when empty.
 ///

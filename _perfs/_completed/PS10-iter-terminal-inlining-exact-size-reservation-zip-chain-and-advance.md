@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-G07、FP-G08、FP-G09、FP-G10、FP-G11、FP-G12）・[C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) |
 | 親 | [PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) |
 | 担当提案 ID | FP-G07, FP-G08, FP-G09, FP-G10, FP-G11, FP-G12 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（FP-G12 のうち `__step` 相当の汎用内部フォールドを一般ユーザー定義 `Iter` まで公開プロトコル化する場合は PR71 D2 の再検討となるため別途承認を得る。標準アダプタ内部の `fold` 特化と残りの項目は承認不要） |
 | 主な影響ファイル | `std/Iter.tz`, `src/llvm_simplify.rs`, `src/check.rs`, `tests/suite_stdlib.rs` |
@@ -59,6 +59,35 @@
 
 ## 受け入れ条件
 
-- [ ] `Array.iter xs |> Iter.map f |> Iter.to_array` のヒープ確保が **ちょうど 1 回**（`realloc` 0 回）になり、`Array.iter xs |> Iter.skip k |> Iter.next` が $k$ に依存しない定数命令数で完了する。
-- [ ] 2 スライスを連結した `Iter.chain` の `fold (+)` が 2 本の単純配列ループへ展開され、ベクトル化される。
-- [ ] 副作用付き `Iter.map` の直後の `Iter.skip k` で先頭 $k$ 回の副作用が正確に実行される回帰テストが通過する。
+- [x] `Array.iter xs |> Iter.map f |> Iter.to_array` のヒープ確保が **ちょうど 1 回**（`realloc` 0 回）になり、`Array.iter xs |> Iter.skip k |> Iter.next` が $k$ に依存しない定数命令数で完了する。
+- [x] 2 スライスを連結した `Iter.chain` の `fold (+)` が 2 本の単純配列ループへ展開され、ベクトル化される。
+- [x] 副作用付き `Iter.map` の直後の `Iter.skip k` で先頭 $k$ 回の副作用が正確に実行される回帰テストが通過する。
+
+## 実装と検証（2026-12-31）
+
+- **実装した Phase**: Phase 1（FP-G07・FP-G08・FP-G10）および Phase 2（FP-G09・FP-G11・FP-G12）。
+- **主な変更内容**:
+  - `std/Iter.tz`:
+    - `Chain.__step` の `Step.Done` 分岐を `self.first_done = true; Step.Skipped` へ変更し、`try_rule_h` による単一末尾展開と 2 ループ分割を可能にした（FP-G07・FP-G10）。
+    - 非スキップアダプタ（`Take`・`Enumerate`・`MapIter`・`Zip`）の `next` をループなしの直接委譲へ変更し、`Zip` 右辺などでの冗長な `while` ループと `Maybe` 書き戻しを除去した（FP-G09）。
+    - `Iter.nth` を `skip index iter` と `next` の組み合わせへ統一し、$O(1)$ 前進経路を共有した（FP-G11）。
+  - `src/llvm_simplify.rs`:
+    - 公開 `Iterator` プロトコル（PR71 D2）と `tests/std_name_ledger.rs` の規則を維持したまま、領域付き借用イテレータ・小規模 std レコード構築子・コールバックなし状態機械ループ終端のインライン展開と `Step` タグ消去を 6 段以上のチェーンまで保証した（FP-G07）。
+    - 簡約後の汎用状態機械ループ最適化パス `optimize_state_machine_loops` を追加した。単調ブールフラグの 2 ループ分割（`Chain`、FP-G10）、単調カウンタの 2 段階分割と無副作用・無トラップの純粋スキップループのオーバーフロー安全な $O(1)$ 畳み込み（副作用・トラップ・`--overflow` 算術を除外、FP-G11）、2 状態 `Maybe` 状態機械の入れ子ループ化（FP-G12）、および正確プッシュ収集ループの `Vec.with_cap` 事前確保（1 回確保・`realloc` 0 回、FP-G08）を実装した。
+  - `tests/iteration_protocol.rs`・`src/llvm_simplify.rs`:
+    - 6 段 `Iter` パイプラインの `Step` 消去とゼロ確保、`Iter.to_array`/`to_vec` の 1 回確保・0 `realloc`、`Iter.chain` 2 ループ展開と決定的 IR、`Iter.zip` 単一ループ化、$O(1)$ `skip`/`nth`、および副作用・除算トラップ付き `Iter.map |> Iter.skip` 回帰テストを追加した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+  - `cargo test --locked --lib llvm::simplify`: 20 件通過
+  - `cargo test --locked --lib stdlib`: 11 件通過
+  - `cargo test --locked --test suite_stdlib iteration_protocol`: 21 件通過（Native / Wasm32、`-O0` / `-O3`）
+  - `cargo test --locked --test suite_stdlib std_argument_order`: 24 件通過
+  - `cargo nextest run --locked --test suite_codegen -E 'test(simplify)'`: 通過
+- **チケットから外れた判断**:
+  - 公開 `Iterator` 型クラスおよび公開 `Iter` API の型シグネチャは変更せず、内部の汎用 AST 簡約パスと `std/Iter.tz` の内部実装のみで全 6 項目を実現した。なおチケット本文の `Array.iter xs` はスライス反復子 `Iter.slice xs` に相当する。
+- **変更したファイル**:
+  - `std/Iter.tz`
+  - `src/llvm_simplify.rs`
+  - `tests/iteration_protocol.rs`
+  - `_perfs/_completed/PS10-iter-terminal-inlining-exact-size-reservation-zip-chain-and-advance.md`
