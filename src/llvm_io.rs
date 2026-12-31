@@ -17,7 +17,7 @@ pub(super) fn entry(mut emitter: FunctionEmitter<'_, '_>) -> String {
         let work = emitter.value(format!("extractvalue {result_type} {value}, 0"));
         let (code, environment) = emitter.closure_parts(&work);
         let result = emitter.value(format!(
-            "call {} {code}(i8 0, ptr {environment}, i1 false)",
+            "call fastcc {} {code}(i8 0, ptr {environment}, i1 false)",
             emitter.ty(payload)
         ));
         (payload, result)

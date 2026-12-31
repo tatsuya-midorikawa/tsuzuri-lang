@@ -398,7 +398,8 @@ fn union_results_return_through_one_slot() {
             ("read_local", 2),
             ("single", 1),
             ("helper", 1),
-            ("scalar", 2),
+            // PS09 (FP-D19): pure scalar integer `if` lowers to branchless `select` with one `ret`.
+            ("scalar", 1),
             ("color", 3),
             ("chain", 2),
             ("big", 2),
@@ -1671,7 +1672,7 @@ fn run n =
                 // it: the call names `i64` once for its result and once for each argument.
                 assert!(
                     function.lines().any(|line| {
-                        line.contains(" = call i64 %")
+                        line.contains(" = call fastcc i64 %")
                             && line.matches("i64 ").count() == count + 1
                             && line.ends_with(", i1 true)")
                     }),
@@ -2120,7 +2121,7 @@ fn held n =
             assert!(
                 unknown
                     .lines()
-                    .any(|line| line.contains(" = call i64 %") && line.ends_with(kept)),
+                    .any(|line| line.contains(" = call fastcc i64 %") && line.ends_with(kept)),
                 "watches={watches} wasm={wasm}\n{unknown}"
             );
             let plain = worker("run");

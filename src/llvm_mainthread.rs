@@ -40,12 +40,12 @@ pub(super) const MAIN_THREAD_BOUNDARY_OPEN_CALL: &str =
 /// What the main thread calls for a posted function (M09): the body of `@tz.tzroutine.owned`. Its
 /// name does not start with `@tz.callback.`: it is no callback of an `extern`, the main thread is
 /// never a scheduler thread, and the function was posted before `main` ended.
-const MAIN_THREAD_RUN: &str = "define internal void @tz.mainthread.run(ptr %box) {\nentry:\n  %closure = load %tz.closure, ptr %box\n  %desc = extractvalue %tz.closure %closure, 0\n  %code = load ptr, ptr %desc\n  %env = extractvalue %tz.closure %closure, 1\n  %unit = call i8 %code(i8 0, ptr %env, i1 true)\n  call void @tz.closure.drop(%tz.closure %closure)\n  call void @tz.free(ptr %box)\n  ret void\n}\n";
+const MAIN_THREAD_RUN: &str = "define internal void @tz.mainthread.run(ptr %box) {\nentry:\n  %closure = load %tz.closure, ptr %box\n  %desc = extractvalue %tz.closure %closure, 0\n  %code = load ptr, ptr %desc\n  %env = extractvalue %tz.closure %closure, 1\n  %unit = call fastcc i8 %code(i8 0, ptr %env, i1 true)\n  call void @tz.closure.drop(%tz.closure %closure)\n  call void @tz.free(ptr %box)\n  ret void\n}\n";
 
 /// The same in a program that spawns: the call follows the boundary rule of a static callback
 /// (W12). Inside the boundary of `main` what it spawns belongs to `main`; outside every boundary
 /// (a library whose host runs the main queue) the one call is a boundary of its own.
-const MAIN_THREAD_RUN_SCOPED: &str = "define internal void @tz.mainthread.run(ptr %box) {\nentry:\n  %tz.host = call ptr @tsuzuri_tz_callback_scope_enter()\n  %closure = load %tz.closure, ptr %box\n  %desc = extractvalue %tz.closure %closure, 0\n  %code = load ptr, ptr %desc\n  %env = extractvalue %tz.closure %closure, 1\n  %unit = call i8 %code(i8 0, ptr %env, i1 true)\n  call void @tz.closure.drop(%tz.closure %closure)\n  call void @tz.free(ptr %box)\n  call void @tsuzuri_tz_callback_scope_leave(ptr %tz.host)\n  ret void\n}\n";
+const MAIN_THREAD_RUN_SCOPED: &str = "define internal void @tz.mainthread.run(ptr %box) {\nentry:\n  %tz.host = call ptr @tsuzuri_tz_callback_scope_enter()\n  %closure = load %tz.closure, ptr %box\n  %desc = extractvalue %tz.closure %closure, 0\n  %code = load ptr, ptr %desc\n  %env = extractvalue %tz.closure %closure, 1\n  %unit = call fastcc i8 %code(i8 0, ptr %env, i1 true)\n  call void @tz.closure.drop(%tz.closure %closure)\n  call void @tz.free(ptr %box)\n  call void @tsuzuri_tz_callback_scope_leave(ptr %tz.host)\n  ret void\n}\n";
 
 /// Whether the program posts to the main thread: its IR declares the runtime's `post`.
 pub(super) fn posts(intrinsics: &BTreeSet<String>) -> bool {

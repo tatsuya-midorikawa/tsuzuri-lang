@@ -326,7 +326,7 @@ impl FunctionEmitter<'_, '_> {
         let final_res = apply_em.value(format!("load {next_result_llvm}, ptr {result_slot}"));
         apply_em.instruction(format!("ret {next_result_llvm} {final_res}"));
         extra_definitions.push_str(&apply_em.auxiliary_with(
-            &format!("{next_result_llvm} {apply_sym}(i8 %arg0, ptr %env, i1 %borrow)"),
+            &format!("fastcc {next_result_llvm} {apply_sym}(i8 %arg0, ptr %env, i1 %borrow)"),
             attributes,
         ));
         extra_definitions.push_str(&format!(

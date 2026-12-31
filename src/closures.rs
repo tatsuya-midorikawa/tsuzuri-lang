@@ -874,56 +874,21 @@ pub(super) fn relower_function_in_place(
                 }
                 let &id = expected_ids.get(*cursor)?;
                 *cursor += 1;
-                let mut all_parameters = captures.clone();
-                all_parameters.extend(parameters.iter().cloned());
-                let mut lifted_origin = origin;
-                if expression.ty.function_purity() == Some(FnPurity::Io) {
-                    lifted_origin.purity = FnPurity::Io;
-                }
-                lifted.push((
+                let (lifted_fn, capture_exprs) = build_lifted_lambda(
                     id,
-                    CheckedFunction {
-                        read_by_default: Vec::new(),
-                        region_sources: None,
-                        callback_contracts: Vec::new(),
-                        region_slots: None,
-                        module: if matches!(expression.ty, Type::Once(_)) {
-                            "$once"
-                        } else {
-                            "$lambda"
-                        }
-                        .into(),
-                        origin: lifted_origin,
-                        name: id.to_string(),
-                        visibility: Visibility::Public,
-                        exported: false,
-                        signature: Signature {
-                            parameters: all_parameters.iter().map(|l| l.ty.clone()).collect(),
-                            result: body.ty.clone(),
-                        },
-                        parameters: all_parameters,
-                        body: (**body).clone(),
-                        span: expression.span,
-                        type_parameters: Vec::new(),
-                        constraints: Vec::new(),
-                        declared_captures: Vec::new(),
-                        members: Vec::new(),
-                        capture_count: captures.len(),
-                        is_once: matches!(expression.ty, Type::Once(_)),
-                        owned_captures: *owned,
-                        contracts: Default::default(),
-                        precompiled: None,
-                        tzapi_instance_key: None,
-                    },
-                ));
-                let span = expression.span;
-                expression.kind = Closure(
-                    id,
-                    captures
-                        .iter()
-                        .map(|c| capture_argument(c, span, exclusive_borrows, frame_locals))
-                        .collect(),
+                    captures,
+                    parameters,
+                    body,
+                    &expression.ty,
+                    expression.span,
+                    *owned,
+                    origin,
+                    types,
+                    exclusive_borrows,
+                    frame_locals,
                 );
+                lifted.push((id, lifted_fn));
+                expression.kind = Closure(id, capture_exprs);
             }
             Function(FunctionRef::Builtin(instance)) => {
                 let &id = saved
@@ -1145,63 +1110,21 @@ fn lower_expression(
                 }
             }
             let id = functions.len();
-            let mut all_parameters = captures.clone();
-            all_parameters.extend(parameters.iter().cloned());
-            let mut lifted_origin = origin;
-            if expression.ty.function_purity() == Some(FnPurity::Io) {
-                lifted_origin.purity = FnPurity::Io;
-            }
-            functions.push(CheckedFunction {
-                read_by_default: Vec::new(),
-                region_sources: None,
-                callback_contracts: Vec::new(),
-                region_slots: None,
-                module: if matches!(expression.ty, Type::Once(_)) {
-                    "$once"
-                } else {
-                    "$lambda"
-                }
-                .into(),
-                origin: lifted_origin,
-                name: id.to_string(),
-                visibility: Visibility::Public,
-                exported: false,
-                signature: Signature {
-                    parameters: all_parameters
-                        .iter()
-                        .map(|local| local.ty.clone())
-                        .collect(),
-                    result: body.ty.clone(),
-                },
-                parameters: all_parameters,
-                body: (**body).clone(),
-                span: expression.span,
-                type_parameters: Vec::new(),
-                constraints: Vec::new(),
-                declared_captures: Vec::new(),
-                members: Vec::new(),
-                capture_count: captures.len(),
-                is_once: matches!(expression.ty, Type::Once(_)),
-                owned_captures: *owned,
-                contracts: Default::default(),
-                precompiled: None,
-                tzapi_instance_key: None,
-            });
-            let span = expression.span;
-            expression.kind = Closure(
+            let (lifted_fn, capture_exprs) = build_lifted_lambda(
                 id,
-                captures
-                    .iter()
-                    .map(|c| {
-                        capture_argument(
-                            c,
-                            span,
-                            &generated.exclusive_capture_borrows,
-                            &generated.frame_locals,
-                        )
-                    })
-                    .collect(),
+                captures,
+                parameters,
+                body,
+                &expression.ty,
+                expression.span,
+                *owned,
+                origin,
+                types,
+                &generated.exclusive_capture_borrows,
+                &generated.frame_locals,
             );
+            functions.push(lifted_fn);
+            expression.kind = Closure(id, capture_exprs);
         }
         Function(FunctionRef::Builtin(instance)) => {
             let key = (instance.clone(), expression.ty.clone());
@@ -1415,4 +1338,569 @@ fn lower_expression(
         }
     }
     Ok(())
+}
+
+/// PS23 (FP-C14): lifts a lambda into a `CheckedFunction` and constructs its `Closure` capture
+/// arguments, projecting read-only `Copy && !needs_drop` record/tuple field accesses out of plain
+/// value aggregates so unused fields (such as `string` or `[T]`) are never captured or cloned.
+#[allow(clippy::too_many_arguments)]
+fn build_lifted_lambda(
+    id: usize,
+    captures: &[Local],
+    parameters: &[Local],
+    body: &mut TypedExpr,
+    lambda_ty: &Type,
+    span: Span,
+    owned: bool,
+    origin: FunctionOrigin,
+    types: &TypeContext<'_>,
+    exclusive_borrows: &BTreeSet<(CompoundSpanKey, usize)>,
+    frame_locals: &BTreeMap<usize, Type>,
+) -> (CheckedFunction, Vec<TypedExpr>) {
+    let is_once = matches!(lambda_ty, Type::Once(_));
+    let (final_captures, capture_exprs) = if !is_once && !owned {
+        project_lambda_captures(
+            captures,
+            parameters,
+            body,
+            span,
+            types,
+            exclusive_borrows,
+            frame_locals,
+        )
+    } else {
+        (
+            captures.to_vec(),
+            captures
+                .iter()
+                .map(|c| capture_argument(c, span, exclusive_borrows, frame_locals))
+                .collect(),
+        )
+    };
+    let capture_count = final_captures.len();
+    let mut all_parameters = final_captures;
+    all_parameters.extend(parameters.iter().cloned());
+    let mut lifted_origin = origin;
+    if lambda_ty.function_purity() == Some(FnPurity::Io) {
+        lifted_origin.purity = FnPurity::Io;
+    }
+    let function = CheckedFunction {
+        read_by_default: Vec::new(),
+        region_sources: None,
+        callback_contracts: Vec::new(),
+        region_slots: None,
+        module: if is_once { "$once" } else { "$lambda" }.into(),
+        origin: lifted_origin,
+        name: id.to_string(),
+        visibility: Visibility::Public,
+        exported: false,
+        signature: Signature {
+            parameters: all_parameters
+                .iter()
+                .map(|local| local.ty.clone())
+                .collect(),
+            result: body.ty.clone(),
+        },
+        parameters: all_parameters,
+        body: body.clone(),
+        span,
+        type_parameters: Vec::new(),
+        constraints: Vec::new(),
+        declared_captures: Vec::new(),
+        members: Vec::new(),
+        capture_count,
+        is_once,
+        owned_captures: owned,
+        contracts: Default::default(),
+        precompiled: None,
+        tzapi_instance_key: None,
+    };
+    (function, capture_exprs)
+}
+
+fn is_plain_projectable_aggregate(ty: &Type, types: &TypeContext<'_>) -> bool {
+    match ty {
+        Type::Record(id, _) => {
+            let record = &types.records[*id];
+            record.packed.is_none() && !record.opaque() && !record.fields.is_empty()
+        }
+        Type::Tuple(elements) => !elements.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether a captured aggregate `ty` can have its read-only `Copy && !needs_drop` fields projected
+/// at closure construction without changing observable drop order, reference counts, or borrows.
+fn can_project_capture(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if !is_plain_projectable_aggregate(ty, types)
+        || ty.is_must_consume(types)
+        || ty.carries_loans(types)
+    {
+        return false;
+    }
+    !ty.stores_some(types, |part| {
+        part.runs_on_drop(types)
+            || matches!(part, Type::Shared(..) | Type::Handle(..))
+            || matches!(part, Type::Record(id, _) if types.records[*id].opaque())
+            || matches!(part, Type::Union(id, _) if types.unions[*id].opaque_layout.is_some())
+    })
+}
+
+fn aggregate_field_count(ty: &Type, types: &TypeContext<'_>) -> usize {
+    match ty {
+        Type::Record(id, _) => types.records[*id].fields.len(),
+        Type::Tuple(elements) => elements.len(),
+        _ => 0,
+    }
+}
+
+fn aggregate_field_type(ty: &Type, index: usize, types: &TypeContext<'_>) -> Option<Type> {
+    match ty {
+        Type::Record(id, args) => types.record_fields(*id, args).into_iter().nth(index),
+        Type::Tuple(elements) => elements.get(index).cloned(),
+        _ => None,
+    }
+}
+
+fn field_chain_from(
+    expr: &TypedExpr,
+    root_id: usize,
+    types: &TypeContext<'_>,
+) -> Option<Vec<usize>> {
+    let mut rev_path = Vec::new();
+    let mut cur = expr;
+    while let TypedExprKind::Field(base, field_idx) = &cur.kind {
+        if !is_plain_projectable_aggregate(&base.ty, types) {
+            return None;
+        }
+        rev_path.push(*field_idx);
+        cur = base;
+    }
+    if rev_path.is_empty() {
+        return None;
+    }
+    if matches!(cur.kind, TypedExprKind::Local(id) if id == root_id) {
+        rev_path.reverse();
+        Some(rev_path)
+    } else {
+        None
+    }
+}
+
+fn root_local_of_chain(expr: &TypedExpr, types: &TypeContext<'_>) -> Option<usize> {
+    let mut cur = expr;
+    while let TypedExprKind::Field(base, _) = &cur.kind {
+        if !is_plain_projectable_aggregate(&base.ty, types) {
+            return None;
+        }
+        cur = base;
+    }
+    match cur.kind {
+        TypedExprKind::Local(id) => Some(id),
+        _ => None,
+    }
+}
+
+fn expr_mentions_local(expr: &TypedExpr, target: usize) -> bool {
+    let mut found = false;
+    fn walk(expr: &TypedExpr, target: usize, found: &mut bool) {
+        if *found {
+            return;
+        }
+        if matches!(expr.kind, TypedExprKind::Local(id) if id == target) {
+            *found = true;
+            return;
+        }
+        let _ = expr.try_for_each_child(&mut |child| {
+            walk(child, target, found);
+            Ok(())
+        });
+    }
+    walk(expr, target, &mut found);
+    found
+}
+
+fn substitute_local_expr(expr: &mut TypedExpr, from_id: usize, replacement: &TypedExpr) {
+    if matches!(expr.kind, TypedExprKind::Local(id) if id == from_id) {
+        *expr = replacement.clone();
+        return;
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        substitute_local_expr(child, from_id, replacement);
+        Ok(())
+    });
+}
+
+/// Normalizes irrefutable single-arm destructuring `match` expressions (including `let (_, k) = t`)
+/// on candidate aggregate captures into plain `Block` field bindings so `collect_field_uses` can
+/// project tuple and record fields identically.
+fn normalize_capture_matches(
+    expr: &mut TypedExpr,
+    candidates: &BTreeSet<usize>,
+    types: &TypeContext<'_>,
+) {
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        normalize_capture_matches(child, candidates, types);
+        Ok(())
+    });
+    let should_rewrite = if let TypedExprKind::Match(m) = &expr.kind
+        && m.arms.len() == 1
+        && m.arms[0].guard.is_none()
+        && m.arms[0].alternatives.len() == 1
+        && root_local_of_chain(&m.value, types).is_some_and(|id| candidates.contains(&id))
+        && !expr_mentions_local(&m.arms[0].body, m.local.id)
+    {
+        let alt = &m.arms[0].alternatives[0];
+        let mut all_bindings: Vec<(&Local, &TypedExpr)> = Vec::new();
+        let mut ok = true;
+        for step in &alt.steps {
+            match step {
+                PatternStep::Bind(local, rhs) => all_bindings.push((local, rhs)),
+                PatternStep::Test(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok {
+            for (local, rhs) in &alt.bindings {
+                all_bindings.push((local, rhs));
+            }
+            for (idx, (local, rhs)) in all_bindings.iter().enumerate() {
+                if field_chain_from(rhs, m.local.id, types).is_none() {
+                    ok = false;
+                    break;
+                }
+                let used = expr_mentions_local(&m.arms[0].body, local.id)
+                    || all_bindings[idx + 1..]
+                        .iter()
+                        .any(|(_, later)| expr_mentions_local(later, local.id));
+                if used {
+                    if !(local.ty.is_copy(types) && !local.ty.needs_drop(types)) {
+                        ok = false;
+                        break;
+                    }
+                } else if rhs.ty.drop_runs_code(types) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        ok
+    } else {
+        false
+    };
+    if !should_rewrite {
+        return;
+    }
+    let TypedExprKind::Match(mut m) = std::mem::replace(&mut expr.kind, TypedExprKind::Unit) else {
+        unreachable!()
+    };
+    let arm = m.arms.pop().expect("single arm checked");
+    let alt = arm
+        .alternatives
+        .into_iter()
+        .next()
+        .expect("single alt checked");
+    let scrutinee_id = m.local.id;
+    let replacement = *m.value;
+    let mut raw_bindings: Vec<(Local, TypedExpr)> = Vec::new();
+    for step in alt.steps {
+        if let PatternStep::Bind(local, rhs) = step {
+            raw_bindings.push((local, rhs));
+        }
+    }
+    raw_bindings.extend(alt.bindings);
+    let mut kept = Vec::new();
+    for idx in 0..raw_bindings.len() {
+        let local_id = raw_bindings[idx].0.id;
+        let used = expr_mentions_local(&arm.body, local_id)
+            || raw_bindings[idx + 1..]
+                .iter()
+                .any(|(_, later)| expr_mentions_local(later, local_id));
+        if used {
+            let (local, mut rhs) = raw_bindings[idx].clone();
+            substitute_local_expr(&mut rhs, scrutinee_id, &replacement);
+            kept.push((local, rhs));
+        }
+    }
+    expr.kind = TypedExprKind::Block {
+        bindings: kept,
+        result: Box::new(arm.body),
+    };
+}
+
+fn collect_field_uses(
+    expr: &TypedExpr,
+    cap_id: usize,
+    types: &TypeContext<'_>,
+    paths: &mut BTreeMap<Vec<usize>, Type>,
+    ok: &mut bool,
+) {
+    if !*ok {
+        return;
+    }
+    if let Some(place) = exclusive_place(expr)
+        && expr_mentions_local(place, cap_id)
+    {
+        *ok = false;
+        return;
+    }
+    if let Some(path) = field_chain_from(expr, cap_id, types) {
+        if expr.ty.is_copy(types) && !expr.ty.needs_drop(types) {
+            paths.entry(path).or_insert_with(|| expr.ty.clone());
+        } else {
+            *ok = false;
+        }
+        return;
+    }
+    if matches!(expr.kind, TypedExprKind::Local(id) if id == cap_id) {
+        *ok = false;
+        return;
+    }
+    let _ = expr.try_for_each_child(&mut |child| {
+        collect_field_uses(child, cap_id, types, paths, ok);
+        Ok(())
+    });
+}
+
+fn prune_prefix_paths(paths: &mut BTreeMap<Vec<usize>, Type>) {
+    let keys: Vec<Vec<usize>> = paths.keys().cloned().collect();
+    for key in keys {
+        for len in 1..key.len() {
+            if paths.contains_key(&key[..len]) {
+                paths.remove(&key);
+                break;
+            }
+        }
+    }
+}
+
+fn scalar_pack_bits(ty: &Type, types: &TypeContext<'_>) -> Option<u32> {
+    match ty {
+        Type::Unit => Some(0),
+        Type::Bool => Some(1),
+        Type::Integer(bits, _) if *bits <= 64 => Some(u32::from(*bits)),
+        Type::Binary(bits @ (16 | 32 | 64)) => Some(u32::from(*bits)),
+        Type::Decimal(bits @ (32 | 64)) => Some(u32::from(*bits)),
+        Type::FixedPoint(bits, _) if *bits <= 64 => Some(u32::from(*bits)),
+        Type::Char => Some(16),
+        Type::Utf8Char => Some(32),
+        Type::Record(id, _) if types.records[*id].packed.is_some() && !ty.needs_drop(types) => {
+            Some(u32::from(
+                types.records[*id].packed.as_ref().unwrap().backing.bits(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn should_project_aggregate(
+    cap_ty: &Type,
+    paths: &BTreeMap<Vec<usize>, Type>,
+    types: &TypeContext<'_>,
+) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    if cap_ty.needs_drop(types) || paths.len() < aggregate_field_count(cap_ty, types) {
+        return true;
+    }
+    let mut total_bits = 0u32;
+    for ty in paths.values() {
+        let Some(bits) = scalar_pack_bits(ty, types) else {
+            return false;
+        };
+        total_bits = total_bits.saturating_add(bits);
+    }
+    total_bits <= 64
+}
+
+fn max_local_id_in_lambda(body: &TypedExpr, captures: &[Local], parameters: &[Local]) -> usize {
+    fn walk(expr: &TypedExpr, max: &mut usize) {
+        match &expr.kind {
+            TypedExprKind::Local(id) => *max = (*max).max(*id),
+            TypedExprKind::Block { bindings, result } => {
+                for (l, e) in bindings {
+                    *max = (*max).max(l.id);
+                    walk(e, max);
+                }
+                walk(result, max);
+            }
+            TypedExprKind::ForRange(fr) => {
+                *max = (*max).max(fr.local.id);
+                walk(&fr.start, max);
+                walk(&fr.step, max);
+                walk(&fr.finish, max);
+                walk(&fr.body, max);
+            }
+            TypedExprKind::ForEach(fe) => {
+                *max = (*max).max(fe.owner.id).max(fe.local.id);
+                walk(&fe.source, max);
+                walk(&fe.body, max);
+            }
+            TypedExprKind::Match(m) => {
+                *max = (*max).max(m.local.id);
+                walk(&m.value, max);
+                for arm in &m.arms {
+                    for alt in &arm.alternatives {
+                        for step in &alt.steps {
+                            if let PatternStep::Bind(l, e) = step {
+                                *max = (*max).max(l.id);
+                                walk(e, max);
+                            } else {
+                                walk(step.expression(), max);
+                            }
+                        }
+                        for (b, e) in &alt.bindings {
+                            *max = (*max).max(b.id);
+                            walk(e, max);
+                        }
+                    }
+                    if let Some(g) = &arm.guard {
+                        walk(g, max);
+                    }
+                    walk(&arm.body, max);
+                }
+            }
+            _ => {
+                let _ = expr.try_for_each_child(&mut |child| {
+                    walk(child, max);
+                    Ok(())
+                });
+            }
+        }
+    }
+    let mut max = 0usize;
+    for l in captures.iter().chain(parameters.iter()) {
+        max = max.max(l.id);
+    }
+    walk(body, &mut max);
+    max
+}
+
+fn rewrite_projected_paths(
+    expr: &mut TypedExpr,
+    cap_id: usize,
+    replacements: &BTreeMap<Vec<usize>, Local>,
+    types: &TypeContext<'_>,
+) {
+    if let Some(path) = field_chain_from(expr, cap_id, types)
+        && let Some(local) = replacements.get(&path)
+    {
+        expr.kind = TypedExprKind::Local(local.id);
+        return;
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        rewrite_projected_paths(child, cap_id, replacements, types);
+        Ok(())
+    });
+}
+
+fn build_field_chain_expr(
+    base: TypedExpr,
+    path: &[usize],
+    span: Span,
+    types: &TypeContext<'_>,
+) -> Option<TypedExpr> {
+    let mut cur = base;
+    for &field_idx in path {
+        let field_ty = aggregate_field_type(&cur.ty, field_idx, types)?;
+        cur = TypedExpr {
+            kind: TypedExprKind::Field(Box::new(cur), field_idx),
+            ty: field_ty,
+            span,
+        };
+    }
+    Some(cur)
+}
+
+fn project_lambda_captures(
+    captures: &[Local],
+    parameters: &[Local],
+    body: &mut TypedExpr,
+    span: Span,
+    types: &TypeContext<'_>,
+    exclusive_borrows: &BTreeSet<(CompoundSpanKey, usize)>,
+    frame_locals: &BTreeMap<usize, Type>,
+) -> (Vec<Local>, Vec<TypedExpr>) {
+    let span_key = (span.source, span.start, span.end);
+    let candidate_ids: BTreeSet<usize> = captures
+        .iter()
+        .filter(|cap| {
+            !exclusive_borrows.contains(&(span_key, cap.id))
+                && !matches!(frame_locals.get(&cap.id), Some(Type::Reference(_, true)))
+                && can_project_capture(&cap.ty, types)
+        })
+        .map(|cap| cap.id)
+        .collect();
+    if candidate_ids.is_empty() {
+        return (
+            captures.to_vec(),
+            captures
+                .iter()
+                .map(|c| capture_argument(c, span, exclusive_borrows, frame_locals))
+                .collect(),
+        );
+    }
+    normalize_capture_matches(body, &candidate_ids, types);
+    let mut next_id = max_local_id_in_lambda(body, captures, parameters).saturating_add(1);
+    let mut new_captures = Vec::with_capacity(captures.len());
+    let mut capture_exprs = Vec::with_capacity(captures.len());
+    for cap in captures {
+        if !candidate_ids.contains(&cap.id) {
+            new_captures.push(cap.clone());
+            capture_exprs.push(capture_argument(cap, span, exclusive_borrows, frame_locals));
+            continue;
+        }
+        let mut paths = BTreeMap::new();
+        let mut ok = true;
+        collect_field_uses(body, cap.id, types, &mut paths, &mut ok);
+        if ok {
+            prune_prefix_paths(&mut paths);
+        }
+        if !ok || !should_project_aggregate(&cap.ty, &paths, types) {
+            new_captures.push(cap.clone());
+            capture_exprs.push(capture_argument(cap, span, exclusive_borrows, frame_locals));
+            continue;
+        }
+        let base_expr = capture_argument(cap, span, exclusive_borrows, frame_locals);
+        let mut replacements = BTreeMap::new();
+        let mut projected_exprs = Vec::with_capacity(paths.len());
+        let mut valid = true;
+        for (path, leaf_ty) in &paths {
+            let Some(chain_expr) = build_field_chain_expr(base_expr.clone(), path, span, types)
+            else {
+                valid = false;
+                break;
+            };
+            let suffix = path
+                .iter()
+                .map(|idx| idx.to_string())
+                .collect::<Vec<_>>()
+                .join("_");
+            let proj_local = Local {
+                id: next_id,
+                ty: leaf_ty.clone(),
+                name: format!("{}$f{suffix}", cap.name),
+                mutable: false,
+                span: cap.span,
+                provenance: Provenance::Generated,
+            };
+            next_id = next_id.saturating_add(1);
+            replacements.insert(path.clone(), proj_local);
+            projected_exprs.push(chain_expr);
+        }
+        if !valid {
+            new_captures.push(cap.clone());
+            capture_exprs.push(base_expr);
+            continue;
+        }
+        rewrite_projected_paths(body, cap.id, &replacements, types);
+        for (proj_local, proj_expr) in replacements.into_values().zip(projected_exprs) {
+            new_captures.push(proj_local);
+            capture_exprs.push(proj_expr);
+        }
+    }
+    (new_captures, capture_exprs)
 }

@@ -2029,7 +2029,7 @@ fn as_value _u = bump_big
         // calls the function with the slot and reads the result from it. The call of a function
         // value gives the result back to the storage of its argument.
         let start = ir
-            .find("define internal %tz.record.Main.BigState @tz.apply.Main.bump_big.0(")
+            .find("define internal fastcc %tz.record.Main.BigState @tz.apply.Main.bump_big.0(")
             .unwrap();
         let adapter = &ir[start..start + ir[start..].find("\n}\n").unwrap()];
         assert!(
@@ -2140,7 +2140,7 @@ fn cap_owned_move flag big =
             .find(|line| {
                 line.starts_with("define internal ")
                     && line.contains("@tz.fn.$lambda.")
-                    && !line.contains("dereferenceable(40)")
+                    && line.contains("(ptr %arg0, i8")
             })
             .unwrap_or_else(|| panic!("missing cap_owned_move lambda header\n{ir}"));
         assert!(

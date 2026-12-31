@@ -1247,7 +1247,7 @@ const STACK_CHECK_MARGIN: u32 = 4096;
 
 /// The start function of `Routine.go` (TZ02): runs the boxed owned function once, as `Owned.call`
 /// does (the environment is borrowed), then drops it and frees the box.
-const ROUTINE_OWNED_START: &str = "define internal void @tz.tzroutine.owned(ptr %box) {\nentry:\n  %closure = load %tz.closure, ptr %box\n  %desc = extractvalue %tz.closure %closure, 0\n  %code = load ptr, ptr %desc\n  %env = extractvalue %tz.closure %closure, 1\n  %unit = call i8 %code(i8 0, ptr %env, i1 true)\n  call void @tz.closure.drop(%tz.closure %closure)\n  call void @tz.free(ptr %box)\n  ret void\n}\n";
+const ROUTINE_OWNED_START: &str = "define internal void @tz.tzroutine.owned(ptr %box) {\nentry:\n  %closure = load %tz.closure, ptr %box\n  %desc = extractvalue %tz.closure %closure, 0\n  %code = load ptr, ptr %desc\n  %env = extractvalue %tz.closure %closure, 1\n  %unit = call fastcc i8 %code(i8 0, ptr %env, i1 true)\n  call void @tz.closure.drop(%tz.closure %closure)\n  call void @tz.free(ptr %box)\n  ret void\n}\n";
 
 /// Exports that the host calls after a trap, which can leave the stack pointer below the guard:
 /// the readers of the overflow report (A23). They only read globals, so they have no check.
@@ -4862,6 +4862,7 @@ fn emit_program_in_sections(
     // fixpoint so closures created inside workers and borrowed workers requested by adapters are
     // all covered in deterministic visit order.
     let mut emitted_closures = BTreeSet::new();
+    let mut emitted_shared_closures = BTreeSet::new();
     let mut emitted_join_workers = BTreeSet::new();
     loop {
         call_specialization::emit_workers(
@@ -4907,7 +4908,12 @@ fn emit_program_in_sections(
             .difference(&emitted_closures)
             .copied()
             .collect();
-        if pending.is_empty() && !had_joins {
+        let mut pending_shared: Vec<(usize, usize)> = globals
+            .shared_closure_wrappers
+            .difference(&emitted_shared_closures)
+            .copied()
+            .collect();
+        if pending.is_empty() && pending_shared.is_empty() && !had_joins {
             break;
         }
         pending.sort_unstable_by_key(|&id| (emitted_names.order_pos[id], id));
@@ -4919,6 +4925,26 @@ fn emit_program_in_sections(
                 module,
                 function,
                 id,
+                &mut builtins,
+                &mut intrinsics,
+                &mut globals,
+                &mut specializations,
+            ));
+            if let Some(marks) = &mut globals.traps {
+                marks.source(&output[start..], function);
+            }
+        }
+        pending_shared
+            .sort_unstable_by_key(|&(id, count)| (emitted_names.order_pos[id], id, count));
+        for (id, count) in pending_shared {
+            emitted_shared_closures.insert((id, count));
+            let function = &module.functions[id];
+            let start = output.len();
+            output.push_str(&shared_closure_wrapper_defs(
+                module,
+                function,
+                id,
+                count,
                 &mut builtins,
                 &mut intrinsics,
                 &mut globals,
@@ -5793,7 +5819,16 @@ go:\n\
         output = without_repeated_declarations(output);
     }
     if runtime_symbols.prefix("tz.closure.") {
-        runtime_symbols.append(&mut output, include_str!("runtime/closure.ll"));
+        let closure_rt = include_str!("runtime/closure.ll");
+        if runtime_symbols.prefix("tz.alloc") || runtime_symbols.prefix("tz.free") {
+            runtime_symbols.append(&mut output, closure_rt);
+        } else {
+            let no_free = closure_rt.replace(
+                "br i1 %immediate, label %exit, label %check_free\ncheck_free:\n  %direct = icmp eq ptr %destroy, @tz.free\n  br i1 %direct, label %free_only, label %drop\nfree_only:\n  call void @tz.free(ptr %env)\n  br label %exit\n",
+                "br i1 %immediate, label %exit, label %drop\n",
+            );
+            runtime_symbols.append(&mut output, &no_free);
+        }
     }
     if runtime_symbols.contains("tz.dyn.drop") {
         runtime_symbols.append(&mut output, DYN_DROP);
@@ -7039,6 +7074,7 @@ struct WorkerFunctionChunk {
     drop_helpers: BTreeSet<Type>,
     clone_helpers: BTreeSet<Type>,
     closure_wrappers: BTreeSet<usize>,
+    shared_closure_wrappers: BTreeSet<(usize, usize)>,
     join_workers: BTreeSet<(usize, usize)>,
     callbacks: BTreeSet<usize>,
     objc_blocks: BTreeSet<usize>,
@@ -7156,6 +7192,7 @@ fn emit_function_worker(
             drop_helpers: BTreeSet::new(),
             clone_helpers: BTreeSet::new(),
             closure_wrappers: BTreeSet::new(),
+            shared_closure_wrappers: BTreeSet::new(),
             join_workers: BTreeSet::new(),
             callbacks: BTreeSet::new(),
             objc_blocks: BTreeSet::new(),
@@ -7225,6 +7262,7 @@ fn emit_function_worker(
         drop_helpers: globals.drop_helpers,
         clone_helpers: globals.clone_helpers,
         closure_wrappers: globals.closure_wrappers,
+        shared_closure_wrappers: globals.shared_closure_wrappers,
         join_workers: globals.join_workers,
         callbacks: globals.callbacks,
         objc_blocks: globals.objc_blocks,
@@ -7359,6 +7397,9 @@ fn merge_worker_chunk(
     globals.drop_helpers.append(&mut chunk.drop_helpers);
     globals.clone_helpers.append(&mut chunk.clone_helpers);
     globals.closure_wrappers.append(&mut chunk.closure_wrappers);
+    globals
+        .shared_closure_wrappers
+        .append(&mut chunk.shared_closure_wrappers);
     globals.join_workers.append(&mut chunk.join_workers);
     globals.callbacks.append(&mut chunk.callbacks);
     globals.objc_blocks.append(&mut chunk.objc_blocks);
@@ -7429,6 +7470,8 @@ struct Globals {
     drop_weights: BTreeMap<Type, usize>,
     /// PB33: function IDs whose closure adapters (`@tz.apply.*`, `@tz.env.*`, `@tz.desc.*`) are referenced.
     closure_wrappers: BTreeSet<usize>,
+    /// PS23 (FP-C17): `(function_id, capture_count)` pairs using a refcounted shared closure env.
+    shared_closure_wrappers: BTreeSet<(usize, usize)>,
     /// PM30: `(function_id, borrowed_captures)` pairs whose `@tz.specialized.join.*` streaming
     /// element-appender workers are emitted.
     join_workers: BTreeSet<(usize, usize)>,
@@ -7696,6 +7739,7 @@ impl Default for Globals {
             clone_helpers: BTreeSet::new(),
             drop_weights: BTreeMap::new(),
             closure_wrappers: BTreeSet::new(),
+            shared_closure_wrappers: BTreeSet::new(),
             join_workers: BTreeSet::new(),
             vec_grow_one: false,
             bytes_repeat_copy: false,
@@ -7821,34 +7865,205 @@ pub(crate) fn placed_frame_locals_for(
     result
 }
 
-fn environment_type(function: &CheckedFunction, count: usize, module: &CheckedModule) -> String {
-    format!(
-        "{{ {} }}",
-        function.signature.parameters[..count]
-            .iter()
-            .map(|ty| llvm_type(ty, module))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+/// Target pointer width in bits (64 on 64-bit native / wasm64, 32 on wasm32).
+fn target_ptr_bits(globals: &Globals) -> u32 {
+    if globals.memory64 {
+        64
+    } else if globals.wasm {
+        32
+    } else {
+        usize::BITS
+    }
 }
 
-fn immediate_capture(function: &CheckedFunction, count: usize, globals: &Globals) -> bool {
-    if function.is_once || count != 1 {
-        return false;
+pub(in crate::llvm) fn target_ptr_bytes(globals: &Globals) -> usize {
+    (target_ptr_bits(globals) / 8) as usize
+}
+
+pub(in crate::llvm) fn target_is_wasm32(globals: &Globals) -> bool {
+    globals.wasm && !globals.memory64
+}
+
+/// PS23 (FP-C16): direct-free drop target stored in `%tz.closure.desc` field 2 (`drop`) when a
+/// heap closure environment contains only `!needs_drop` captures. Using `@tz.free` itself avoids
+/// emitting per-closure `@tz.env.drop.*` wrappers, enables `@tz.closure.drop` to branch directly
+/// to `call void @tz.free(ptr %env)` without an indirect call, and is collision-free on wasm32
+/// where indirect function table indices start at `1`.
+const CLOSURE_DIRECT_FREE_SENTINEL: &str = "@tz.free";
+
+/// PS23 (FP-C15): alignment-descending closure environment struct layout that eliminates internal
+/// padding and shrinks small-allocator size classes.
+pub(in crate::llvm) struct EnvironmentLayout {
+    pub(in crate::llvm) llvm_type: String,
+    /// `slot_of[capture_index]` is the field index inside `llvm_type`.
+    pub(in crate::llvm) slot_of: Vec<usize>,
+    /// `capture_of[slot_index]` is the original capture index `0..count`.
+    pub(in crate::llvm) capture_of: Vec<usize>,
+    /// Natural alignment in bytes (at least 1).
+    pub(in crate::llvm) align: usize,
+}
+
+pub(in crate::llvm) fn environment_layout(
+    function: &CheckedFunction,
+    count: usize,
+    module: &CheckedModule,
+    wasm32: bool,
+) -> EnvironmentLayout {
+    let mut capture_of: Vec<usize> = (0..count).collect();
+    let layouts: Vec<(usize, usize)> = function.signature.parameters[..count]
+        .iter()
+        .map(|ty| target_storage_layout(ty, module, wasm32))
+        .collect();
+    capture_of.sort_by(|&a, &b| {
+        let (_, align_a) = layouts[a];
+        let (_, align_b) = layouts[b];
+        align_b.cmp(&align_a).then_with(|| a.cmp(&b))
+    });
+    let mut slot_of = vec![0usize; count];
+    let mut fields = Vec::with_capacity(count);
+    let mut max_align = 1usize;
+    for (slot, &cap_idx) in capture_of.iter().enumerate() {
+        slot_of[cap_idx] = slot;
+        fields.push(llvm_type(&function.signature.parameters[cap_idx], module));
+        max_align = max_align.max(layouts[cap_idx].1.max(1));
     }
-    let width = match function.signature.parameters[0] {
-        Type::Integer(bits, _) | Type::Binary(bits @ (32 | 64)) => u32::from(bits),
-        Type::Bool => 1,
-        _ => return false,
-    };
-    width
-        <= if globals.memory64 {
-            64
-        } else if globals.wasm {
-            32
-        } else {
-            usize::BITS
+    EnvironmentLayout {
+        llvm_type: format!("{{ {} }}", fields.join(", ")),
+        slot_of,
+        capture_of,
+        align: max_align,
+    }
+}
+
+/// PS23 (FP-C13): how captures that fit inside the `%tz.closure` `env` pointer slot are packed
+/// without heap allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::llvm) enum ImmediateCapturePlan {
+    /// A single `!needs_drop` capture whose LLVM type is `ptr` (e.g., `ref T`, `ref mut T`,
+    /// `FnPtr`), passed directly in the `env` slot with zero `ptrtoint`/`inttoptr` round-trips so
+    /// LLVM pointer provenance is preserved intact.
+    DirectPtr,
+    /// One or more zero-bit captures (`unit`): `env` is `null` and unpacking yields `0`.
+    ZeroBits,
+    /// A single scalar capture fitting in `ptr_bits`.
+    SingleScalar { bits: u16 },
+    /// Multiple scalar captures bit-packed into one `i{ptr_bits}` word (`<= 64` bits on 64-bit
+    /// targets, `<= 32` bits on `wasm32`).
+    PackedScalars {
+        ptr_bits: u32,
+        /// `(bit_offset, bit_width)` for each capture index `0..count`.
+        fields: Vec<(u32, u16)>,
+    },
+}
+
+fn immediate_scalar_bits(ty: &Type, module: &CheckedModule) -> Option<u16> {
+    match ty {
+        Type::Unit => Some(0),
+        Type::Bool => Some(1),
+        Type::Integer(bits, _) if *bits <= 64 => Some(*bits),
+        Type::Binary(bits @ (16 | 32 | 64)) => Some(*bits),
+        Type::Decimal(bits @ (32 | 64)) => Some(*bits),
+        Type::FixedPoint(bits, _) if *bits <= 64 => Some(*bits),
+        Type::Char => Some(16),
+        Type::Utf8Char => Some(32),
+        Type::Record(id, _)
+            if module.records[*id].packed.is_some() && !ty.needs_drop(&module.types()) =>
+        {
+            Some(module.records[*id].packed.as_ref().unwrap().backing.bits())
         }
+        _ => None,
+    }
+}
+
+pub(in crate::llvm) fn immediate_capture_plan(
+    function: &CheckedFunction,
+    count: usize,
+    module: &CheckedModule,
+    globals: &Globals,
+) -> Option<ImmediateCapturePlan> {
+    if function.is_once || count == 0 {
+        return None;
+    }
+    let types = module.types();
+    let captures = &function.signature.parameters[..count];
+    if captures.iter().any(|ty| ty.needs_drop(&types)) {
+        return None;
+    }
+    if count == 1 && llvm_type(&captures[0], module) == "ptr" {
+        return Some(ImmediateCapturePlan::DirectPtr);
+    }
+    let ptr_bits = target_ptr_bits(globals);
+    let mut fields = Vec::with_capacity(count);
+    let mut offset = 0u32;
+    for ty in captures {
+        let bits = immediate_scalar_bits(ty, module)?;
+        let width = u32::from(bits);
+        if offset.saturating_add(width) > ptr_bits {
+            return None;
+        }
+        fields.push((offset, bits));
+        offset += width;
+    }
+    if offset == 0 {
+        Some(ImmediateCapturePlan::ZeroBits)
+    } else if count == 1 {
+        Some(ImmediateCapturePlan::SingleScalar { bits: fields[0].1 })
+    } else {
+        Some(ImmediateCapturePlan::PackedScalars { ptr_bits, fields })
+    }
+}
+
+pub(in crate::llvm) fn immediate_capture(
+    function: &CheckedFunction,
+    count: usize,
+    module: &CheckedModule,
+    globals: &Globals,
+) -> bool {
+    immediate_capture_plan(function, count, module, globals).is_some()
+}
+
+fn env_is_trivially_droppable(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    count: usize,
+) -> bool {
+    count > 0
+        && !function.is_once
+        && function.signature.parameters[..count]
+            .iter()
+            .all(|ty| !ty.needs_drop(&module.types()))
+}
+
+fn apply_env_param_attrs(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    count: usize,
+    immediate: Option<&ImmediateCapturePlan>,
+    globals: &Globals,
+) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    match immediate {
+        Some(ImmediateCapturePlan::DirectPtr) => {
+            if let Type::Reference(inner, false) = &function.signature.parameters[0]
+                && inner.is_frozen(&module.types())
+            {
+                let (size, align) = layout_bound(inner, module, true);
+                if size > 0 {
+                    return format!(
+                        "readonly noundef nonnull align {align} dereferenceable({size}) "
+                    );
+                }
+            }
+            String::new()
+        }
+        Some(_) => String::new(),
+        None => {
+            let align = target_ptr_bytes(globals);
+            format!("noundef nonnull align {align} ")
+        }
+    }
 }
 
 /// Whether the adapters of closures and the workers of lambdas carry `alwaysinline`, so that they inline
@@ -8010,20 +8225,24 @@ fn closure_slots(
     immediate: bool,
 ) -> (String, String) {
     if count == 0 || immediate {
-        ("null".to_owned(), "null".to_owned())
-    } else if !function.is_once
+        return ("null".to_owned(), "null".to_owned());
+    }
+    let drop = if env_is_trivially_droppable(module, function, count) {
+        CLOSURE_DIRECT_FREE_SENTINEL.to_owned()
+    } else {
+        format!("@tz.env.drop.{name}.{count}")
+    };
+    let clone = if !function.is_once
         && !function.owned_captures
         && function.signature.parameters[..count]
             .iter()
             .all(|ty| ty.can_capture_in_env(&module.types()))
     {
-        (
-            format!("@tz.env.clone.{name}.{count}"),
-            format!("@tz.env.drop.{name}.{count}"),
-        )
+        format!("@tz.env.clone.{name}.{count}")
     } else {
-        ("null".to_owned(), format!("@tz.env.drop.{name}.{count}"))
-    }
+        "null".to_owned()
+    };
+    (clone, drop)
 }
 
 /// GA15: Mach-O targets explicitly place constants whose initializers carry pointer relocations
@@ -8125,8 +8344,13 @@ fn closure_entry(
     let name = globals.function_name(id).to_owned();
     let arity = function.parameters.len();
     let attributes = apply_attributes(globals);
-    let environment = environment_type(function, count, module);
-    let immediate = immediate_capture(function, count, globals);
+    let wasm32 = target_is_wasm32(globals);
+    let env_layout = environment_layout(function, count, module, wasm32);
+    let environment = &env_layout.llvm_type;
+    let immediate_plan = immediate_capture_plan(function, count, module, globals);
+    let immediate = immediate_plan.is_some();
+    let env_attrs =
+        apply_env_param_attrs(module, function, count, immediate_plan.as_ref(), globals);
     let mut apply = FunctionEmitter::new(
         module,
         function,
@@ -8179,8 +8403,9 @@ fn closure_entry(
             let mut values = Vec::new();
             let specialized = worker.starts_with("@tz.specialized.");
             for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                let slot = env_layout.slot_of[index];
                 let pointer = apply.value(format!(
-                    "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
+                    "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {slot}"
                 ));
                 let reusable = !specialized && apply.globals.is_tail_reusable_byval(id, index);
                 if (!reusable && facts::promoted_byval_param(ty, module).is_some())
@@ -8209,8 +8434,9 @@ fn closure_entry(
             // `%env` instead of cloning `%env` into a temporary heap block and freeing it.
             let mut borrowed_values = Vec::with_capacity(count + 1);
             for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                let slot = env_layout.slot_of[index];
                 let pointer = apply.value(format!(
-                    "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
+                    "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {slot}"
                 ));
                 let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
                 borrowed_values.push(apply.clone_value(ty, &value));
@@ -8255,10 +8481,11 @@ fn closure_entry(
             apply.ty(&function.signature.parameters[count + offset])
         ));
     }
+    let cc = if function.is_once { "" } else { "fastcc " };
     let borrow = if function.is_once { "" } else { ", i1 %borrow" };
     apply.auxiliary_with(
         &format!(
-            "{} {symbol}({parameters}ptr %env{borrow})",
+            "{cc}{} {symbol}({parameters}ptr {env_attrs}%env{borrow})",
             llvm_type(&result, module)
         ),
         attributes,
@@ -8278,9 +8505,14 @@ fn closure_wrappers(
     let name = globals.function_name(id).to_owned();
     let arity = function.parameters.len();
     let attributes = apply_attributes(globals);
+    let wasm32 = target_is_wasm32(globals);
+    let ptr_align = target_ptr_bytes(globals);
     for count in function.capture_count..arity.max(function.capture_count + 1) {
-        let environment = environment_type(function, count, module);
-        let immediate = immediate_capture(function, count, globals);
+        let env_layout = environment_layout(function, count, module, wasm32);
+        let environment = &env_layout.llvm_type;
+        let immediate_plan = immediate_capture_plan(function, count, module, globals);
+        let immediate = immediate_plan.is_some();
+        let trivial_drop = env_is_trivially_droppable(module, function, count);
         if count != 0 && !immediate {
             if !function.is_once
                 && !function.owned_captures
@@ -8299,56 +8531,66 @@ fn closure_wrappers(
                 );
                 let allocation = clone.value(format!("call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({environment}, ptr null, i32 1) to i64))"));
                 for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                    let slot = env_layout.slot_of[index];
                     let pointer = clone.value(format!(
-                        "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
+                        "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {slot}"
                     ));
                     let value = clone.value(format!("load {}, ptr {pointer}", clone.ty(ty)));
                     let value = clone.clone_value(ty, &value);
                     let target = clone.value(format!(
-                        "getelementptr inbounds {environment}, ptr {allocation}, i32 0, i32 {index}"
+                        "getelementptr inbounds {environment}, ptr {allocation}, i32 0, i32 {slot}"
                     ));
                     clone.instruction(format!("store {} {value}, ptr {target}", clone.ty(ty)));
                 }
                 clone.instruction(format!("ret ptr {allocation}"));
-                output.push_str(
-                    &clone.auxiliary(&format!("ptr @tz.env.clone.{name}.{count}(ptr %env)")),
-                );
+                output.push_str(&clone.auxiliary(&format!(
+                    "ptr @tz.env.clone.{name}.{count}(ptr readonly nocapture noundef nonnull align {ptr_align} %env)"
+                )));
             }
 
-            let mut drop = FunctionEmitter::new(
-                module,
-                function,
-                id,
-                builtins,
-                intrinsics,
-                globals,
-                specializations,
-            );
-            for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
-                if ty.needs_drop(&module.types()) {
-                    let pointer = drop.value(format!(
-                        "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
-                    ));
-                    let value = drop.value(format!("load {}, ptr {pointer}", drop.ty(ty)));
-                    drop.drop_value(ty, &value);
+            if !trivial_drop {
+                let mut drop = FunctionEmitter::new(
+                    module,
+                    function,
+                    id,
+                    builtins,
+                    intrinsics,
+                    globals,
+                    specializations,
+                );
+                for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+                    if ty.needs_drop(&module.types()) {
+                        let slot = env_layout.slot_of[index];
+                        let pointer = drop.value(format!(
+                            "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {slot}"
+                        ));
+                        let value = drop.value(format!("load {}, ptr {pointer}", drop.ty(ty)));
+                        drop.drop_value(ty, &value);
+                    }
                 }
+                let env_class = if drop.globals.inline_small_allocator {
+                    let sorted_types: Vec<Type> = env_layout
+                        .capture_of
+                        .iter()
+                        .map(|&idx| function.signature.parameters[idx].clone())
+                        .collect();
+                    let env_tuple = Type::Tuple(sorted_types);
+                    layout::exact_memcpy_size(&env_tuple, module, false)
+                        .filter(|&bytes| (1..=SMALL_ALLOC_FAST_MAX_BYTES as usize).contains(&bytes))
+                        .map(|bytes| (bytes - 1) >> 4)
+                } else {
+                    None
+                };
+                if let Some(cls) = env_class {
+                    drop.instruction(format!("call void @tz.free.sized(ptr %env, i64 {cls})"));
+                } else {
+                    drop.instruction("call void @tz.free(ptr %env)");
+                }
+                drop.instruction("ret void");
+                output.push_str(&drop.auxiliary(&format!(
+                    "void @tz.env.drop.{name}.{count}(ptr noundef nonnull align {ptr_align} %env)"
+                )));
             }
-            let env_class = if drop.globals.inline_small_allocator {
-                let env_tuple = Type::Tuple(function.signature.parameters[..count].into());
-                layout::exact_memcpy_size(&env_tuple, module, false)
-                    .filter(|&bytes| (1..=SMALL_ALLOC_FAST_MAX_BYTES as usize).contains(&bytes))
-                    .map(|bytes| (bytes - 1) >> 4)
-            } else {
-                None
-            };
-            if let Some(cls) = env_class {
-                drop.instruction(format!("call void @tz.free.sized(ptr %env, i64 {cls})"));
-            } else {
-                drop.instruction("call void @tz.free(ptr %env)");
-            }
-            drop.instruction("ret void");
-            output
-                .push_str(&drop.auxiliary(&format!("void @tz.env.drop.{name}.{count}(ptr %env)")));
         }
         if function.owned_captures && count != 0 && !immediate {
             // The body borrows the captures; only a consuming call drops the environment.
@@ -8373,14 +8615,25 @@ fn closure_wrappers(
             let done = apply.label();
             apply.branch("%borrow", &done, &release);
             apply.begin(&release);
-            apply.instruction(format!("call void @tz.env.drop.{name}.{count}(ptr %env)"));
+            if trivial_drop {
+                apply.instruction("call void @tz.free(ptr %env)");
+            } else {
+                apply.instruction(format!("call void @tz.env.drop.{name}.{count}(ptr %env)"));
+            }
             apply.jump(&done);
             apply.begin(&done);
             apply.instruction(format!("ret {result} {value}"));
             let argument = apply.ty(&function.signature.parameters[count]);
+            let env_attrs = apply_env_param_attrs(
+                module,
+                function,
+                count,
+                immediate_plan.as_ref(),
+                apply.globals,
+            );
             output.push_str(&apply.auxiliary_with(
                 &format!(
-                    "{result} @tz.apply.{name}.{count}({argument} %argument, ptr %env, i1 %borrow)"
+                    "fastcc {result} @tz.apply.{name}.{count}({argument} %argument, ptr {env_attrs}%env, i1 %borrow)"
                 ),
                 attributes,
             ));
@@ -8441,6 +8694,462 @@ fn closure_wrappers(
         ));
     }
     output
+}
+
+fn shared_env_llvm_type(
+    function: &CheckedFunction,
+    env_layout: &EnvironmentLayout,
+    module: &CheckedModule,
+) -> String {
+    let mut fields = Vec::with_capacity(env_layout.capture_of.len() + 1);
+    fields.push("i64".to_owned());
+    for &idx in &env_layout.capture_of {
+        fields.push(llvm_type(&function.signature.parameters[idx], module));
+    }
+    format!("{{ {} }}", fields.join(", "))
+}
+
+/// PS23 (FP-C17): emits the refcounted clone/drop/apply/descriptor bundle for a closure whose
+/// heap environment `{ i64 refcount, sorted_captures... }` is shared across sibling closures.
+#[allow(clippy::too_many_arguments)]
+fn shared_closure_wrapper_defs(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    id: usize,
+    count: usize,
+    builtins: &mut Builtins,
+    intrinsics: &mut BTreeSet<String>,
+    globals: &mut Globals,
+    specializations: &mut Specializations,
+) -> String {
+    let mut output = String::new();
+    let name = globals.function_name(id).to_owned();
+    let arity = function.parameters.len();
+    let shared_idx = arity * 2 + count;
+    let attributes = apply_attributes(globals);
+    let wasm32 = target_is_wasm32(globals);
+    let atomic = !globals.wasm;
+    let env_layout = environment_layout(function, count, module, wasm32);
+    let shared_env_ty = shared_env_llvm_type(function, &env_layout, module);
+
+    // Clone: increment shared refcount in O(1) without allocating or cloning captures.
+    let mut clone = FunctionEmitter::new(
+        module,
+        function,
+        id,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    clone.shared_increment("%env", atomic);
+    clone.instruction("ret ptr %env");
+    output.push_str(&clone.auxiliary(&format!(
+        "ptr @tz.env.clone.{name}.{shared_idx}(ptr noundef nonnull align 8 %env)"
+    )));
+
+    // Drop: decrement refcount; when reaching zero, drop captures and free the shared block.
+    let mut drop = FunctionEmitter::new(
+        module,
+        function,
+        id,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    let last = drop.shared_decrement("%env", atomic);
+    let release = drop.label();
+    let done = drop.label();
+    drop.branch(&last, &release, &done);
+    drop.begin(&release);
+    drop.shared_acquire(atomic);
+    for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+        if ty.needs_drop(&module.types()) {
+            let slot = 1 + env_layout.slot_of[index];
+            let pointer = drop.value(format!(
+                "getelementptr inbounds {shared_env_ty}, ptr %env, i32 0, i32 {slot}"
+            ));
+            let value = drop.value(format!("load {}, ptr {pointer}", drop.ty(ty)));
+            drop.drop_value(ty, &value);
+        }
+    }
+    drop.instruction("call void @tz.free(ptr %env)");
+    drop.jump(&done);
+    drop.begin(&done);
+    drop.instruction("ret void");
+    output.push_str(&drop.auxiliary(&format!(
+        "void @tz.env.drop.{name}.{shared_idx}(ptr noundef nonnull align 8 %env)"
+    )));
+
+    // Apply: borrows captures directly from the shared block when possible; drops refcount when
+    // `%borrow == false`.
+    let mut apply = FunctionEmitter::new(
+        module,
+        function,
+        id,
+        builtins,
+        intrinsics,
+        globals,
+        specializations,
+    );
+    let arguments: Vec<String> = if count < arity {
+        vec!["%argument".to_owned()]
+    } else {
+        Vec::new()
+    };
+    let target = ClosureTarget {
+        function: id,
+        bound: count,
+    };
+    let borrow_worker =
+        if count + arguments.len() == arity && apply.specializations.can_borrow(target, module) {
+            if function.signature.parameters[..count]
+                .iter()
+                .all(|ty| !ty.needs_drop(&module.types()))
+            {
+                Some(format!("@tz.fn.{name}"))
+            } else {
+                apply.specializations.request_symbol(
+                    apply.globals,
+                    Specialization {
+                        function: id,
+                        callbacks: Vec::new(),
+                        borrowed: count,
+                        owned_captures: Vec::new(),
+                    },
+                )
+            }
+        } else {
+            None
+        };
+    let (result_val, result_ty) = if let Some(worker) = borrow_worker {
+        let mut values = Vec::new();
+        let specialized = worker.starts_with("@tz.specialized.");
+        for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+            let slot = 1 + env_layout.slot_of[index];
+            let pointer = apply.value(format!(
+                "getelementptr inbounds {shared_env_ty}, ptr %env, i32 0, i32 {slot}"
+            ));
+            let reusable = !specialized && apply.globals.is_tail_reusable_byval(id, index);
+            if (!reusable && facts::promoted_byval_param(ty, module).is_some())
+                || (facts::promoted_owned_param(ty, module).is_some()
+                    && ty.needs_drop(&module.types()))
+            {
+                values.push(format!("ptr {pointer}"));
+            } else if reusable || facts::promoted_owned_param(ty, module).is_some() {
+                let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                let spill = apply.spill(ty, &value);
+                values.push(format!("ptr {spill}"));
+            } else {
+                let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+                values.push(format!("{} {value}", apply.ty(ty)));
+            }
+        }
+        for (offset, argument) in arguments.iter().enumerate() {
+            values.push(apply.pass_value(id, count, count + offset, argument));
+        }
+        let value = apply.emit_fastcc_call(id, count, &worker, &values, None);
+        let release_blk = apply.label();
+        let exit_blk = apply.label();
+        apply.branch("%borrow", &exit_blk, &release_blk);
+        apply.begin(&release_blk);
+        apply.instruction(format!(
+            "call void @tz.env.drop.{name}.{shared_idx}(ptr %env)"
+        ));
+        apply.jump(&exit_blk);
+        apply.begin(&exit_blk);
+        (value, function.signature.result.clone())
+    } else {
+        let mut values = Vec::with_capacity(count + arguments.len());
+        for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
+            let slot = 1 + env_layout.slot_of[index];
+            let pointer = apply.value(format!(
+                "getelementptr inbounds {shared_env_ty}, ptr %env, i32 0, i32 {slot}"
+            ));
+            let loaded = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
+            values.push(apply.clone_value(ty, &loaded));
+        }
+        let release_blk = apply.label();
+        let after_blk = apply.label();
+        apply.branch("%borrow", &after_blk, &release_blk);
+        apply.begin(&release_blk);
+        apply.instruction(format!(
+            "call void @tz.env.drop.{name}.{shared_idx}(ptr %env)"
+        ));
+        apply.jump(&after_blk);
+        apply.begin(&after_blk);
+        values.extend_from_slice(&arguments);
+        if values.len() == arity {
+            let passed = apply.pass_values(id, 0, &values);
+            let value = apply.emit_fastcc_call(id, 0, &format!("@tz.fn.{name}"), &passed, None);
+            (value, function.signature.result.clone())
+        } else {
+            let value = apply.make_closure(id, &values);
+            let result = Type::function(
+                function.signature.parameters[values.len()..].to_vec(),
+                function.signature.result.clone(),
+            );
+            (value, result)
+        }
+    };
+    let result_llvm = apply.ty(&result_ty);
+    apply.instruction(format!("ret {result_llvm} {result_val}"));
+    let mut parameters = String::new();
+    for (offset, argument) in arguments.iter().enumerate() {
+        parameters.push_str(&format!(
+            "{} {argument}, ",
+            apply.ty(&function.signature.parameters[count + offset])
+        ));
+    }
+    output.push_str(&apply.auxiliary_with(
+        &format!(
+            "fastcc {result_llvm} @tz.apply.{name}.{shared_idx}({parameters}ptr noundef nonnull align 8 %env, i1 %borrow)"
+        ),
+        attributes,
+    ));
+    let section = macho_relocated_const_section(globals.wasm);
+    output.push_str(&format!(
+        "@tz.desc.{name}.{shared_idx} = internal unnamed_addr constant %tz.closure.desc {{ ptr @tz.apply.{name}.{shared_idx}, ptr @tz.env.clone.{name}.{shared_idx}, ptr @tz.env.drop.{name}.{shared_idx}, ptr null, i32 0 }}{section}\n\n"
+    ));
+    output
+}
+
+impl FunctionEmitter<'_, '_> {
+    pub(in crate::llvm) fn pack_immediate_captures(
+        &mut self,
+        function: &CheckedFunction,
+        plan: &ImmediateCapturePlan,
+        values: &[String],
+    ) -> String {
+        match plan {
+            ImmediateCapturePlan::DirectPtr => values[0].clone(),
+            ImmediateCapturePlan::ZeroBits => "null".to_owned(),
+            ImmediateCapturePlan::SingleScalar { bits } => {
+                let ty = &function.signature.parameters[0];
+                let (integer, value) = if matches!(ty, Type::Binary(32 | 64)) {
+                    let integer = format!("i{bits}");
+                    let value = self.value(format!(
+                        "bitcast {} {} to {integer}",
+                        self.ty(ty),
+                        values[0]
+                    ));
+                    (integer, value)
+                } else {
+                    (self.ty(ty), values[0].clone())
+                };
+                self.value(format!("inttoptr {integer} {value} to ptr"))
+            }
+            ImmediateCapturePlan::PackedScalars { ptr_bits, fields } => {
+                let word_ty = format!("i{ptr_bits}");
+                let mut acc: Option<String> = None;
+                for (index, &(offset, bits)) in fields.iter().enumerate() {
+                    if bits == 0 {
+                        continue;
+                    }
+                    let ty = &function.signature.parameters[index];
+                    let raw = if matches!(ty, Type::Binary(32 | 64)) {
+                        self.value(format!(
+                            "bitcast {} {} to i{bits}",
+                            self.ty(ty),
+                            values[index]
+                        ))
+                    } else {
+                        values[index].clone()
+                    };
+                    let widened = if u32::from(bits) < *ptr_bits {
+                        self.value(format!("zext i{bits} {raw} to {word_ty}"))
+                    } else {
+                        raw
+                    };
+                    let shifted = if offset > 0 {
+                        self.value(format!("shl {word_ty} {widened}, {offset}"))
+                    } else {
+                        widened
+                    };
+                    acc = Some(match acc {
+                        None => shifted,
+                        Some(prev) => self.value(format!("or {word_ty} {prev}, {shifted}")),
+                    });
+                }
+                let packed = acc.unwrap_or_else(|| "0".to_owned());
+                self.value(format!("inttoptr {word_ty} {packed} to ptr"))
+            }
+        }
+    }
+
+    pub(in crate::llvm) fn unpack_immediate_capture(
+        &mut self,
+        function: &CheckedFunction,
+        plan: &ImmediateCapturePlan,
+        index: usize,
+        environment: &str,
+    ) -> String {
+        let ty = &function.signature.parameters[index];
+        match plan {
+            ImmediateCapturePlan::DirectPtr => environment.to_owned(),
+            ImmediateCapturePlan::ZeroBits => "0".to_owned(),
+            ImmediateCapturePlan::SingleScalar { bits } => {
+                let integer = if matches!(ty, Type::Binary(32 | 64)) {
+                    format!("i{bits}")
+                } else {
+                    self.ty(ty)
+                };
+                let value = self.value(format!("ptrtoint ptr {environment} to {integer}"));
+                if matches!(ty, Type::Binary(32 | 64)) {
+                    self.value(format!("bitcast {integer} {value} to {}", self.ty(ty)))
+                } else {
+                    value
+                }
+            }
+            ImmediateCapturePlan::PackedScalars { ptr_bits, fields } => {
+                let (offset, bits) = fields[index];
+                if bits == 0 {
+                    return "0".to_owned();
+                }
+                let word_ty = format!("i{ptr_bits}");
+                let raw = self.value(format!("ptrtoint ptr {environment} to {word_ty}"));
+                let shifted = if offset > 0 {
+                    self.value(format!("lshr {word_ty} {raw}, {offset}"))
+                } else {
+                    raw
+                };
+                let narrowed = if u32::from(bits) < *ptr_bits {
+                    self.value(format!("trunc {word_ty} {shifted} to i{bits}"))
+                } else {
+                    shifted
+                };
+                if matches!(ty, Type::Binary(32 | 64)) {
+                    self.value(format!("bitcast i{bits} {narrowed} to {}", self.ty(ty)))
+                } else {
+                    narrowed
+                }
+            }
+        }
+    }
+
+    /// PS23 (FP-C17): evaluates the field expressions of a `Record` or `Tuple` literal, sharing
+    /// one refcounted heap environment across any contiguous group of 2+ sibling closures that
+    /// capture the exact same list of immutable local variables.
+    pub(in crate::llvm) fn emit_shared_closure_fields(
+        &mut self,
+        exprs: &[&TypedExpr],
+    ) -> Vec<String> {
+        let types = self.module.types();
+        let keys: Vec<Option<(usize, Vec<usize>)>> = exprs
+            .iter()
+            .map(|expr| {
+                let TypedExprKind::Closure(fn_id, captures) = &expr.kind else {
+                    return None;
+                };
+                if captures.is_empty() {
+                    return None;
+                }
+                let function = &self.module.functions[*fn_id];
+                if function.is_once
+                    || function.owned_captures
+                    || immediate_capture(function, captures.len(), self.module, self.globals)
+                {
+                    return None;
+                }
+                let mut key = Vec::with_capacity(captures.len());
+                for (idx, cap) in captures.iter().enumerate() {
+                    let TypedExprKind::Local(local_id) = cap.kind else {
+                        return None;
+                    };
+                    let cap_ty = &function.signature.parameters[idx];
+                    if !cap_ty.can_capture_in_env(&types)
+                        || matches!(cap_ty, Type::Reference(..))
+                        || cap_ty.stores_some(&types, |part| {
+                            part.runs_on_drop(&types)
+                                || matches!(part, Type::Shared(..) | Type::Handle(..))
+                        })
+                    {
+                        return None;
+                    }
+                    key.push(local_id);
+                }
+                Some((*fn_id, key))
+            })
+            .collect();
+
+        let mut results: Vec<Option<String>> = vec![None; exprs.len()];
+        let mut pos = 0usize;
+        while pos < exprs.len() {
+            let Some((first_fn, key)) = keys[pos].as_ref() else {
+                results[pos] = Some(self.expression(exprs[pos]));
+                pos += 1;
+                continue;
+            };
+            let first_fn = *first_fn;
+            let count = key.len();
+            let first_params = &self.module.functions[first_fn].signature.parameters[..count];
+            let mut end = pos + 1;
+            while end < exprs.len() {
+                let Some((next_fn, next_key)) = keys[end].as_ref() else {
+                    break;
+                };
+                if next_key == key
+                    && self.module.functions[*next_fn].signature.parameters[..count]
+                        == *first_params
+                {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            let group_len = end - pos;
+            if group_len < 2 {
+                results[pos] = Some(self.expression(exprs[pos]));
+                pos += 1;
+                continue;
+            }
+            // Evaluate the shared captures once using the last sibling's capture expressions so
+            // ownership move/clone spans match the final use in this group.
+            let TypedExprKind::Closure(_, last_captures) = &exprs[end - 1].kind else {
+                unreachable!()
+            };
+            let values = self.owned_capture_values(last_captures, exprs[pos].span);
+            let wasm32 = target_is_wasm32(self.globals);
+            let first_func = &self.module.functions[first_fn];
+            let env_layout = environment_layout(first_func, count, self.module, wasm32);
+            let shared_env_ty = shared_env_llvm_type(first_func, &env_layout, self.module);
+            let shared_env = self.value(format!(
+                "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({shared_env_ty}, ptr null, i32 1) to i64))"
+            ));
+            let rc_ptr = self.value(format!(
+                "getelementptr inbounds {shared_env_ty}, ptr {shared_env}, i32 0, i32 0"
+            ));
+            self.instruction(format!("store i64 {group_len}, ptr {rc_ptr}, align 8"));
+            for (index, val) in values.iter().enumerate() {
+                let slot = 1 + env_layout.slot_of[index];
+                let dst = self.value(format!(
+                    "getelementptr inbounds {shared_env_ty}, ptr {shared_env}, i32 0, i32 {slot}"
+                ));
+                self.instruction(format!(
+                    "store {} {val}, ptr {dst}",
+                    self.ty(&first_func.signature.parameters[index])
+                ));
+            }
+            for idx in pos..end {
+                let TypedExprKind::Closure(fn_id, _) = &exprs[idx].kind else {
+                    unreachable!()
+                };
+                let arity = self.module.functions[*fn_id].parameters.len();
+                let shared_idx = arity * 2 + count;
+                self.globals.shared_closure_wrappers.insert((*fn_id, count));
+                let name = self.globals.function_name(*fn_id);
+                let c0 = self.value(format!(
+                    "insertvalue %tz.closure zeroinitializer, ptr @tz.desc.{name}.{shared_idx}, 0"
+                ));
+                let closure =
+                    self.value(format!("insertvalue %tz.closure {c0}, ptr {shared_env}, 1"));
+                results[idx] = Some(closure);
+            }
+            pos = end;
+        }
+        results.into_iter().map(Option::unwrap).collect()
+    }
 }
 
 fn c_type(ty: &Type) -> String {
