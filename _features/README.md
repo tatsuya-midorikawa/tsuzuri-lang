@@ -2763,3 +2763,14 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 | [GE34](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md) | 不具合（デグレ） | トップレベルの `IO.puts …` が WebAssembly で `E2004` になり、`export def` との併用とライブラリ出力では `tsuzuri_main` がエラーなしで消える | 承認済み（D1 は案 A） |
 | [GE35](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | ツール（デバッグ情報） | `-g -O1`〜`-O3` で展開されたフレームに引数が表示されず、`tsuzuri test -g` のランナーは最適化レベルによらず簡約を実行しない | 不要（Phase 2 で動作を変える場合は確認） |
 | [GE36](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | 開発ツール（テスト） | `ai_cost.mjs` が Node.js 26 で、`integer_format.mjs` と `display_parse.mjs` が Python 3.9 で失敗する（CI の Node.js 24 と Python では成功する） | 不要 |
+
+## 追加チケット（2026-12-31。Git SHA-256 対応と `.tzlib` / `.tzmod` / `.tzapi` パッケージ基盤：E42〜E45）
+
+SHA-256 オブジェクト形式の Git リポジトリ依存解決と、事前解析 `.tzlib`・事前コンパイル `.tzmod`・クローズド配布 `.tzapi`（`@inlinable` / `@opaque`）の 4 件を起票・実装しました（[GUIDE D-82](GUIDE.md#d-82-git-sha-256-対応事前解析-tzlib事前コンパイル-tzmodクローズド配布-tzapi-の導入e42e45)）。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [E42](_completed/E42-git-sha256-object-format-dependencies.md) | 不具合・機能（パッケージ管理・Git） | `Tsuzuri.toml`・`Tsuzuri.lock`・レジストリ索引・`fetch`・`publish` で 64 桁 SHA-256 Git コミットハッシュに対応する | 承認済み（2026-12-31） |
+| [E43](_completed/E43-tzlib-preanalyzed-ast-and-summary-sections.md) | 機能（パッケージ・フロントエンド高速化） | `.tzlib` フォーマット 2 に事前解析 AST パックと構文到達可能性サマリのオプションセクションを追加する | 承認済み（2026-12-31） |
+| [E44](_completed/E44-tzmod-precompiled-target-module-sidecar.md) | 機能（事前コンパイル・ThinLTO） | ターゲット固有の事前コンパイル済みサイドカー `.tzmod`（`--emit tzmod`）と自動検出・専用 CGU 供給・フォールバックを追加する | 承認済み（2026-12-31） |
+| [E45](_completed/E45-tzapi-closed-distribution-inlinable-and-opaque-types.md) | 機能（言語属性・クローズド配布） | `@inlinable`・`@opaque` 属性とクローズド配布形式 `.tzapi`（`--emit tzapi`）および必須 `.tzmod` リンクを追加する | 承認済み（2026-12-31） |
