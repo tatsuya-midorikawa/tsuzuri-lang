@@ -640,6 +640,16 @@ impl FunctionEmitter<'_, '_> {
         // `[start, finish]`.
         self.ranges
             .enter_counter(self.module, local, start, step, finish, descending);
+        // PS09 (FP-D20): an ascending signed range starting at a non-negative literal (e.g.
+        // `0 ..< n`, `1 ..< n`) stays non-negative throughout the loop, so `current + 1` cannot
+        // wrap in either signed (`nsw`) or unsigned (`nuw`) arithmetic.
+        let nonneg_start = match local.ty {
+            Type::Integer(bits, true) if !descending => {
+                let signed_max = (1u128 << (bits - 1)) - 1;
+                matches!(start.kind, TypedExprKind::Int(v) if v <= signed_max)
+            }
+            _ => false,
+        };
         if start_open {
             let Type::Integer(bits, signed) = local.ty else {
                 unreachable!("integer range checked")
@@ -658,23 +668,59 @@ impl FunctionEmitter<'_, '_> {
             let first = self.value(format!("add {ty} {first}, 1"));
             if exclusive {
                 let last = self.half_open_last(local, step, &first, &stride, &last, &join);
-                self.closed_range_loop(local, step, &first, &stride, &last, body, false);
+                self.closed_range_loop(
+                    local,
+                    step,
+                    &first,
+                    &stride,
+                    &last,
+                    body,
+                    false,
+                    nonneg_start,
+                );
             } else {
-                self.closed_range_loop(local, step, &first, &stride, &last, body, descending);
+                self.closed_range_loop(
+                    local,
+                    step,
+                    &first,
+                    &stride,
+                    &last,
+                    body,
+                    descending,
+                    nonneg_start,
+                );
             }
             self.jump(&join);
             self.begin(&join);
             return;
         }
         if !exclusive {
-            self.closed_range_loop(local, step, &first, &stride, &last, body, descending);
+            self.closed_range_loop(
+                local,
+                step,
+                &first,
+                &stride,
+                &last,
+                body,
+                descending,
+                nonneg_start,
+            );
             return;
         }
         // A22 `start ..< finish`: an empty range skips the loop, and a non-empty one runs the closed
         // loop up to the value before `finish` in the direction of the step.
         let join = self.label();
         let last = self.half_open_last(local, step, &first, &stride, &last, &join);
-        self.closed_range_loop(local, step, &first, &stride, &last, body, false);
+        self.closed_range_loop(
+            local,
+            step,
+            &first,
+            &stride,
+            &last,
+            body,
+            false,
+            nonneg_start,
+        );
         self.jump(&join);
         self.begin(&join);
     }
@@ -746,6 +792,7 @@ impl FunctionEmitter<'_, '_> {
         last: &str,
         body: &TypedExpr,
         descending: bool,
+        nonneg_start: bool,
     ) {
         let (first, stride, last) = (first.to_owned(), stride.to_owned(), last.to_owned());
         let Type::Integer(bits, signed) = local.ty else {
@@ -801,7 +848,7 @@ impl FunctionEmitter<'_, '_> {
             // unsigned counter cannot pass 0 or its maximum (R1).
             let flags = Flags {
                 nsw: signed,
-                nuw: !signed,
+                nuw: !signed || (nonneg_start && one),
             };
             let (operation, stride) = match (signed, descending) {
                 (false, true) => ("sub", "1"),
