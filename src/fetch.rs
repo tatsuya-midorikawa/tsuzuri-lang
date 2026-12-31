@@ -973,21 +973,42 @@ impl Index {
                 ),
             )
         };
-        let temporary =
-            TemporaryDirectory::new(store).map_err(|error| SourceError::new(store, error))?;
-        let repository = Repository::create(&temporary, &registry.index)?;
-        repository.init().map_err(|detail| failed("init", detail))?;
-        repository
-            .run(&[
-                "fetch",
-                "--quiet",
-                "--depth=1",
-                "--no-tags",
-                "--no-recurse-submodules",
-                &registry.index,
-                rev,
-            ])
-            .map_err(|detail| failed("fetch", detail))?;
+        let fetch_args = [
+            "fetch",
+            "--quiet",
+            "--depth=1",
+            "--no-tags",
+            "--no-recurse-submodules",
+            registry.index.as_str(),
+            rev,
+        ];
+        let open_repository =
+            |format: ObjectFormat| -> Result<(TemporaryDirectory, Repository), SourceError> {
+                let temporary = TemporaryDirectory::new(store)
+                    .map_err(|error| SourceError::new(store, error))?;
+                let repository = Repository::create(&temporary, &registry.index)?;
+                repository
+                    .init(format)
+                    .map_err(|detail| failed("init", detail))?;
+                Ok((temporary, repository))
+            };
+        let initial_format = registry
+            .rev
+            .as_deref()
+            .map_or(ObjectFormat::Sha1, ObjectFormat::of_rev);
+        let (temporary, repository) = open_repository(initial_format)?;
+        let (temporary, repository) = match repository.run(&fetch_args) {
+            Ok(()) => (temporary, repository),
+            Err(detail) if registry.rev.is_none() && detail.contains("mismatched algorithms") => {
+                drop(temporary);
+                let (temporary, repository) = open_repository(ObjectFormat::Sha256)?;
+                repository
+                    .run(&fetch_args)
+                    .map_err(|detail| failed("fetch", detail))?;
+                (temporary, repository)
+            }
+            Err(detail) => return Err(failed("fetch", detail)),
+        };
         let listing = repository
             .output(
                 &["ls-tree", "-z", "-l", "--full-tree", "FETCH_HEAD", "index/"],
@@ -1162,6 +1183,23 @@ pub(crate) fn failure_line(stderr: &[u8]) -> String {
         )
 }
 
+/// Git object format of a temporary bare repository (E42).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObjectFormat {
+    Sha1,
+    Sha256,
+}
+
+impl ObjectFormat {
+    fn of_rev(rev: &str) -> Self {
+        if rev.len() == 64 {
+            Self::Sha256
+        } else {
+            Self::Sha1
+        }
+    }
+}
+
 /// A temporary bare repository, with an empty hooks directory and global config.
 struct Repository {
     hooks: PathBuf,
@@ -1198,12 +1236,17 @@ impl Repository {
         Ok(repository)
     }
 
-    fn init(&self) -> Result<(), String> {
+    fn init(&self, format: ObjectFormat) -> Result<(), String> {
         let mut template = OsString::from("--template=");
         template.push(&self.hooks);
-        let output = git_command()
+        let mut command = git_command();
+        command
             .env("GIT_CONFIG_GLOBAL", &self.config)
-            .args(["init", "--bare", "--quiet"])
+            .args(["init", "--bare", "--quiet"]);
+        if format == ObjectFormat::Sha256 {
+            command.arg("--object-format=sha256");
+        }
+        let output = command
             .arg(template)
             .arg(&self.git_dir)
             .output()
@@ -1652,7 +1695,9 @@ fn download(
     let temporary =
         TemporaryDirectory::new(store).map_err(|error| SourceError::new(store, error))?;
     let repository = Repository::create(&temporary, url)?;
-    repository.init().map_err(|detail| failed("init", detail))?;
+    repository
+        .init(ObjectFormat::of_rev(rev))
+        .map_err(|detail| failed("init", detail))?;
     repository
         .run(&[
             "fetch",

@@ -94,12 +94,28 @@ impl Scratch {
 
     /// A bare repository `repos/<name>.git`.
     fn repository(&self, name: &str) -> Repository {
+        self.repository_with_format(name, false)
+    }
+
+    /// A SHA-256 bare repository `repos/<name>.git`.
+    fn repository_sha256(&self, name: &str) -> Repository {
+        self.repository_with_format(name, true)
+    }
+
+    fn repository_with_format(&self, name: &str, sha256: bool) -> Repository {
         let repository = Repository {
             directory: self.path(&format!("repos/{name}.git")),
             config: self.path("gitconfig"),
         };
         fs::create_dir_all(&repository.directory).unwrap();
-        repository.git(&["init", "--bare", "--quiet"], b"");
+        if sha256 {
+            repository.git(
+                &["init", "--bare", "--quiet", "--object-format=sha256"],
+                b"",
+            );
+        } else {
+            repository.git(&["init", "--bare", "--quiet"], b"");
+        }
         repository
     }
 }
@@ -343,6 +359,20 @@ fn manifest_accepts_git_dependencies() {
     assert_eq!(long.len(), 2048);
     let manifest = parse_manifest(&app_manifest(&git_dependency("long", &long, REV)), 0).unwrap();
     assert_eq!(manifest.dependencies["long"].source, git(&long, REV));
+    let sha256_rev = "a".repeat(64);
+    let manifest = parse_manifest(
+        &app_manifest(&git_dependency(
+            "sha256-dep",
+            "https://example.org/sha256.git",
+            &sha256_rev,
+        )),
+        0,
+    )
+    .unwrap();
+    assert_eq!(
+        manifest.dependencies["sha256-dep"].source,
+        git("https://example.org/sha256.git", &sha256_rev)
+    );
 }
 
 #[test]
@@ -350,7 +380,7 @@ fn manifest_rejects_invalid_git_dependencies() {
     let url = "https://example.org/r.git";
     let too_long = format!("https://example.org/{}", "a".repeat(2049 - 20));
     let upper = REV.to_ascii_uppercase();
-    let wide = "a".repeat(64);
+    let wide = "a".repeat(65);
     // Each case: the dependency with the error's span between '«' and '»', and the message.
     let cases = [
         (format!("{{ git = \"{url}\" «}}»"), GIT_FORM),
@@ -10118,4 +10148,138 @@ fn packages_whose_source_namespaces_collide_are_isolated() {
     let out = scratch.here(&["run", "fapp"]);
     assert_success(&out);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+}
+
+#[test]
+fn sha256_git_repositories_support_fetch_build_publish_and_registry() {
+    let scratch = Scratch::new("sha256-git");
+    // 1. Direct SHA-256 git dependency: fetch, Tsuzuri.lock reload, and offline build.
+    let dep_repo = scratch.repository_sha256("geometry-core");
+    let dep_rev = dep_repo.commit(&[
+        ("Tsuzuri.toml", GEOMETRY.as_bytes()),
+        ("Point.tz", POINT.as_bytes()),
+    ]);
+    assert_eq!(dep_rev.len(), 64, "expected 64-character SHA-256 commit id");
+    let dep_url = dep_repo.url();
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &app_manifest(&git_dependency("geometry-core", &dep_url, &dep_rev)),
+    );
+    scratch.write("app/Main.tz", "GeometryCore::Point.value()\n");
+    let app = scratch.path("app");
+    let app_str = app.to_str().unwrap();
+    let fetch_out = scratch.tsuzuri(&["fetch", app_str]);
+    assert_success(&fetch_out);
+    assert!(fetch_out.stdout.is_empty() && fetch_out.stderr.is_empty());
+
+    let dep_sha256 = sha256_of(&[("Tsuzuri.toml", GEOMETRY), ("Point.tz", POINT)]);
+    let lock_path = scratch.path("app/Tsuzuri.lock");
+    let lock_text = fs::read_to_string(&lock_path).unwrap();
+    let expected_lock = render_lock(&locked([(
+        "geometry-core".to_owned(),
+        LockEntry {
+            source: git_source(&dep_url, &dep_rev),
+            sha256: dep_sha256.clone(),
+            version: None,
+        },
+    )]));
+    assert_eq!(lock_text, expected_lock);
+    assert_eq!(
+        parse_lock(&lock_text, 0).unwrap(),
+        parse_lock(&expected_lock, 0).unwrap()
+    );
+
+    let bin_path = scratch.path("app_bin");
+    let build_out = scratch.tsuzuri(&["build", app_str, "-o", bin_path.to_str().unwrap()]);
+    assert_success(&build_out);
+    let run_out = Command::new(&bin_path).output().unwrap();
+    assert_success(&run_out);
+    assert_eq!(String::from_utf8_lossy(&run_out.stdout), "42\n");
+    // Re-running fetch with the existing Tsuzuri.lock succeeds without touching git.
+    assert_success(&scratch.tsuzuri(&["fetch", app_str]));
+
+    // 2. `tsuzuri publish --git ... --rev <64-char>` and SHA-256 registry index (pinned rev & HEAD).
+    let gamma_manifest = "[package]\nname = \"gamma\"\nversion = \"1.0.0\"\n";
+    let gamma_source = "def value :: i64\nfn value = 19\n";
+    scratch.write("gamma/Tsuzuri.toml", gamma_manifest);
+    scratch.write("gamma/Value.tz", gamma_source);
+    let gamma_repo = scratch.repository_sha256("gamma");
+    let gamma_rev = gamma_repo.commit(&[
+        ("Tsuzuri.toml", gamma_manifest.as_bytes()),
+        ("Value.tz", gamma_source.as_bytes()),
+    ]);
+    assert_eq!(gamma_rev.len(), 64);
+    let gamma_url = gamma_repo.url();
+    let gamma_dir = scratch.path("gamma");
+    let publish_out = scratch.tsuzuri(&[
+        "publish",
+        gamma_dir.to_str().unwrap(),
+        "--git",
+        &gamma_url,
+        "--rev",
+        &gamma_rev,
+    ]);
+    assert_success(&publish_out);
+    let gamma_sha256 = sha256_of(&[("Tsuzuri.toml", gamma_manifest), ("Value.tz", gamma_source)]);
+    let entry = format!(
+        "{{\n  \"version\": \"1.0.0\",\n  \"git\": \"{gamma_url}\",\n  \"rev\": \"{gamma_rev}\",\n  \"sha256\": \"{gamma_sha256}\",\n  \"dependencies\": {{}}\n}}\n"
+    );
+    assert_eq!(String::from_utf8(publish_out.stdout).unwrap(), entry);
+    assert!(publish_out.stderr.is_empty());
+
+    let index_repo = scratch.repository_sha256("index-sha256");
+    let index_json = format!(
+        "{{\n  \"name\": \"gamma\",\n  \"versions\": [\n    {}\n  ]\n}}\n",
+        entry.trim_end()
+    );
+    let index_rev = index_repo.commit(&[("index/gamma.json", index_json.as_bytes())]);
+    assert_eq!(index_rev.len(), 64);
+    let index_url = index_repo.url();
+
+    let expected_reg_lock =
+        registry_lock(&[("gamma", "1.0.0", &gamma_url, &gamma_rev, &gamma_sha256)]);
+    let reg_app = scratch.path("reg_app");
+    let reg_app_str = reg_app.to_str().unwrap();
+    let reg_lock_path = scratch.path("reg_app/Tsuzuri.lock");
+
+    // 2a. SHA-256 registry index with explicit 64-character rev.
+    let mut manifest_pinned = app_manifest("gamma = { version = \"1.0.0\" }\n");
+    manifest_pinned += &format!("\n[registry]\nindex = \"{index_url}\"\nrev = \"{index_rev}\"\n");
+    scratch.write("reg_app/Tsuzuri.toml", &manifest_pinned);
+    scratch.write("reg_app/Main.tz", "Gamma::Value.value()\n");
+    assert_success(&scratch.tsuzuri(&["fetch", reg_app_str]));
+    assert_eq!(
+        fs::read_to_string(&reg_lock_path).unwrap(),
+        expected_reg_lock
+    );
+    assert_eq!(
+        parse_lock(&expected_reg_lock, 0).unwrap()[&lock_key("gamma", Some("1.0.0"))].source,
+        git_source(&gamma_url, &gamma_rev)
+    );
+    let reg_bin_pinned = scratch.path("reg_bin_pinned");
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        reg_app_str,
+        "-o",
+        reg_bin_pinned.to_str().unwrap(),
+    ]));
+    let reg_run_pinned = Command::new(&reg_bin_pinned).output().unwrap();
+    assert_success(&reg_run_pinned);
+    assert_eq!(String::from_utf8_lossy(&reg_run_pinned.stdout), "19\n");
+
+    // 2b. SHA-256 registry index with omitted rev (`HEAD` fallback from SHA-1 to SHA-256).
+    fs::remove_file(&reg_lock_path).unwrap();
+    let mut manifest_head = app_manifest("gamma = { version = \"1.0.0\" }\n");
+    manifest_head += &format!("\n[registry]\nindex = \"{index_url}\"\n");
+    scratch.write("reg_app/Tsuzuri.toml", &manifest_head);
+    assert_success(&scratch.tsuzuri(&["fetch", reg_app_str]));
+    assert_eq!(
+        fs::read_to_string(&reg_lock_path).unwrap(),
+        expected_reg_lock
+    );
+    let reg_bin_head = scratch.path("reg_bin_head");
+    assert_success(&scratch.tsuzuri(&["build", reg_app_str, "-o", reg_bin_head.to_str().unwrap()]));
+    let reg_run_head = Command::new(&reg_bin_head).output().unwrap();
+    assert_success(&reg_run_head);
+    assert_eq!(String::from_utf8_lossy(&reg_run_head.stdout), "19\n");
 }
