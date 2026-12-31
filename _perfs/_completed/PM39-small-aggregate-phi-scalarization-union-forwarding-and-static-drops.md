@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-F03、FP-F09、FP-F10、FP-F11、FP-F13、FP-M01）・[PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md) |
 | 親 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 担当提案 ID | FP-F03, FP-F09, FP-F10, FP-F11, FP-F13, FP-M01 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（言語意味論・外部 ABI を維持した内部 LLVM IR 出力改善） |
 | 主な影響ファイル | `src/llvm/emitter_expr.rs`, `src/llvm_forward.rs`, `src/llvm_drop_plan.rs`, `src/llvm_frame.rs`, `tests/suite_codegen.rs`, `tests/suite_ownership.rs` |
@@ -58,5 +58,33 @@
 
 ## 受け入れ条件
 
-- [ ] `--emit llvm` の出力検査で、動的サイズ確保を除く全 `alloca` がエントリブロックに配置されている。
-- [ ] `records/*`・`state/*`・早期 `return` を含む所有権テストで `alloca` 数・動的ドロップフラグ数が減少し、`-O0`・`-O3` 双方で全テストが通過する。
+- [x] `--emit llvm` の出力検査で、動的サイズ確保を除く全 `alloca` がエントリブロックに配置されている。
+- [x] `records/*`・`state/*`・早期 `return` を含む所有権テストで `alloca` 数・動的ドロップフラグ数が減少し、`-O0`・`-O3` 双方で全テストが通過する。
+
+## 実装と検証（2026-12-31）
+
+### 実装した内容
+- **Phase 1（FP-M01・FP-F03）**:
+  - `src/llvm/emitter_expr.rs`・`src/llvm_frame.rs`: 32 B 以下・4 リーフ以下・ライブフラグなしの複合型（小レコード・タプル・`UnionLayout::Common` の `Maybe`／`Result`）を対象に、`scalar_phi_paths`／`extract_phi_leaves`／`join_phi_leaves` を追加した。`If` 式の合流点で複合型全体の単一 `phi` ではなく各リーフごとのスカラ `phi` をブロック先頭へまとめて出力し、その後 `insertvalue` で再構築する形へ変更した。
+  - `src/llvm/emitter_expr.rs`・`src/llvm_forward.rs`: コード生成経路の固定サイズ `alloca` がすべて `self.allocas` 経由でエントリブロック先頭へ出力されることを確認し、式一時スロットの分岐合流（`meet_in_slot_tracked`）に `llvm.lifetime.start.p0`／`llvm.lifetime.end.p0` の対を付与した。
+- **Phase 2（FP-F09・FP-F10・FP-F11・FP-F13）**:
+  - `src/llvm_forward.rs`・`src/llvm/emitter_expr.rs`: `stored_payload` を `keeps_in_dest`（所有・大型 `sret` ペイロード双方）およびタグ付き・パディング内タグ・ニッチ表現の単一ペイロード共用体へ拡張し、`value_in_slot`・`can_direct_sret_expr`・借用右辺値一時スロット（`direct_slot_rvalue`）で共用体ペイロード・ネスト複合型リテラル・タプル要素ムーブ（`PairRec { first: a, second: b }`）を直接格納するよう拡張した。128 B 超レコードの部分更新（FP-F13）については既存のインプレース更新（`update_record_slot_in_place`）に加え、`sret` 直接格納と `lifetime` マーカによる一時スロット統合を適用した。
+  - `src/llvm_drop_plan.rs`・`src/llvm/emitter_expr.rs`: 既存の `Planner::repeat`（ループ先頭状態一致）は変更せず、`DropPlanMode::Static`（非デバッグビルド）における式一時スロット（`Owned::temporary` および `release_operands`）の不要な `store zeroinitializer` を `zero_dropped` で一元的に除去した。あわせて `uses_sret()` 関数の早期 `return` で `can_direct_sret_expr` および `free_slot` を直接 `%tz.sret` へ書き込む経路を追加した。
+- **テスト追加**:
+  - `tests/slot_forwarding.rs`: `pm39_small_aggregate_if_phi_scalarization_and_entry_allocas`・`pm39_union_payload_nested_aggregate_and_tuple_forwarding` を追加（IR 検証＋native／wasm32 の `-O0`・`-O3` 実行検証）。
+  - `tests/drop_plan.rs`: `pm39_static_temporary_and_early_return_drops` を追加（一時値ゼロストア除去、部分ムーブ後早期 `return`、`sret` 早期 `return`、`DropPlanMode::Off`／`Static`／`Audit` と native／wasm32 の `-O0`・`-O3` 実行検証）。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen -E 'test(/stack_frames|slot_forwarding|drop_plan|in_place_abi/)'`: 通過
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership -E 'test(/ownership|user_drop|alloc/)'`: 通過
+
+### 変更ファイル
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_frame.rs`
+- `src/llvm_forward.rs`
+- `src/llvm_drop_plan.rs`
+- `tests/slot_forwarding.rs`
+- `tests/drop_plan.rs`
+- `_perfs/_completed/PM39-small-aggregate-phi-scalarization-union-forwarding-and-static-drops.md`

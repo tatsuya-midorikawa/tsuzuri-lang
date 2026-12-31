@@ -998,3 +998,138 @@ test "PM31 stack/spill/slow split views survive PM34 early-free" =
         }
     }
 }
+
+/// PM39 (FP-F11): expression temporaries omit redundant zero-stores in `DropPlanMode::Static`,
+/// and early `return` paths with partial moves or `sret` aggregates drop statically without
+/// dynamic zero-store flags.
+#[test]
+fn pm39_static_temporary_and_early_return_drops() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // 1. Expression temporary (`ref (make_vec n)` and `for x in make_vec n`) dropped on both early
+    //    return and normal exit emits 0 dead zero-stores in Static mode while Off keeps them.
+    let temp_return = "\
+@inline(never)
+def make_vec :: i64 -> Vec<i64> = \\n -> make n
+def f :: bool -> i64 -> i64 = \\c n ->
+    for x in make_vec n do
+        if c then return x
+    Vec.len (ref (make_vec n))";
+    let [off_temp, static_temp] = counts(temp_return);
+    assert!(
+        off_temp.1 > 0,
+        "Off mode should emit zero-stores: {off_temp:?}"
+    );
+    assert_eq!(
+        static_temp.1,
+        0,
+        "Static mode should omit temporary zero-stores: {static_temp:?}\n{}",
+        body(temp_return, false, DropPlanMode::Static)
+    );
+    assert_eq!(static_temp.0, off_temp.0);
+
+    // 2. Partial move before early `return`: drops only the unmoved field on early return and
+    //    drops nothing on normal exit, with 0 zero-stores.
+    let partial_return = "\
+def f :: bool -> own Two -> i64 = \\c t ->
+    let a = sink t.left
+    if c then return a
+    let b = sink t.right
+    a + b";
+    let [off_part, static_part] = counts(partial_return);
+    assert!(
+        off_part.0 > static_part.0,
+        "{off_part:?} vs {static_part:?}"
+    );
+    assert_eq!(static_part, (1, 0), "{static_part:?}");
+
+    // 3. Early `return` of an `sret` aggregate writes directly into `%tz.sret` with 0 local Big slots.
+    let sret_return = "\
+record Big { v: Vec<i64>, pad: [i64; 40] }
+@inline(never)
+def make_big :: i64 -> Big = \\n -> Big { v: make n, pad: FixedArray.init (\\_ -> n) }
+def f :: bool -> i64 -> Big = \\c n ->
+    if c then return make_big n
+    make_big 9";
+    let ir_sret = body(sret_return, false, DropPlanMode::Static);
+    assert!(
+        ir_sret.contains("ptr sret(%tz.record.Main.Big)"),
+        "{ir_sret}"
+    );
+    assert_eq!(
+        ir_sret.matches(" = alloca %tz.record.Main.Big,").count(),
+        0,
+        "early return of sret aggregate should not allocate extra Big slot:\n{ir_sret}"
+    );
+    assert_eq!(
+        zeroes(&ir_sret),
+        0,
+        "expected 0 dead zero-stores:\n{ir_sret}"
+    );
+
+    // 4. Runtime E2E (native + wasm32 at -O0 and -O3) with leak verification.
+    let runtime = format!(
+        "{PRELUDE}\n\
+record Big {{ v: Vec<i64>, pad: [i64; 40] }}\n\
+\n\
+@inline(never)\n\
+def make_big :: i64 -> Big = \\n -> Big {{ v: make n, pad: FixedArray.init (\\_ -> n) }}\n\
+\n\
+@inline(never)\n\
+def temp_ret :: bool -> i64 -> i64 = \\c n -> {{\n\
+    for x in make n do {{\n\
+        if c then return x else ()\n\
+    }};\n\
+    Vec.len (ref (make n))\n\
+}}\n\
+\n\
+@inline(never)\n\
+def part_ret :: bool -> own Two -> i64 = \\c t -> {{\n\
+    let a = sink t.left;\n\
+    if c then return a else ();\n\
+    let b = sink t.right;\n\
+    a + b\n\
+}}\n\
+\n\
+@inline(never)\n\
+def sret_ret :: bool -> i64 -> Big = \\c n -> {{\n\
+    if c then return make_big n else ();\n\
+    make_big 9\n\
+}}\n\
+\n\
+test \"PM39 static temporary and early return drops never leak or double-free\" =\n\
+    let s = Alloc.snapshot ()\n\
+    let t1 = temp_ret true 1\n\
+    let t2 = temp_ret false 2\n\
+    let p1 = part_ret true (Two {{ left: make 1, right: make 2, size: 3 }})\n\
+    let p2 = part_ret false (Two {{ left: make 1, right: make 2, size: 3 }})\n\
+    let b1 = sret_ret true 7\n\
+    let b2 = sret_ret false 8\n\
+    let ok = t1 == 1 && t2 == 1 && p1 == 1 && p2 == 2 && b1.pad[0] == 7 && b2.pad[0] == 9\n\
+    let _ = sink b1.v + sink b2.v\n\
+    let used = Alloc.since s\n\
+    Test.is_true (ok && used.allocs == used.frees)\n"
+    );
+    let module = analyze(&runtime).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    allocator: llvm::Allocator::Counting,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

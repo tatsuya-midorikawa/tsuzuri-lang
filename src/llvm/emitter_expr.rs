@@ -1430,6 +1430,151 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         ))
     }
 
+    /// PM39 (FP-F03 / FP-M01): leaf `(extract/insert index path, llvm type)` descriptors for a
+    /// small non-packed aggregate (`<= 32 B`, `<= 4` leaves, no live flag) whose `If` join should
+    /// emit per-field scalar `phi` instructions rather than a whole-aggregate `phi`.
+    pub(in crate::llvm) fn scalar_phi_paths(&self, ty: &Type) -> Option<Vec<(String, String)>> {
+        fn collect(
+            emitter: &FunctionEmitter<'_, '_>,
+            ty: &Type,
+            prefix: &str,
+            out: &mut Vec<(String, String)>,
+        ) -> bool {
+            let push_path = |prefix: &str, step: &str| {
+                if prefix.is_empty() {
+                    step.to_owned()
+                } else {
+                    format!("{prefix}, {step}")
+                }
+            };
+            let small_agg = storage_layout(ty, emitter.module).0 <= facts::PROMOTED_BYVAL_THRESHOLD
+                && drop_flag(ty, emitter.module).is_none();
+            match ty {
+                Type::Record(id, args)
+                    if small_agg
+                        && emitter.packed_layout(ty).is_none()
+                        && !emitter.module.records[*id].is_layout_opaque()
+                        && emitter.module.records[*id].com_methods_for.is_none()
+                        && layout::packed_c_layout(ty, emitter.module).is_none() =>
+                {
+                    let fields = emitter.module.types().record_fields(*id, args);
+                    if fields.is_empty() || fields.len() > 4 {
+                        return false;
+                    }
+                    for (index, field) in fields.iter().enumerate() {
+                        let step = emitter.record_val_indices(ty, index);
+                        let path = push_path(prefix, &step);
+                        if !collect(emitter, field, &path, out) {
+                            return false;
+                        }
+                    }
+                    true
+                }
+                Type::Tuple(elements)
+                    if small_agg && !elements.is_empty() && elements.len() <= 4 =>
+                {
+                    for (index, element) in elements.iter().enumerate() {
+                        let path = push_path(prefix, &index.to_string());
+                        if !collect(emitter, element, &path, out) {
+                            return false;
+                        }
+                    }
+                    true
+                }
+                Type::Union(..)
+                    if small_agg
+                        && !emitter.module.types().recursive(ty)
+                        && matches!(emitter.union_layout(ty), UnionLayout::Common(_)) =>
+                {
+                    let UnionLayout::Common(payload) = emitter.union_layout(ty) else {
+                        unreachable!()
+                    };
+                    if out.len() >= 4 {
+                        return false;
+                    }
+                    out.push((
+                        push_path(prefix, "0"),
+                        tag_type(ty, emitter.module).to_owned(),
+                    ));
+                    let payload_path = push_path(prefix, "1");
+                    collect(emitter, &payload, &payload_path, out)
+                }
+                _ => {
+                    if prefix.is_empty() || out.len() >= 4 {
+                        return false;
+                    }
+                    out.push((prefix.to_owned(), emitter.ty(ty)));
+                    true
+                }
+            }
+        }
+        if storage_layout(ty, self.module).0 > facts::PROMOTED_BYVAL_THRESHOLD
+            || drop_flag(ty, self.module).is_some()
+        {
+            return None;
+        }
+        let is_aggregate = match ty {
+            Type::Record(..) | Type::Tuple(..) => true,
+            Type::Union(..) => {
+                !self.module.types().recursive(ty)
+                    && matches!(self.union_layout(ty), UnionLayout::Common(_))
+            }
+            _ => false,
+        };
+        if !is_aggregate {
+            return None;
+        }
+        let mut leaves = Vec::new();
+        (collect(self, ty, "", &mut leaves) && !leaves.is_empty() && leaves.len() <= 4)
+            .then_some(leaves)
+    }
+
+    pub(in crate::llvm) fn extract_phi_leaves(
+        &mut self,
+        ty: &Type,
+        value: &str,
+        leaves: &[(String, String)],
+    ) -> Vec<String> {
+        if value == "poison" {
+            return vec!["poison".to_owned(); leaves.len()];
+        }
+        let llvm = self.ty(ty);
+        leaves
+            .iter()
+            .map(|(path, _)| self.value(format!("extractvalue {llvm} {value}, {path}")))
+            .collect()
+    }
+
+    pub(in crate::llvm) fn join_phi_leaves(
+        &mut self,
+        ty: &Type,
+        leaves: &[(String, String)],
+        then_leaves: &[String],
+        then_end: &str,
+        else_leaves: &[String],
+        else_end: &str,
+    ) -> String {
+        // Emit all `phi` instructions grouped at the top of the merge block before any
+        // `insertvalue` instructions.
+        let merged: Vec<String> = leaves
+            .iter()
+            .zip(then_leaves.iter().zip(else_leaves.iter()))
+            .map(|((_, leaf_ty), (then_v, else_v))| {
+                self.value(format!(
+                    "phi {leaf_ty} [ {then_v}, %{then_end} ], [ {else_v}, %{else_end} ]"
+                ))
+            })
+            .collect();
+        let llvm = self.ty(ty);
+        let mut result = "zeroinitializer".to_owned();
+        for ((path, leaf_ty), value) in leaves.iter().zip(&merged) {
+            result = self.value(format!(
+                "insertvalue {llvm} {result}, {leaf_ty} {value}, {path}"
+            ));
+        }
+        result
+    }
+
     /// Scalar/register leaf count for types kept directly as SSA values without stack slots
     /// (PB16, PR17): single-register scalars/references/SIMD, plus non-dropping flat aggregates
     /// (slices `ref [T]` / `ref mut [T..]`, `Rational`, and tuples/records of 1..=4 direct-SSA
@@ -3809,6 +3954,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         .iter()
                         .any(|(_, field)| Self::expr_contains_jump(field))
             }
+            TypedExprKind::Construct {
+                payload: Some(payload),
+                ..
+            } => {
+                self.keeps_slots()
+                    && self.stored_payload(expression).is_some()
+                    && !Self::expr_contains_jump(payload)
+            }
             _ => false,
         }
     }
@@ -4482,12 +4635,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.begin(&dead);
                 } else if self.uses_sret() && self.ensures_target.is_none() {
                     let base = self.temporaries.len();
-                    let returned = self.with_temp_scope(|this| this.expression(value));
-                    self.temporaries.truncate(base);
-                    self.instruction(format!(
-                        "store {} {returned}, ptr %tz.sret",
-                        self.ty(&value.ty)
-                    ));
+                    let result_ty = self.function.signature.result.clone();
+                    if self.can_direct_sret_expr(value, &result_ty) {
+                        self.with_temp_scope(|this| this.emit_expr_into_sret(value, "%tz.sret"));
+                        self.temporaries.truncate(base);
+                    } else if let Some(slot) = self.free_slot(value) {
+                        self.with_temp_scope(|this| {
+                            this.leave_in_slot(value, &slot);
+                            this.copy_slot_bytes(&value.ty, "%tz.sret", &slot);
+                        });
+                        self.temporaries.truncate(base);
+                    } else {
+                        let returned = self.with_temp_scope(|this| this.expression(value));
+                        self.temporaries.truncate(base);
+                        self.instruction(format!(
+                            "store {} {returned}, ptr %tz.sret",
+                            self.ty(&value.ty)
+                        ));
+                    }
                     self.drop_on_jump(0, 0, Some(Exit::Jump(last_use::key(self.current_span))));
                     self.instruction("ret void");
                     let dead = self.label();
@@ -4523,8 +4688,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::If { .. } | TypedExprKind::Match(_)
                 if self.stays_in_slot(&expression.ty) =>
             {
-                let (slot, _) = self.meet_in_slot(expression, false, None);
-                self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)))
+                let (slot, _, temp) = self.meet_in_slot_tracked(expression, false, None);
+                let value = self.value(format!("load {}, ptr {slot}", self.ty(&expression.ty)));
+                if temp {
+                    self.emit_lifetime_end_unsized(&slot);
+                }
+                value
             }
             TypedExprKind::Match(m) => self.match_expression(
                 &m.local,
@@ -4599,6 +4768,31 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     && (self.module.is_explicit_rvalue_borrow(expression, value)
                         || !self.is_place(value))
                 {
+                    if self.try_targets.is_empty()
+                        && !expression.ty.is_descriptor_ref()
+                        && self.direct_slot_rvalue(value)
+                    {
+                        let previous_array =
+                            std::mem::replace(&mut self.array_heap_initializer, false);
+                        let previous_vec = self.vec_max_pushes.take();
+                        let framed = self.reserve_frame(value);
+                        let slot =
+                            self.slot_aligned(&value.ty, storage_layout(&value.ty, self.module).1);
+                        let mut storage = forward::Storage::Whole(forward::Slot::new(slot.clone()));
+                        let frames = self.store(value, &mut storage, framed);
+                        self.vec_max_pushes = previous_vec;
+                        self.array_heap_initializer = previous_array;
+                        if !frames.is_empty() {
+                            self.frame_slots.insert(slot.clone(), frames);
+                        }
+                        if value.ty.needs_drop(&self.module.types()) {
+                            self.scopes
+                                .last_mut()
+                                .unwrap()
+                                .push(Owned::temporary(&slot, &value.ty));
+                        }
+                        return slot;
+                    }
                     let previous_array = std::mem::replace(&mut self.array_heap_initializer, false);
                     let previous_vec = self.vec_max_pushes.take();
                     let (evaluated, frames) = self.frame_value(value);
@@ -4860,6 +5054,22 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 then_branch,
                 else_branch,
             } => {
+                if let Some(leaves) = self.scalar_phi_paths(&expression.ty) {
+                    let ty = &expression.ty;
+                    let [(then_leaves, then_end), (else_leaves, else_end)] =
+                        self.meet_branches(condition, then_branch, else_branch, |this, branch| {
+                            let value = this.expression(branch);
+                            this.extract_phi_leaves(ty, &value, &leaves)
+                        });
+                    return self.join_phi_leaves(
+                        ty,
+                        &leaves,
+                        &then_leaves,
+                        &then_end,
+                        &else_leaves,
+                        &else_end,
+                    );
+                }
                 let [(then_value, then_end), (else_value, else_end)] =
                     self.meet_branches(condition, then_branch, else_branch, |this, branch| {
                         this.expression(branch)
@@ -8028,10 +8238,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 continue;
             }
             self.drop_framed(&ty, &value, &frames);
-            self.instruction(format!(
-                "store {} zeroinitializer, ptr {slot}",
-                self.ty(&ty)
-            ));
+            self.zero_dropped(None, &ty, &slot);
         }
     }
 

@@ -793,10 +793,56 @@ impl FunctionEmitter<'_, '_> {
         if let Some(home) = self.reconstruct_in_dead_slot(expression, Some(taker), at_end) {
             return Some((home, Vec::new()));
         }
+        // PM39 (FP-F09 / FP-F10): construct single-payload unions, nested aggregates, and
+        // tuple-to-record/tuple moves directly into the destination slot without building an
+        // intermediate SSA aggregate.
+        if self.stored_payload(expression).is_some()
+            || (self.stored_by_field(expression) && self.direct_construct_worthwhile(expression))
+        {
+            let framed = self.reserve_frame(expression);
+            let mut storage = Storage::Whole(self.new_slot(&expression.ty));
+            let frames = self.store(expression, &mut storage, framed);
+            let Storage::Whole(slot) = storage else {
+                unreachable!()
+            };
+            return Some((slot.name, frames));
+        }
         branches(expression).then(|| {
             let framed = self.reserve_frame(expression);
             self.meet_in_slot(expression, framed, Some(taker))
         })
+    }
+
+    /// PM39 (FP-F09 / FP-F10): whether constructing `expression` (a record or tuple) field-by-field
+    /// into a destination slot avoids intermediate aggregate copies or SSA `insertvalue`s.
+    pub(super) fn direct_construct_worthwhile(&self, expression: &TypedExpr) -> bool {
+        let has_beneficial_field = |field: &TypedExpr| {
+            self.keeps_in_dest(&field.ty)
+                || self.stored_payload(field).is_some()
+                || self.stores_call(field)
+                || self.call_by_convention(field).is_some()
+                || branches(field)
+                || self.free_slot(field).is_some()
+                || call_specialization::field_root(field)
+                    .is_some_and(|(root, _)| self.moves_bytes(field, root))
+        };
+        match &expression.kind {
+            TypedExprKind::Record(fields) => {
+                fields.iter().any(|(_, field)| has_beneficial_field(field))
+            }
+            TypedExprKind::Tuple(elements) => elements.iter().any(has_beneficial_field),
+            _ => false,
+        }
+    }
+
+    /// PM39 (FP-F09 / FP-F11): whether a borrowed rvalue temporary should be constructed directly
+    /// into its temporary stack slot instead of evaluated as an SSA aggregate and spilled.
+    pub(super) fn direct_slot_rvalue(&self, expression: &TypedExpr) -> bool {
+        self.keeps_in_dest(&expression.ty)
+            && (self.stores_call(expression)
+                || self.stored_payload(expression).is_some()
+                || (self.stored_by_field(expression)
+                    && self.direct_construct_worthwhile(expression)))
     }
 
     /// Evaluates `expression`, in whose value branches meet, through a slot for the local `taker`, if
@@ -808,13 +854,31 @@ impl FunctionEmitter<'_, '_> {
         framed: bool,
         taker: Option<usize>,
     ) -> (String, Vec<Frame>) {
-        let mut storage = Storage::Whole(self.meeting_slot(expression, taker));
+        let (slot, frames, _) = self.meet_in_slot_tracked(expression, framed, taker);
+        (slot, frames)
+    }
+
+    /// Like `meet_in_slot`, also reporting whether a fresh scoped temporary slot was allocated
+    /// (with `llvm.lifetime.start.p0` already emitted so the caller pairs `llvm.lifetime.end.p0`
+    /// right after loading the value, PM39 / FP-M01).
+    pub(super) fn meet_in_slot_tracked(
+        &mut self,
+        expression: &TypedExpr,
+        framed: bool,
+        taker: Option<usize>,
+    ) -> (String, Vec<Frame>, bool) {
+        let slot = self.meeting_slot(expression, taker);
+        let temp = taker.is_none() && !framed && !slot.given;
+        if temp {
+            self.emit_lifetime_start_unsized(&slot.name);
+        }
+        let mut storage = Storage::Whole(slot);
         let frames = self.store(expression, &mut storage, framed);
         let Storage::Whole(slot) = storage else {
             unreachable!()
         };
         self.meeting_slots.remove(&slot.name);
-        (slot.name, frames)
+        (slot.name, frames, temp)
     }
 
     /// A slot for the whole value of `expression`, which the branches write.
@@ -959,7 +1023,7 @@ impl FunctionEmitter<'_, '_> {
         if let Some(source) = self.free_slot(expression)
             && (source == slot.name
                 || self.spot(&source) == self.spot(&slot.name)
-                || self.stays_in_slot(ty))
+                || self.keeps_in_dest(ty))
         {
             self.leave_in_slot(expression, &source);
             if source != slot.name && self.spot(&source) != self.spot(&slot.name) {
@@ -992,14 +1056,19 @@ impl FunctionEmitter<'_, '_> {
                     return self.store_fields(expression, &slot.name, framed);
                 }
                 if let Some((case_id, payload)) = self.stored_payload(expression) {
-                    let area = self.payload_pointer_for_case(ty, &slot.name, case_id);
-                    self.part_spots.insert(
-                        area.clone(),
-                        self.spot(&slot.name).inside(drop_plan::PAYLOAD + case_id),
-                    );
-                    self.store(payload, &mut Storage::Whole(Slot::new(area)), false);
-                    self.store_tag(ty, case_id, &slot.name);
-                    self.moved_slots.remove(&slot.name);
+                    if matches!(self.union_layout(ty), UnionLayout::Niche { .. }) {
+                        self.store(payload, &mut Storage::Whole(slot.clone()), false);
+                        self.moved_slots.remove(&slot.name);
+                    } else {
+                        let area = self.payload_pointer_for_case(ty, &slot.name, case_id);
+                        self.part_spots.insert(
+                            area.clone(),
+                            self.spot(&slot.name).inside(drop_plan::PAYLOAD + case_id),
+                        );
+                        self.store(payload, &mut Storage::Whole(Slot::new(area)), false);
+                        self.store_tag(ty, case_id, &slot.name);
+                        self.moved_slots.remove(&slot.name);
+                    }
                     return Vec::new();
                 }
             }
@@ -1047,7 +1116,8 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// The case and the payload of the union that `expression` constructs, if the payload goes to its
-    /// place in the union directly.
+    /// place in the union directly (PM39 / FP-F09: covers both owned slot-resident payloads and
+    /// large `sret` payloads across tagged, tag-in-padding, and niche-encoded unions).
     pub(super) fn stored_payload<'e>(
         &self,
         expression: &'e TypedExpr,
@@ -1057,10 +1127,18 @@ impl FunctionEmitter<'_, '_> {
                 case_id,
                 payload: Some(payload),
                 ..
-            } if self.stays_in_slot(&expression.ty)
-                && self.stays_in_slot(&payload.ty)
-                && drop_flag(&expression.ty, self.module).is_none() =>
+            } if self.try_targets.is_empty()
+                && self.keeps_in_dest(&expression.ty)
+                && self.keeps_in_dest(&payload.ty)
+                && !self.module.types().recursive(&expression.ty)
+                && drop_flag(&expression.ty, self.module).is_none()
+                && !Self::expr_contains_jump(payload) =>
             {
+                if let UnionLayout::Niche { some, .. } = self.union_layout(&expression.ty)
+                    && *case_id != some
+                {
+                    return None;
+                }
                 Some((*case_id, payload))
             }
             _ => None,
