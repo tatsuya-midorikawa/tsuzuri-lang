@@ -664,3 +664,276 @@ test "1000-element cons-pattern handoff allocates zero times" =
         }
     }
 }
+
+#[test]
+fn ps12_private_list_primitives_are_rejected_in_user_code() {
+    rejects("let v = Vec.of_array [1i64]\nList.__of_vec_move v", "E1022");
+    rejects(
+        "let xs = [|1i64, 2|]\nfor x in List.__rev_scan xs do ()",
+        "E1022",
+    );
+}
+
+#[test]
+fn ps12_list_pipeline_and_rev_fold_fuse_to_zero_allocs_in_ir() {
+    let source = r#"
+def pipeline :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.filter (\v -> (v & 1) == 0) |> List.map (\v -> v * 3 + 1) |> List.fold (\acc v -> acc + v) 0
+
+def map_fold :: ref [|i64|] -> i64 = \xs ->
+    List.map (\v -> v * 3 + 1) xs |> List.fold (\acc v -> acc + v) 0
+
+def map_filter_sum :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.map (\v -> v * 3 + 1) |> List.filter (\v -> v != 0 - 1) |> List.sum
+
+def mapr_foldr :: ref [|string|] -> i64 = \xs ->
+    xs |> List.mapr (\s -> s.length + 1) |> List.foldr (\acc n -> acc + deref n) 0
+
+def rev_fold :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.rev |> List.fold (\acc v -> acc * 31 + v) 0
+
+def to_array_fold :: ref [|i64|] -> i64 = \xs ->
+    List.to_array xs |> Array.fold (\acc v -> acc + v * 3 + 1) 0
+
+export def run_all :: own i64 -> i64 = \n ->
+    let xs = new [|i64|](n, \i -> i)
+    let ws = new [|string|](n, \i -> $"s{i}")
+    pipeline (ref xs) + map_fold (ref xs) + map_filter_sum (ref xs) + mapr_foldr (ref ws) + rev_fold (ref xs) + to_array_fold (ref xs)
+"#;
+    for wasm in [false, true] {
+        let ir = emit_library(source, wasm);
+        for name in [
+            "pipeline",
+            "map_fold",
+            "map_filter_sum",
+            "mapr_foldr",
+            "to_array_fold",
+        ] {
+            let body = definition(&ir, &format!(" @tz.fn.Main.{name}("));
+            assert!(
+                !body.contains("@tz.alloc("),
+                "wasm={wasm} {name} must not allocate:\n{body}"
+            );
+            assert!(
+                !body.contains("@tz.builtin.List.map"),
+                "wasm={wasm} {name} must fuse List.map:\n{body}"
+            );
+            assert!(
+                !body.contains("@tz.builtin.List.to_array"),
+                "wasm={wasm} {name} must fuse List.to_array:\n{body}"
+            );
+        }
+        let rev_body = definition(&ir, " @tz.fn.Main.rev_fold(");
+        assert!(
+            !rev_body.contains("@tz.builtin.List.rev"),
+            "wasm={wasm} rev_fold must fuse List.rev:\n{rev_body}"
+        );
+    }
+    // A31 / PR71 D9: reference-element lists keep borrow-checked `List.map` / `List.mapr` intact.
+    accepts(
+        r#"
+def borrow_map :: ref [|string|] -> i64 = \words ->
+    let refs: [|ref string|] = List.mapr (\w -> w) words
+    List.foldr (\acc r -> acc + (deref r).length) 0 refs
+"#,
+    );
+}
+
+#[test]
+fn ps12_non_copy_of_vec_move_fusion_and_multi_chunk_rev_fold() {
+    let common_defs = r#"
+record Wide { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }
+
+record Tracked { id: i64, drops: Arc<Atomic<i64>> }
+
+instance Drop<Tracked> {
+    fn drop self =
+        let counter = Arc.get (ref self.drops)
+        Atomic.store counter (Atomic.load counter + 1)
+}
+
+def rec build_cons :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
+    if n == 0 then acc else build_cons (n - 1) (List.cons n acc)
+
+def rec build_wide :: own i64 -> own [|Wide|] -> [|Wide|] = \n acc ->
+    if n == 0 then acc
+    else build_wide (n - 1) (List.cons (Wide { a: n, b: n, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0 }) acc)
+
+def rev_hash :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.rev |> List.fold (\acc v -> acc * 31 + v) 0
+
+def rev_hash_materialized :: ref [|i64|] -> i64 = \xs ->
+    let r = List.rev xs
+    let n = r.length
+    let h = List.fold (\acc v -> acc * 31 + v) 0 (ref r)
+    if n >= 0 then h else 0
+
+def rev_early_return :: ref [|Wide|] -> own i64 -> i64 = \xs target ->
+    for w in List.rev xs do
+        if w.a == target then return w.a * 10
+    0 - 1
+
+def pipeline_sum :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.filter (\v -> (v & 1) == 0) |> List.map (\v -> v * 3 + 1) |> List.fold (\acc v -> acc + v) 0
+
+def map_fold_sum :: ref [|i64|] -> i64 = \xs ->
+    List.map (\v -> v * 3 + 1) xs |> List.fold (\acc v -> acc + v) 0
+
+def map_map_strings :: ref [|i64|] -> [|string|] = \xs ->
+    xs |> List.filter (\v -> v > 0) |> List.map (\v -> $"item-{v}")
+
+def mapr_foldr_strings :: ref [|string|] -> i64 = \xs ->
+    xs |> List.mapr (\s -> s.length * 2) |> List.foldr (\acc n -> acc + deref n) 0
+"#;
+    let semantics = format!(
+        r#"{common_defs}
+test "pipelines and mapr/foldr compute exact values with zero leaks" =
+    let xs = new [|i64|](1200, \i -> i + 1)
+    let s1 = Alloc.snapshot ()
+    let r1 = pipeline_sum (ref xs)
+    let r1b = map_fold_sum (ref xs)
+    let d1 = Alloc.since s1
+    let mut exp1 = 0
+    let mut exp1b = 0
+    for v in xs do
+        exp1b = exp1b + v * 3 + 1
+        if (v & 1) == 0 then exp1 = exp1 + v * 3 + 1
+    assert (r1 == exp1 && r1b == exp1b)
+    assert (d1.allocs == d1.frees)
+
+    let words = new [|string|](200, \i -> $"w{{i}}")
+    let s2 = Alloc.snapshot ()
+    let r2 = mapr_foldr_strings (ref words)
+    let d2 = Alloc.since s2
+    let mut exp_len = 0
+    for w in words do exp_len = exp_len + w.length * 2
+    assert (r2 == exp_len)
+    assert (d2.allocs == d2.frees)
+
+test "non-Copy [|string|] and user-Drop records move cleanly without double-drop or leaks" =
+    let empty_in = new [|i64|](20, \i -> 0 - i)
+    let s0 = Alloc.snapshot ()
+    let empty_out = map_map_strings (ref empty_in)
+    assert (empty_out.length == 0)
+    let d0 = Alloc.since s0
+    assert (d0.allocs == d0.frees)
+
+    let nums = new [|i64|](120, \i -> i - 20)
+    let out = map_map_strings (ref nums)
+    assert (out.length == 99)
+    assert (ref out[0] == "item-1")
+    assert (ref out[98] == "item-99")
+
+    let mapped = List.mapi (\i s -> $"{{i}}:{{s}}") (ref [|10, 20, 30|])
+    assert (mapped.length == 3)
+    assert (ref mapped[0] == "0:10" && ref mapped[2] == "2:30")
+
+    let counter = Arc.new (Atomic.create 0)
+    let id_sum =
+        let c_share = Arc.share (ref counter)
+        let tracked = List.mapi (\i _ -> Tracked {{ id: i + 1, drops: Arc.share (ref c_share) }}) (ref [|0, 0, 0, 0, 0|])
+        assert (Atomic.load (Arc.get (ref counter)) == 0)
+        List.foldr (\acc t -> acc + t.id) 0 (ref tracked)
+    assert (id_sum == 15)
+    assert (Atomic.load (Arc.get (ref counter)) == 5)
+
+test "rev |> fold matches materialized List.rev on empty, single-chunk, multi-chunk, and >64-chunk lists" =
+    let empty: [|i64|] = [||]
+    assert (rev_hash (ref empty) == 0)
+
+    let single = new [|i64|](1200, \i -> i + 1)
+    let h1 = rev_hash (ref single)
+    assert (h1 == rev_hash_materialized (ref single))
+
+    let multi = build_cons 1500 [||]
+    let h2 = rev_hash (ref multi)
+    assert (h2 == rev_hash_materialized (ref multi))
+
+    let wide = build_wide 35000 [||]
+    let s3 = Alloc.snapshot ()
+    let mut sum = 0
+    for w in List.rev (ref wide) do sum = sum + w.a
+    let early = rev_early_return (ref wide) 12345
+    let d3 = Alloc.since s3
+    assert (sum == 35000 * 35001 / 2)
+    assert (early == 123450)
+    assert (d3.allocs == d3.frees)
+"#
+    );
+    let fused_allocs = format!(
+        r#"{common_defs}
+test "fused pipelines and rev |> fold perform zero heap allocations at -O3" =
+    let xs = new [|i64|](1200, \i -> i + 1)
+    let s1 = Alloc.snapshot ()
+    let r1 = pipeline_sum (ref xs)
+    let d1 = Alloc.since s1
+    assert (r1 == 1082400 && d1.allocs == 0 && d1.frees == 0)
+
+    let s2 = Alloc.snapshot ()
+    let r2 = map_fold_sum (ref xs)
+    let d2 = Alloc.since s2
+    assert (r2 == 2163000 && d2.allocs == 0 && d2.frees == 0)
+
+    let words = new [|string|](200, \i -> $"w{{i}}")
+    let s3 = Alloc.snapshot ()
+    let r3 = mapr_foldr_strings (ref words)
+    let d3 = Alloc.since s3
+    assert (r3 > 0 && d3.allocs == 0 && d3.frees == 0)
+
+    let multi = build_cons 1500 [||]
+    let s4 = Alloc.snapshot ()
+    let h1 = rev_hash (ref xs)
+    let h2 = rev_hash (ref multi)
+    let d4 = Alloc.since s4
+    assert (h1 == rev_hash_materialized (ref xs) && h2 == rev_hash_materialized (ref multi))
+    assert (d4.allocs == 0 && d4.frees == 0)
+"#
+    );
+
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let sem_module =
+        analyze(&semantics).unwrap_or_else(|e| panic!("{semantics}\n{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &sem_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3);
+            for res in &report.results {
+                assert!(
+                    res.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    res.case.name,
+                    res.failure,
+                    res.output
+                );
+            }
+        }
+    }
+
+    let alloc_module = analyze(&fused_allocs)
+        .unwrap_or_else(|e| panic!("{fused_allocs}\n{}: {}", e.code, e.message));
+    let report = run_tests(
+        &alloc_module,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("Native -O3: {}", e.message));
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "Native -O3 {}: {:?}\n{}",
+        report.results[0].case.name,
+        report.results[0].failure,
+        report.results[0].output
+    );
+}

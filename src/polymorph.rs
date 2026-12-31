@@ -3263,6 +3263,15 @@ impl Checker<'_> {
                 span,
             ));
         }
+        if matches!(builtin, Builtin::ListOfVecMove | Builtin::ListRevScan)
+            && self.names.origin(self.module) != ModuleOrigin::Std
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::PrivateStdPrimitive,
+                "internal List chunk primitives are private to the standard library",
+                span,
+            ));
+        }
         if matches!(
             builtin,
             Builtin::VecInsertAt | Builtin::VecRemoveAt | Builtin::VecSplitOff | Builtin::VecAppend
