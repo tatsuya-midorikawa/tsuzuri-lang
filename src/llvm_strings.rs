@@ -816,22 +816,26 @@ impl FunctionEmitter<'_, '_> {
         Some(self.emit_streaming_string_join(sep, peeled))
     }
 
-    /// Extracts `(sep, parts)` from either a flat 2-argument call `join(sep, parts)` or a curried
-    /// 2-step call `(join(sep))(parts)`.
+    /// Extracts `(sep, parts)` from `join(sep, parts)`, `(join(sep))(parts)`, or `concat(parts)`
+    /// (where `sep` is `None`, representing the empty separator `""`).
     fn extract_string_join_call_args<'e>(
         &self,
         callee: &'e TypedExpr,
         arguments: &'e [TypedExpr],
-    ) -> Option<(&'e TypedExpr, &'e TypedExpr)> {
+    ) -> Option<(Option<&'e TypedExpr>, &'e TypedExpr)> {
         if arguments.len() == 2 && self.is_string_join_callee(callee) {
-            return Some((&arguments[0], &arguments[1]));
+            return Some((Some(&arguments[0]), &arguments[1]));
         }
-        if arguments.len() == 1
-            && let TypedExprKind::Call(inner_callee, inner_args) = &callee.kind
-            && inner_args.len() == 1
-            && self.is_string_join_callee(inner_callee)
-        {
-            return Some((&inner_args[0], &arguments[0]));
+        if arguments.len() == 1 {
+            if self.is_string_concat_callee(callee) {
+                return Some((None, &arguments[0]));
+            }
+            if let TypedExprKind::Call(inner_callee, inner_args) = &callee.kind
+                && inner_args.len() == 1
+                && self.is_string_join_callee(inner_callee)
+            {
+                return Some((Some(&inner_args[0]), &arguments[0]));
+            }
         }
         None
     }
@@ -841,19 +845,22 @@ impl FunctionEmitter<'_, '_> {
         parts: &TypedExpr,
         callee: &TypedExpr,
     ) -> Option<String> {
-        let TypedExprKind::Call(inner, partial) = &callee.kind else {
+        let sep = if self.is_string_concat_callee(callee) {
+            None
+        } else if let TypedExprKind::Call(inner, partial) = &callee.kind
+            && partial.len() == 1
+            && self.is_string_join_callee(inner)
+        {
+            Some(&partial[0])
+        } else {
             return None;
         };
-        if partial.len() != 1 || !self.is_string_join_callee(inner) {
-            return None;
-        }
-        let sep = &partial[0];
         if let TypedExprKind::Local(parts_id) = Self::peel_ref_operand(parts).kind
             && let Some(deferred) = self.deferred_joins.remove(&parts_id)
         {
             return Some(self.emit_streaming_string_join(sep, &deferred.producer_expr));
         }
-        if !self.can_stream_string_join() || !self.is_pure_join_defer_expr(sep) {
+        if !self.can_stream_string_join() || sep.is_some_and(|s| !self.is_pure_join_defer_expr(s)) {
             return None;
         }
         let peeled = Self::peel_ref_operand(parts);
@@ -872,45 +879,13 @@ impl FunctionEmitter<'_, '_> {
     /// 2-parameter wrapper function whose body is `String.__join p0 p1` (such as `std/String.tz`'s
     /// `String.join`).
     fn is_string_join_callee(&self, callee: &TypedExpr) -> bool {
-        if crate::kg::sites::called_builtin(self.module, callee) == Some(Builtin::StringJoin) {
-            return true;
-        }
-        let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind else {
-            return false;
-        };
-        let func = &self.module.functions[*id];
-        if func.parameters.len() != 2 {
-            return false;
-        }
-        let p0 = func.parameters[0].id;
-        let p1 = func.parameters[1].id;
-        let mut body = &func.body;
-        while let TypedExprKind::Block { bindings, result } = &body.kind
-            && bindings.is_empty()
-        {
-            body = result.as_ref();
-        }
-        let (inner_callee, arg0, arg1) = match &body.kind {
-            TypedExprKind::Call(inner, args) if args.len() == 2 => {
-                (inner.as_ref(), &args[0], &args[1])
-            }
-            TypedExprKind::Call(outer_callee, outer_args)
-                if outer_args.len() == 1
-                    && matches!(
-                        &outer_callee.kind,
-                        TypedExprKind::Call(_, inner_args) if inner_args.len() == 1
-                    ) =>
-            {
-                let TypedExprKind::Call(inner, inner_args) = &outer_callee.kind else {
-                    unreachable!()
-                };
-                (inner.as_ref(), &inner_args[0], &outer_args[0])
-            }
-            _ => return false,
-        };
-        crate::kg::sites::called_builtin(self.module, inner_callee) == Some(Builtin::StringJoin)
-            && matches!(Self::peel_ref_operand(arg0).kind, TypedExprKind::Local(id) if id == p0)
-            && matches!(Self::peel_ref_operand(arg1).kind, TypedExprKind::Local(id) if id == p1)
+        fusion_law::is_string_join_fn(callee, self.module)
+    }
+
+    /// PS11 (FP-K11): recognizes a thin 1-parameter wrapper whose body joins `p0` with an empty
+    /// string separator (such as `std/String.tz`'s `String.concat`: `let empty = ""; join empty p0`).
+    fn is_string_concat_callee(&self, callee: &TypedExpr) -> bool {
+        fusion_law::is_string_concat_fn(callee, self.module)
     }
 
     /// Extracts a streaming `[string]` comprehension producer (`NewArray(n, init)` or a 2-param
@@ -1001,8 +976,10 @@ impl FunctionEmitter<'_, '_> {
             TypedExprKind::Call(callee, args) => {
                 if let Some((sep, parts)) = self.extract_string_join_call_args(callee, args) {
                     return matches!(Self::peel_ref_operand(parts).kind, TypedExprKind::Local(id) if id == target_id)
-                        && Self::count_local_mentions(target_id, &[sep]) == 0
-                        && self.is_pure_join_defer_expr(sep);
+                        && sep.is_none_or(|s| {
+                            Self::count_local_mentions(target_id, &[s]) == 0
+                                && self.is_pure_join_defer_expr(s)
+                        });
                 }
                 if Self::count_local_mentions(target_id, &[callee]) != 0 {
                     return false;
@@ -1024,6 +1001,11 @@ impl FunctionEmitter<'_, '_> {
                 false
             }
             TypedExprKind::Binary(BinaryOp::Pipe, parts, callee) => {
+                if self.is_string_concat_callee(callee)
+                    && matches!(Self::peel_ref_operand(parts).kind, TypedExprKind::Local(id) if id == target_id)
+                {
+                    return true;
+                }
                 if let TypedExprKind::Call(inner, partial) = &callee.kind
                     && partial.len() == 1
                     && self.is_string_join_callee(inner)
@@ -1455,12 +1437,13 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
-    /// PM30: fuses a single-use `[string]` comprehension producer (`NewArray(n, init)` / `Array.init`
-    /// / `Array.map` / `mapi` / `mapr`) directly into a single growable Latin-1/UTF-16 output
-    /// buffer, eliminating the intermediate `[string]` array and per-element heap strings.
+    /// PM30 / PS11 (FP-K11): fuses a single-use `[string]` comprehension producer (`NewArray(n,
+    /// init)` / `Array.init` / `Array.map` / `mapi` / `mapr`) directly into a single growable
+    /// Latin-1/UTF-16 output buffer for `String.join` or `String.concat` (`sep_arg == None`),
+    /// eliminating the intermediate `[string]` array and per-element heap strings.
     fn emit_streaming_string_join(
         &mut self,
-        sep_arg: &TypedExpr,
+        sep_arg: Option<&TypedExpr>,
         producer_expr: &TypedExpr,
     ) -> String {
         let (leading, length_expr, init_expr) = self
@@ -1471,7 +1454,13 @@ impl FunctionEmitter<'_, '_> {
         let init_expr = init_expr.clone();
 
         self.scopes.push(Vec::new());
-        let sep_slot = self.materialize_split_ref_to_scope_slot(sep_arg);
+        let sep_slot = if let Some(sep) = sep_arg {
+            self.materialize_split_ref_to_scope_slot(sep)
+        } else {
+            let slot = self.slot(&Type::String);
+            self.instruction(format!("store %tz.string zeroinitializer, ptr {slot}"));
+            slot
+        };
 
         let created_virtual = if leading_owned.is_empty() {
             Vec::new()

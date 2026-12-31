@@ -2400,7 +2400,7 @@ fn incoming(hits: &[(String, String)]) -> String {
 }
 
 /// The index of the case `name` of the `Maybe` that a search returns.
-fn maybe_case(module: &CheckedModule, result: &Type, name: &str) -> usize {
+pub(in crate::llvm) fn maybe_case(module: &CheckedModule, result: &Type, name: &str) -> usize {
     let Type::Union(id, _) = result else {
         unreachable!("a search returns Maybe<i64>")
     };
