@@ -1523,6 +1523,7 @@ mod tests {
             scope: None,
             target: crate::target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         };
         let user = ModuleOrigin::User;
         // No tag: the check runs no collection.

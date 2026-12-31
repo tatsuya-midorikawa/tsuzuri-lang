@@ -42,6 +42,10 @@ const MAX_DIRECTORIES: usize = 1024;
 const MAX_PATH_BYTES: usize = 1024;
 const MAGIC: &[u8; 8] = b"TZLIB\0\0\x01";
 const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION_2: u32 = 2;
+const MAX_SECTIONS: usize = 16;
+const SECTION_AST: u32 = 1;
+const SECTION_SUMMARY: u32 = 2;
 const HEADER_BYTES: usize = 8 + 4 + 32 + 4;
 const CHECKSUM_BYTES: usize = 32;
 const MANIFEST: &str = "Tsuzuri.toml";
@@ -164,7 +168,7 @@ pub fn package(project: &crate::driver::Project) -> Result<Vec<u8>, Diagnostic> 
             files.insert(path, source.text.clone());
         }
     }
-    Archive::encode(&files)
+    Archive::encode_packaged(&files)
 }
 
 /// The text of the file at `path` when the path is that of a `.tzlib` followed by a path inside
@@ -192,6 +196,12 @@ pub struct Archive {
     pub content_sha256: String,
     /// `Tsuzuri.toml` and the sources by `/`-separated path, with LF line endings.
     pub files: BTreeMap<String, String>,
+    /// Pre-parsed `syntax_codec` (`Mode::Full`) bytes for `.tz`/`.tt`/`.tc` sources when present
+    /// in a format 2 `.tzlib` with matching `FRONTEND_FORMAT` (E43).
+    pub(crate) preparsed: BTreeMap<String, Vec<u8>>,
+    /// Deterministic syntactic function reachability summary when present in a format 2 `.tzlib`
+    /// with matching `TZLIB_SUMMARY_FORMAT` (E43).
+    pub(crate) summary: Option<crate::package_summary::TzlibSummary>,
 }
 
 /// Why files cannot be a `.tzlib`: the kind is `TzlibTooLarge` for a limit and `TzlibInvalid`
@@ -383,23 +393,103 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn normalize_and_check(
+    files: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let files: BTreeMap<String, String> = files
+        .iter()
+        .map(|(path, text)| (path.clone(), text.replace("\r\n", "\n")))
+        .collect();
+    check_files(&files).map_err(|(kind, detail)| {
+        Diagnostic::of(
+            kind,
+            format!("the package cannot be a .tzlib: {detail}"),
+            Span::default(),
+        )
+    })?;
+    Ok(files)
+}
+
+fn write_source_layer(bytes: &mut Vec<u8>, version: u32, files: &BTreeMap<String, String>) {
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(&crate::package::content_digest(files));
+    bytes.extend_from_slice(&(files.len() as u32).to_le_bytes());
+    let mut offset = 0u64;
+    for (path, text) in files {
+        bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(path.as_bytes());
+        bytes.extend_from_slice(&offset.to_le_bytes());
+        bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
+        offset += text.len() as u64;
+    }
+    for text in files.values() {
+        bytes.extend_from_slice(text.as_bytes());
+    }
+}
+
+fn encode_ast_section(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    for (path, ast) in entries {
+        out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+        out.extend_from_slice(&(ast.len() as u64).to_le_bytes());
+        out.extend_from_slice(ast);
+    }
+    out
+}
+
+fn decode_ast_section(
+    data: &[u8],
+    files: &BTreeMap<String, String>,
+) -> Option<BTreeMap<String, Vec<u8>>> {
+    let mut reader = Reader {
+        bytes: data,
+        position: 0,
+    };
+    let count = reader.u32()? as usize;
+    if count > files.len() {
+        return None;
+    }
+    let mut out = BTreeMap::new();
+    let mut last_path: Option<String> = None;
+    for _ in 0..count {
+        let path_len = reader.u32()? as usize;
+        if path_len == 0 || path_len > MAX_PATH_BYTES {
+            return None;
+        }
+        let path = std::str::from_utf8(reader.take(path_len)?).ok()?.to_owned();
+        if last_path
+            .as_deref()
+            .is_some_and(|prev| path.as_str() <= prev)
+        {
+            return None;
+        }
+        let source_text = files.get(&path)?;
+        crate::driver::source_kind(Path::new(&path))?;
+        let ast_len = usize::try_from(reader.u64()?).ok()?;
+        let ast = reader.take(ast_len)?.to_vec();
+        let reparsed =
+            crate::parser::parse_with_source_all(source_text, 0, crate::syntax::Edition::LATEST)
+                .ok()?;
+        let expected =
+            crate::syntax_codec::encode(&reparsed, 0, crate::syntax_codec::Mode::Full).ok()?;
+        if ast != expected {
+            return None;
+        }
+        last_path = Some(path.clone());
+        out.insert(path, ast);
+    }
+    (reader.position == data.len()).then_some(out)
+}
+
 impl Archive {
-    /// The `.tzlib` of `files`, which are `Tsuzuri.toml` and the sources by `/`-separated path.
-    /// CRLF line endings become LF first, so the bytes do not depend on the host that wrote the
-    /// files.
+    /// The format 1 `.tzlib` of `files`, which are `Tsuzuri.toml` and the sources by `/`-separated
+    /// path. CRLF line endings become LF first, so the bytes do not depend on the host that wrote
+    /// the files.
     pub fn encode(files: &BTreeMap<String, String>) -> Result<Vec<u8>, Diagnostic> {
-        let files: BTreeMap<String, String> = files
-            .iter()
-            .map(|(path, text)| (path.clone(), text.replace("\r\n", "\n")))
-            .collect();
-        let refuse = |(kind, detail): Refusal| {
-            Diagnostic::of(
-                kind,
-                format!("the package cannot be a .tzlib: {detail}"),
-                Span::default(),
-            )
-        };
-        check_files(&files).map_err(refuse)?;
+        let files = normalize_and_check(files)?;
         let size = HEADER_BYTES
             + files
                 .iter()
@@ -407,25 +497,108 @@ impl Archive {
                 .sum::<usize>()
             + CHECKSUM_BYTES;
         if size > MAX_ARCHIVE_BYTES {
-            return Err(refuse(too_large(format!(
-                "a .tzlib has at most {MAX_ARCHIVE_BYTES} bytes"
-            ))));
+            return Err(Diagnostic::of(
+                DiagnosticKind::TzlibTooLarge,
+                format!(
+                    "the package cannot be a .tzlib: a .tzlib has at most {MAX_ARCHIVE_BYTES} bytes"
+                ),
+                Span::default(),
+            ));
         }
         let mut bytes = Vec::with_capacity(size);
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
-        bytes.extend_from_slice(&crate::package::content_digest(&files));
-        bytes.extend_from_slice(&(files.len() as u32).to_le_bytes());
-        let mut offset = 0u64;
-        for (path, text) in &files {
-            bytes.extend_from_slice(&(path.len() as u32).to_le_bytes());
-            bytes.extend_from_slice(path.as_bytes());
-            bytes.extend_from_slice(&offset.to_le_bytes());
-            bytes.extend_from_slice(&(text.len() as u64).to_le_bytes());
-            offset += text.len() as u64;
+        write_source_layer(&mut bytes, FORMAT_VERSION, &files);
+        let mut hash = Sha256::new();
+        hash.update(&bytes);
+        bytes.extend_from_slice(&hash.finalize());
+        Ok(bytes)
+    }
+
+    /// The format 2 `.tzlib` of `files` (`--emit tzlib`, E43): the same LF-normalized source layer
+    /// and `content_sha256` as [`Archive::encode`], followed by deterministic host-independent
+    /// optional sections (`SECTION_AST` and `SECTION_SUMMARY`).
+    pub fn encode_packaged(files: &BTreeMap<String, String>) -> Result<Vec<u8>, Diagnostic> {
+        let files = normalize_and_check(files)?;
+        let source_layer_size = HEADER_BYTES
+            + files
+                .iter()
+                .map(|(path, text)| 4 + path.len() + 16 + text.len())
+                .sum::<usize>();
+        let min_size = source_layer_size + 4 + CHECKSUM_BYTES;
+        if min_size > MAX_ARCHIVE_BYTES {
+            return Err(Diagnostic::of(
+                DiagnosticKind::TzlibTooLarge,
+                format!(
+                    "the package cannot be a .tzlib: a .tzlib has at most {MAX_ARCHIVE_BYTES} bytes"
+                ),
+                Span::default(),
+            ));
         }
-        for text in files.values() {
-            bytes.extend_from_slice(text.as_bytes());
+        let mut parsed_sources: Vec<(&str, &str, crate::syntax::Program)> = Vec::new();
+        let mut all_parsed = true;
+        for (path, text) in &files {
+            if crate::driver::source_kind(Path::new(path)).is_none() {
+                continue;
+            }
+            match crate::parser::parse_with_source_all(text, 0, crate::syntax::Edition::LATEST) {
+                Ok(program) => parsed_sources.push((path.as_str(), text.as_str(), program)),
+                Err(_) => {
+                    all_parsed = false;
+                    break;
+                }
+            }
+        }
+        let mut sections: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+        if all_parsed {
+            let mut ast_entries: Vec<(&str, Vec<u8>)> = Vec::with_capacity(parsed_sources.len());
+            let mut all_encoded = true;
+            for (path, _, program) in &parsed_sources {
+                match crate::syntax_codec::encode(program, 0, crate::syntax_codec::Mode::Full) {
+                    Ok(encoded) => ast_entries.push((*path, encoded)),
+                    Err(_) => {
+                        all_encoded = false;
+                        break;
+                    }
+                }
+            }
+            if all_encoded {
+                sections.push((
+                    SECTION_AST,
+                    crate::frontend_cache::FRONTEND_FORMAT,
+                    encode_ast_section(&ast_entries),
+                ));
+            }
+            for (path, _, program) in &mut parsed_sources {
+                program.source_kind = crate::driver::source_kind(Path::new(*path));
+            }
+            let summary_inputs: Vec<(&str, &str, &crate::syntax::Program)> = parsed_sources
+                .iter()
+                .map(|(path, text, program)| (*path, *text, program))
+                .collect();
+            let summary = crate::package_summary::TzlibSummary::build(&summary_inputs);
+            sections.push((
+                SECTION_SUMMARY,
+                crate::package_summary::TZLIB_SUMMARY_FORMAT,
+                summary.encode(),
+            ));
+        }
+        let section_wire_len = |section: &(u32, u32, Vec<u8>)| 4 + 4 + 8 + section.2.len();
+        let total_with_all = min_size + sections.iter().map(section_wire_len).sum::<usize>();
+        if total_with_all > MAX_ARCHIVE_BYTES {
+            // Drop the larger AST section first if optional sections would push over 64 MiB.
+            sections.retain(|(tag, _, _)| *tag != SECTION_AST);
+            if min_size + sections.iter().map(section_wire_len).sum::<usize>() > MAX_ARCHIVE_BYTES {
+                sections.clear();
+            }
+        }
+        let total_size = min_size + sections.iter().map(section_wire_len).sum::<usize>();
+        let mut bytes = Vec::with_capacity(total_size);
+        write_source_layer(&mut bytes, FORMAT_VERSION_2, &files);
+        bytes.extend_from_slice(&(sections.len() as u32).to_le_bytes());
+        for (tag, codec_version, data) in &sections {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&codec_version.to_le_bytes());
+            bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(data);
         }
         let mut hash = Sha256::new();
         hash.update(&bytes);
@@ -478,9 +651,9 @@ impl Archive {
         };
         let truncated = || refuse(invalid("the table of contents is truncated"));
         let version = reader.u32().ok_or_else(truncated)?;
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != FORMAT_VERSION_2 {
             return Err(refuse(invalid(format!(
-                "format version {version} is not supported; this compiler reads version {FORMAT_VERSION}"
+                "format version {version} is not supported; this compiler reads versions {FORMAT_VERSION} and {FORMAT_VERSION_2}"
             ))));
         }
         let mut hash = Sha256::new();
@@ -539,17 +712,78 @@ impl Archive {
             files.insert(path.to_owned(), text.to_owned());
             end = next;
         }
-        if end != payload.len() as u64 {
-            return Err(refuse(invalid("bytes follow the last file")));
+        let mut raw_sections: Vec<(u32, u32, &[u8])> = Vec::new();
+        if version == FORMAT_VERSION {
+            if end != payload.len() as u64 {
+                return Err(refuse(invalid("bytes follow the last file")));
+            }
+        } else {
+            reader.position += end as usize;
+            let section_count = reader
+                .u32()
+                .ok_or_else(|| refuse(invalid("the optional section table is truncated")))?
+                as usize;
+            if section_count > MAX_SECTIONS {
+                return Err(refuse(invalid(format!(
+                    "a .tzlib holds at most {MAX_SECTIONS} optional sections"
+                ))));
+            }
+            let mut last_tag: Option<u32> = None;
+            for _ in 0..section_count {
+                let tag = reader
+                    .u32()
+                    .ok_or_else(|| refuse(invalid("an optional section header is truncated")))?;
+                if last_tag.is_some_and(|prev| tag <= prev) {
+                    return Err(refuse(invalid(
+                        "optional section tags are not strictly ascending",
+                    )));
+                }
+                last_tag = Some(tag);
+                let codec_version = reader
+                    .u32()
+                    .ok_or_else(|| refuse(invalid("an optional section header is truncated")))?;
+                let byte_len = reader
+                    .u64()
+                    .ok_or_else(|| refuse(invalid("an optional section header is truncated")))?;
+                let byte_len = usize::try_from(byte_len).map_err(|_| {
+                    refuse(invalid("an optional section length exceeds the archive"))
+                })?;
+                let data = reader
+                    .take(byte_len)
+                    .ok_or_else(|| refuse(invalid("an optional section is truncated")))?;
+                raw_sections.push((tag, codec_version, data));
+            }
+            if reader.position != body.len() {
+                return Err(refuse(invalid("bytes follow the last optional section")));
+            }
         }
         check_files(&files).map_err(refuse)?;
         let digest = crate::package::content_digest(&files);
         if digest != content {
             return Err(mismatch("content"));
         }
+        let mut preparsed = BTreeMap::new();
+        let mut summary = None;
+        for (tag, codec_version, data) in raw_sections {
+            match tag {
+                SECTION_AST if codec_version == crate::frontend_cache::FRONTEND_FORMAT => {
+                    if let Some(decoded) = decode_ast_section(data, &files) {
+                        preparsed = decoded;
+                    }
+                }
+                SECTION_SUMMARY
+                    if codec_version == crate::package_summary::TZLIB_SUMMARY_FORMAT =>
+                {
+                    summary = crate::package_summary::TzlibSummary::decode(data);
+                }
+                _ => {}
+            }
+        }
         Ok(Self {
             content_sha256: hex(&digest),
             files,
+            preparsed,
+            summary,
         })
     }
 
@@ -1230,10 +1464,201 @@ mod tests {
         let other = Archive {
             content_sha256: "0".repeat(64),
             files: archive.files.clone(),
+            preparsed: BTreeMap::new(),
+            summary: None,
         };
         other.materialize_in_store(&store).unwrap_err();
         assert!(!store.join("tzlib").join(&other.content_sha256).exists());
         assert_eq!(entries(&store.join("tzlib")), 1);
         assert_eq!(entries(&store), 1);
+    }
+
+    fn format2_with_sections(entries: &[(&str, &str)], sections: &[(u32, u32, &[u8])]) -> Vec<u8> {
+        let map = files(entries);
+        let mut bytes = Vec::new();
+        write_source_layer(&mut bytes, FORMAT_VERSION_2, &map);
+        bytes.extend_from_slice(&(sections.len() as u32).to_le_bytes());
+        for &(tag, codec_version, data) in sections {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&codec_version.to_le_bytes());
+            bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(data);
+        }
+        let mut hash = Sha256::new();
+        hash.update(&bytes);
+        bytes.extend_from_slice(&hash.finalize());
+        bytes
+    }
+
+    #[test]
+    fn format_2_roundtrips_preparsed_and_summary_and_matches_crlf_and_lf() {
+        let lf = files(&[
+            ("Tsuzuri.toml", GEOMETRY),
+            (
+                "Point.tz",
+                "def used :: i64 -> i64 = \\x -> x + 1\ndef unused :: i64 -> i64 = \\x -> x * 2\n",
+            ),
+            (
+                "Shapes/Area.tt",
+                "class Area<'a> {\n    def area :: ref 'a -> i64\n}\n",
+            ),
+        ]);
+        let crlf: BTreeMap<String, String> = lf
+            .iter()
+            .map(|(path, text)| (path.clone(), text.replace('\n', "\r\n")))
+            .collect();
+        let format1 = Archive::encode(&lf).unwrap();
+        let format2 = Archive::encode_packaged(&lf).unwrap();
+        assert_eq!(Archive::encode_packaged(&crlf).unwrap(), format2);
+        assert_eq!(&format2[..8], MAGIC);
+        assert_eq!(format2[8..12], FORMAT_VERSION_2.to_le_bytes());
+
+        let decoded1 = Archive::decode(&format1, Span::default()).unwrap();
+        let decoded2 = Archive::decode(&format2, Span::default()).unwrap();
+        assert_eq!(decoded2.content_sha256, decoded1.content_sha256);
+        assert_eq!(decoded2.files, decoded1.files);
+        assert!(decoded1.preparsed.is_empty());
+        assert!(decoded1.summary.is_none());
+        assert_eq!(decoded2.preparsed.len(), 2);
+        for (path, ast_bytes) in &decoded2.preparsed {
+            let program = crate::syntax_codec::decode(ast_bytes, 0).expect(path);
+            let reparsed = crate::parser::parse_with_source_all(
+                &decoded2.files[path],
+                0,
+                crate::syntax::Edition::LATEST,
+            )
+            .expect(path);
+            assert_eq!(
+                crate::syntax_codec::encode(&program, 0, crate::syntax_codec::Mode::Full).unwrap(),
+                crate::syntax_codec::encode(&reparsed, 0, crate::syntax_codec::Mode::Full).unwrap(),
+                "{path}"
+            );
+        }
+        let summary = decoded2.summary.as_ref().expect("summary section present");
+        let point_idx = summary.source_index("Point.tz").expect("Point.tz summary");
+        let fn_names: Vec<&str> = summary.sources[point_idx]
+            .functions
+            .iter()
+            .map(|f| summary.words[f.name as usize].as_str())
+            .collect();
+        assert_eq!(fn_names, ["used", "unused"]);
+    }
+
+    #[test]
+    fn format_2_skips_unknown_tags_and_mismatched_codec_versions() {
+        let entries = [("Point.tz", POINT), ("Tsuzuri.toml", GEOMETRY)];
+        let expected_sha =
+            Archive::decode(&Archive::encode(&files(&entries)).unwrap(), Span::default())
+                .unwrap()
+                .content_sha256;
+
+        // Unknown tags and future codec versions fall back cleanly to the source layer.
+        let future = format2_with_sections(
+            &entries,
+            &[
+                (
+                    SECTION_AST,
+                    crate::frontend_cache::FRONTEND_FORMAT.wrapping_add(1),
+                    b"future-ast-bytes",
+                ),
+                (
+                    SECTION_SUMMARY,
+                    crate::package_summary::TZLIB_SUMMARY_FORMAT.wrapping_add(1),
+                    b"future-summary-bytes",
+                ),
+                (99, 1, b"unknown-future-section"),
+            ],
+        );
+        let decoded = Archive::decode(&future, Span::default()).unwrap();
+        assert_eq!(decoded.content_sha256, expected_sha);
+        assert_eq!(decoded.files, files(&entries));
+        assert!(decoded.preparsed.is_empty());
+        assert!(decoded.summary.is_none());
+
+        // Zero sections is also valid format 2.
+        let empty = format2_with_sections(&entries, &[]);
+        let decoded_empty = Archive::decode(&empty, Span::default()).unwrap();
+        assert_eq!(decoded_empty.content_sha256, expected_sha);
+        assert!(decoded_empty.preparsed.is_empty());
+        assert!(decoded_empty.summary.is_none());
+
+        // A tampered SECTION_AST whose encoded AST does not match the source text is discarded.
+        let forged_prog = crate::parser::parse_with_source_all(
+            "def value :: i64\nfn value = 999\n",
+            0,
+            crate::syntax::Edition::LATEST,
+        )
+        .unwrap();
+        let forged_ast =
+            crate::syntax_codec::encode(&forged_prog, 0, crate::syntax_codec::Mode::Full).unwrap();
+        let forged_section = encode_ast_section(&[("Point.tz", forged_ast)]);
+        let forged_archive = format2_with_sections(
+            &entries,
+            &[(
+                SECTION_AST,
+                crate::frontend_cache::FRONTEND_FORMAT,
+                &forged_section,
+            )],
+        );
+        let decoded_forged = Archive::decode(&forged_archive, Span::default()).unwrap();
+        assert_eq!(decoded_forged.content_sha256, expected_sha);
+        assert!(decoded_forged.preparsed.is_empty());
+    }
+
+    #[test]
+    fn format_2_rejects_corrupted_bits_and_invalid_section_framing() {
+        let entries = [("Point.tz", POINT), ("Tsuzuri.toml", GEOMETRY)];
+        let packaged = Archive::encode_packaged(&files(&entries)).unwrap();
+
+        // Flipping a bit inside the optional section bytes is caught by archive_sha256.
+        let mut flipped = packaged.clone();
+        let mid = packaged.len() - CHECKSUM_BYTES - 1;
+        flipped[mid] ^= 1;
+        rejected(&flipped, DiagnosticKind::TzlibChecksumMismatch);
+
+        // Non-ascending or duplicate section tags are rejected.
+        let non_ascending = format2_with_sections(&entries, &[(2, 1, b""), (1, 1, b"")]);
+        let msg = rejected(&non_ascending, DiagnosticKind::TzlibInvalid);
+        assert!(msg.contains("strictly ascending"), "{msg}");
+        let duplicate = format2_with_sections(&entries, &[(1, 1, b""), (1, 2, b"")]);
+        rejected(&duplicate, DiagnosticKind::TzlibInvalid);
+
+        // More than MAX_SECTIONS is rejected.
+        let too_many: Vec<(u32, u32, &[u8])> = (1..=(MAX_SECTIONS as u32 + 1))
+            .map(|tag| (tag, 1, &b""[..]))
+            .collect();
+        let msg = rejected(
+            &format2_with_sections(&entries, &too_many),
+            DiagnosticKind::TzlibInvalid,
+        );
+        assert!(msg.contains("at most 16 optional sections"), "{msg}");
+
+        // Section claiming more bytes than remain before archive_sha256 is rejected.
+        let mut bad_len = Vec::new();
+        write_source_layer(&mut bad_len, FORMAT_VERSION_2, &files(&entries));
+        bad_len.extend_from_slice(&1u32.to_le_bytes());
+        bad_len.extend_from_slice(&99u32.to_le_bytes());
+        bad_len.extend_from_slice(&1u32.to_le_bytes());
+        bad_len.extend_from_slice(&1024u64.to_le_bytes());
+        bad_len.extend_from_slice(b"short");
+        let mut hash = Sha256::new();
+        hash.update(&bad_len);
+        bad_len.extend_from_slice(&hash.finalize());
+        let msg = rejected(&bad_len, DiagnosticKind::TzlibInvalid);
+        assert!(msg.contains("truncated"), "{msg}");
+
+        // Extra trailing bytes after the last section are rejected.
+        let mut trailing = Vec::new();
+        write_source_layer(&mut trailing, FORMAT_VERSION_2, &files(&entries));
+        trailing.extend_from_slice(&0u32.to_le_bytes());
+        trailing.push(0xAB);
+        let mut hash = Sha256::new();
+        hash.update(&trailing);
+        trailing.extend_from_slice(&hash.finalize());
+        let msg = rejected(&trailing, DiagnosticKind::TzlibInvalid);
+        assert!(
+            msg.contains("bytes follow the last optional section"),
+            "{msg}"
+        );
     }
 }

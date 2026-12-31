@@ -50,6 +50,8 @@ pub(crate) const SUMMARY_FORMAT: u32 = 6;
 const MAGIC: &[u8; 8] = b"TZDEPS\0\0";
 /// The version of the compiler-shared embedded `std` summary (PB36).
 pub(crate) const STD_SUMMARY_FORMAT: u32 = 2;
+/// The version of the `.tzlib` embedded syntactic function reachability summary (E43).
+pub(crate) const TZLIB_SUMMARY_FORMAT: u32 = 1;
 const STD_MAGIC: &[u8; 8] = b"TZSTDS\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;
@@ -2257,6 +2259,555 @@ impl StdSummary {
     }
 }
 
+/// Words whose presence in a function body may affect `llvm::program_build_flags`,
+/// `DeviceBackends`, or whole-program effect summaries (`WholeEffectSummaries`). Functions
+/// containing any of these words stay non-removable in `TzlibSummary` (E43).
+fn is_tzlib_pinned_word(word: &str) -> bool {
+    matches!(
+        word,
+        "tzroutine"
+            | "spawn"
+            | "go"
+            | "select"
+            | "parallel"
+            | "Channel"
+            | "DataChannel"
+            | "Timer"
+            | "Ticker"
+            | "WaitGroup"
+            | "Context"
+            | "ErrGroup"
+            | "Semaphore"
+            | "Once"
+            | "OnceValue"
+            | "Cond"
+            | "RwMutex"
+            | "Mutex"
+            | "SyncMap"
+            | "MainThread"
+            | "AutoreleasePool"
+            | "with_autorelease_pool"
+            | "ObjC"
+            | "Weak"
+            | "Block"
+            | "Anchor"
+            | "Net"
+            | "Domain"
+            | "FnPtr"
+            | "Gpu"
+            | "WebGpu"
+            | "Vulkan"
+            | "Cuda"
+            | "Metal"
+            | "Owned"
+            | "Com"
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TzlibFunctionSummary {
+    /// Function name interned in `TzlibSummary::words`.
+    pub(crate) name: u32,
+    /// Sorted word IDs referenced by the declaration text.
+    pub(crate) words: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TzlibSourceSummary {
+    /// Package-relative `/`-separated path (e.g., `"Shapes/Area.tz"`).
+    pub(crate) path: String,
+    /// Last segment of the module name (file stem), interned in `TzlibSummary::words`.
+    pub(crate) stem: u32,
+    /// Sorted word IDs outside removable functions.
+    pub(crate) remainder: Vec<u32>,
+    /// Removable top-level functions in declaration order.
+    pub(crate) functions: Vec<TzlibFunctionSummary>,
+}
+
+/// Host-independent, deterministic syntactic function reachability summary bundled in
+/// `.tzlib` format 2 `SECTION_SUMMARY` (E43).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TzlibSummary {
+    pub(crate) words: Vec<String>,
+    /// Sorted word IDs appearing after `#` (member constraints) across the package.
+    pub(crate) globals: Vec<u32>,
+    /// One entry per `.tz`/`.tt`/`.tc` source in ascending `path` order.
+    pub(crate) sources: Vec<TzlibSourceSummary>,
+}
+
+impl TzlibSummary {
+    /// Builds a deterministic summary from pre-`@cfg` ASTs and LF-normalized texts in ascending
+    /// path order. Each `program` must already have `program.source_kind` set.
+    pub(crate) fn build(sources: &[(&str, &str, &Program)]) -> Self {
+        let mut interner = Interner::default();
+        let mut globals = BTreeSet::new();
+        let mut out_sources = Vec::with_capacity(sources.len());
+        let no_warnings = Warned::default();
+        for &(rel_path, text, program) in sources {
+            words(text, |word, member| {
+                if member {
+                    globals.insert(interner.intern(word));
+                }
+            });
+            let cfg_functions: BTreeSet<usize> = program
+                .cfg_attributes
+                .iter()
+                .filter_map(|attr| match attr.declaration {
+                    crate::syntax::CfgDeclaration::Function(idx) => Some(idx),
+                    _ => None,
+                })
+                .collect();
+            let raw_removable = removable(program, text, &no_warnings);
+            struct Candidate {
+                is_private: bool,
+                range: std::ops::Range<usize>,
+                name: u32,
+                words: Vec<u32>,
+            }
+            let mut candidates: Vec<Candidate> = Vec::with_capacity(raw_removable.len());
+            let mut at = 0usize;
+            for (index, range) in raw_removable {
+                if range.start < at || cfg_functions.contains(&index) {
+                    continue;
+                }
+                let slice = &text[range.clone()];
+                let mut pinned = false;
+                words(slice, |word, _| {
+                    if is_tzlib_pinned_word(word) {
+                        pinned = true;
+                    }
+                });
+                if pinned {
+                    continue;
+                }
+                at = range.end;
+                let func = &program.functions[index];
+                candidates.push(Candidate {
+                    is_private: func.visibility == Visibility::Private,
+                    range,
+                    name: interner.intern(&func.name.text),
+                    words: interner.set(slice),
+                });
+            }
+            // Keep genuinely unused private functions in `remainder` so full-analysis `W1002`
+            // diagnostics are never masked by elision.
+            let mut remainder_set: BTreeSet<u32> = BTreeSet::new();
+            let mut cursor = 0usize;
+            for cand in &candidates {
+                for id in interner.set(&text[cursor..cand.range.start]) {
+                    remainder_set.insert(id);
+                }
+                cursor = cand.range.end;
+            }
+            for id in interner.set(&text[cursor..]) {
+                remainder_set.insert(id);
+            }
+            loop {
+                let mut promoted = false;
+                let mut idx = 0;
+                while idx < candidates.len() {
+                    if candidates[idx].is_private {
+                        let name = candidates[idx].name;
+                        let referenced_elsewhere = remainder_set.contains(&name)
+                            || candidates.iter().enumerate().any(|(other_idx, other)| {
+                                other_idx != idx && other.words.binary_search(&name).is_ok()
+                            });
+                        if !referenced_elsewhere {
+                            let removed = candidates.remove(idx);
+                            remainder_set.extend(removed.words);
+                            promoted = true;
+                            continue;
+                        }
+                    }
+                    idx += 1;
+                }
+                if !promoted {
+                    break;
+                }
+            }
+            let stem_text = std::path::Path::new(rel_path)
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or(rel_path);
+            let stem = interner.intern(stem_text);
+            let functions = candidates
+                .into_iter()
+                .map(|c| TzlibFunctionSummary {
+                    name: c.name,
+                    words: c.words,
+                })
+                .collect();
+            out_sources.push(TzlibSourceSummary {
+                path: rel_path.to_owned(),
+                stem,
+                remainder: remainder_set.into_iter().collect(),
+                functions,
+            });
+        }
+        Self {
+            words: interner.words,
+            globals: globals.into_iter().collect(),
+            sources: out_sources,
+        }
+    }
+
+    /// Looks up the index in `self.sources` for package-relative `/`-separated `path`.
+    pub(crate) fn source_index(&self, path: &str) -> Option<usize> {
+        self.sources
+            .binary_search_by(|entry| entry.path.as_str().cmp(path))
+            .ok()
+    }
+
+    /// Deterministic host-independent binary encoding for `.tzlib` format 2 `SECTION_SUMMARY`.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let number = |out: &mut Vec<u8>, value: usize| {
+            out.extend_from_slice(&(value as u32).to_le_bytes());
+        };
+        let list = |out: &mut Vec<u8>, values: &[u32]| {
+            number(out, values.len());
+            for value in values {
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+        };
+        number(&mut out, self.words.len());
+        for word in &self.words {
+            number(&mut out, word.len());
+            out.extend_from_slice(word.as_bytes());
+        }
+        list(&mut out, &self.globals);
+        number(&mut out, self.sources.len());
+        for source in &self.sources {
+            number(&mut out, source.path.len());
+            out.extend_from_slice(source.path.as_bytes());
+            number(&mut out, source.stem as usize);
+            list(&mut out, &source.remainder);
+            number(&mut out, source.functions.len());
+            for function in &source.functions {
+                number(&mut out, function.name as usize);
+                list(&mut out, &function.words);
+            }
+        }
+        out
+    }
+
+    /// Decodes a `SECTION_SUMMARY` payload, validating all bounds, UTF-8, and ordering.
+    pub(crate) fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut reader = Reader { bytes };
+        let word_count = reader.count(4)?;
+        let mut words = Vec::with_capacity(word_count);
+        for _ in 0..word_count {
+            let length = reader.count(1)?;
+            words.push(std::str::from_utf8(reader.take(length)?).ok()?.to_owned());
+        }
+        let word = |id: u32| ((id as usize) < words.len()).then_some(id);
+        let globals = reader.list(&word)?;
+        if !globals.is_sorted() {
+            return None;
+        }
+        let source_count = reader.count(16)?;
+        let mut sources = Vec::with_capacity(source_count);
+        let mut last_path: Option<String> = None;
+        for _ in 0..source_count {
+            let path_len = reader.count(1)?;
+            let path = std::str::from_utf8(reader.take(path_len)?).ok()?.to_owned();
+            if last_path
+                .as_deref()
+                .is_some_and(|prev| path.as_str() <= prev)
+            {
+                return None;
+            }
+            let stem = word(reader.number()?)?;
+            let remainder = reader.list(&word)?;
+            if !remainder.is_sorted() {
+                return None;
+            }
+            let function_count = reader.count(8)?;
+            let mut functions = Vec::with_capacity(function_count);
+            for _ in 0..function_count {
+                let name = word(reader.number()?)?;
+                let fn_words = reader.list(&word)?;
+                if !fn_words.is_sorted() {
+                    return None;
+                }
+                functions.push(TzlibFunctionSummary {
+                    name,
+                    words: fn_words,
+                });
+            }
+            last_path = Some(path.clone());
+            sources.push(TzlibSourceSummary {
+                path,
+                stem,
+                remainder,
+                functions,
+            });
+        }
+        if !reader.bytes.is_empty() {
+            return None;
+        }
+        Some(Self {
+            words,
+            globals,
+            sources,
+        })
+    }
+}
+
+/// Cold-analysis reduction plan computed directly from `.tzlib` `TzlibSummary` sections (E43).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct TzlibPlan {
+    /// Unreachable removable function names for each `SourceInput` (`None` when untouched).
+    pub(crate) removed_names: Vec<Option<BTreeSet<String>>>,
+    /// Number of elided top-level functions across all `.tzlib` dependency sources.
+    pub(crate) elided_fn_count: u64,
+}
+
+fn under_tzlib_limits(reduced: &[u64; COUNTERS], elided_fn_count: u64) -> bool {
+    let lim = limits();
+    if reduced[Counter::DeviceBackends as usize] != 0 {
+        return false;
+    }
+    let fn_slots = [
+        Counter::Specializations as usize,
+        Counter::PureTemplateFunctions as usize,
+        Counter::PureFunctions as usize,
+        Counter::EffectFunctions as usize,
+    ];
+    for (slot, (&limit, &count)) in lim.iter().zip(reduced.iter()).enumerate() {
+        let extra = if fn_slots.contains(&slot) {
+            elided_fn_count
+        } else {
+            0
+        };
+        if count.saturating_add(extra) >= limit {
+            return false;
+        }
+    }
+    true
+}
+
+impl TzlibPlan {
+    /// Whether a passing cold `.tzlib`-reduced analysis stands for the full analysis.
+    pub(crate) fn accept(
+        &self,
+        inputs: &[SourceInput<'_>],
+        warnings: &[Diagnostic],
+        reduced: &[u64; COUNTERS],
+    ) -> bool {
+        under_tzlib_limits(reduced, self.elided_fn_count)
+            && warnings.iter().all(|warning| {
+                warning
+                    .span
+                    .source
+                    .and_then(|source| inputs.get(source))
+                    .is_some_and(|input| !is_dependency(input))
+            })
+    }
+
+    /// Whether a failed cold `.tzlib`-reduced analysis stands for the full analysis.
+    pub(crate) fn accept_errors(
+        &self,
+        inputs: &[SourceInput<'_>],
+        errors: &crate::diagnostic::DiagnosticSet,
+        reduced: &[u64; COUNTERS],
+    ) -> bool {
+        !errors.omitted_is_lower_bound
+            && under_tzlib_limits(reduced, self.elided_fn_count)
+            && errors.diagnostics.iter().all(|error| {
+                !searches_functions(error)
+                    && error
+                        .span
+                        .source
+                        .and_then(|source| inputs.get(source))
+                        .is_some_and(is_root)
+            })
+    }
+}
+
+/// Computes a cold reachability elision plan for `.tzlib` dependency sources carrying
+/// `TzlibSummary` without re-scanning `.tzlib` source text (E43). Returns `None` when no
+/// removable functions can be elided.
+pub(crate) fn plan_tzlib<'s>(
+    inputs: &[SourceInput<'_>],
+    tzlib_sources: &[Option<(&'s TzlibSummary, usize)>],
+) -> Option<TzlibPlan> {
+    if inputs.len() != tzlib_sources.len() {
+        return None;
+    }
+    let mut targets: Vec<(usize, &'s TzlibSummary, usize)> = Vec::new();
+    let mut input_to_target: Vec<Option<usize>> = vec![None; inputs.len()];
+    for (input_id, slot) in tzlib_sources.iter().enumerate() {
+        if let Some(&(summary, src_idx)) = slot.as_ref()
+            && let Some(src) = summary.sources.get(src_idx)
+            && !src.functions.is_empty()
+        {
+            input_to_target[input_id] = Some(targets.len());
+            targets.push((input_id, summary, src_idx));
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    // Intern only relevant words (target module stems and removable function names) without
+    // allocating strings.
+    let mut relevant: HashMap<&'s str, u32> = HashMap::new();
+    let mut intern_relevant = |word: &'s str| -> u32 {
+        if let Some(&id) = relevant.get(word) {
+            return id;
+        }
+        let id = relevant.len() as u32;
+        relevant.insert(word, id);
+        id
+    };
+    let mut target_stems: Vec<u32> = Vec::with_capacity(targets.len());
+    let mut target_fn_names: Vec<Vec<u32>> = Vec::with_capacity(targets.len());
+    for &(_, summary, src_idx) in &targets {
+        let src = &summary.sources[src_idx];
+        let stem_str = summary.words.get(src.stem as usize)?.as_str();
+        target_stems.push(intern_relevant(stem_str));
+        let mut names = Vec::with_capacity(src.functions.len());
+        for func in &src.functions {
+            let name_str = summary.words.get(func.name as usize)?.as_str();
+            names.push(intern_relevant(name_str));
+        }
+        target_fn_names.push(names);
+    }
+    // Map each distinct `TzlibSummary` pointer's local word IDs to `relevant` IDs once.
+    let mut summary_maps: HashMap<usize, Vec<Option<u32>>> = HashMap::new();
+    let mut globals: BTreeSet<u32> = BTreeSet::new();
+    for slot in tzlib_sources.iter().flatten() {
+        let summary = slot.0;
+        let ptr = summary as *const TzlibSummary as usize;
+        summary_maps.entry(ptr).or_insert_with(|| {
+            let map: Vec<Option<u32>> = summary
+                .words
+                .iter()
+                .map(|w| relevant.get(w.as_str()).copied())
+                .collect();
+            for &g in &summary.globals {
+                if let Some(id) = map.get(g as usize).copied().flatten() {
+                    globals.insert(id);
+                }
+            }
+            map
+        });
+    }
+    let map_words = |summary: &TzlibSummary, word_ids: &[u32]| -> Vec<u32> {
+        let ptr = summary as *const TzlibSummary as usize;
+        let map = &summary_maps[&ptr];
+        let mut mapped = Vec::new();
+        for &wid in word_ids {
+            if let Some(id) = map.get(wid as usize).copied().flatten() {
+                mapped.push(id);
+            }
+        }
+        mapped
+    };
+    let mut by_name: HashMap<u32, Vec<(usize, usize)>> = HashMap::new();
+    let mut local: HashMap<(usize, u32), usize> = HashMap::new();
+    let mut qualified: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
+    for (target_idx, (&stem, fn_names)) in target_stems.iter().zip(&target_fn_names).enumerate() {
+        for (fn_idx, &name) in fn_names.iter().enumerate() {
+            by_name.entry(name).or_default().push((target_idx, fn_idx));
+            local.insert((target_idx, name), fn_idx);
+            qualified
+                .entry((stem, name))
+                .or_default()
+                .push((target_idx, fn_idx));
+        }
+    }
+    let stems: BTreeSet<u32> = target_stems.iter().copied().collect();
+    let mut kept: Vec<Vec<bool>> = target_fn_names
+        .iter()
+        .map(|names| vec![false; names.len()])
+        .collect();
+    let mut pending: Vec<(Option<usize>, Vec<u32>)> = Vec::new();
+    for (input_id, input) in inputs.iter().enumerate() {
+        if let Some((summary, src_idx)) = tzlib_sources[input_id] {
+            let src = summary.sources.get(src_idx)?;
+            let mapped = map_words(summary, &src.remainder);
+            if !mapped.is_empty() {
+                pending.push((input_to_target[input_id], mapped));
+            }
+        } else if input.origin == ModuleOrigin::User {
+            let mut unit = BTreeSet::new();
+            words(input.text, |word, member| {
+                if let Some(&id) = relevant.get(word) {
+                    unit.insert(id);
+                    if member {
+                        globals.insert(id);
+                    }
+                }
+            });
+            if !unit.is_empty() {
+                pending.push((None, unit.into_iter().collect()));
+            }
+        } else {
+            words(input.text, |word, member| {
+                if member && let Some(&id) = relevant.get(word) {
+                    globals.insert(id);
+                }
+            });
+        }
+    }
+    let keep_fn = |target_idx: usize,
+                   fn_idx: usize,
+                   kept: &mut [Vec<bool>],
+                   pending: &mut Vec<(Option<usize>, Vec<u32>)>| {
+        if !std::mem::replace(&mut kept[target_idx][fn_idx], true) {
+            let (_, summary, src_idx) = targets[target_idx];
+            let mapped = map_words(summary, &summary.sources[src_idx].functions[fn_idx].words);
+            if !mapped.is_empty() {
+                pending.push((Some(target_idx), mapped));
+            }
+        }
+    };
+    for name in &globals {
+        for &(target_idx, fn_idx) in by_name.get(name).into_iter().flatten() {
+            keep_fn(target_idx, fn_idx, &mut kept, &mut pending);
+        }
+    }
+    while let Some((own, unit)) = pending.pop() {
+        let spelled: Vec<u32> = unit
+            .iter()
+            .copied()
+            .filter(|word| stems.contains(word))
+            .collect();
+        for &word in &unit {
+            if let Some(own) = own
+                && let Some(&fn_idx) = local.get(&(own, word))
+            {
+                keep_fn(own, fn_idx, &mut kept, &mut pending);
+            }
+            for &stem in &spelled {
+                for &(target_idx, fn_idx) in qualified.get(&(stem, word)).into_iter().flatten() {
+                    keep_fn(target_idx, fn_idx, &mut kept, &mut pending);
+                }
+            }
+        }
+    }
+    let mut removed_names: Vec<Option<BTreeSet<String>>> = vec![None; inputs.len()];
+    let mut elided_fn_count = 0u64;
+    for (target_idx, &(input_id, summary, src_idx)) in targets.iter().enumerate() {
+        let src = &summary.sources[src_idx];
+        let mut names = BTreeSet::new();
+        for (func, &is_kept) in src.functions.iter().zip(&kept[target_idx]) {
+            if !is_kept {
+                names.insert(summary.words.get(func.name as usize)?.clone());
+            }
+        }
+        if !names.is_empty() {
+            elided_fn_count = elided_fn_count.saturating_add(names.len() as u64);
+            removed_names[input_id] = Some(names);
+        }
+    }
+    (elided_fn_count > 0).then_some(TzlibPlan {
+        removed_names,
+        elided_fn_count,
+    })
+}
+
 struct Reader<'a> {
     bytes: &'a [u8],
 }
@@ -2387,6 +2938,7 @@ mod tests {
                     scope: None,
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
+                    preparsed: None,
                 })
                 .collect()
         }
@@ -2807,6 +3359,7 @@ mod tests {
                     scope: None,
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
+                    preparsed: None,
                 });
             }
             let programs = fixture.programs();

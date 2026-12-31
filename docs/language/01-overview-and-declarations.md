@@ -396,26 +396,29 @@ registry はルートマニフェストの `[registry]`（`index = "<git URL>"`�
 - **書き出せないパッケージ**: `Tsuzuri.toml` のないディレクトリやファイルは `E2000`（`project_manifest_missing`）です。`[native]` を持つパッケージは `E2000`（`native_link_setting_not_allowed`）です（`[native]` のパスは書き出したマシンのものだからです。`extern` の `@link("...")` はソースの一部なので入ります）。ディレクトリを指す path 依存は `E1011`（`dependency_kind_not_allowed`、メッセージは `a .tzlib package cannot declare directory path dependencies`）、git 依存も `E1011`（`dependency_kind_not_allowed`）です。ASCII の大文字・小文字だけが違うパスを持つパッケージと、path 依存のパスに `\` か `:` を含むパッケージは `E2007`（`tzlib_invalid`）です（`\` を区切りに、`:` をドライブ名に読むのは Windows だけで、ホストによって指すファイルが変わるためです）。
 - **使えないオプション**: `.tzlib` はどのターゲットのビルドも読むソースなので、コード生成のオプションは `E2000` です。`--target`、`-O0`〜`-O3`、`-Os`、`-Oz`、`--cpu`、`--backend`、`--lto`、`-g`、`--debug-output`、`--debug-map`、`--strip`、`--trap-info`、`--trap-mode`、`--overflow-report`、`--allocator`、`--freestanding`、`--subsystem`、`--cet-compat`、`--cf-guard`、`--wasm-feature`、`--wasm-host`、`--wasm-max-memory`、`--wasm-stack-size`、`--wasm-opt`、`--stack-size`、`--tzroutine-stack-size`、`--emit-relocs`、`--profile-generate`、`--profile-use`、`--bolt-use`、リンク入力（`--link`、`-l`、`-L`、`--framework`、`-F`、`--rpath`）が当たります。`--deny-warnings`、`--warn`、`--json`、`--no-cache`、`--no-server`、`--kg`、`--no-kg`、`--kg-dir` は使えます。
 
-**ファイル形式（format 1）**: 整数はすべてリトルエンディアンで、パディングはありません。
+**ファイル形式（format 1 / format 2）**: 整数はすべてリトルエンディアンで、パディングはありません。`tsuzuri build --emit tzlib` は format 2 を書き出し、読み込み側は format 1 と format 2 の両方を受け付けます（E43）。
 
 | オフセット | バイト数 | 内容 |
 | --- | --- | --- |
 | 0 | 8 | マジック `TZLIB\0\0\x01` |
-| 8 | 4 | `format_version`（`u32`。値は 1） |
-| 12 | 32 | `content_sha256`。格納したファイルの内容のハッシュ（`Tsuzuri.lock` の `sha256` と同じ計算）の 32 バイト |
+| 8 | 4 | `format_version`（`u32`。値は 1 または 2） |
+| 12 | 32 | `content_sha256`。格納したファイルの内容のハッシュ（`Tsuzuri.lock` の `sha256` と同じ計算。format 2 の任意セクションは含めない）の 32 バイト |
 | 44 | 4 | `entry_count`（`u32`。2〜4097。`Tsuzuri.toml` 1 件とソース 1〜4096 件） |
 | 48 | 可変 | 目次。ファイルごとに `path_len`（`u32`。1〜1024）、パス（UTF-8 の `/` 区切りの相対パス）、`offset`（`u64`。本文の先頭からのバイト位置）、`length`（`u64`）。パスのバイト順で厳密に昇順 |
 | 目次の直後 | 可変 | 本文。目次の順に、間を空けずに並べた UTF-8 のテキスト |
-| 末尾の 32 バイト | 32 | `archive_sha256`。それより前の全バイトの SHA-256 |
+| 本文の直後（format 2 のみ） | 可変 | 任意セクション表。`section_count`（`u32`。0〜16）に続き、`tag`（`u32`。厳密に昇順）、`codec_version`（`u32`）、`byte_len`（`u64`）、`data`（`byte_len` バイト）を並べる |
+| 末尾の 32 バイト | 32 | `archive_sha256`。それより前の全バイト（format 2 では任意セクション表を含む）の SHA-256 |
 
-上限は、ファイル全体が 64 MiB、`Tsuzuri.toml` が 1 MiB、各ソースが 4 MiB（ソースファイルの上限と同じ）、ソースが 4,096 件、パスが 1,024 バイトかつ 16 要素、ディレクトリが 1,023 個です。超えると `E1017`（`tzlib_too_large`）です。
+format 2 の任意セクションには、ホスト環境やコンパイラ実行ファイルのパス・更新時刻を含めず、固定のフォーマット番号のみを `codec_version` として格納します。そのため、同じパッケージからは macOS・Linux・Windows のいずれでも 1 バイト単位で同一の `.tzlib` が生成され、`content_sha256` と `Tsuzuri.lock` は format 1 と変わりません。現在定義されているセクションは `tag = 1`（各ソースの `@cfg` フィルタ前 AST の符号化パック）と `tag = 2`（構文レベルの関数到達要約）です。読み込み時に未知の `tag` または `codec_version` が一致しないセクションが含まれていてもエラーにはならず、境界だけを検証して読み飛ばし、ソース層から通常どおり解析されます。
+
+上限は、ファイル全体が 64 MiB、`Tsuzuri.toml` が 1 MiB、各ソースが 4 MiB（ソースファイルの上限と同じ）、ソースが 4,096 件、パスが 1,024 バイトかつ 16 要素、ディレクトリが 1,023 個、format 2 の任意セクションが 16 件です。超えると `E1017`（`tzlib_too_large`。任意セクション件数や境界の不正は `E2007` `tzlib_invalid`）です。
 
 **読み込み時の検証**: `.tzlib` を読むコマンドは、次の順に確かめてからファイルを使います。
 
 1. 長さ（80 バイト以上、64 MiB 以下）。
-2. マジックと `format_version`。
+2. マジックと `format_version`（1 または 2）。
 3. `archive_sha256`。
-4. 目次。項目数、パスの長さと UTF-8、昇順、`offset` が前のファイルの終わりと同じであること、本文の長さと合うことを確かめます。`offset + length` はオーバーフローを検査して足します。
+4. 目次と任意セクション表の境界。項目数、パスの長さと UTF-8、昇順、`offset` が前のファイルの終わりと同じであること、本文の長さと合うことを確かめます（`offset + length` はオーバーフローを検査して加算します）。format 2 ではさらに、本文直後の `section_count`（0〜16）、`tag` の厳密昇順、各セクションの `byte_len` が末尾チェックサムの手前で過不足なく収まることを確かめます。
 5. ファイルの規則。`Tsuzuri.toml` がちょうど 1 件あり、マニフェストとして読めて、path 依存のパスが `\` と `:` を含まないこと。ほかのファイルが `.tz`／`.tt`／`.tc` のモジュールのパスであること（各ディレクトリ名と、拡張子を除いたファイル名が識別子で、ファイル名は ASCII の大文字で始まる。`..`、`.` で始まる要素、`\`、`:`、空白、記号を含むパスと、小文字や数字で始まるファイル名は当たりません）。ASCII の大文字・小文字だけが違うパスやディレクトリ名がないこと。本文が UTF-8 で `\r` を含まないこと。上の上限を超えないこと。
 6. ファイルから計算し直した `content_sha256`。
 

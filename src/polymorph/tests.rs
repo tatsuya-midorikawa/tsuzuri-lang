@@ -340,6 +340,7 @@ mod tests {
                         scope: None,
                         target: crate::target::TargetProfile::host(),
                         orphan_as_dependency: false,
+                        preparsed: None,
                     })
                     .collect();
                 crate::analyze_inputs_with(
@@ -660,6 +661,7 @@ total
                     scope: None,
                     target: crate::target::TargetProfile::host(),
                     orphan_as_dependency: false,
+                    preparsed: None,
                 })
                 .collect();
             if small_limit {

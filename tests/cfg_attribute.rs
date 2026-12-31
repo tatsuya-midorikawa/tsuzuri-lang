@@ -43,6 +43,7 @@ fn analyze_modules_for(
         scope: None,
         orphan_as_dependency: false,
         target,
+        preparsed: None,
     };
     let inputs: Vec<_> = sources
         .iter()

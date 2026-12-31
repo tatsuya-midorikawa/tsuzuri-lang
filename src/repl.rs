@@ -1651,6 +1651,7 @@ fn analyze(
                 scope: None,
                 target: project.target,
                 orphan_as_dependency: false,
+                preparsed: project.preparsed(source),
             })
             .collect();
         crate::analyze_inputs_indexed_all(&inputs, semantic.as_mut())

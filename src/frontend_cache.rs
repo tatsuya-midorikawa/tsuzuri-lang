@@ -498,6 +498,10 @@ impl FrontendCache {
         self.directory.join(format!("std-{}.tzs", hex(key)))
     }
 
+    fn tzlib_validated_path(&self, key: &[u8; 32]) -> PathBuf {
+        self.directory.join(format!("tzv-{}.tzs", hex(key)))
+    }
+
     fn root_check_path(&self) -> PathBuf {
         self.directory
             .join(format!("rc-{}.tzrc", hex(&self.project.selected)))
@@ -579,6 +583,22 @@ impl FrontendCache {
         }
     }
 
+    /// Whether the `.tzlib` dependency closure identified by `key` has passed full semantic
+    /// validation for the current compiler, target, and contract mode (E43).
+    pub(crate) fn is_tzlib_validated(&self, key: &[u8; 32]) -> bool {
+        read_regular(&self.tzlib_validated_path(key), 16)
+            .ok()
+            .is_some_and(|bytes| bytes == b"1")
+    }
+
+    /// Records that the `.tzlib` dependency closure identified by `key` passed full semantic
+    /// validation for the current compiler, target, and contract mode (E43).
+    pub(crate) fn mark_tzlib_validated(&self, key: &[u8; 32]) {
+        if self.write(&self.tzlib_validated_path(key), b"1").is_ok() {
+            let _ = self.evict();
+        }
+    }
+
     /// The file of the rows of the project's dependency sources in its knowledge graph for
     /// `contracts` (PB27, PB34).
     pub(crate) fn graph_path(&self, contracts: ContractMode) -> PathBuf {
@@ -599,14 +619,16 @@ impl FrontendCache {
     }
 
     /// Parses `text` as source `source` of `edition`, or decodes its entry from the project's
-    /// pack. The program and the diagnostics are those of `parser::parse_with_source_all`.
-    /// The cache is not changed: the sources of an analysis can be looked up on several threads
-    /// and recorded with `commit`, in the order of the sources, afterwards.
+    /// pack (or `preparsed` `.tzlib` AST bytes on pack miss). The program and the diagnostics are
+    /// those of `parser::parse_with_source_all`. The cache is not changed: the sources of an
+    /// analysis can be looked up on several threads and recorded with `commit`, in the order of
+    /// the sources, afterwards.
     pub(crate) fn lookup(
         &self,
         text: &str,
         source: usize,
         edition: Edition,
+        preparsed: Option<&[u8]>,
     ) -> (Result<Parsed, Vec<Diagnostic>>, Lookup) {
         let key = parse_key(&self.identity, edition, text);
         let mut rejected = false;
@@ -631,6 +653,28 @@ impl FrontendCache {
             rejected,
             stored: None,
         };
+        if let Some(bytes) = preparsed
+            && let Ok(program) = syntax_codec::decode(bytes, source)
+        {
+            let Ok(interface) = interface_hash(&self.identity, &program, source) else {
+                let parsed = Parsed {
+                    program,
+                    key,
+                    interface: key,
+                };
+                return (Ok(parsed), lookup);
+            };
+            let entry = entry_bytes(&key, &interface, bytes);
+            if entry.len() as u64 <= MAX_ENTRY_BYTES {
+                lookup.stored = Some(Stored::Fresh(entry));
+            }
+            let parsed = Parsed {
+                program,
+                key,
+                interface,
+            };
+            return (Ok(parsed), lookup);
+        }
         let program = match crate::parser::parse_with_source_all(text, source, edition) {
             Ok(program) => program,
             Err(errors) => return (Err(errors), lookup),
@@ -687,7 +731,7 @@ impl FrontendCache {
         source: usize,
         edition: Edition,
     ) -> Result<Parsed, Vec<Diagnostic>> {
-        let (parsed, lookup) = self.lookup(text, source, edition);
+        let (parsed, lookup) = self.lookup(text, source, edition, None);
         self.commit(lookup);
         parsed
     }
@@ -948,6 +992,7 @@ fn owned_name(name: &str) -> bool {
         ("m-", ".json"),
         ("s-", ".tzs"),
         ("std-", ".tzs"),
+        ("tzv-", ".tzs"),
         ("rc-", ".tzrc"),
         ("rs-", ".tzs"),
     ]
@@ -1396,7 +1441,7 @@ mod tests {
                         loop {
                             let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some(text) = corpus.get(index) else { break };
-                            let looked = shared.lookup(text, index, Edition::LATEST);
+                            let looked = shared.lookup(text, index, Edition::LATEST, None);
                             done.lock().unwrap().push((index, looked));
                         }
                     });
@@ -1466,9 +1511,9 @@ mod tests {
         let (_temporary, root) = root();
         analyze(&mut open(&root, IDENTITY), &[SOURCE]);
         let mut cache = open(&root, IDENTITY);
-        let (parsed, lookup) = cache.lookup(SOURCE, 3, Edition::LATEST);
+        let (parsed, lookup) = cache.lookup(SOURCE, 3, Edition::LATEST, None);
         assert!(parsed.is_ok());
-        let (_, other) = cache.lookup(OTHER, 4, Edition::LATEST);
+        let (_, other) = cache.lookup(OTHER, 4, Edition::LATEST, None);
         assert_eq!(cache.stats, stats(0, 0, 0));
         assert!(cache.entries.is_empty() && cache.kept.is_empty());
         cache.commit(other);

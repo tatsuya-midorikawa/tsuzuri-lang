@@ -2196,6 +2196,7 @@ def guarded :: i64 -> i64 = \\n ->
                 scope: None,
                 target: crate::target::TargetProfile::host(),
                 orphan_as_dependency: false,
+                preparsed: None,
             })
             .chain(
                 crate::stdlib::SOURCES
@@ -2210,6 +2211,7 @@ def guarded :: i64 -> i64 = \\n ->
                         scope: None,
                         target: crate::target::TargetProfile::host(),
                         orphan_as_dependency: false,
+                        preparsed: None,
                     }),
             )
             .collect()

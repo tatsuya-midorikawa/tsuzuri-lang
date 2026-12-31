@@ -134,6 +134,10 @@ pub struct SourceInput<'a> {
     /// (`build --emit tzlib`, `publish`, and `.tzlib` inputs of `check` and `audit`). Does not
     /// affect exports, `W1005`, `package_summary::is_root`, or capabilities.
     pub orphan_as_dependency: bool,
+    /// Pre-parsed `syntax_codec` (`Mode::Full`) bytes bundled in a `.tzlib` format 2 archive
+    /// (E43). When present and valid, `parse_input` decodes directly on cache miss or
+    /// `--no-cache`, falling back to text parsing on decode failure.
+    pub preparsed: Option<&'a [u8]>,
 }
 
 /// Checks a source with the stable 2026 convention. Use [`analyze_with_edition`] to select a
@@ -228,6 +232,7 @@ pub fn analyze_modules_with_contracts(
             scope: None,
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         })
         .chain(std_sources.iter().map(|(path, text)| SourceInput {
             path,
@@ -239,6 +244,7 @@ pub fn analyze_modules_with_contracts(
             scope: None,
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         }))
         .collect();
     analyze_inputs_with_contracts(&inputs, None, None, parallel::Parallelism::library(), mode)
@@ -261,6 +267,7 @@ fn analyze_modules_in_edition(
             scope: None,
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         })
         .chain(std_sources.iter().map(|(path, text)| {
             let std_edition = if stdlib::is_embedded_source(path, text) {
@@ -278,6 +285,7 @@ fn analyze_modules_in_edition(
                 scope: None,
                 target: target::TargetProfile::host(),
                 orphan_as_dependency: false,
+                preparsed: None,
             }
         }))
         .collect();
@@ -370,15 +378,22 @@ fn parse_input(
     } else {
         Some(name.to_owned())
     };
+    let preparsed = (input.edition == syntax::Edition::LATEST)
+        .then_some(input.preparsed)
+        .flatten();
     let (parsed, lookup, resident_update) = match cache {
         Some(cache) => {
-            let (parsed, lookup) = cache.lookup(input.text, id, input.edition);
+            let (parsed, lookup) = cache.lookup(input.text, id, input.edition, preparsed);
             let parsed =
                 parsed.map(|parsed| (parsed.program, Some((parsed.key, parsed.interface))));
             (parsed, Some(lookup), None)
         }
         None => {
-            if let Some(map) = resident_map {
+            if let Some(bytes) = preparsed
+                && let Ok(program) = syntax_codec::decode(bytes, id)
+            {
+                (Ok((program, None)), None, None)
+            } else if let Some(map) = resident_map {
                 if input.origin == ModuleOrigin::Std
                     && input.edition == syntax::Edition::LATEST
                     && let Some(index) = stdlib::embedded_index(input.path, input.text)
@@ -525,10 +540,13 @@ pub(crate) fn analyze_inputs_core(
         capture,
         contracts,
         AnalysisReduction::None,
+        None,
     )
 }
 
-/// `analyze_inputs_core` with an explicit dependency-summary reduction mode (PB28).
+/// `analyze_inputs_core` with an explicit dependency-summary reduction mode (PB28) and optional
+/// `.tzlib` format 2 cold syntactic summaries (E43).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze_inputs_core_reduced(
     inputs: &[SourceInput<'_>],
     semantic: Option<&mut check::semantic::SemanticIndex>,
@@ -537,6 +555,7 @@ pub(crate) fn analyze_inputs_core_reduced(
     capture: Option<&mut check::kg_capture::Capture>,
     contracts: check::contracts::ContractMode,
     reduction: AnalysisReduction,
+    tzlib_sources: Option<&[Option<(&package_summary::TzlibSummary, usize)>]>,
 ) -> Result<check::CheckedModule, DiagnosticSet> {
     analyze_inputs_unannotated(
         inputs,
@@ -547,6 +566,7 @@ pub(crate) fn analyze_inputs_core_reduced(
         contracts,
         None,
         reduction,
+        tzlib_sources,
     )
     .map_err(|mut set| {
         hints::annotate(&mut set, inputs);
@@ -584,6 +604,7 @@ pub(crate) fn analyze_inputs_for_editor(
         check::contracts::ContractMode::Check,
         Some(&mut editor),
         AnalysisReduction::None,
+        None,
     )
     .map_err(|mut set| {
         hints::annotate(&mut set, inputs);
@@ -626,6 +647,7 @@ pub(crate) fn analyze_inputs_for_editor_diagnostics(
         check::contracts::ContractMode::Check,
         Some(&mut editor),
         AnalysisReduction::None,
+        None,
     )
     .map(|module| module.warnings)
     .map_err(|mut set| {
@@ -929,6 +951,7 @@ fn analyze_inputs_unannotated(
     contracts: check::contracts::ContractMode,
     editor: Option<&mut check::EditorCheck>,
     reduction: AnalysisReduction,
+    tzlib_sources: Option<&[Option<(&package_summary::TzlibSummary, usize)>]>,
 ) -> Result<check::CheckedModule, DiagnosticSet> {
     // PB20 / PB27 / PB28: `check` (with or without knowledge graph) and root-pruned codegen
     // commands (`build` executable/standalone WASM, `run`, `test`) analyze the program without the
@@ -1066,6 +1089,39 @@ fn analyze_inputs_unannotated(
                 deferred_resident = tried.is_none()
                     && resident::holds_analysis_snapshot()
                     && contracts == check::contracts::ContractMode::Check;
+                // E43: when no project summary `s-*.tzs` exists yet, try cold reduction using
+                // `.tzlib` format 2 `TzlibSummary` sections only after a full semantic check has
+                // validated this dependency closure for the current compiler, target, and contracts.
+                let tzv_key =
+                    tzlib_validation_key(cache.identity(), cache.target(), contracts, inputs);
+                let tzlib_validated = cache.is_tzlib_validated(&tzv_key)
+                    || (contracts == check::contracts::ContractMode::Off
+                        && cache.is_tzlib_validated(&tzlib_validation_key(
+                            cache.identity(),
+                            cache.target(),
+                            check::contracts::ContractMode::Check,
+                            inputs,
+                        )));
+                if tried.is_none()
+                    && !deferred_resident
+                    && capture.is_none()
+                    && let Some(tzlib_sources) = tzlib_sources
+                    && tzlib_validated
+                {
+                    let plan_time = timings::Phase::start("tzlib-summary-plan");
+                    let tzlib_plan = package_summary::plan_tzlib(inputs, tzlib_sources);
+                    drop(plan_time);
+                    if let Some(tzlib_plan) = tzlib_plan {
+                        match run_tzlib_reduced(inputs, cache, &tzlib_plan, contracts, parallelism)
+                        {
+                            ColdReduced::Passed(module) => return Ok(*module),
+                            ColdReduced::Errors(errors) => return Err(*errors),
+                            ColdReduced::Fallback => {
+                                package_summary::reset_counts();
+                            }
+                        }
+                    }
+                }
                 recording = Some((key, stored.filter(|_| tried.is_some())));
             }
         }
@@ -1096,9 +1152,9 @@ fn analyze_inputs_unannotated(
                 contracts,
                 parallelism,
             ) {
-                StdReduced::Passed(module) => return Ok(*module),
-                StdReduced::Errors(errors) => return Err(*errors),
-                StdReduced::Fallback => {}
+                ColdReduced::Passed(module) => return Ok(*module),
+                ColdReduced::Errors(errors) => return Err(*errors),
+                ColdReduced::Fallback => {}
             }
         }
     }
@@ -1308,6 +1364,14 @@ fn analyze_inputs_unannotated(
             && stored.as_deref() != Some(bytes.as_slice())
         {
             cache.write_summary(&bytes);
+        }
+        if tzlib_sources.is_some() {
+            cache.mark_tzlib_validated(&tzlib_validation_key(
+                cache.identity(),
+                cache.target(),
+                contracts,
+                inputs,
+            ));
         }
         // PB27 / PB29 Phase 2: record the dependency rows and `S_dep` specialization facts when
         // `Summary::reaching_names` applies and no up-to-date `.tzg` exists yet.
@@ -2137,11 +2201,210 @@ fn parse_reduced(
     })
 }
 
-/// Outcome of a standalone `StdSummary`-reduced analysis (PB36).
-enum StdReduced {
+/// Outcome of a cold summary-reduced analysis (`StdSummary` PB36 or `TzlibSummary` E43).
+enum ColdReduced {
     Passed(Box<check::CheckedModule>),
     Errors(Box<DiagnosticSet>),
     Fallback,
+}
+
+/// Parses `inputs` while eliding unreachable `.tzlib` dependency functions according to
+/// `tzlib_plan`, checks the reduced module, and validates that the outcome stands for a full
+/// analysis (E43).
+fn tzlib_validation_key(
+    identity: &[u8; 32],
+    target: Option<target::TargetProfile>,
+    contracts: check::contracts::ContractMode,
+    inputs: &[SourceInput<'_>],
+) -> [u8; 32] {
+    let mut hash = cache::Sha256::new();
+    hash.field("tzlib-sem-v1", identity);
+    if let Some(target) = target {
+        hash.field("target", target.cache_key().as_bytes());
+    }
+    hash.field("contracts", contracts.name().as_bytes());
+    for input in inputs {
+        if input.origin == ModuleOrigin::User && input.package.is_none() {
+            continue;
+        }
+        let origin: &[u8] = match input.origin {
+            ModuleOrigin::Std => b"std",
+            ModuleOrigin::User => b"dependency",
+        };
+        hash.field("origin", origin);
+        hash.field("path", input.path.as_bytes());
+        hash.field("namespace", input.namespace.as_bytes());
+        hash.field("edition", &input.edition.0.to_le_bytes());
+        if let Some(package) = input.package {
+            hash.field("package", package.name.as_bytes());
+        }
+        if let Some(scope) = input.scope {
+            scope.hash(&mut hash);
+        }
+        if input.origin == ModuleOrigin::Std
+            && crate::stdlib::is_embedded_source(input.path, input.text)
+        {
+            hash.field("embedded", b"1");
+        } else {
+            hash.field("text", input.text.as_bytes());
+        }
+    }
+    hash.finalize()
+}
+
+fn run_tzlib_reduced(
+    inputs: &[SourceInput<'_>],
+    cache: &mut frontend_cache::FrontendCache,
+    tzlib_plan: &package_summary::TzlibPlan,
+    contracts: check::contracts::ContractMode,
+    parallelism: parallel::Parallelism,
+) -> ColdReduced {
+    let mut programs = Vec::with_capacity(inputs.len());
+    let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
+    let mut diagnostics = Diagnostics::new(0);
+    let mut lookups = Vec::with_capacity(inputs.len());
+    let mut plan_removed: Vec<Option<Vec<package_summary::Removed>>> =
+        Vec::with_capacity(inputs.len());
+    let mut elide_failed = false;
+    let parse_time = timings::Phase::start("parse");
+    let shared: &frontend_cache::FrontendCache = &*cache;
+    let (workers, claim) = parse_plan(inputs, parallelism);
+    parallel::ordered_for_each(
+        inputs.len(),
+        workers,
+        1,
+        claim.as_deref(),
+        |id| {
+            let (parsed, lookup, _, cfg_diag) = parse_input(id, &inputs[id], Some(shared), None);
+            let parsed = match parsed {
+                Ok(mut parsed) => match tzlib_plan.removed_names[id].as_ref() {
+                    Some(names) => {
+                        let removed: Vec<package_summary::Removed> = parsed
+                            .1
+                            .functions
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, func)| names.contains(func.name.text.as_str()))
+                            .map(|(index, func)| package_summary::Removed {
+                                index: index as u32,
+                                name: func.name.text.clone(),
+                            })
+                            .collect();
+                        if package_summary::elide(&mut parsed.1, &removed) {
+                            Ok(Some((parsed, Some(removed))))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    None => Ok(Some((parsed, None))),
+                },
+                Err(errors) => Err(errors),
+            };
+            (parsed, lookup, cfg_diag)
+        },
+        |_, outcome| {
+            if diagnostics.is_full() || elide_failed {
+                return ControlFlow::Break(());
+            }
+            let (parsed, lookup, cfg_diag) = outcome.get();
+            lookups.extend(lookup);
+            match parsed {
+                Ok(Some((program, removed))) => {
+                    programs.push(program);
+                    cfg_diagnostics.push(cfg_diag);
+                    plan_removed.push(removed);
+                }
+                Ok(None) => {
+                    elide_failed = true;
+                    return ControlFlow::Break(());
+                }
+                Err(errors) => diagnostics.extend(errors),
+            }
+            ControlFlow::Continue(())
+        },
+    );
+    drop(parse_time);
+    if !diagnostics.is_empty() {
+        return ColdReduced::Errors(Box::new(diagnostics.finish()));
+    }
+    if elide_failed || programs.len() != inputs.len() {
+        return ColdReduced::Fallback;
+    }
+    let plan = package_summary::Plan {
+        removed: plan_removed,
+    };
+    package_summary::reset_counts();
+    let parked = resident::parked();
+    let embedded_std_from = embedded_std_start(inputs);
+    let precheck = if contracts == check::contracts::ContractMode::Off
+        && programs.iter().zip(inputs).any(|((_, program, _), input)| {
+            input.origin == ModuleOrigin::User
+                && program
+                    .functions
+                    .iter()
+                    .any(|function| function.contracts.iter().any(|c| !c.kind.is_static()))
+        }) {
+        let modules = module_inputs(&programs, inputs);
+        let _precheck_scope = resident::ReducedScope::enter();
+        check::check_modules_with_capture_std(
+            &modules,
+            None,
+            None,
+            parallelism,
+            check::contracts::ContractMode::Check,
+            None,
+            embedded_std_from,
+            Some(inputs),
+            Some(&cfg_diagnostics),
+        )
+        .map(|_| ())
+    } else {
+        Ok(())
+    };
+    let checked = precheck.and_then(|()| {
+        let owned_functions =
+            (!resident::is_active()).then(|| take_function_declarations(&mut programs));
+        let modules = module_inputs(&programs, inputs);
+        let _plan_scope = package_summary::PlanScope::enter(&plan);
+        check::check_modules_with_capture_std_owned(
+            &modules,
+            owned_functions,
+            None,
+            None,
+            parallelism,
+            contracts,
+            None,
+            embedded_std_from,
+            Some(inputs),
+            Some(&cfg_diagnostics),
+        )
+    });
+    let counts = package_summary::counts();
+    let accepted = match checked {
+        Ok(module) => tzlib_plan
+            .accept(inputs, &module.warnings, &counts)
+            .then(|| ColdReduced::Passed(Box::new(module))),
+        Err(errors) => tzlib_plan
+            .accept_errors(inputs, &errors, &counts)
+            .then(|| ColdReduced::Errors(Box::new(errors))),
+    };
+    match accepted {
+        Some(outcome) => {
+            timings::finish("tzlib-summary-reduced", timings::start());
+            for lookup in lookups {
+                cache.commit(lookup);
+            }
+            {
+                let _cache_time = timings::Phase::start("cache");
+                cache.finish(&module_records(&programs, inputs));
+            }
+            outcome
+        }
+        None => {
+            resident::drop_parked_after(parked);
+            ColdReduced::Fallback
+        }
+    }
 }
 
 /// Parses `inputs` while eliding unreachable embedded `std` function bodies according to `plan`,
@@ -2156,7 +2419,7 @@ fn run_std_reduced(
     mut capture: Option<&mut check::kg_capture::Capture>,
     contracts: check::contracts::ContractMode,
     parallelism: parallel::Parallelism,
-) -> StdReduced {
+) -> ColdReduced {
     let mut programs = Vec::with_capacity(inputs.len());
     let mut cfg_diagnostics = Vec::with_capacity(inputs.len());
     let mut diagnostics = Diagnostics::new(0);
@@ -2209,10 +2472,10 @@ fn run_std_reduced(
     );
     drop(parse_time);
     if !diagnostics.is_empty() {
-        return StdReduced::Errors(Box::new(diagnostics.finish()));
+        return ColdReduced::Errors(Box::new(diagnostics.finish()));
     }
     if elide_failed || programs.len() != inputs.len() {
-        return StdReduced::Fallback;
+        return ColdReduced::Fallback;
     }
     package_summary::reset_counts();
     let parked = resident::parked();
@@ -2284,10 +2547,10 @@ fn run_std_reduced(
     let accepted = match checked {
         Ok(module) => std_summary
             .accept(first_std, &module.warnings, &counts)
-            .then(|| StdReduced::Passed(Box::new(module))),
+            .then(|| ColdReduced::Passed(Box::new(module))),
         Err(errors) => std_summary
             .accept_errors(first_std, &errors, &counts)
-            .then(|| StdReduced::Errors(Box::new(errors))),
+            .then(|| ColdReduced::Errors(Box::new(errors))),
     };
     match accepted {
         Some(outcome) => {
@@ -2299,7 +2562,7 @@ fn run_std_reduced(
                 let _cache_time = timings::Phase::start("cache");
                 cache.finish(&module_records(&programs, inputs));
             }
-            if matches!(outcome, StdReduced::Passed(_))
+            if matches!(outcome, ColdReduced::Passed(_))
                 && let (Some(pre), Some(record)) = (disk_pre_snapshot, disk_record)
             {
                 persist_disk_root_snapshot(cache, inputs, contracts, pre, record);
@@ -2315,7 +2578,7 @@ fn run_std_reduced(
                 };
             }
             resident::drop_parked_after(parked);
-            StdReduced::Fallback
+            ColdReduced::Fallback
         }
     }
 }
@@ -2455,6 +2718,7 @@ pub fn analyze_modules_with_semantics(
             scope: None,
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         })
         .chain(stdlib::SOURCES.iter().map(|(path, text)| SourceInput {
             path,
@@ -2466,6 +2730,7 @@ pub fn analyze_modules_with_semantics(
             scope: None,
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         }))
         .collect();
     let mut index = check::semantic::SemanticIndex::default();
@@ -2736,6 +3001,7 @@ mod tests {
                 scope: None,
                 target: target::TargetProfile::host(),
                 orphan_as_dependency: false,
+                preparsed: None,
             })
             .collect();
         run(&inputs)
@@ -3085,6 +3351,7 @@ mod tests {
                     scope: None,
                     target: target::TargetProfile::host(),
                     orphan_as_dependency: false,
+                    preparsed: None,
                 })
                 .collect();
             (
@@ -3465,6 +3732,7 @@ mod tests {
                     scope: None,
                     target: target::TargetProfile::host(),
                     orphan_as_dependency: false,
+                    preparsed: None,
                 })
                 .collect();
             let mut index = check::semantic::SemanticIndex::default();
@@ -3742,6 +4010,7 @@ mod tests {
             scope: None,
             target: target::TargetProfile::host(),
             orphan_as_dependency: false,
+            preparsed: None,
         };
         let (result, stages) =
             parallel_stages(|| analyze_inputs_with(&[input], None, None, Parallelism::fixed(8)));
@@ -3798,6 +4067,7 @@ def main :: unit -> i32 = \\() -> {
                     scope: None,
                     target,
                     orphan_as_dependency: false,
+                    preparsed: None,
                 },
                 SourceInput {
                     path: "Main.tz",
@@ -3809,6 +4079,7 @@ def main :: unit -> i32 = \\() -> {
                     scope: None,
                     target,
                     orphan_as_dependency: false,
+                    preparsed: None,
                 },
             ]
         };
