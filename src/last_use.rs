@@ -769,7 +769,7 @@ impl Analysis<'_> {
         }
         let inner = match &argument.kind {
             TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner)
-                if matches!(inner.ty, Type::Array(_)) =>
+                if matches!(inner.ty, Type::Array(_) | Type::List(_)) =>
             {
                 inner
             }

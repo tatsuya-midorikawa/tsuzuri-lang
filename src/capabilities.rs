@@ -545,7 +545,7 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 127] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 131] = [
     "Net.__classify",
     // PR71 Phase 4: state-machine Seq box holds only caller-supplied closures, env, and state in memory.
     "Seq.__state",
@@ -636,9 +636,13 @@ pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 127] = [
     "Vec.__split_off",
     "Vec.__append",
     "Vec.__into_array",
-    // PS12: single-chunk Vec->List move and reverse chunk-scan view touch only memory.
+    // PS12 / PS13: single-chunk Vec->List move, reverse/zip chunk scans, and chunk skip/append/concat touch only memory.
     "List.__of_vec_move",
     "List.__rev_scan",
+    "List.__skip",
+    "List.__append",
+    "List.__concat",
+    "List.__zip_scan",
     "Arena.__next_id",
     // C26: zero-copy PlainBytes slice casts and byte views touch only the borrowed slice.
     "Bytes.__cast_slice",

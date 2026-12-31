@@ -552,6 +552,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecView
         | VecAsSlice
         | ListRevScan
+        | ListZipScan
         | VecPushUnchecked
         // PR71 D4: `Vec.__push_within` checks `len < cap` as an internal invariant (matching
         // `Vec.push_mut`'s `trap: false`) and never allocates.
@@ -1269,6 +1270,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecSplitOff
         | VecAppend
         | VecIntoArray
+        | ListSkipCopy
+        | ListAppend
+        | ListConcat
         | VecSplice
         | StringSplitSingle
         | StringReplaceSingle
