@@ -6,9 +6,9 @@
 | 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 7：動的クロージャ表現・複合型 LLVM 属性・共用体レイアウトの総仕上げと全 74 グループ最終計測） |
 | 優先度 | P2（エスケープする小クロージャのヒープ確保ゼロ化、パディング無し複合型の `noundef` 最適化、値共用体の直接 SSA 構築とニッチ圧縮、空配列ゼロ確保、`--fast-backend` 範囲連携を完結させ、計画全体の達成度を確定計測する最終 Wave） |
 | 規模 | L（子チケット 3 件：`PS23` M・`PS24` M・`PM43` M。対象提案 26 件） |
-| 依存 | ([PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md)), [PS23](PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md), [PS24](PS24-aggregate-noundef-empty-array-zero-alloc-and-fast-backend-polish.md), [PM43](PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md) |
+| 依存 | ([PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md)), [PS23](PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md), [PS24](PS24-aggregate-noundef-empty-array-zero-alloc-and-fast-backend-range-facts.md), [PM43](PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md) |
 | 後続 | – |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md)・[PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md)・[PW33](_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 子チケット | PS23, PS24, PM43 |
 | 状態 | todo |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 7 に基づき起票。HEAD `cc81dddd`） |

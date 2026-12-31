@@ -7,9 +7,9 @@
 | 優先度 | P0（所有配列を `match xs with | [v, ..rest] -> loop rest` で走査する再帰が毎回 `len - 1` の新規配列を確保・コピーして $\Theta(N^2)$ になっている罠を解消する） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A07）・[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[GE20](../../_features/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
-| 親 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A07）・[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[GE20](../../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
+| 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A07 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

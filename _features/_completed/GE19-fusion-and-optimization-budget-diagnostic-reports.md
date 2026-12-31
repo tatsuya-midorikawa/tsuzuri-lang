@@ -7,9 +7,9 @@
 | 優先度 | P1（後続 Wave のループ融合・特殊化・大規模関数の性能改善とデグレ調査で、最適化不成立の原因を即座に特定する基盤となる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW33](../../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 後続 | [PW33](../../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-N07、FP-N09、FP-M08、FP-M09）・[PR73](../../_perfs/_completed/PR73-per-function-specialization-budget-and-refusal-report.md) |
-| 親 | [PW33](../../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 親 | [PW33](../../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 担当提案 ID | FP-N07, FP-N09（および FP-M08・FP-M09 のレポート通知部） |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

@@ -1,0 +1,75 @@
+# GE32: MCP の `tz_check` に `perf`・`stack_escape` の引数を追加し、`guide/workflow.md` で `--warn perf` を案内する
+
+| 項目 | 内容 |
+| --- | --- |
+| ID | GE32 |
+| 分類 | ツール（AI エージェント向けの入出力。CLI の `--warn` の 5 つの値のうち、MCP の `tz_check` が受け付けるのは `implicit_copy` だけである） |
+| 優先度 | P3（CLI では `--warn perf`・`--warn stack-escape` を指定できる。MCP だけを使うエージェントは `W1016`・`W1015` を取得できず、`tsuzuri guide` も `--warn perf` を案内しない） |
+| 規模 | S |
+| 依存 | [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
+| 後続 | – |
+| 関連 | [A61](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md)（`--warn stack-escape`、`W1015`）・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) |
+| 状態 | todo |
+| 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 1・2 と、GE20 の決定事項 D9） |
+| 承認 | 不要（`tools.json` へ省略可能な引数のキーを追加する。`docs/stability.md` は、キーの削除と改名を互換のない変更とし、キーの追加は互換のない変更に含めていない） |
+| 主な影響ファイル | `src/mcp/check.rs`, `src/mcp/tools.json`, `vsc/package.json`, `guide/workflow.md`, `tests/mcp.rs`, `tests/guide.rs`, `vsc/src/test/ai.test.ts`, `README.md` |
+
+## 実装者向け早見
+
+- CLI の `--warn` は、`implicit-copy`・`perf`・`stack-escape`・`untrusted-extern`・`unwrap` の 5 つの値を受け付けます。MCP の型検査ツール `tz_check` の引数は `path`・`warnings`・`implicit_copy` の 3 つで、`implicit-copy` 以外の opt-in の警告を取得できません。
+- GE20 は、A61 の `stack-escape` も MCP に追加されていないことを理由に、`perf` を追加しませんでした（決定事項 D9）。このチケットで 2 つを同時に追加します。
+- `guide/workflow.md`（`tsuzuri guide --topic workflow` の本文）には `--warn implicit-copy` の行だけがあります。文字数の上限は 2,990 で、現在は 2,812 文字です。`--warn perf` の案内は、残りの 178 文字に収めます。
+- `tz_check` の引数の定義は 3 か所にあります: `src/mcp/tools.json`、`src/mcp/check.rs` の `run`、`vsc/package.json` の `languageModelTools`。`vsc/src/test/ai.test.ts` が、VS Code のスキーマと `tools.json` の一致を検査します。
+
+## 目的
+
+1. MCP だけを使うエージェントが、`W1016`（2 乗時間になる箇所）と `W1015`（スタックからヒープへ昇格する箇所）を `tz_check` で取得できるようにする。
+2. `tsuzuri guide --topic workflow` を読んだエージェントが、`--warn perf` の用途を把握できるようにする。
+
+## 現状と計測
+
+- 再現: `tsuzuri mcp` の `tools/list` で `tz_check` のスキーマを見る。`inputSchema` の `properties` は `path`・`warnings`・`implicit_copy` で、`additionalProperties` は `false` である（`src/mcp/tools.json`）。`perf`・`stack_escape` に相当する引数はない。
+- `src/mcp/check.rs` の `run` は、`implicit_copy` が真のときに `crate::copies::warnings(&module)`（`W1006`）を診断へ追加する。`copies::quadratic_warnings`（`W1016`）と `copies::stack_escape_warnings`（`W1015`）は呼び出さない。
+- `vsc/package.json` の `languageModelTools` の `tz_check` に相当するツールも、`implicit_copy`（「Also report W1006 implicit array/list copies.」）だけを持つ。
+- CLI（`src/main.rs`）は、`--warn` の値を D-55 の固定順（`implicit-copy`・`perf`・`stack-escape`・`untrusted-extern`・`unwrap`）で受け付ける。
+- GE20 の決定事項 D9: 「MCP の `check` ツールの引数は `implicit_copy` だけで、A61 の `stack-escape` も追加されていないので、`perf` も追加しない。`guide/workflow.md` は変更していない（文字数の上限 2,990 に対して現在 2,812 文字）。」
+- `guide/workflow.md` の「Performance and debugging」の節には、「`tsuzuri check . --warn implicit-copy` shows hidden O(n) copies (W1006).」の行がある。`--warn perf`・`--warn stack-escape` の行はない。上限は `src/guide.rs` の `CHAPTER_LIMITS`（`("workflow", 2_990)`）で定義されている。`tests/guide.rs` の `guide_sizes_stay_within_the_limits` は、章ごとの上限に加えて、全章を合わせた文字数の上限（`guide::LIMIT_L1`）も検査する。
+- `docs/stability.md` は、`tsuzuri mcp` の安定性の対象を「ツールの名前、引数のキーと値、`structuredContent` のキー（キーは増えることがあります）」とし、「`tools.json` のキーを消す・改名するのは互換のない変更です」と書いている。
+- `W1016` の解析は、`-O3` と同じ簡約・融合・昇格をモジュールに対して実行する（GE20 の決定事項 D1 の理由 1）。`tz_check` の所要時間が、`perf` を指定したときにどれだけ増えるかの計測値は、報告にない。
+
+## 変えてはいけない意味
+
+- `tz_check` の既存の引数（`path`・`warnings`・`implicit_copy`）のキー、既定値、結果を変えない。追加する引数の既定値は `false` で、指定しない呼び出しの結果と所要時間を変えない。
+- 追加する引数が返す診断は、同じ入力に対する CLI の `tsuzuri check --warn perf --json`・`--warn stack-escape --json` の診断（コード、位置、メッセージ、`help`、修正）と一致する。
+- `tsuzuri mcp` はファイルを書かず、子プロセスを起動しない（`README.md` の MCP の説明）。`perf` の解析がコード生成を実行しても、成果物を書き出さない。
+- `guide/workflow.md` は 2,990 文字（Unicode のコードポイント数）以内に収め、全章を合わせた文字数も `guide::LIMIT_L1` 以内に収める。上限の値と、既存の行の内容を変えない。
+
+## 進め方
+
+### Phase 1: `tz_check` の引数
+- `src/mcp/tools.json` の `tz_check` に、`perf`（`W1016`）と `stack_escape`（`W1015`）の `boolean` の引数（既定値 `false`）を追加する。`untrusted-extern`・`unwrap` を同じ変更で追加するかどうかを決め、追加しない場合は理由をこのチケットに記録する。
+- `src/mcp/check.rs` の `run` で、引数が真のときに `copies::quadratic_warnings`・`copies::stack_escape_warnings` の結果を診断へ追加する。CLI（`src/main.rs`）が警告を集める処理と同じ関数を呼び出し、順序と重複の除去を CLI と同じにする。
+- `vsc/package.json` の `languageModelTools` に同じ引数を追加し、`vsc/src/test/ai.test.ts` の一致の検査を通す。
+- `perf` を指定した `tz_check` の所要時間を、`benchmarks/` の中規模のプロジェクトで計測し、このチケットに記録する（共有 CI のしきい値にはしない）。
+
+### Phase 2: 案内の文書
+- `guide/workflow.md` の「Performance and debugging」の節に、`--warn perf`（`W1016`）の行を 1 行追加する。2,990 文字を超える場合は、`--warn implicit-copy` の行と 1 行にまとめる。
+- `README.md` の MCP の節と、`tsuzuri-docs` の MCP のページ・CLI のページに、追加した引数を記載する。
+
+## テスト計画
+
+- `cargo nextest run --locked --test suite_tooling`（`mcp`、`guide`）
+- `cargo nextest run --locked -p tsuzuri --lib`
+- `node scripts/check-guide.mjs`（`TSUZURI_BIN=target/debug/tsuzuri` を指定する）
+- `node scripts/check-cli-docs.mjs`
+- `vsc` のユニットテスト（`vsc/src/test/ai.test.ts`）と型検査
+
+## 受け入れ条件
+
+- [ ] `tsuzuri mcp` の `tools/list` が返す `tz_check` のスキーマに、`perf` と `stack_escape` の `boolean` の引数（既定値 `false`）がある。
+- [ ] `perf: true` を指定した `tz_check` が、`tests/diagnostics.rs` の `ge20_warn_perf_w1016_reports_quadratic_sites_and_no_linear_form` と同じ入力に対して、CLI の `--warn perf --json` と同じ `W1016` の診断（種類 3 つ、位置、件数）を返すことを、`tests/mcp.rs` のテストが検査する。
+- [ ] `stack_escape: true` を指定した `tz_check` が、CLI の `--warn stack-escape --json` と同じ `W1015` の診断を返す。
+- [ ] 引数を指定しない `tz_check` の結果が、変更の前後で一致する。
+- [ ] `vsc/src/test/ai.test.ts` の「VS Code languageModelTools schemas match MCP tools.json constraints」が通過する。
+- [ ] `guide/workflow.md` に `--warn perf` と `W1016` の記載があり、`tests/guide.rs` の `guide_sizes_stay_within_the_limits` が、上限の値を変更せずに通過する。
+- [ ] `perf` を指定したときと指定しないときの `tz_check` の所要時間が、このチケットに記録される。

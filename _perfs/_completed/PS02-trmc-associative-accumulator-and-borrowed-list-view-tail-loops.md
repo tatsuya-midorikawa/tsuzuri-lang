@@ -7,9 +7,9 @@
 | 優先度 | P0（素朴な `map`／`sum` 再帰の $O(N)$ スタック消費によるスタックオーバーフローを解消する。`lists-owned/sum-rec` の `-O3` の時間比 1.38・命令数比 2.07 は、所有リストを 1 要素ずつ取り出す費用（FP-H03）が残るため [PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md) が扱う） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の 1・2、FP-A05、FP-E01）・[PR69](PR69-self-tail-loop-normalization-before-analyses.md) |
-| 親 | [PW34](../PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
+| 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A04（TRMC・結合的演算部）, FP-A05, FP-E01 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

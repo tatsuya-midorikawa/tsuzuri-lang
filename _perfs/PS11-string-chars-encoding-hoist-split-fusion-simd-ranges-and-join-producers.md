@@ -6,7 +6,7 @@
 | 分類 | 実行速度（Compact string の文字走査ベクトル化・部分文字列分割のゼロ確保融合・プロデューサ直結 `String.join`） |
 | 優先度 | P1（`strings/chars-fold` の毎文字エンコーディング分岐と SIMD 阻害、`strings/split-fold` の全部分文字列ヒープ確保、`Array.map f xs |> String.join sep` の中間配列確保を解消する） |
 | 規模 | M |
-| 依存 | ([PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md)) |
+| 依存 | ([PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md)) |
 | 後続 | [PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-K01、FP-K03、FP-K04、FP-K11） |
 | 親 | [PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) |

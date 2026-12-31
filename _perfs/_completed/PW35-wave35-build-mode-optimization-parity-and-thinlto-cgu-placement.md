@@ -3,15 +3,15 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PW35 |
-| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 2：実行・テスト・デバッグ・サイズ優先・分割 LTO 全モードでの性能劣化解消） |
+| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 2：実行・テスト・デバッグ・サイズ優先・分割 LTO 全モードでの性能劣化解消） |
 | 優先度 | P1（`tsuzuri run` 既定 `--trap-info`・`tsuzuri test` 既定 `-O0 --overflow-report`・`-g`・`-Os`/`-Oz`・自動 ThinLTO で簡約や融合が無効になっていた非対称を解消する） |
 | 規模 | L（子チケット 2 件：`PB57` L・`PB58` M。対象提案 9 件） |
 | 依存 | ([PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)), [PB57](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md), [PB58](PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) |
-| 後続 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PB43](_completed/PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
+| 後続 | [PW36](../PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
 | 子チケット | PB57, PB58 |
-| 状態 | todo |
-| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 2 に基づき起票。HEAD `cc81dddd`） |
+| 状態 | done（2026-12-31） |
+| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 2 に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（`PB58` の `tsuzuri test` 既定軽量簡約と `-Os`/`-Oz` 非膨張融合の有効化はビルド時間・コードサイズ実測を添えて確認する。`PB57` は承認不要） |
 | 主な影響ファイル | `src/last_use.rs`, `src/llvm_simplify.rs`, `src/fusion_law.rs`, `src/llvm_inplace.rs`, `src/llvm_debug.rs`, `src/llvm_split.rs`, `src/driver.rs` |
 
@@ -49,5 +49,10 @@
 
 ## 受け入れ条件
 
-- [ ] `PB57`・`PB58` が完了し、`PX09` の 6 ビルド条件プロファイルすべてで主要パイプラインの融合成立が確認できる。
-- [ ] `tests/overflow_report.mjs`・`tests/debug_info.mjs`・`tests/debugger_static.mjs`・`tests/codegen_units.mjs` が全件通過し、`wasm32 -Oz` 最小バイナリサイズが悪化しない。
+- [ ] （一部未達）`PB57`・`PB58` が完了し、`PX09` の 6 ビルド条件プロファイルすべてで主要パイプラインの融合成立が確認できる。`-O3`・`--trap-info`・`-g`・`--lto full`・`--lto thin` では成立する。`-O0` は、`TSUZURI_SIMPLIFY=light` を指定したビルドだけで成立し、既定では実行しない（`PB58` の決定事項 D5。既定化は承認待ち）。`--coverage` のビルドで実行回数を数える関数は融合しない（`PB57` の決定事項 D2）。
+- [ ] （一部未達）`tests/overflow_report.mjs`・`tests/debug_info.mjs`・`tests/debugger_static.mjs`・`tests/codegen_units.mjs` が全件通過し、`wasm32 -Oz` 最小バイナリサイズが悪化しない。`tests/debug_info.mjs` は、`main` にもある失敗（wasm32 のトップレベルの `IO.puts` が `E2004` になる）で途中から先を実行できないので、同じ検査を `tests/debug_info.rs` に追加した。ほかの 3 つは全件通過し、サイズは増えていない。
+
+## 完了の記録（2026-12-31）
+
+- 子チケット 2 件を、`PW33`・`PW34` の 12 件と合わせて 1 つのバッチトレインで実装した（1 チケット 1 コミット）。
+- `--coverage` が実行回数を数える関数の融合、`-O0` の軽量簡約の既定化、`tests/debug_info.mjs` の失敗は、起票したチケットが引き継ぐ。

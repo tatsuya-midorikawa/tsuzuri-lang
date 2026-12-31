@@ -7,9 +7,9 @@
 | 優先度 | P1（`tsuzuri run` の既定命令数比幾何平均 2.27 → 1.96、`-g` の 2.33 → 1.96 を解消し、`PB58` の `tsuzuri test` 高速化の前提基盤となる） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW35](../PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) |
+| 後続 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-B01、FP-B02、FP-B04、FP-C25）・[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR64](PR64-in-place-owned-parameter-result-abi.md) |
-| 親 | [PW35](../PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) |
+| 親 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md) |
 | 担当提案 ID | FP-B01, FP-B02, FP-B04, FP-C25 |
 | 状態 | done（2026-12-31。`--coverage` のカバレッジ計測対象関数の融合だけ未達。「実装と検証」を参照） |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
@@ -67,12 +67,12 @@
 ## 決定事項
 
 - **D1（展開インスタンス ID の持ち方）**: `LastUses` のキー型を `(Span, InlinedInstanceId)` へ変える代わりに、展開インスタンスの番号を `Span::source` の仮想ソース番号（`usize::MAX / 2 + 1` 以上）として持たせた。`src/last_use.rs`・解放計画・借用検査の結果表は `Span`（`source`・`start`・`end`）をキーにしているので、キーの型と参照箇所を変えずに、複製ごとに別のキーになる。インスタンスから、書かれた位置・トラップが報告する位置・書かれた関数・`inlinedAt` のフレームを求める表は、`src/inlined.rs` の `Inlined`（`CheckedModule::inlined`）に置いた。簡約後のモジュールの `Span::source` をファイルの番号として読むコードは、`Inlined::written` で元の位置へ戻す必要がある。
-- **D2（`--coverage` の範囲）**: カバレッジのカウンタは簡約前のモジュールの領域から計画される（`coverage::counted`）。計測対象の関数を展開・融合するには、領域とカウンタの対応を型付き AST のノードとして持つ変更が要り、このチケットの規模を超える。そこで、実行回数を数える関数は書き換えず、ほかの関数へ展開もしない（`simplify::Options::keeps`）。実行回数を数えない関数（依存パッケージと標準ライブラリ）は簡約・融合する。カウンタのノード化は起票候補として報告した。
+- **D2（`--coverage` の範囲）**: カバレッジのカウンタは簡約前のモジュールの領域から計画される（`coverage::counted`）。計測対象の関数を展開・融合するには、領域とカウンタの対応を型付き AST のノードとして持つ変更が要り、このチケットの規模を超える。そこで、実行回数を数える関数は書き換えず、ほかの関数へ展開もしない（`simplify::Options::keeps`）。実行回数を数えない関数（依存パッケージと標準ライブラリ）は簡約・融合する。カウンタのノード化は [PB61](../PB61-coverage-counters-as-typed-ast-nodes-for-simplified-and-fused-bodies.md) で扱う。
 - **D3（PS01 の条件）**: ループの中の追記を容量付きバッファへ置き換える処理（`src/llvm_accumulate.rs`）は、簡約と同じ条件で実行する。`--trap-info`・`-g`・`--overflow-report` の `-O1`〜`-O3` ビルドでも置き換える。
 - **D4（`-g` の範囲）**: `-g -O1`〜`-g -O3` で簡約・融合・インプレース更新規約を有効にした。`-g -O0` と、既定（`-O0`）の `tsuzuri test -g` のランナーは変えていない。最適化なしのデバッグビルドで、停止行・フレーム・変数の表示を書かれたコードのままに保つためである。`-O1`〜`-O3` を指定した `tsuzuri test -g` のランナーでは、インプレース更新規約だけが有効になる。
 - **D5（折り返しの報告と融合）**: `--overflow-report` のビルドでは、プロデューサとコンシューマの両方が報告対象の演算を含むパイプラインを融合しない。融合は段ごとの実行を要素ごとの実行へ変えるので、地点が初めて溢れる順序（native の報告の行の順序）が変わるためである。報告対象の演算が 1 つの段だけにあるパイプラインは融合する。
 - **D6（バックトレース）**: 簡約が展開した関数は、LLVM がインライン展開した関数と同じく、`-O1` 以上の `--trap-info` のバックトレースに独立したフレームとして現れない。トラップの種別と位置（ファイル・行・列）は変わらない。`-g` では `inlinedAt` のフレームとしてデバッガに表示される。
-- **D7（展開されたフレームの引数）**: `-g -O1`〜`-g -O3` では、簡約が実引数で置き換えた仮引数に対応する値がないので、展開されたラムダと標準ライブラリ関数のフレームに、その仮引数は表示されない。停止行、フレームの並び、展開されずに残る関数の引数、展開された本体の `let` の変数は表示される。`-g -O0` では、これまでどおりすべての引数が表示される。この範囲を `docs/language/01-overview-and-declarations.md` に記載し、置き換えた仮引数にも値を記録する変更は起票候補とした。
+- **D7（展開されたフレームの引数）**: `-g -O1`〜`-g -O3` では、簡約が実引数で置き換えた仮引数に対応する値がないので、展開されたラムダと標準ライブラリ関数のフレームに、その仮引数は表示されない。停止行、フレームの並び、展開されずに残る関数の引数、展開された本体の `let` の変数は表示される。`-g -O0` では、これまでどおりすべての引数が表示される。この範囲を `docs/language/01-overview-and-declarations.md` に記載し、置き換えた仮引数にも値を記録する変更は [GE35](../../_features/GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) で扱う。
 
 ## 実装と検証（2026-12-31）
 
@@ -113,7 +113,7 @@
 | `node tests/allocator.mjs target/debug/tsuzuri` | このレーンのベースにある既知の失敗（`zero-counting-O3`）で停止。この手順を除いた残りの手順は未確認 |
 | `node tests/debug_info.mjs target/debug/tsuzuri`（`TSUZURI_CLANG`・`TSUZURI_LLVM_LINK`・`TSUZURI_DWARFDUMP` に Homebrew の LLVM 23 を指定） | ベースにある失敗で停止（下記）。この手順を除いた残りの手順は未確認 |
 
-`tests/debug_info.mjs` は、このレーンのベースと `main` のどちらでも、GD59 の wasm32 の手順で失敗する。`IO.puts (str (half 84))` だけをトップレベルに持つ `Main.tz` を `--target wasm32` でビルドすると `E2004`（WebAssembly のモジュールにエントリポイントがない）になる。E40（2026-12-29）で `IO.puts` が `unit` を返す `io def` になり、`llvm::io_entry`（結果の型が `IO.IO` のエントリ）に当たらなくなったためで、PB57 の変更とは関係がない。起票候補として報告した。
+`tests/debug_info.mjs` は、このレーンのベースと `main` のどちらでも、GD59 の wasm32 の手順で失敗する。`IO.puts (str (half 84))` だけをトップレベルに持つ `Main.tz` を `--target wasm32` でビルドすると `E2004`（WebAssembly のモジュールにエントリポイントがない）になる。E40（2026-12-29）で `IO.puts` が `unit` を返す `io def` になり、`llvm::io_entry`（結果の型が `IO.IO` のエントリ）に当たらなくなったためで、PB57 の変更とは関係がない。[GE34](../../_features/GE34-wasm-entry-point-for-top-level-direct-io-code.md) で扱う。
 
 ### 計測（命令数比。`benchmarks/run-styles.mjs --samples 3 --opt O3 --profiles trapinfo,debug --no-frees`、開発ビルドのコンパイラ、Apple clang 21、macOS arm64、並走負荷あり）
 

@@ -7,7 +7,7 @@
 | 優先度 | P1（PR71 手順 13 で非 `Copy` 出力の `List.of_vec` ボトルネックにより保留されていた組み込み `List.map`/`rev`/`foldr` の融合を解禁し、`list-reduce/pipeline` の 3.01〜3.08 倍と `lists/map-acc-rev` の 3.32〜3.44 倍を解消する） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md), ([PS13](PS13-list-stdlib-direct-chunk-scanning-reverse-traversal-and-owned-skip.md)), ([PS01](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md)) |
+| 後続 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md), ([PS13](PS13-list-stdlib-direct-chunk-scanning-reverse-traversal-and-owned-skip.md)), ([PS01](_completed/PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md)) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-H02、FP-H01、FP-H04 の逆順走査融合部）・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[A31](../_features/_completed/A31-in-place-writes-keep-stored-borrows.md) |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-H01, FP-H02, FP-H04（`List.rev \|> List.fold` 逆順走査融合部） |

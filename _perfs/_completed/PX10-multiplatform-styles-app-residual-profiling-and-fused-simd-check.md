@@ -7,9 +7,9 @@
 | 優先度 | P1（macOS `arm64` 以外のターゲット固有差、アプリ規模ベンチマークの 1.2〜1.4 倍差の内訳、および融合ループの自動ベクトル化デグレを検出可能にする） |
 | 規模 | M |
 | 依存 | ([PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)) |
-| 後続 | [PW33](../PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 後続 | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-N06、FP-N11、FP-N13）・[PX07](PX07-owned-handoff-and-drop-measurement.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) |
-| 親 | [PW33](../PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 親 | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 担当提案 ID | FP-N06, FP-N11, FP-N13 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

@@ -7,9 +7,9 @@
 | 優先度 | P0（Wave 34〜40 の全改善効果の検証、ビルド条件別デグレの検出、および 1% 未満の改善を再現性よく判定する前提基盤となる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW33](../PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 後続 | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-N01、FP-N02、FP-N03、FP-N04、FP-N10、FP-N12）・[fp-perf-100x-improvement-plan-probes.md](../../_reports/fp-perf-100x-improvement-plan-probes.md)・[PX08](PX08-paired-style-benchmarks-and-special-case-ledger-test.md) |
-| 親 | [PW33](../PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 親 | [PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 担当提案 ID | FP-N01, FP-N02, FP-N03, FP-N04, FP-N10, FP-N12 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

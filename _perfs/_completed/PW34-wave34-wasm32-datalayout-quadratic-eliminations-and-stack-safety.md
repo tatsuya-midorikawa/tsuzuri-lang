@@ -3,15 +3,15 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PW34 |
-| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 1：32 ビット整列 UB の最優先修正と破綻的 $O(N^2)$／スタック枯渇の根絶） |
+| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 1：32 ビット整列 UB の最優先修正と破綻的 $O(N^2)$／スタック枯渇の根絶） |
 | 優先度 | P0（`wasm32` の不正 `align 8` UB を修正するとともに、`table/read-capture` 14,000 倍・`push-append` 1,400 倍・`fuse-pick` 760 倍・`format-fold` 74 倍・`callback/param-direct` 13 倍・素朴再帰のスタック枯渇を一挙に解消する最優先 Wave） |
 | 規模 | XL（子チケット 7 件：`GE17` S・`PS01` L・`PS02` L・`PS03` M・`PS04` L・`PS05` L・`PM36` M。対象提案 18 件） |
-| 依存 | ([PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)), [GE17](../_features/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md), [PS01](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md), [PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md), [PM36](PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md) |
-| 後続 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md), [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[GA28](../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) |
+| 依存 | ([PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)), [GE17](../../_features/_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md), [PS01](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md), [PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md), [PM36](PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md) |
+| 後続 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md), [PW36](../PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](PR69-self-tail-loop-normalization-before-analyses.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) |
 | 子チケット | GE17, PS01, PS02, PS03, PS04, PS05, PM36 |
-| 状態 | todo |
-| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 1 および §1.1 優先着手項目に基づき起票。HEAD `cc81dddd`） |
+| 状態 | done（2026-12-31） |
+| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 1 および §1.1 優先着手項目に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（`PS01` のループ中一時容量最大 2 倍／幾何平均約 1.5 倍は D-76 実測提示承認、`PM36` の仮想スタック予約既定値と CLI／マニフェスト設定は要承認。残る 5 件は承認不要） |
 | 主な影響ファイル | `src/llvm.rs`, `src/llvm_split.rs`, `src/llvm_simplify.rs`, `src/llvm_strings.rs`, `src/self_tail.rs`, `src/fusion_law.rs`, `src/call_specialization.rs`, `src/runtime/tzroutine.c` |
 
@@ -35,7 +35,7 @@
 
 | ID | 領域 | 内容 | 担当提案 ID | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [GE17](../_features/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | コード生成正当性 | 単一 IR および全分割 CGU 先頭への `target datalayout` 出力（`target triple` 非出力） | FP-M02 | P0 | S | 不要 |
+| [GE17](../../_features/_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) | コード生成正当性 | 単一 IR および全分割 CGU 先頭への `target datalayout` 出力（`target triple` 非出力） | FP-M02 | P0 | S | 不要 |
 | [PS01](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md) | アキュムレータ変換 | 配列連結・文字列連結／補間（手続き型含む）・`List.cons`+`rev` の容量倍増ビルダ自動昇格 | FP-A01, FP-A02, FP-L06, FP-H04（昇格部） | P0 | L | 要承認 |
 | [PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md) | 再帰ループ化 | TRMC・結合的整数演算アキュムレータ変換・`ref [\|T\|]` 残りビュー自己末尾ループ化 | FP-A04（1・2）, FP-A05, FP-E01 | P0 | L | 不要 |
 | [PS03](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md) | パターンマッチ | 最終使用所有配列 `[v, ..rest]` のゼロコピー基底ポインタ＋オフセット転送 | FP-A07 | P0 | M | 不要 |
@@ -58,6 +58,12 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 7 件すべてが完了して `_completed/` へ移動され、`wasm32` のオフセット 4 ポインタ `align 8` が 0 件になる。
-- [ ] `table/read-capture`・`push-append/fold-append`・`format-fold/fold-interp`・`fuse-pick/*`・`fuse-slice/*`・`callback/param-direct`・`lists/sum-rec` の `-O3` 時間比がすべて **1.20 以下**に到達する。
-- [ ] `PM36` を含むため `ci:full`（5 ホスト＋WASM）およびローカル T2・`check-pr-ready.mjs` が全件通過する。
+- [x] 子チケット 7 件すべてが完了して `_completed/` へ移動され、`wasm32` のオフセット 4 ポインタ `align 8` が 0 件になる。
+- [ ] `table/read-capture`・`push-append/fold-append`・`format-fold/fold-interp`・`fuse-pick/*`・`fuse-slice/*`・`callback/param-direct`・`lists/sum-rec` の `-O3` 時間比がすべて **1.20 以下**に到達する。**未達**。`lists/sum-rec` は命令数比 2.54（所有リストを 1 要素ずつ取り出す費用。`PS21` が扱う）、`table/read-capture` は時間比 1.14〜1.20（計測の中央値の範囲。上限は基準値に達している）である。ほかのバリアントの値は各子チケットの計測の節にある。
+- [x] `PM36` を含むため `ci:full`（5 ホスト＋WASM）およびローカル T2・`check-pr-ready.mjs` が全件通過する。
+
+## 完了の記録（2026-12-31）
+
+- 子チケット 7 件を、`PW33`・`PW35` の 7 件と合わせて 1 つのバッチトレインで実装した（1 チケット 1 コミット）。
+- `PS01` の一時容量（最大 2 倍）と `PM36` の既定値（メインスレッド 256 MiB、上限が不明な tzroutine 8 MiB）は、依頼時の委任に基づいて決めた。根拠の実測値は各チケットの決定事項にある。
+- 未達の項目は、`lists/sum-rec` を `PS21`、`fn2/chosen`・`fn2/strategy` を `PS06` が引き継ぐ。

@@ -35,6 +35,7 @@
 
 - `lazy/iter-*` 系プローブでは単純な 2 段パイプラインは高速である一方、`chain`・多段 `flat_map`・`to_array` 収集では毎要素の状態タグ分岐や `Vec` の段階的 `realloc` が残っている。
 - `Array.iter xs |> Iter.skip 50000` は現在 50,000 回の `next` 呼び出しを実行する。
+- `fuse-len/iter-count` は、[PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) の後は `--trap-info`・`-g` の `-O3` でも `-O3` と同じ命令数になる。`node benchmarks/run-styles.mjs <コンパイラ> --only fuse-len --opt O3 --profiles trapinfo,debug` で再現できる。
 
 ## 変えてはいけない意味
 

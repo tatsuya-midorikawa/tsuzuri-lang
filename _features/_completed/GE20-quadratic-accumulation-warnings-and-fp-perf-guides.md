@@ -7,9 +7,9 @@
 | 優先度 | P2（ビルダ昇格の対象外となる $O(N^2)$ パターンをコンパイル時に利用者に通知し、IR 調査手順と関数型記述の性能ガイドを整備する） |
 | 規模 | M |
 | 依存 | ([PS01](../../_perfs/_completed/PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md)) |
-| 後続 | [PW33](../../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 後続 | [PW33](../../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-N05、FP-N08、FP-N15、および FP-A01・FP-A02・FP-A07・FP-H07 の警告部）・[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
-| 親 | [PW33](../../_perfs/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 親 | [PW33](../../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 担当提案 ID | FP-N05, FP-N08, FP-N15（および FP-A01・FP-A02・FP-A07・FP-H07 の警告案内） |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

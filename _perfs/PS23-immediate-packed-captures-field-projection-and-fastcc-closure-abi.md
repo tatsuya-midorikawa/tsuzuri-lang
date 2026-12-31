@@ -6,7 +6,7 @@
 | 分類 | 実行速度・メモリ（クロージャ表現 `{ fn_ptr, drop_ptr, env_ptr }` のヒープ確保ゼロ化・環境縮小・呼び出し規約最適化） |
 | 優先度 | P2（`\x -> x + k` のような 8 B 以下の小キャプチャクロージャがエスケープした際のヒープ確保を 0 回にし、巨大レコードの一部フィールドだけを使うラムダの不要キャプチャと間接呼び出しコストを削減する） |
 | 規模 | M |
-| 依存 | ([PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)) |
+| 依存 | ([PS05](_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)) |
 | 後続 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-C13、FP-C14、FP-C15、FP-C16、FP-C17、FP-C18、FP-C19、FP-C20） |
 | 親 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) |
