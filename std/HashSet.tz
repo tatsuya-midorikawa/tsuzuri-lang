@@ -98,9 +98,9 @@ def randomized :: own unit -> IO<HashSet<'key>> = \_unit -> IO.map (\made -> Res
 /// $"{first} {second} {HashSet.len set}"
 /// ```
 def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> ref mut HashSet<'key> -> bool = \key set ->
-    match HashMap.insert_mut key () set.map with
-    | Maybe.None -> true
-    | Maybe.Some _ -> false
+    let before = HashMap.len set.map
+    ignore (HashMap.get_or_insert_mut key () set.map)
+    HashMap.len set.map != before
 
 /// Adds `key`; a set that has it already comes back unchanged.
 ///
@@ -110,7 +110,10 @@ def insert_mut :: (Hash<'key>, Eq<'key>) => own 'key -> ref mut HashSet<'key> ->
 /// let set = HashSet.empty() |> HashSet.insert "tea" |> HashSet.insert "cake" |> HashSet.insert "tea"
 /// $"{HashSet.contains "cake" set} {HashSet.len set}"
 /// ```
-def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own HashSet<'key> -> HashSet<'key> = \key set -> HashSet { map: HashMap.insert key () set.map }
+def insert :: (Hash<'key>, Eq<'key>) => own 'key -> own HashSet<'key> -> HashSet<'key> = \key set ->
+    let mut current = set
+    ignore (HashMap.get_or_insert_mut key () current.map)
+    current
 
 /// Removes `key` (which is borrowed) in place; returns `true` when `key` was present and removed.
 ///

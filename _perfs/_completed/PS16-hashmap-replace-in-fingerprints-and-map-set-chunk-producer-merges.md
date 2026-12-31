@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-J02、FP-J03、FP-J04、FP-J05、FP-J06、FP-J07、FP-J09、FP-J11、FP-J12、FP-J13、FP-J14） |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-J02, FP-J03, FP-J04, FP-J05, FP-J06, FP-J07, FP-J09, FP-J11, FP-J12, FP-J13, FP-J14 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（FP-J08 は取り下げ済み、`HashSet.insert` 等の公開シグネチャも一切変更せず、既存の `Array.replace_in` とチャンク直接走査のみで完結する内部高速化） |
 | 主な影響ファイル | `std/HashMap.tz`, `std/HashSet.tz`, `std/Map.tz`, `std/Set.tz`, `tests/suite_stdlib.rs`, `tests/suite_ownership.rs` |
@@ -61,5 +61,31 @@
 
 ## 受け入れ条件
 
-- [ ] 非 `Copy` キー・値（`String` およびドロップカウンタ付きレコード）の `HashMap.insert_mut` 既存キー更新でクローン回数が **0 回**になり、旧キー保持・旧値返却テストが通過する。
-- [ ] `distinct/set-fold` および `Set.union`/`intersect`/`difference` のヒープ確保回数と `-O3` 実行時間が大幅に減少する。
+- [x] 非 `Copy` キー・値（`String` およびドロップカウンタ付きレコード）の `HashMap.insert_mut` 既存キー更新でクローン回数が **0 回**になり、旧キー保持・旧値返却テストが通過する。
+- [x] `distinct/set-fold` および `Set.union`/`intersect`/`difference` のヒープ確保回数と `-O3` 実行時間が大幅に減少する。
+
+## 実装と検証（2026-12-31）
+
+- **実装した Phase**: Phase 1 + Phase 2
+  - Phase 1（`std/HashMap.tz`・`std/HashSet.tz`）:
+    - `HashMap.insert_mut` の既存キー更新を `Array.replace_in` + `Vec.at_mut` による旧キー書き戻しへ置き換え、非 `Copy` キー・値でもクローン 0 回・スワップ往復なしで旧キー保持と旧値返却を実現した（FP-J02）。
+    - `HashMap.insert` の既存キー更新を `Vec.at_mut` の `.value` 直接代入へ変更し、5 フィールド再構築とスワップ往復を除去した（FP-J02・FP-J04）。
+    - `Slots`（`B1`/`B2`/`B4`/`B8`）の未使用上位ビットにハッシュ上位ビット由来のフィンガープリントタグをゼロ追加メモリでパックし、`probe_*` でタグ不一致時の `entries` 配列参照と `Eq.eq` 呼び出しを回避した（FP-J03）。
+    - `HashMap.fold` を `Vec.as_slice` 上の `for` ループへ変更し、`HashMap.Iter` にエントリ件数をキャッシュした（FP-J04）。
+    - `HashSet.insert_mut`・`HashSet.insert` を `HashMap.get_or_insert_mut` 経由にし、既存キー時のスロット再書き込みを省略した（FP-J05）。
+  - Phase 2（`std/Map.tz`・`std/Set.tz`）:
+    - `take`/`put`/`take_chunk`/`put_chunk` のスワップ往復を除去し、末尾追記の `Vec.at_mut` + `Vec.push_mut`・`Vec.pop_mut` 直接操作と `Array.replace_in` によるチャンク更新、および `MAX_CHUNK` 事前予約 `fresh_chunk` へ移行した（FP-J06・FP-J07・FP-J09）。
+    - `Map.fold`・`Set.fold` を `Vec.as_slice` の二重 `for` ループにし、`Map.Iter`・`Set.Iter` にチャンク長と総チャンク数をキャッシュした（FP-J11）。
+    - `Map.to_array`・`Map.keys`・`Map.values`・`Set.to_array` を `Vec.with_cap` + `Vec.__push_within` + `Vec.__into_array` の `P1` ビルダ形式へ書き換え、`-O3` ループ融合で中間配列確保 0 回を確認した（FP-J12）。
+    - `Set.union` を前方向チャンクマージ・非重複チャンク直接移送・偏りサイズ時の小集合反復挿入（左辺代表値保持）へ変更し、`Set.intersect`・`Set.difference` をチャンクスライス直接走査・非重複チャンクスキップ・偏りサイズ時の二分探索パスへ変更した（FP-J13・FP-J14）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `target/debug/tsuzuri fmt --check`（`std/HashMap.tz`・`std/HashSet.tz`・`std/Map.tz`・`std/Set.tz`）: 通過
+  - `cargo test --locked --test suite_stdlib -- hash_map`: 11 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib -- map_set`: 9 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib -- std_argument_order`: 24 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib -- std_element_types`: 3 passed, 0 failed
+  - `cargo test --locked --test suite_ownership -- ownership / alloc / copy`: 34 + 36 + 48 passed, 0 failed
+  - `node tests/features.mjs target/debug/tsuzuri hash_map map_set_chunks`: 2 suites passed（39 + 199 cases, native/WASM -O0/-O3）
+- **変更したファイル**: `std/HashMap.tz`, `std/HashSet.tz`, `std/Map.tz`, `std/Set.tz`, `tests/hash_map.rs`, `tests/map_set.rs`, `_perfs/_completed/PS16-hashmap-replace-in-fingerprints-and-map-set-chunk-producer-merges.md`
