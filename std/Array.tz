@@ -382,7 +382,7 @@ def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values ->
 ///     Array.iterr (\word -> assert (word.length > 0)) ["a", "bb"]
 /// ```
 def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit = \action values ->
-    for value in values do action (ref value)
+    for index in 0 ..< values.length do action (ref values[index])
 
 /// Calls `action` on the index and the value of each element, in order.
 ///
@@ -409,10 +409,7 @@ def iteri :: Copy<'a> => own (i64 -> 'a -> unit) -> ref ['a] -> unit = \action v
 ///     Array.iterir (\i word -> assert (word.length == i + 1)) ["a", "bb", "ccc"]
 /// ```
 def iterir :: own (i64 -> ref 'a -> unit) -> ref ['a] -> unit = \action values ->
-    let mut index = 0
-    for value in values do
-        action index (ref value)
-        index = index + 1
+    for index in 0 ..< values.length do action index (ref values[index])
 
 /// Calls `action` on the elements at each position of `left` and `right`; traps when their lengths differ.
 ///

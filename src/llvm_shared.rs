@@ -104,7 +104,7 @@ impl FunctionEmitter<'_, '_> {
 
     /// Adds one to a strong or weak count and traps when the count would pass `i64::MAX`.
     /// An increment needs no ordering: the new pointer comes from one the task already holds.
-    fn shared_increment(&mut self, counter: &str, atomic: bool) {
+    pub(in crate::llvm) fn shared_increment(&mut self, counter: &str, atomic: bool) {
         let previous = if atomic {
             self.value(format!(
                 "atomicrmw add ptr {counter}, i64 1 monotonic, align 8"
@@ -123,7 +123,7 @@ impl FunctionEmitter<'_, '_> {
     /// Subtracts one from a count and returns whether it reached zero. The `Arc` decrement
     /// releases this task's accesses, and the task that reaches zero acquires them all before
     /// it destroys anything (`shared_acquire`).
-    fn shared_decrement(&mut self, counter: &str, atomic: bool) -> String {
+    pub(in crate::llvm) fn shared_decrement(&mut self, counter: &str, atomic: bool) -> String {
         if atomic {
             let previous = self.value(format!(
                 "atomicrmw sub ptr {counter}, i64 1 release, align 8"
@@ -139,7 +139,7 @@ impl FunctionEmitter<'_, '_> {
 
     /// Orders the destruction after every other task's last access to an `Arc` block: an
     /// acquire fence, which pairs with the release decrements.
-    fn shared_acquire(&mut self, atomic: bool) {
+    pub(in crate::llvm) fn shared_acquire(&mut self, atomic: bool) {
         if atomic {
             self.instruction("fence acquire");
         }

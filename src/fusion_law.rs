@@ -7977,6 +7977,9 @@ impl<'a> FusionCtx<'a> {
         let empty_aliases: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
         for b_idx in 0..bindings.len() {
             let (b_local, b_init) = &bindings[b_idx];
+            if !b_local.name.starts_with("$fuse_") {
+                continue;
+            }
             let Some((Builtin::VecEmpty, _, [])) = match_builtin_call(b_init, self.module) else {
                 continue;
             };

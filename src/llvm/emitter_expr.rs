@@ -3770,6 +3770,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 else_branch,
             } if !(self.globals.coverage.is_none()
                 && self.self_tail.is_none()
+                && self.scopes.iter().all(|scope| scope.is_empty())
                 && !self.has_guaranteed_tail_in(expression)
                 && self.is_int_minmax_or_select_candidate(
                     expression,
@@ -5411,9 +5412,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                     return acc.unwrap_or_else(|| "0".into());
                 }
+                let field_exprs: Vec<&TypedExpr> = fields.iter().map(|(_, f)| f).collect();
+                let values = self.emit_shared_closure_fields(&field_exprs);
                 let mut record = "zeroinitializer".into();
-                for (index, field) in fields {
-                    let value = self.expression(field);
+                for ((index, field), value) in fields.iter().zip(values) {
                     let indices = self.record_val_indices(&expression.ty, *index);
                     record = self.value(format!(
                         "insertvalue {} {record}, {} {value}, {indices}",
@@ -5424,9 +5426,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.mark_live(&expression.ty, record)
             }
             TypedExprKind::Tuple(elements) => {
+                let elem_exprs: Vec<&TypedExpr> = elements.iter().collect();
+                let values = self.emit_shared_closure_fields(&elem_exprs);
                 let mut tuple = "zeroinitializer".into();
-                for (index, element) in elements.iter().enumerate() {
-                    let value = self.expression(element);
+                for (index, (element, value)) in elements.iter().zip(values).enumerate() {
                     tuple = self.value(format!(
                         "insertvalue {} {tuple}, {} {value}, {index}",
                         self.ty(&expression.ty),
@@ -6401,7 +6404,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.drop_recursive(ty, value);
             }
             Type::Function(..) | Type::Once(_) => {
-                self.instruction(format!("call void @tz.closure.drop(%tz.closure {value})"))
+                if !value.ends_with(", ptr null }") {
+                    self.instruction(format!("call void @tz.closure.drop(%tz.closure {value})"));
+                }
             }
             // A14: the vtable's drop slot drops the stored value and frees its data.
             Type::Dyn(_) => self.instruction(format!("call void @tz.dyn.drop(%tz.dyn {value})")),
@@ -6659,9 +6664,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     &ty[1..]
                 ))
             }
-            Type::Function(..) => self.value(format!(
-                "call %tz.closure @tz.closure.clone(%tz.closure {value})"
-            )),
+            Type::Function(..) => {
+                if value.ends_with(", ptr null }") {
+                    value.to_owned()
+                } else {
+                    self.value(format!(
+                        "call %tz.closure @tz.closure.clone(%tz.closure {value})"
+                    ))
+                }
+            }
             Type::Record(id, arguments) => {
                 let mut result = value.to_owned();
                 let fields = self.module.types().record_fields(*id, arguments);
@@ -8773,22 +8784,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         index: usize,
         environment: &str,
     ) -> String {
-        let ty = &function.signature.parameters[index];
-        if immediate_capture(function, count, self.globals) {
-            let integer = match ty {
-                Type::Binary(bits) => format!("i{bits}"),
-                _ => self.ty(ty),
-            };
-            let value = self.value(format!("ptrtoint ptr {environment} to {integer}"));
-            if matches!(ty, Type::Binary(_)) {
-                self.value(format!("bitcast {integer} {value} to {}", self.ty(ty)))
-            } else {
-                value
-            }
+        if let Some(plan) = immediate_capture_plan(function, count, self.module, self.globals) {
+            self.unpack_immediate_capture(function, &plan, index, environment)
         } else {
-            let environment_ty = environment_type(function, count, self.module);
+            let ty = &function.signature.parameters[index];
+            let env_layout =
+                environment_layout(function, count, self.module, target_is_wasm32(self.globals));
+            let slot = env_layout.slot_of[index];
             let pointer = self.value(format!(
-                "getelementptr inbounds {environment_ty}, ptr {environment}, i32 0, i32 {index}"
+                "getelementptr inbounds {}, ptr {environment}, i32 0, i32 {slot}",
+                env_layout.llvm_type
             ));
             self.value(format!("load {}, ptr {pointer}", self.ty(ty)))
         }
@@ -8813,26 +8818,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let count = values.len();
         let environment = if count == 0 {
             "null".to_owned()
-        } else if immediate_capture(function, count, self.globals) {
-            let ty = &function.signature.parameters[0];
-            let (integer, value) = if let Type::Binary(bits) = ty {
-                let integer = format!("i{bits}");
-                let value = self.value(format!(
-                    "bitcast {} {} to {integer}",
-                    self.ty(ty),
-                    values[0]
-                ));
-                (integer, value)
-            } else {
-                (self.ty(ty), values[0].clone())
-            };
-            self.value(format!("inttoptr {integer} {value} to ptr"))
+        } else if let Some(plan) =
+            immediate_capture_plan(function, count, self.module, self.globals)
+        {
+            self.pack_immediate_captures(function, &plan, values)
         } else {
-            let ty = environment_type(function, count, self.module);
+            let env_layout =
+                environment_layout(function, count, self.module, target_is_wasm32(self.globals));
+            let ty = &env_layout.llvm_type;
             let environment = self.value(format!("call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64))"));
             for (index, value) in values.iter().enumerate() {
+                let slot = env_layout.slot_of[index];
                 let pointer = self.value(format!(
-                    "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
+                    "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {slot}"
                 ));
                 self.instruction(format!(
                     "store {} {value}, ptr {pointer}",
@@ -8872,16 +8870,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return self.closure_descriptor(target.function, 0, "null");
         }
         let function = &self.module.functions[target.function];
-        if immediate_capture(function, target.bound, self.globals) {
+        if immediate_capture(function, target.bound, self.module, self.globals) {
             return self.make_closure(target.function, values);
         }
-        let environment_ty = environment_type(function, target.bound, self.module);
+        let env_layout = environment_layout(
+            function,
+            target.bound,
+            self.module,
+            target_is_wasm32(self.globals),
+        );
+        let environment_ty = &env_layout.llvm_type;
+        let alloca_align = env_layout.align.max(target_ptr_bytes(self.globals)).min(16);
         let environment = self.fresh();
-        self.allocas
-            .push(format!("{environment} = alloca {environment_ty}, align 16"));
+        self.allocas.push(format!(
+            "{environment} = alloca {environment_ty}, align {alloca_align}"
+        ));
         for (index, value) in values.iter().enumerate() {
+            let slot = env_layout.slot_of[index];
             let pointer = self.value(format!(
-                "getelementptr inbounds {environment_ty}, ptr {environment}, i32 0, i32 {index}"
+                "getelementptr inbounds {environment_ty}, ptr {environment}, i32 0, i32 {slot}"
             ));
             self.instruction(format!(
                 "store {} {value}, ptr {pointer}",
@@ -9016,7 +9023,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             format!("{} {value}, ", self.ty(ty))
         });
         let value = self.value(format!(
-            "call {} {code}({argument}ptr {environment}, i1 {borrowed})",
+            "call fastcc {} {code}({argument}ptr {environment}, i1 {borrowed})",
             self.ty(&result)
         ));
         (value, result)
@@ -9082,7 +9089,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let code = self.value(format!("load ptr, ptr {entry}"));
         let environment = self.value(format!("extractvalue %tz.closure {callee}, 1"));
         let at_once = self.value(format!(
-            "call {result} {code}({passed}{} {last}, ptr {environment}, i1 {borrowed})",
+            "call fastcc {result} {code}({passed}{} {last}, ptr {environment}, i1 {borrowed})",
             self.ty(&last_ty)
         ));
         let direct_end = self.block.clone();
@@ -11169,14 +11176,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> String {
         let function = &self.module.functions[target.function];
         let count = target.bound;
-        let ty = environment_type(function, count, self.module);
+        let env_layout =
+            environment_layout(function, count, self.module, target_is_wasm32(self.globals));
+        let ty = &env_layout.llvm_type;
+        let alloca_align = env_layout.align.max(target_ptr_bytes(self.globals)).min(16);
         let src_env = self.value(format!("extractvalue %tz.closure {value}, 1"));
         let dst_env = self.fresh();
         self.allocas
-            .push(format!("{dst_env} = alloca {ty}, align 16"));
+            .push(format!("{dst_env} = alloca {ty}, align {alloca_align}"));
         for (index, cap_ty) in function.signature.parameters.iter().take(count).enumerate() {
+            let slot = env_layout.slot_of[index];
             let src_ptr = self.value(format!(
-                "getelementptr inbounds {ty}, ptr {src_env}, i32 0, i32 {index}"
+                "getelementptr inbounds {ty}, ptr {src_env}, i32 0, i32 {slot}"
             ));
             let loaded = self.value(format!("load {}, ptr {src_ptr}", self.ty(cap_ty)));
             let stored = if owned_indices.contains(&index) {
@@ -11185,7 +11196,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 loaded
             };
             let dst_ptr = self.value(format!(
-                "getelementptr inbounds {ty}, ptr {dst_env}, i32 0, i32 {index}"
+                "getelementptr inbounds {ty}, ptr {dst_env}, i32 0, i32 {slot}"
             ));
             self.instruction(format!("store {} {stored}, ptr {dst_ptr}", self.ty(cap_ty)));
         }

@@ -207,7 +207,9 @@ fn the_adapters_of_function_values_and_classes_convert_to_the_convention_and_bac
         // A closure of `same` (which `by_value` makes) and of the lambdas that call `bump`.
         let adapters: Vec<_> = ir
             .lines()
-            .filter(|line| line.starts_with("define internal %tz.record.Main.Duo @tz.apply."))
+            .filter(|line| {
+                line.starts_with("define internal fastcc %tz.record.Main.Duo @tz.apply.")
+            })
             .collect();
         assert!(!adapters.is_empty(), "wasm={wasm}");
         for adapter in adapters {

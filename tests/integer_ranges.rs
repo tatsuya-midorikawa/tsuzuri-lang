@@ -242,13 +242,13 @@ fn count(text: &str, needle: &str) -> usize {
 /// The flags that the loop increments of each program of `PROGRAMS` carry in proven mode (R1-R5),
 /// next to the other arithmetic of the function, which carries none: no proof covers it yet.
 const STRUCTURAL: &[(&str, &[&str])] = &[
-    ("ascending", &["add i64 %, %", "add nsw i64 %, 1"]),
+    ("ascending", &["add i64 %, %", "add nuw nsw i64 %, 1"]),
     (
         "descending",
         &["add i64 %, %", "add nsw i64 %, 18446744073709551615"],
     ),
     ("unsigned", &["add i64 %, %", "add nuw i64 %, 1"]),
-    ("wide", &["add i128 %, %", "add nsw i128 %, 1"]),
+    ("wide", &["add i128 %, %", "add nuw nsw i128 %, 1"]),
     (
         "narrow_up",
         &["add i64 %, %", "add nsw i64 %, 1", "sub i32 %, 1"],
@@ -337,10 +337,10 @@ fn a_flagged_loop_costs_the_pure_function_its_noundef_result() {
 fn audit_mode_traps_instead_of_writing_a_flag() {
     // Overflow checks per program: one per sense that proven mode claims.
     let checks: BTreeMap<&str, usize> = BTreeMap::from([
-        ("ascending", 1),
+        ("ascending", 2),
         ("descending", 1),
         ("unsigned", 1),
-        ("wide", 1),
+        ("wide", 2),
         ("narrow_up", 1),
         ("narrow_down", 1),
         ("narrow_unsigned", 2),
@@ -349,8 +349,8 @@ fn audit_mode_traps_instead_of_writing_a_flag() {
         ("each_list", 1),
         ("each_text", 1),
         ("arithmetic", 0),
-        // The range loop, the loop that fills the new array, and `values.length - 1`.
-        ("counted", 3),
+        // The range loop (`nuw nsw`), the loop that fills the new array, and `values.length - 1`.
+        ("counted", 4),
     ]);
     for (name, source) in PROGRAMS {
         for wasm in [false, true] {
@@ -1507,7 +1507,11 @@ fn proven_flags_are_those_of_an_evaluation_of_every_input(slice: usize, slices: 
 const LOOPS: &[(&str, &[&str])] = &[
     (
         "def f :: i64 -> i64\nfn f n =\n    let mut total = 0\n    for i in 0 ..= 99 do total = total + i * 2\n    total",
-        &["add i64 %, %", "add nsw i64 %, 1", "mul nuw nsw i64 %, 2"],
+        &[
+            "add i64 %, %",
+            "add nuw nsw i64 %, 1",
+            "mul nuw nsw i64 %, 2",
+        ],
     ),
     (
         "def f :: i64 -> i64\nfn f n =\n    let mut total = 0\n    for i in 100 .. -1 ..= 1 do total = total + (i - 1)\n    total",
@@ -1521,21 +1525,21 @@ const LOOPS: &[(&str, &[&str])] = &[
     // free of signed overflow, but the counter is not negative.
     (
         "def f :: i64 -> i64\nfn f n =\n    let mut total = 0\n    for i in 0 ..= n do total = total + (i + 1)\n    total",
-        &["add i64 %, %", "add nsw i64 %, 1", "add nuw i64 %, 1"],
+        &["add i64 %, %", "add nuw i64 %, 1", "add nuw nsw i64 %, 1"],
     ),
     (
         "def f :: i64 -> i64\nfn f n =\n    let mut total = 0\n    for i in 0 ..= n do total = total + i * 2\n    total",
-        &["add i64 %, %", "add nsw i64 %, 1", "mul nuw i64 %, 2"],
+        &["add i64 %, %", "add nuw nsw i64 %, 1", "mul nuw i64 %, 2"],
     ),
     (
         "def f :: i64 -> i64\nfn f n =\n    let mut total = 0\n    for i in 0 ..= n do total = total + i * 3\n    total",
-        &["add i64 %, %", "add nsw i64 %, 1", "mul i64 %, 3"],
+        &["add i64 %, %", "add nuw nsw i64 %, 1", "mul i64 %, 3"],
     ),
     (
         "def f :: ref [i64] -> i64\nfn f values =\n    let mut total = 0\n    for i in 0 ..= values.length - 1 do total = total + (i + 1)\n    total",
         &[
             "add i64 %, %",
-            "add nsw i64 %, 1",
+            "add nuw nsw i64 %, 1",
             "add nuw nsw i64 %, 1",
             "sub nsw i64 %, 1",
         ],
