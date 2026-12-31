@@ -297,21 +297,20 @@ def upper :: ref string -> string = \text -> fold_ascii_case 97us true text
 /// ```
 def repeat :: own i64 -> ref string -> string = \count text ->
     assert (count >= 0)
-    if count == 0 || text.length == 0 then ""
+    let unit_len = text.length
+    if count == 0 || unit_len == 0 then ""
     elif count == 1 then strdup text
-    elif count == 2 then $"{text}{text}"
+    elif unit_len == 1 then String.of_u16 (Array.replicate count text[0])
     else
-        let size = Maybe.get (Int.checked_mul text.length count)
+        let size = Maybe.get (Int.checked_mul unit_len count)
         assert (size <= 9007199254740991)
-        let mut result = if (count & 1) != 0 then strdup text else ""
-        let mut chunk = $"{text}{text}"
-        let mut rem = count >>> 1
-        while rem > 1 do
-            if (rem & 1) != 0 then
-                result = if result.length == 0 then strdup chunk else $"{result}{chunk}"
-            chunk = $"{chunk}{chunk}"
-            rem = rem >>> 1
-        if result.length == 0 then chunk else result + chunk
+        let mut out: [i16u] = Array.zero_create size
+        let mut base = 0
+        for _ in 0 ..< count do
+            for j in 0 ..< unit_len do
+                Array.write (base + j) text[j] (ref mut out)
+            base += unit_len
+        String.of_u16 out
 
 private def replace_many_units :: own i64 -> own i64 -> own i64 -> ref [i64; 32] -> ref Vec<i64> -> ref string -> ref string -> string = \needle_len occurrences size inline_buf overflow replacement text ->
     let text_units = String.to_u16 (strdup text)

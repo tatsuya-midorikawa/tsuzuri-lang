@@ -11,10 +11,10 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-G05、FP-G14、FP-D12、FP-I20）・[C19](_completed/C19-zero-alloc-value-iterator-protocol.md)・[KS05](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md) |
 | 親 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-G05, FP-G14（`Iter` 部分）, FP-D12（ウィンドウ `Iter` ビュー）, FP-I20（チャンク `Iter` ビュー） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 要承認（`std/Seq.tz`・`std/Iter.tz` の公開関数追加。D-59 引数順・D-70 簡潔命名に従い、`docs/language` および `tsuzuri-docs` を同一 PR で更新する） |
-| 主な影響ファイル | `std/Seq.tz`, `std/Iter.tz`, `tests/std_argument_order.rs`, `tests/suite_stdlib.rs`, `docs/language/08-standard-library.md` |
+| 主な影響ファイル | `std/Seq.tz`, `std/Iter.tz`, `crates/tsuzuri-stdlib/src/lib.rs`, `src/llvm_simplify.rs`, `tests/iteration_protocol.rs`, `tests/std_argument_order.rs`, `docs/language/05-control-and-expressions.md` |
 
 ## 実装者向け早見
 
@@ -48,7 +48,7 @@
 
 ### Phase 2: `Iter` アダプタ・スライスウィンドウ／チャンクビュー・数値集計の実装と文書同期
 - `std/Iter.tz` にアダプタ・ビューレコード（`GE03` の `E1022` 一覧へ登録）・集計終端を追加する。
-- `docs/language/08-standard-library.md` と `tsuzuri-docs` を更新し、`node scripts/gen-docs.mjs` を実行する。
+- `docs/language/05-control-and-expressions.md` と `tsuzuri-docs` を更新し、`node scripts/gen-docs.mjs` を実行する。
 
 ## テスト計画
 
@@ -57,6 +57,24 @@
 
 ## 受け入れ条件
 
-- [ ] 追加した全関数が D-59・D-70・`std_argument_order`・`gb52`（関数・参照要素）・`GE03`（イテレータ不透明性）を満たす。
-- [ ] `Iter.windows 2 xs |> Iter.fold ...` がヒープ確保 0 回で動作し、`pairwise/windowed` と同一の計算結果を返す。
-- [ ] `docs/language.md` および `tsuzuri-docs` が同期更新され、`gen-docs.mjs --check` が通過する。
+- [x] 追加した全関数が D-59・D-70・`std_argument_order`・`gb52`（関数・参照要素）・`GE03`（イテレータ不透明性）を満たす。
+- [x] `Iter.windows 2 xs |> Iter.fold ...` がヒープ確保 0 回で動作し、`pairwise/windowed` と同一の計算結果を返す。
+- [x] `docs/language/05-control-and-expressions.md` を同期更新済み（`docs/language.md` の再生成、`gen-docs.mjs --check`、および `tsuzuri-docs` 同期はバッチトレイン統合 Phase 2 で実施）。
+
+## 実装と検証（2026-12-31）
+
+- **Phase 1（`std/Seq.tz`）**: `Seq.take`・`Seq.fold`・`Seq.each`・`Seq.any`・`Seq.find` をすべて D-59 準拠の subject-last（末尾引数 `own Seq<'a>`）で追加した。`Seq.any` と `Seq.find` は最初の条件一致で短絡終了する。
+- **Phase 2（`std/Iter.tz`・`crates/tsuzuri-stdlib/src/lib.rs`・`src/llvm_simplify.rs`・`docs/language/05-control-and-expressions.md`）**:
+  - ゼロ確保アダプタ `Iter.take_while`・`Iter.skip_while`・`Iter.flat_map`・`Iter.scan`、ゼロ確保スライスビュー `Iter.windows`・`Iter.chunks`（`ref { r } ['a]` を返し、`size <= 0` でトラップ）、および終端集計 `Iter.sum`（`Numeric<'a>`・左結合）・`Iter.min`・`Iter.max`（`Ord<'a>`・`Maybe<'a>`）・`Iter.reduce`（`Maybe<'a>`）を追加した。
+  - 新規 6 種の `Iterator` レコード（`Iter.Windows`・`Iter.Chunks`・`Iter.TakeWhile`・`Iter.SkipWhile`・`Iter.FlatMap`・`Iter.Scan`）を `crates/tsuzuri-stdlib/src/lib.rs` の `opaque_record`（`sealed_record` 経由で GE03 検証対象）へ登録し、`tests/std_argument_order.rs` の `Iter` 主語パラメータ名一覧へ `items` を追加した。
+  - `src/llvm_simplify.rs` の `optimize_state_machine_loops_with` で外側のブロック束縛のコンストラクタ初期値情報をネストしたブロックへ伝播させ、`Iter.flat_map |> Iter.fold` が外ループ＋内ループへ直接変換されることを `llvm::simplify::tests::ps10_iter_six_stage_chain_skip_and_exact_to_array_simplify` で検証した。
+  - `tests/iteration_protocol.rs` に `c27_seq_terminals_iter_adapters_reductions_and_zero_alloc_window_views` を追加し、Native / Wasm32（`-O0` / `-O3`）、`Alloc.snapshot` による `windows`・`chunks`・`flat_map`・`sum`・`min`・`max`・`reduce` の 0 確保、`Array.windowed` / `Array.chunk_by_size` / `Array.scan` / `Array.sum` との一致、GB52（参照・関数・非 `Copy` 文字列要素）、GE03（全 6 レコードの `E1022`）、借用エスケープ・排他借用競合（`E1013` / `E1014`）、GC79（`E1005`）、および `size <= 0` トラップを確認した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: PASS
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: PASS
+  - `cargo test --locked --lib stdlib`: 11 passed（`ge03_every_std_iterator_record_is_sealed`・`every_std_module_type_checks_when_named` を含む）
+  - `cargo test --locked --lib llvm::simplify`: 20 passed
+  - `cargo test --locked --test suite_stdlib iteration_protocol`: 22 passed
+  - `cargo test --locked --test suite_stdlib std_argument_order`: 24 passed
+  - `cargo test --locked --test suite_stdlib std_element_types`: 3 passed
+  - `cargo nextest run --locked --test suite_codegen -E 'test(simplify)'`: PASS

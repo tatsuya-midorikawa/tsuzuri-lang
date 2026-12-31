@@ -26,7 +26,8 @@ fn project(name: &str, source: &str) -> PathBuf {
 
 fn over_budget_source(calls: usize) -> String {
     let mut source = String::from(
-        "def apply :: own (i64 -> i64) -> i64 -> i64\n\
+        "@inline(never)\n\
+         def apply :: own (i64 -> i64) -> i64 -> i64\n\
          fn apply body value = body value\n\
          def probe :: i64 -> i64\n\
          fn probe offset = {\n\
@@ -46,7 +47,8 @@ fn over_budget_source(calls: usize) -> String {
 
 fn over_budget_executable(calls: usize) -> String {
     let mut source = String::from(
-        "def apply :: own (i64 -> i64) -> i64 -> i64\n\
+        "@inline(never)\n\
+         def apply :: own (i64 -> i64) -> i64 -> i64\n\
          fn apply body value = body value\n\
          def probe :: i64 -> i64\n\
          fn probe offset = {\n\
@@ -91,7 +93,7 @@ fn reports_per_function_refusals_in_text_and_json() {
     );
     assert!(
         lines[1].ends_with(
-            "Main.tz:4:4: refused: 44 calls in Main.probe to Main.apply keep closure calls (function limit)"
+            "Main.tz:5:4: refused: 44 calls in Main.probe to Main.apply keep closure calls (function limit)"
         ),
         "{text}"
     );
@@ -120,7 +122,7 @@ fn reports_per_function_refusals_in_text_and_json() {
     assert_eq!(entry["callee"], "Main.apply");
     assert_eq!(entry["count"], 44);
     assert_eq!(entry["limit"], "function");
-    assert_eq!(entry["span"]["line"], 4);
+    assert_eq!(entry["span"]["line"], 5);
     assert_eq!(entry["span"]["column"], 4);
     assert!(entry["span"]["start"].is_u64());
     assert!(entry["span"]["end"].is_u64());
@@ -274,9 +276,9 @@ def kept :: ref [i64] -> i64 = \xs ->
     opaque (ref ys)
 
 def strings :: ref [i64] -> i64 = \xs ->
-    let names = Array.map (\x -> String.repeat x "a") xs
+    let names = Array.map (\x -> Tag { v: x }) xs
     let mut total = 0
-    for name in names do total = total + name.length
+    for name in names do total = total + name.v
     total
 
 def both_trap :: ref [i64] -> i64 = \xs ->
@@ -293,6 +295,11 @@ def writes :: own i64 -> i64 = \n ->
     let t = new [i64](work.length, \i -> work[i] * 2)
     for i in 0 ..< t.length do work[i] = t[i] + 1
     work[0]
+
+record Tag { v: i64 }
+instance Drop<Tag> {
+    fn drop tag = IO.puts tag.v
+}
 
 def main :: unit -> i32 = \() ->
     let xs = [1, 2, 3]

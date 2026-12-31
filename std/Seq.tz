@@ -81,6 +81,23 @@ def filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \p
             | Maybe.Some item -> Maybe.Some (current, item)
             | Maybe.None -> Maybe.None) predicate sequence
 
+/// Yields at most the first `count` elements of `sequence` (empty when `count <= 0`).
+///
+/// ```tsuzuri run=[0,%201,%202]
+/// Seq.unfold (\n -> Maybe.Some (n, n + 1)) 0 |> Seq.take 3 |> Seq.to_array
+/// ```
+def take :: Capture<'a> => own i64 -> own Seq<'a> -> Seq<'a> = \count sequence ->
+    if count <= 0 then Seq.empty()
+    else
+        Seq.__state (\pair ->
+            match pair with
+            | (_env, (remaining, current)) ->
+                if remaining <= 0 then Maybe.None
+                else
+                    match Seq.next current with
+                    | (rest, Maybe.Some value) -> Maybe.Some ((remaining - 1, rest), value)
+                    | (_, Maybe.None) -> Maybe.None) () (count, sequence)
+
 /// A lazy sequence that yields the elements of `iterator` as it is read.
 ///
 /// ```tsuzuri run=[0,%201,%202]
@@ -94,6 +111,53 @@ def of_iter :: (Iterator<'it, 'a>, Capture<'it>) => own 'it -> Seq<'a> = \iterat
             match Iterator.next current with
             | Maybe.Some value -> Maybe.Some (current, value)
             | Maybe.None -> Maybe.None) () iterator
+
+/// Folds every element of `sequence` left-to-right from `state` using `folder`.
+///
+/// ```tsuzuri run=10
+/// Seq.unfold (\n -> if n < 5 then Maybe.Some (n, n + 1) else Maybe.None) 1 |> Seq.fold (\acc x -> acc + x) 0
+/// ```
+def fold :: own ('acc -> 'a -> 'acc) -> own 'acc -> own Seq<'a> -> 'acc = \folder state sequence ->
+    let mut acc = state
+    for value in sequence do acc = folder acc value
+    acc
+
+/// Calls `action` on each element of `sequence` in order.
+///
+/// ```tsuzuri run=ok
+/// Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 1 |> Seq.each (\x -> assert (x > 0))
+/// "ok"
+/// ```
+def each :: own ('a -> unit) -> own Seq<'a> -> unit = \action sequence ->
+    for value in sequence do action value
+
+/// True as soon as an element of `sequence` satisfies `predicate`, short-circuiting the rest.
+///
+/// ```tsuzuri run=true%20false
+/// let hit = Seq.unfold (\n -> Maybe.Some (n, n + 1)) 0 |> Seq.any (\x -> deref x == 5)
+/// let miss = Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 0 |> Seq.any (\x -> deref x > 9)
+/// $"{hit} {miss}"
+/// ```
+def any :: own (ref 'a -> bool) -> own Seq<'a> -> bool = \predicate sequence ->
+    let mut matched = false
+    for value in sequence do
+        if predicate (ref value) then
+            matched = true
+            break
+    matched
+
+/// Returns the first element of `sequence` satisfying `predicate`, or `None`.
+///
+/// ```tsuzuri run=6
+/// Seq.unfold (\n -> Maybe.Some (n, n + 1)) 1 |> Seq.find (\x -> deref x > 5) |> Maybe.or (-1)
+/// ```
+def find :: own (ref 'a -> bool) -> own Seq<'a> -> Maybe<'a> = \predicate sequence ->
+    let mut found: Maybe<'a> = Maybe.None
+    for value in sequence do
+        if predicate (ref value) then
+            found = Maybe.Some value
+            break
+    found
 
 /// Reads every element of `sequence` into an array, in order.
 ///
