@@ -227,6 +227,33 @@ def longest_probe :: ref HashSet<'key> -> i64 = \set -> HashMap.longest_probe se
 /// ```
 def to_array :: Copy<'key> => ref HashSet<'key> -> ['key] = \set -> HashMap.keys set.map
 
+/// Builds a set from an array of keys, reserving the table up front. Duplicate keys keep the first representative,
+/// matching a left-to-right fold of `HashSet.insert`.
+///
+/// @complexity expected O(n), worst O(n * n)
+/// @since 0.1.0
+/// @see HashSet.to_array
+///
+/// ```tsuzuri run=[1,%202,%203]
+/// HashSet.of_array [3, 1, 2, 1] |> HashSet.to_array |> Array.sort
+/// ```
+def of_array :: (Hash<'key>, Eq<'key>) => own ['key] -> HashSet<'key> = \keys ->
+    let count = keys.length
+    if count == 0 then empty()
+    else
+        let mut set = with_cap count
+        let mut source = Vec.of_array keys
+        let view = Vec.as_mut_slice source
+        let mut i = 0
+        while i < count / 2 do
+            Array.swap_in i (count - 1 - i) view
+            i = i + 1
+        while Vec.len source > 0 do
+            match Vec.pop_mut source with
+            | Maybe.Some key -> ignore (insert_mut key set)
+            | Maybe.None -> ()
+        set
+
 /// Folds `folder` over the keys, in the order of the entries of the underlying map, starting from `initial`.
 ///
 /// @complexity O(n)
@@ -236,6 +263,20 @@ def to_array :: Copy<'key> => ref HashSet<'key> -> ['key] = \set -> HashMap.keys
 /// HashSet.fold (\total key -> total + deref key) 0 set
 /// ```
 def fold :: own ('state -> ref 'key -> 'state) -> own 'state -> ref HashSet<'key> -> 'state = \folder initial set -> HashMap.fold (\state key _unit -> folder state key) initial set.map
+
+/// Folds `folder` over the keys in `iter` order, stopping immediately on the first `Result.Error`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see HashSet.fold
+///
+/// ```tsuzuri run=6%20-1
+/// let set = HashSet.of_array [1, 2, 3]
+/// let ok_res: Result<i64, string> = HashSet.try_fold (\total key -> Result.Ok (total + deref key)) 0 set
+/// let err_res = HashSet.try_fold (\total key -> if deref key == 2 then Result.Error "stop" else Result.Ok (total + deref key)) 0 set
+/// $"{Result.or (-1) ok_res} {Result.or (-1) err_res}"
+/// ```
+def try_fold :: own ('state -> ref 'key -> Result<'state, 'error>) -> own 'state -> ref HashSet<'key> -> Result<'state, 'error> = \folder initial set -> HashMap.try_fold (\state key _unit -> folder state key) initial set.map
 
 record Iter<'key> { r } {
     inner: HashMap.Iter<'key, unit> { r }

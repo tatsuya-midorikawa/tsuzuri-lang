@@ -600,14 +600,16 @@ private def unlink_and_relink_i8 :: ref [Entry<'key, 'value>] -> ref mut [i8..] 
     let mut position = (start + 1) & mask
     while current[position] >= 0 do
         let moved = current[position]
-        let ideal = entries[(moved as i64) & index_mask].hash & mask
+        let raw_idx = (moved as i64) & index_mask
+        let entry_idx = if raw_idx == last then index else raw_idx
+        let ideal = entries[entry_idx].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
     Array.write hole (-1) current
     if index != last then
-        let last_hash = entries[last].hash
+        let last_hash = entries[index].hash
         let last_tag = (((last_hash as i64u) >>> 32) as i64) & tag_mask
         let target = (last_tag | last) as i8
         let mut scan = last_hash & mask
@@ -624,14 +626,16 @@ private def unlink_and_relink_i16 :: ref [Entry<'key, 'value>] -> ref mut [i16..
     let mut position = (start + 1) & mask
     while current[position] >= 0 do
         let moved = current[position]
-        let ideal = entries[(moved as i64) & index_mask].hash & mask
+        let raw_idx = (moved as i64) & index_mask
+        let entry_idx = if raw_idx == last then index else raw_idx
+        let ideal = entries[entry_idx].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
     Array.write hole (-1) current
     if index != last then
-        let last_hash = entries[last].hash
+        let last_hash = entries[index].hash
         let last_tag = (((last_hash as i64u) >>> 32) as i64) & tag_mask
         let target = (last_tag | last) as i16
         let mut scan = last_hash & mask
@@ -648,14 +652,16 @@ private def unlink_and_relink_i32 :: ref [Entry<'key, 'value>] -> ref mut [i32..
     let mut position = (start + 1) & mask
     while current[position] >= 0 do
         let moved = current[position]
-        let ideal = entries[(moved as i64) & index_mask].hash & mask
+        let raw_idx = (moved as i64) & index_mask
+        let entry_idx = if raw_idx == last then index else raw_idx
+        let ideal = entries[entry_idx].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
     Array.write hole (-1) current
     if index != last then
-        let last_hash = entries[last].hash
+        let last_hash = entries[index].hash
         let last_tag = (((last_hash as i64u) >>> 32) as i64) & tag_mask
         let target = (last_tag | last) as i32
         let mut scan = last_hash & mask
@@ -672,14 +678,16 @@ private def unlink_and_relink_i64 :: ref [Entry<'key, 'value>] -> ref mut [i64..
     let mut position = (start + 1) & mask
     while current[position] >= 0 do
         let moved = current[position]
-        let ideal = entries[moved & index_mask].hash & mask
+        let raw_idx = moved & index_mask
+        let entry_idx = if raw_idx == last then index else raw_idx
+        let ideal = entries[entry_idx].hash & mask
         if ((position - ideal) & mask) >= ((position - hole) & mask) then
             Array.write hole moved current
             hole = position
         position = (position + 1) & mask
     Array.write hole (-1) current
     if index != last then
-        let last_hash = entries[last].hash
+        let last_hash = entries[index].hash
         let last_tag = last_hash & tag_mask
         let target = last_tag | last
         let mut scan = last_hash & mask
@@ -697,11 +705,73 @@ private def unlink_and_relink_mut :: ref Vec<Entry<'key, 'value>> -> ref mut Slo
 
 private def remove_at_slot_mut :: own i64 -> own i64 -> ref mut HashMap<'key, 'value> -> Maybe<'value> = \slot index map ->
     let last = Vec.len map.entries - 1
-    unlink_and_relink_mut map.entries map.slots slot index last
     if index != last then Array.swap_in index last (Vec.as_mut_slice map.entries)
-    match Vec.pop_mut map.entries with
+    let popped = Vec.pop_mut map.entries
+    unlink_and_relink_mut map.entries map.slots slot index last
+    match popped with
     | Maybe.Some (Entry { hash = _, key = _, value = removed }) -> Maybe.Some removed
     | Maybe.None -> unreachable ()
+
+/// Updates the entry for `key` in place on a single hash and probe: passes `Maybe.Some value` to `f` when `key` is
+/// present and `Maybe.None` when absent, inserting or replacing the value on `Maybe.Some` (preserving the existing
+/// key representative) and removing any existing entry on `Maybe.None`. Works for non-`Copy` keys and values.
+///
+/// @complexity amortized O(1), worst O(n * n)
+/// @since 0.1.0
+/// @see HashMap.change
+///
+/// ```tsuzuri run=11%20false%201
+/// let mut map = HashMap.empty() |> HashMap.insert "a" 10 |> HashMap.insert "b" 20
+/// let bump = \prev -> Maybe.Some (Maybe.or 0 prev + 1)
+/// HashMap.change_mut "a" bump map
+/// HashMap.change_mut "b" (\_ -> Maybe.None) map
+/// HashMap.change_mut "c" bump map
+/// $"{deref (HashMap.at "a" map)} {HashMap.has "b" map} {deref (HashMap.at "c" map)}"
+/// ```
+def change_mut :: (Hash<'key>, Eq<'key>) => own 'key -> own (Maybe<'value> -> Maybe<'value>) -> ref mut HashMap<'key, 'value> -> unit = \key f map ->
+    let hash = hash_of_parts map.keyed map.key0 map.key1 key
+    let count = Vec.len map.entries
+    let size = slots_len map.slots
+    let (slot, found) = probe_parts map.entries map.slots key hash
+    if found >= 0 then
+        let last = count - 1
+        if found != last then Array.swap_in found last (Vec.as_mut_slice map.entries)
+        match Vec.pop_mut map.entries with
+        | Maybe.Some (Entry { hash = old_hash, key = old_key, value = old_value }) ->
+            match f (Maybe.Some old_value) with
+            | Maybe.Some new_value ->
+                Vec.__push_mut (Entry { hash: old_hash, key: old_key, value: new_value }) map.entries
+                if found != last then Array.swap_in found last (Vec.as_mut_slice map.entries)
+            | Maybe.None ->
+                unlink_and_relink_mut map.entries map.slots slot found last
+        | Maybe.None -> unreachable ()
+    else
+        match f Maybe.None with
+        | Maybe.Some value ->
+            if 2 * (count + 1) > size then
+                map.slots = rebuild map.entries (if size == 0 then 8 else size * 2)
+                insert_slot_mut map.slots hash count
+            else
+                set_slot_mut map.slots slot hash count
+            Vec.__push_mut (Entry { hash: hash, key: key, value: value }) map.entries
+        | Maybe.None -> ()
+
+/// Owned form of `change_mut`: updates the entry for `key` with `f` on a single hash and probe and returns the map.
+/// Works for non-`Copy` keys and values.
+///
+/// @complexity amortized O(1), worst O(n * n)
+/// @since 0.1.0
+/// @see HashMap.change_mut
+///
+/// ```tsuzuri run=11%201%202
+/// let bump = \prev -> Maybe.Some (Maybe.or 0 prev + 1)
+/// let map = HashMap.empty() |> HashMap.insert "a" 10 |> HashMap.insert "b" 20 |> HashMap.change "a" bump |> HashMap.change "b" (\_ -> Maybe.None) |> HashMap.change "c" bump
+/// $"{deref (HashMap.at "a" map)} {deref (HashMap.at "c" map)} {HashMap.len map}"
+/// ```
+def change :: (Hash<'key>, Eq<'key>) => own 'key -> own (Maybe<'value> -> Maybe<'value>) -> own HashMap<'key, 'value> -> HashMap<'key, 'value> = \key f map ->
+    let mut current = map
+    change_mut key f current
+    current
 
 /// Removes the entry that has `key` (which is borrowed) in place and returns its value, or `None` when absent.
 ///
@@ -1067,6 +1137,34 @@ def values :: Copy<'value> => ref HashMap<'key, 'value> -> ['value] = \map ->
     let entries = Vec.as_slice map.entries
     new ['value](entries.length, \index -> entries[index].value)
 
+/// Builds a map from an array of `(key, value)` pairs, reserving the table up front. Duplicate keys keep the first
+/// key representative and the last value, matching a left-to-right fold of `HashMap.insert`.
+///
+/// @complexity expected O(n), worst O(n * n)
+/// @since 0.1.0
+/// @see HashMap.to_array
+///
+/// ```tsuzuri run=2%2030
+/// let map = HashMap.of_array [("a", 10), ("b", 20), ("a", 30)]
+/// $"{HashMap.len map} {deref (HashMap.at "a" map)}"
+/// ```
+def of_array :: (Hash<'key>, Eq<'key>) => own [('key * 'value)] -> HashMap<'key, 'value> = \pairs ->
+    let count = pairs.length
+    if count == 0 then empty()
+    else
+        let mut map = with_cap count
+        let mut source = Vec.of_array pairs
+        let view = Vec.as_mut_slice source
+        let mut i = 0
+        while i < count / 2 do
+            Array.swap_in i (count - 1 - i) view
+            i = i + 1
+        while Vec.len source > 0 do
+            match Vec.pop_mut source with
+            | Maybe.Some (key, value) -> map = insert key value map
+            | Maybe.None -> ()
+        map
+
 /// Folds `folder` over the entries, in the order of the entries (see `iter`), starting from `initial`.
 ///
 /// @complexity O(n)
@@ -1080,6 +1178,26 @@ def fold :: own ('state -> ref 'key -> ref 'value -> 'state) -> own 'state -> re
     for entry in Vec.as_slice map.entries do
         state = folder state (ref entry.key) (ref entry.value)
     state
+
+/// Folds `folder` over the entries in `iter` order, stopping immediately on the first `Result.Error`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see HashMap.fold
+///
+/// ```tsuzuri run=8%20-1
+/// let stock = HashMap.of_array [("tea", 3), ("cake", 5)]
+/// let ok_res: Result<i64, string> = HashMap.try_fold (\total _name count -> Result.Ok (total + deref count)) 0 stock
+/// let err_res = HashMap.try_fold (\total _name count -> if deref count > 4 then Result.Error "big" else Result.Ok (total + deref count)) 0 stock
+/// $"{Result.or (-1) ok_res} {Result.or (-1) err_res}"
+/// ```
+def try_fold :: own ('state -> ref 'key -> ref 'value -> Result<'state, 'error>) -> own 'state -> ref HashMap<'key, 'value> -> Result<'state, 'error> = \folder initial map ->
+    let mut state = initial
+    for entry in Vec.as_slice map.entries do
+        match folder state (ref entry.key) (ref entry.value) with
+        | Result.Ok next -> state = next
+        | Result.Error error -> return Result.Error error
+    Result.Ok state
 
 record Iter<'key, 'value> { r } {
     map: ref { r } HashMap<'key, 'value>,
