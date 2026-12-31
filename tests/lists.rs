@@ -937,3 +937,267 @@ test "fused pipelines and rev |> fold perform zero heap allocations at -O3" =
         report.results[0].output
     );
 }
+
+#[test]
+fn ps13_private_chunk_primitives_are_rejected_in_user_code() {
+    rejects("List.__skip 1 [|1i64, 2|]", "E1022");
+    rejects("List.__append [|1i64|] [|2i64|]", "E1022");
+    rejects("List.__concat [|[|1i64|]|]", "E1022");
+    rejects(
+        "for (a, b) in List.__zip_scan [|1i64|] [|2i64|] do ()",
+        "E1022",
+    );
+}
+
+#[test]
+fn ps13_zip_indexed_and_direct_scans_allocate_zero_in_ir() {
+    let source = r#"
+def zip_fold :: ref [|i64|] -> ref [|i64|] -> i64 = \xs ys ->
+    List.zip xs ys |> List.fold (\acc (a, b) -> acc + (a * 2 + b + 1)) 0
+
+def indexed_fold :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.indexed |> List.fold (\acc (i, v) -> acc + (v * 3 + 1) + (i - i)) 0
+
+def forall2_check :: ref [|i64|] -> ref [|i64|] -> bool = \xs ys ->
+    List.forall2 (\a b -> a <= b) xs ys
+
+def fold_back_sum :: ref [|i64|] -> i64 = \xs ->
+    List.fold_back (\v acc -> acc + (v * 3 + 1)) 0 xs
+
+def foldr_back_len :: ref [|string|] -> i64 = \xs ->
+    List.foldr_back (\s acc -> acc + s.length) 0 xs
+
+export def run_all :: own i64 -> i64 = \n ->
+    let xs = new [|i64|](n, \i -> i)
+    let ys = new [|i64|](n, \i -> i + 1)
+    let ws = new [|string|](n, \i -> $"w{i}")
+    let ok = if forall2_check (ref xs) (ref ys) then 1 else 0
+    zip_fold (ref xs) (ref ys) + indexed_fold (ref xs) + fold_back_sum (ref xs) + foldr_back_len (ref ws) + ok
+"#;
+    for wasm in [false, true] {
+        let ir = emit_library(source, wasm);
+        for name in ["zip_fold", "indexed_fold", "forall2_check"] {
+            let body = definition(&ir, &format!(" @tz.fn.Main.{name}("));
+            assert!(
+                !body.contains("@tz.alloc("),
+                "wasm={wasm} {name} must not allocate:\n{body}"
+            );
+            assert!(
+                !body.contains("@tz.builtin.List.to_array"),
+                "wasm={wasm} {name} must not call List.to_array:\n{body}"
+            );
+        }
+        for name in ["fold_back_sum", "foldr_back_len"] {
+            let body = definition(&ir, &format!(" @tz.fn.Main.{name}("));
+            assert!(
+                !body.contains("@tz.builtin.List.to_array"),
+                "wasm={wasm} {name} must not call List.to_array:\n{body}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ps13_direct_chunk_scanning_owned_skip_and_multi_chunk_alloc_contracts() {
+    let common_defs = r#"
+def rec build_cons :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
+    if n == 0 then acc else build_cons (n - 1) (List.cons n acc)
+
+def rec build_rows :: own i64 -> own [|[i64]|] -> [|[i64]|] = \n acc ->
+    if n == 0 then acc else build_rows (n - 1) (List.cons [n, n * 2] acc)
+
+def zip_fold :: ref [|i64|] -> ref [|i64|] -> i64 = \xs ys ->
+    List.zip xs ys |> List.fold (\acc (a, b) -> acc + (a * 2 + b + 1)) 0
+
+def indexed_fold :: ref [|i64|] -> i64 = \xs ->
+    xs |> List.indexed |> List.fold (\acc (i, v) -> acc + (v * 3 + 1) + (i - i)) 0
+
+def borrow_skip_outlives_source :: own i64 -> own i64 -> [|i64|] = \n k ->
+    let src = build_cons n [||]
+    let kept = List.skip k (ref src)
+    assert (src.length == n)
+    kept
+"#;
+    let semantics = format!(
+        r#"{common_defs}
+test "borrowed skip allocates 1 chunk (0 if empty), never aliases, and owned skip allocates 0" =
+    let multi = build_cons 1500 [||]
+    let s1 = Alloc.snapshot ()
+    let tail = List.skip 600 (ref multi)
+    let d1 = Alloc.since s1
+    assert (tail.length == 900 && tail[0] == 601 && tail[899] == 1500)
+    assert (d1.allocs == 1 && d1.frees == 0)
+
+    let s2 = Alloc.snapshot ()
+    let empty_tail = List.skip 1500 (ref multi)
+    let d2 = Alloc.since s2
+    assert (empty_tail.length == 0 && d2.allocs == 0 && d2.frees == 0)
+    assert (multi.length == 1500)
+
+    // Borrowed skip result remains valid after the source multi-chunk list is dropped.
+    let detached = borrow_skip_outlives_source 1200 500
+    assert (detached.length == 700 && detached[0] == 501 && detached[699] == 1200)
+
+    // Last-use owned skip (local, rvalue, piped) allocates 0 times and frees skipped chunks.
+    let owned1 = build_cons 1500 [||]
+    let s3 = Alloc.snapshot ()
+    let skipped1 = List.skip 700 owned1
+    let d3 = Alloc.since s3
+    assert (skipped1.length == 800 && skipped1[0] == 701 && skipped1[799] == 1500)
+    assert (d3.allocs == 0 && d3.frees > 0)
+
+    let owned2 = build_cons 1500 [||]
+    let s4 = Alloc.snapshot ()
+    let skipped2 = owned2 |> List.skip 1500
+    let d4 = Alloc.since s4
+    assert (skipped2.length == 0 && d4.allocs == 0 && d4.frees > 0)
+
+    let owned3 = build_cons 50 [||]
+    let s5 = Alloc.snapshot ()
+    let skipped3 = List.skip (-5) owned3
+    let d5 = Alloc.since s5
+    assert (skipped3.length == 50 && skipped3[0] == 1 && d5.allocs == 0 && d5.frees == 0)
+
+    // Owned skip with heap-owned Copy elements (`[i64]`) drops every skipped element with 0 leaks.
+    let s6 = Alloc.snapshot ()
+    let sum_rows =
+        let rows = build_rows 400 [||]
+        let rest = List.skip 250 rows
+        assert (rest.length == 150)
+        List.fold (\acc row -> acc + row[0]) 0 (ref rest)
+    let d6 = Alloc.since s6
+    assert (sum_rows == (251 + 400) * 150 / 2 && d6.allocs == d6.frees)
+
+test "zero-alloc queries, reverse scans, 2-list scans, and single-chunk append/concat on >1000 elements" =
+    let a = build_cons 1200 [||]
+    let b = new [|i64|](1200, \i -> i + 1)
+    let three = [|10, 4, 3|]
+    let s0 = Alloc.snapshot ()
+    assert (List.item 999 (ref a) == 1000)
+    assert (List.last (ref a) == 1200)
+    assert (List.forall2 (\x y -> x == y) (ref a) (ref b))
+    assert (List.exists2 (\x y -> x + y == 2000) (ref a) (ref b))
+    assert (List.fold2 (\acc x y -> acc + x - y) 0 (ref a) (ref b) == 0)
+    assert (List.compare_with (\x y -> x - y) (ref a) (ref b) == 0)
+    assert (List.fold_back (\x acc -> acc + x) 0 (ref a) == 1200 * 1201 / 2)
+    assert (List.reduce_back (\x acc -> x - acc) (ref three) == 9)
+    assert (List.find (\x -> x == 999) (ref a) == 999)
+    assert (List.find_back (\x -> x < 500) (ref a) == 499)
+    assert (List.find_index_back (\x -> x < 500) (ref a) == 498)
+    let d0 = Alloc.since s0
+    assert (d0.allocs == 0 && d0.frees == 0)
+
+    let words = new [|string|](1100, \i -> $"w{{i}}")
+    let s1 = Alloc.snapshot ()
+    let total_len = List.foldr_back (\w acc -> acc + w.length) 0 (ref words)
+    let d1 = Alloc.since s1
+    assert (total_len > 3000 && d1.allocs == 0 && d1.frees == 0)
+
+    let s2 = Alloc.snapshot ()
+    let joined = List.append (ref a) (ref b)
+    let d2 = Alloc.since s2
+    assert (joined.length == 2400 && joined[0] == 1 && joined[1200] == 1 && joined[2399] == 1200)
+    assert (d2.allocs == 1 && d2.frees == 0)
+
+    let nested = [|List.take 300 (ref a), List.skip 900 (ref b)|]
+    let s3 = Alloc.snapshot ()
+    let flat = List.concat (ref nested)
+    let d3 = Alloc.since s3
+    assert (flat.length == 600 && flat[0] == 1 && flat[299] == 300 && flat[300] == 901 && flat[599] == 1200)
+    assert (d3.allocs == 1 && d3.frees == 0)
+
+test "multi-chunk (>1000) transforms, sort, distinct, group_by, and non-Copy builders have zero leaks" =
+    let multi = build_cons 1100 [||]
+    let s = Alloc.snapshot ()
+    let ok =
+        let (u1, u2) = List.unzip (ref (List.indexed (ref multi)))
+        assert (u1.length == 1100 && u2.length == 1100 && u1[1099] == 1099 && u2[1099] == 1100)
+        let pw = List.pairwise (ref multi)
+        assert (pw.length == 1099)
+        let ch = List.chunk_by_size 100 (ref multi)
+        assert (ch.length == 11 && ch[0].length == 100 && ch[10].length == 100)
+        let sp = List.split_into 4 (ref multi)
+        assert (sp.length == 4 && sp[0].length == 275)
+        let dist = List.distinct_by (\x -> x % 17) (ref multi)
+        assert (dist.length == 17)
+        let grps = List.group_by (\x -> x % 5) (ref multi)
+        assert (grps.length == 5)
+        let sorted = List.sort (ref (List.rev (ref multi)))
+        assert (sorted.length == 1100 && sorted[0] == 1 && sorted[1099] == 1100)
+        let sorted_w = List.sort_with (\x y -> y - x) (ref multi)
+        assert (sorted_w[0] == 1100 && sorted_w[1099] == 1)
+        let (mfb, st) = List.map_fold_back (\x acc -> ($"v{{x}}", acc + x)) 0 (ref [|1, 2, 3|])
+        assert (st == 6 && mfb.length == 3 && ref mfb[0] == "v1" && ref mfb[2] == "v3")
+        true
+    let d = Alloc.since s
+    assert (ok && d.allocs == d.frees)
+"#
+    );
+    let fused_allocs = format!(
+        r#"{common_defs}
+test "fused List.zip |> List.fold and List.indexed |> List.fold allocate zero times at -O3" =
+    let a = build_cons 1200 [||]
+    let b = new [|i64|](1200, \i -> i + 1)
+    let s1 = Alloc.snapshot ()
+    let z = zip_fold (ref a) (ref b)
+    let d1 = Alloc.since s1
+    assert (z == 3 * (1200 * 1201 / 2) + 1200)
+    assert (d1.allocs == 0 && d1.frees == 0)
+
+    let s2 = Alloc.snapshot ()
+    let idx = indexed_fold (ref a)
+    let d2 = Alloc.since s2
+    assert (idx == 3 * (1200 * 1201 / 2) + 1200)
+    assert (d2.allocs == 0 && d2.frees == 0)
+"#
+    );
+
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let sem_module =
+        analyze(&semantics).unwrap_or_else(|e| panic!("{semantics}\n{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &sem_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3);
+            for res in &report.results {
+                assert!(
+                    res.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    res.case.name,
+                    res.failure,
+                    res.output
+                );
+            }
+        }
+    }
+
+    let alloc_module = analyze(&fused_allocs)
+        .unwrap_or_else(|e| panic!("{fused_allocs}\n{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        let report = run_tests(
+            &alloc_module,
+            &TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O3: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O3 {}: {:?}\n{}",
+            report.results[0].case.name,
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}

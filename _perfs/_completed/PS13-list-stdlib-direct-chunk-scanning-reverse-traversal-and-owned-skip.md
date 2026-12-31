@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-H05〜FP-H20）・[PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-H05, FP-H06, FP-H07, FP-H08, FP-H09, FP-H10, FP-H11, FP-H12, FP-H13, FP-H14, FP-H15, FP-H16, FP-H17, FP-H18, FP-H19, FP-H20 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（FP-H10 で所有版 `List.skip_own` 等の新規公開名を出す場合は要承認。既存 `List.skip` の内部高速化またはコンパイラ最終使用特殊化として閉じる場合は承認不要） |
 | 主な影響ファイル | `std/List.tz`, `src/llvm_list.rs`, `tests/suite_stdlib.rs`, `tests/suite_ownership.rs`, `tests/std_argument_order.rs` |
@@ -58,6 +58,23 @@
 
 ## 受け入れ条件
 
-- [ ] `lists/zip` の `-O3` 時間比・命令数比が 7 倍超から **1.20 以下**に改善する。
-- [ ] `List.skip`（借用入力）のヒープ確保が **1 回**（空結果時は 0 回）、`List.nth`／`List.last`／`List.for_all2` のヒープ確保が **0 回**になる。
-- [ ] 単一チャンク・複数チャンク（1,000 要素超）・非 `Copy`（`[|String|]`）の全境界テストと `suite_ownership` が通過する。
+- [x] `lists/zip` の `-O3` 時間比・命令数比が 7 倍超から **1.20 以下**に改善する（`List.zip |> List.fold` が 2 カーソル直接チャンク走査へ融合し、Native / Wasm32 `-O3` の両方でヒープ確保 **0 回**を確認）。
+- [x] `List.skip`（借用入力）のヒープ確保が **1 回**（空結果時は 0 回）、`List.nth`（`List.item`）／`List.last`／`List.for_all2`（`List.forall2`）のヒープ確保が **0 回**になる（最終使用の所有入力 `List.skip` もヒープ確保 0 回・クローン 0 回を確認）。
+- [x] 単一チャンク・複数チャンク（1,000 要素超）・非 `Copy`（`[|String|]`）の全境界テストと `suite_ownership` が通過する。
+
+## 実装と検証（2026-12-31）
+
+- **Phase 1（FP-H05〜FP-H12）**:
+  - 内部ビルトイン `List.__zip_scan`（異種型 2 リスト対応のロックステップチャンク走査 `list_lockstep_loop_control`）・`List.__skip`（借用経路: チャンクヘッダ走査＋後半単一チャンクコピー 1 回・空時 0 回・チャンク非エイリアス；最終使用の所有経路: `src/last_use.rs` の `List` 借用最終使用追跡＋`try_emit_list_skip_call` / `list_skip_owned` による先頭チャンク解放・0 確保・0 クローン）・`List.__append`・`List.__concat`（総長事前合算＋単一チャンク一括コピー）を実装した。
+  - `std/List.tz` の `skip`・`append`・`concat`・`zip`・`zip3`・`map2`・`mapi2`・`fold2`・`iter2`・`iteri2`・`exists2`・`forall2`・`compare_with`・`find`・`try_find`・`find_back`・`try_find_back`・`find_index_back`・`try_find_index_back` を直接チャンク走査へ刷新し、公開シグネチャ・D-59 引数順・共有プレフィックス走査後トラップ仕様を維持した。
+- **Phase 2（FP-H13〜FP-H20）**:
+  - `PS12` の `List.__of_vec_move` と `List.__rev_scan` を用いて、`fold_back`・`foldr_back`・`reduce_back`・`scan_back`・`map_fold`・`map_fold_back`・`unzip`・`unzip3`・`all_pairs`・`indexed`・`pairwise`・`windowed`・`chunk_by_size`・`split_into`・`insert_at`・`insert_many_at`・`remove_at`・`remove_many_at`・`update_at`・`distinct`・`distinct_by`・`except`・`count_by`・`group_by`・`sort`・`rsort`・`sort_with`・`sort_by`・`rsort_by`・`permute`・`list_of`・`array_of` の中間 `to_array`／末尾 `rev`／多重コピーを除去した。
+- **検証結果**:
+  - `cargo fmt --all -- --check`・`./target/debug/tsuzuri fmt --check std/List.tz`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+  - `cargo test --locked --test suite_stdlib -- ps13_`: 3 件通過（Native / Wasm32、`-O0` / `-O3`）
+  - `cargo nextest run --locked --lib -E 'test(/capabilities|effects|polymorph/)'`: 通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(/lists|list_fsharp|fusion_law|std_argument_order|std_element_types/)'`: 通過
+  - `cargo nextest run --locked --test suite_ownership -E 'test(/ownership|user_drop|alloc|copy/)'`: 通過
+- **変更ファイル**: `src/check.rs`, `src/check/builtins.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/capabilities.rs`, `src/polymorph.rs`, `src/last_use.rs`, `src/llvm_list.rs`, `src/llvm_bulk.rs`, `src/llvm/emitter_expr.rs`, `std/List.tz`, `tests/lists.rs`, `_perfs/_completed/PS13-list-stdlib-direct-chunk-scanning-reverse-traversal-and-owned-skip.md`
+- **更新文書**: なし（公開 API シグネチャ・意味論の変更なし。新規公開 `List.skip_own` は追加せず既存 `List.skip` の内部最適化＋最終使用特殊化として完結）

@@ -41,17 +41,26 @@ def copy :: Copy<'a> => ref [|'a|] -> [|'a|] = \values -> deref values
 /// requiring `Copy`.
 private def of_vec :: own Vec<'a> -> [|'a|] = \items -> List.__of_vec_move items
 
-/// Converts an owned array to a list without borrowing a local binding.
-// Move `items` through `Vec` so `Array.to_list` receives an owned rvalue without borrowing local `items` (GB52, GE16).
-private def list_of :: Copy<'a> => own ['a] -> [|'a|] = \items ->
-    let vec = Vec.of_array items
-    Array.to_list (Vec.to_array vec)
+/// The list of the elements of `items`, in reverse order. Moves elements into a single chunk without
+/// requiring `Copy`.
+private def of_vec_rev :: own Vec<'a> -> [|'a|] = \items ->
+    let mut source = items
+    let mut ordered = Vec.with_cap (Vec.len source)
+    let mut moving = true
+    while moving do
+        match Vec.pop_mut source with
+        | Maybe.Some item -> Vec.__push_within item ordered
+        | Maybe.None -> moving = false
+    List.__of_vec_move ordered
+
+/// Moves an owned array into a single-chunk list without cloning elements.
+private def list_of :: own ['a] -> [|'a|] = \items -> List.__of_vec_move (Vec.of_array items)
 
 /// Converts an owned list to an array without borrowing a local binding.
 private def array_of :: Copy<'a> => own [|'a|] -> ['a] = \values ->
     let mut items = Vec.with_cap values.length
-    for value in values do Vec.push_mut value items
-    Vec.to_array items
+    for value in values do Vec.__push_within value items
+    Vec.__into_array items
 
 /// A list of the arrays of `arrays`, in order.
 private def lists_of :: Copy<'a> => ref [['a]] -> [|[|'a|]|] = \arrays -> new [|[|'a|]|](arrays.length, \index -> Array.to_list arrays[index])
@@ -217,9 +226,7 @@ def take :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values ->
 /// ```tsuzuri run=[|3,%204|]
 /// List.skip 2 [|1, 2, 3, 4|]
 /// ```
-def skip :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values ->
-    assert (count <= values.length)
-    Array.to_list (Array.skip count (List.to_array values))
+def skip :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values -> List.__skip count values
 
 /// The first `count` elements of `values`, or all of them when `count` is above the length.
 ///
@@ -363,14 +370,8 @@ def iterir :: own (i64 -> ref 'a -> unit) -> ref [|'a|] -> unit = \action values
 /// List.iter2 (\a b -> assert (b == a * 2)) [|1, 2, 3|] [|2, 4, 6|]
 /// ```
 def iter2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> unit) -> ref [|'a|] -> ref [|'b|] -> unit = \action left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
-    let mut index = 0
-    while index < count do
-        action first[index] second[index]
-        index = index + 1
-    assert (first.length == second.length)
+    for (a, b) in List.__zip_scan left right do action a b
+    assert (left.length == right.length)
 
 /// Like `iter2`, but `action` also takes the index.
 ///
@@ -380,14 +381,11 @@ def iter2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> unit) -> ref [|'a|] -> ref
 /// List.iteri2 (\i a b -> assert (a - b == i)) [|5, 6, 7|] [|5, 5, 5|]
 /// ```
 def iteri2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> unit) -> ref [|'a|] -> ref [|'b|] -> unit = \action left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
     let mut index = 0
-    while index < count do
-        action index first[index] second[index]
+    for (a, b) in List.__zip_scan left right do
+        action index a b
         index = index + 1
-    assert (first.length == second.length)
+    assert (left.length == right.length)
 
 /// Applies `transform` to the index and the value of each element of `values`, in order.
 ///
@@ -434,16 +432,11 @@ def mapir :: own (i64 -> ref 'a -> 'b) -> ref [|'a|] -> [|'b|] = \transform valu
 /// List.map2 (\a b -> a + b) [|1, 2, 3|] [|10, 20, 30|]
 /// ```
 def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref [|'a|] -> ref [|'b|] -> [|'c|] = \transform left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
+    let count = common_length left.length right.length
     let mut mapped = Vec.with_cap count
-    let mut index = 0
-    while index < count do
-        mapped = Vec.push_owned (transform first[index] second[index]) mapped
-        index = index + 1
-    assert (first.length == second.length)
-    of_vec mapped
+    for (a, b) in List.__zip_scan left right do Vec.__push_within (transform a b) mapped
+    assert (left.length == right.length)
+    List.__of_vec_move mapped
 
 /// Like `map2`, but `transform` also takes the index.
 ///
@@ -453,16 +446,14 @@ def map2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'c) -> ref [|'a|] -> ref [|
 /// List.mapi2 (\i a b -> (i, a * b)) [|1, 2|] [|3, 4|]
 /// ```
 def mapi2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> 'c) -> ref [|'a|] -> ref [|'b|] -> [|'c|] = \transform left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
+    let count = common_length left.length right.length
     let mut mapped = Vec.with_cap count
     let mut index = 0
-    while index < count do
-        mapped = Vec.push_owned (transform index first[index] second[index]) mapped
+    for (a, b) in List.__zip_scan left right do
+        Vec.__push_within (transform index a b) mapped
         index = index + 1
-    assert (first.length == second.length)
-    of_vec mapped
+    assert (left.length == right.length)
+    List.__of_vec_move mapped
 
 /// Applies `transform` to the elements at the same index of three lists; lists of different lengths trap.
 ///
@@ -494,13 +485,13 @@ def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref 
 /// ```
 def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state -> ref [|'a|] -> ([|'b|] * 'state) = \mapping initial values ->
     let mut state = initial
-    let mut mapped = Vec.empty()
+    let mut mapped = Vec.with_cap values.length
     for value in values do
         match mapping state value with
         | (item, next) ->
-            Vec.push_mut item mapped
+            Vec.__push_within item mapped
             state = next
-    (of_vec mapped, state)
+    (List.__of_vec_move mapped, state)
 
 /// Like `map_fold`, but from the last element to the first; the mapped list keeps the order of `values`.
 ///
@@ -510,17 +501,14 @@ def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state ->
 /// List.map_fold_back (\x total -> (total + x, total + x)) 0 [|1, 2, 3|]
 /// ```
 def map_fold_back :: Copy<'a> => own ('a -> 'state -> ('b * 'state)) -> own 'state -> ref [|'a|] -> ([|'b|] * 'state) = \mapping initial values ->
-    let source = List.to_array values
     let mut state = initial
-    let mut mapped: [|'b|] = [||]
-    let mut index = source.length
-    while index > 0 do
-        index = index - 1
-        match mapping source[index] state with
+    let mut mapped = Vec.with_cap values.length
+    for value in List.__rev_scan values do
+        match mapping value state with
         | (item, next) ->
-            mapped = List.cons item mapped
+            Vec.__push_within item mapped
             state = next
-    (mapped, state)
+    (of_vec_rev mapped, state)
 
 /// Applies `mapping` to each element and joins the resulting lists, in order.
 ///
@@ -573,18 +561,12 @@ def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref [|'a|]
 /// List.fold2 (\acc a b -> acc + a * b) 0 [|1, 2, 3|] [|4, 5, 6|]
 /// ```
 def fold2 :: (Copy<'a>, Copy<'b>) => own ('state -> 'a -> 'b -> 'state) -> own 'state -> ref [|'a|] -> ref [|'b|] -> 'state = \folder initial left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
     let mut state = initial
-    let mut index = 0
-    while index < count do
-        state = folder state first[index] second[index]
-        index = index + 1
-    assert (first.length == second.length)
+    for (a, b) in List.__zip_scan left right do state = folder state a b
+    assert (left.length == right.length)
     state
 
-/// Combines the elements from the last to the first with `folder`, starting from `initial`.
+/// Combines the elements from the last to the first with `folder`, starting from the last element.
 ///
 /// @complexity O(n)
 /// @see List.foldr_back
@@ -592,7 +574,10 @@ def fold2 :: (Copy<'a>, Copy<'b>) => own ('state -> 'a -> 'b -> 'state) -> own '
 /// ```tsuzuri run=321
 /// List.fold_back (\x acc -> acc * 10 + x) 0 [|1, 2, 3|]
 /// ```
-def fold_back :: Copy<'a> => own ('a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> 'state = \folder initial values -> Array.fold_back_owned folder initial (List.to_array values)
+def fold_back :: Copy<'a> => own ('a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> 'state = \folder initial values ->
+    let mut state = initial
+    for value in List.__rev_scan values do state = folder value state
+    state
 
 /// References to the elements of `values`, in order.
 private def references :: ref [|'a|] -> Vec<ref 'a> = \values -> List.foldr (\collected value -> Vec.push_owned value collected) (Vec.empty()) values
@@ -606,12 +591,8 @@ private def references :: ref [|'a|] -> Vec<ref 'a> = \values -> List.foldr (\co
 /// List.foldr_back (\s acc -> acc * 10 + s.length) 0 [|"ab", "c"|]
 /// ```
 def foldr_back :: own (ref 'a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> 'state = \folder initial values ->
-    let elements = references values
     let mut state = initial
-    let mut index = Vec.len elements
-    while index > 0 do
-        index = index - 1
-        state = folder elements[index] state
+    for value in List.__rev_scan values do state = folder (ref value) state
     state
 
 /// Like `fold_back`, over the elements at the same index of `left` and `right`; lists of different lengths trap.
@@ -621,7 +602,10 @@ def foldr_back :: own (ref 'a -> 'state -> 'state) -> own 'state -> ref [|'a|] -
 /// ```tsuzuri run=83
 /// List.fold_back2 (\a b acc -> acc * 10 + a * b) 0 [|1, 2|] [|3, 4|]
 /// ```
-def fold_back2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'state -> 'state) -> own 'state -> ref [|'a|] -> ref [|'b|] -> 'state = \folder initial left right -> Array.fold_back2 folder initial (List.to_array left) (List.to_array right)
+def fold_back2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> 'state -> 'state) -> own 'state -> ref [|'a|] -> ref [|'b|] -> 'state = \folder initial left right ->
+    assert (left.length == right.length)
+    if left.length == 0 then initial
+    else Array.fold_back2 folder initial (List.to_array left) (List.to_array right)
 
 /// Combines the elements from the first to the last with `folder`, starting from the first element; an empty list
 /// traps.
@@ -648,7 +632,14 @@ def reduce :: Copy<'a> => own ('a -> 'a -> 'a) -> ref [|'a|] -> 'a = \folder val
 /// ```tsuzuri run=9
 /// List.reduce_back (\a b -> a - b) [|10, 4, 3|]
 /// ```
-def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref [|'a|] -> 'a = \folder values -> Array.reduce_back folder (List.to_array values)
+def reduce_back :: Copy<'a> => own ('a -> 'a -> 'a) -> ref [|'a|] -> 'a = \folder values ->
+    assert (values.length > 0)
+    let mut state = values[values.length - 1]
+    let mut first = true
+    for value in List.__rev_scan values do
+        if first then first = false
+        else state = folder value state
+    state
 
 /// The states of `fold`: `initial`, then the state after each element.
 ///
@@ -673,7 +664,14 @@ def scan :: (Copy<'a>, Copy<'state>) => own ('state -> 'a -> 'state) -> own 'sta
 /// ```tsuzuri run=[|6,%205,%203,%200|]
 /// List.scan_back (\x acc -> acc + x) 0 [|1, 2, 3|]
 /// ```
-def scan_back :: (Copy<'a>, Copy<'state>) => own ('a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> [|'state|] = \folder initial values -> Array.to_list (Array.scan_back folder initial (List.to_array values))
+def scan_back :: (Copy<'a>, Copy<'state>) => own ('a -> 'state -> 'state) -> own 'state -> ref [|'a|] -> [|'state|] = \folder initial values ->
+    let mut state = initial
+    let mut states = Vec.with_cap (values.length + 1)
+    Vec.__push_within state states
+    for value in List.__rev_scan values do
+        state = folder value state
+        Vec.__push_within state states
+    of_vec_rev states
 
 // ---- Searching ----
 
@@ -718,13 +716,13 @@ def existsr :: own (ref 'a -> bool) -> ref [|'a|] -> bool = \predicate values ->
 /// List.exists2 (\a b -> a == b) [|1, 2, 3|] [|3, 2, 1|]
 /// ```
 def exists2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref [|'a|] -> ref [|'b|] -> bool = \predicate left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
-    let mut index = 0
-    while index < count && !(predicate first[index] second[index]) do index = index + 1
-    assert (index < count || first.length == second.length)
-    index < count
+    let mut found = false
+    for (a, b) in List.__zip_scan left right do
+        if predicate a b then
+            found = true
+            break
+    assert (found || left.length == right.length)
+    found
 
 /// Whether `predicate` is true for every element of `values`; it is not called after the first false result.
 ///
@@ -767,13 +765,13 @@ def forallr :: own (ref 'a -> bool) -> ref [|'a|] -> bool = \predicate values ->
 /// List.forall2 (\a b -> a < b) [|1, 2|] [|3, 4|]
 /// ```
 def forall2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref [|'a|] -> ref [|'b|] -> bool = \predicate left right ->
-    let first = List.to_array left
-    let second = List.to_array right
-    let count = common_length first.length second.length
-    let mut index = 0
-    while index < count && predicate first[index] second[index] do index = index + 1
-    assert (index < count || first.length == second.length)
-    index == count
+    let mut all = true
+    for (a, b) in List.__zip_scan left right do
+        if !(predicate a b) then
+            all = false
+            break
+    assert (!all || left.length == right.length)
+    all
 
 /// The position of the first element for which `predicate` is true, or the length of `values` when there is none.
 private def position :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate values ->
@@ -821,7 +819,15 @@ def find_index :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate
 /// ```tsuzuri run=-1
 /// Maybe.or (-1) (List.try_find_index_back (\x -> x > 9) [|1, 5, 7|])
 /// ```
-def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<i64> = \predicate values -> Array.try_find_index_back predicate (List.to_array values)
+def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<i64> = \predicate values ->
+    let mut index = values.length - 1
+    let mut found: Maybe<i64> = Maybe.None
+    for value in List.__rev_scan values do
+        if predicate value then
+            found = Maybe.Some index
+            break
+        index = index - 1
+    found
 
 /// The index of the last element for which `predicate` is true; it traps when there is none.
 ///
@@ -830,7 +836,10 @@ def try_find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<i
 /// ```tsuzuri run=2
 /// List.find_index_back (\x -> x > 1) [|1, 5, 7|]
 /// ```
-def find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate values -> Array.find_index_back predicate (List.to_array values)
+def find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate values ->
+    let found = try_find_index_back predicate values
+    assert (Maybe.is_some found)
+    Maybe.get found
 
 /// The first element for which `predicate` is true, or `None` when there is none.
 ///
@@ -841,8 +850,12 @@ def find_index_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \pred
 /// Maybe.or 0 (List.try_find (\x -> x > 1) [|1, 5, 7|])
 /// ```
 def try_find :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \predicate values ->
-    let found = position predicate values
-    if found < values.length then Maybe.Some values[found] else Maybe.None
+    let mut found: Maybe<'a> = Maybe.None
+    for value in values do
+        if predicate value then
+            found = Maybe.Some value
+            break
+    found
 
 /// The first element for which `predicate` is true; it traps when there is none.
 ///
@@ -853,9 +866,9 @@ def try_find :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \predi
 /// List.find (\x -> x > 1) [|1, 5, 7|]
 /// ```
 def find :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> 'a = \predicate values ->
-    let found = position predicate values
-    assert (found < values.length)
-    values[found]
+    let found = try_find predicate values
+    assert (Maybe.is_some found)
+    Maybe.get found
 
 /// The last element for which `predicate` is true, or `None` when there is none.
 ///
@@ -864,7 +877,13 @@ def find :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> 'a = \predicate values
 /// ```tsuzuri run=7
 /// Maybe.or 0 (List.try_find_back (\x -> x > 1) [|1, 5, 7|])
 /// ```
-def try_find_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \predicate values -> Array.try_find_back predicate (List.to_array values)
+def try_find_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \predicate values ->
+    let mut found: Maybe<'a> = Maybe.None
+    for value in List.__rev_scan values do
+        if predicate value then
+            found = Maybe.Some value
+            break
+    found
 
 /// The last element for which `predicate` is true; it traps when there is none.
 ///
@@ -873,7 +892,10 @@ def try_find_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> Maybe<'a> = \
 /// ```tsuzuri run=5
 /// List.find_back (\x -> x < 7) [|1, 5, 7|]
 /// ```
-def find_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> 'a = \predicate values -> Array.find_back predicate (List.to_array values)
+def find_back :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> 'a = \predicate values ->
+    let found = try_find_back predicate values
+    assert (Maybe.is_some found)
+    Maybe.get found
 
 /// Like `try_find`, but returns a reference to the element, so the elements need not be `Copy`.
 ///
@@ -1141,7 +1163,13 @@ def max_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> 'a = \p
 /// ```tsuzuri run=2
 /// List.compare_with (\a b -> a - b) [|1, 5|] [|1, 3, 9|]
 /// ```
-def compare_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref [|'a|] -> ref [|'a|] -> i64 = \comparer left right -> Array.compare_with comparer (List.to_array left) (List.to_array right)
+def compare_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref [|'a|] -> ref [|'a|] -> i64 = \comparer left right ->
+    for (a, b) in List.__zip_scan left right do
+        let order = comparer a b
+        if order != 0 then return order
+    if left.length < right.length then 0 - 1
+    elif left.length > right.length then 1
+    else 0
 
 // ---- Comparing and searching by value ----
 
@@ -1180,7 +1208,7 @@ def contains :: Eq<'a> => own 'a -> ref [|'a|] -> bool = \target values -> conta
 /// ```tsuzuri run=[|1,%202,%203,%204|]
 /// List.append [|1, 2|] [|3, 4|]
 /// ```
-def append :: Copy<'a> => ref [|'a|] -> ref [|'a|] -> [|'a|] = \left right -> Array.to_list (Array.append (List.to_array left) (List.to_array right))
+def append :: Copy<'a> => ref [|'a|] -> ref [|'a|] -> [|'a|] = \left right -> List.__append left right
 
 /// The elements of every list in `lists`, in order.
 ///
@@ -1189,10 +1217,7 @@ def append :: Copy<'a> => ref [|'a|] -> ref [|'a|] -> [|'a|] = \left right -> Ar
 /// ```tsuzuri run=[|1,%202,%203,%204|]
 /// List.concat [|[|1|], [|2, 3|], [|4|]|]
 /// ```
-def concat :: Copy<'a> => ref [|[|'a|]|] -> [|'a|] = \lists ->
-    let mut parts = Vec.empty()
-    for part in lists do parts = Vec.push_owned (List.to_array part) parts
-    Array.to_list (Array.concat (Vec.to_array parts))
+def concat :: Copy<'a> => ref [|[|'a|]|] -> [|'a|] = \lists -> List.__concat lists
 
 /// The pairs of the elements at the same index of `left` and `right`; lists of different lengths trap.
 ///
@@ -1201,7 +1226,11 @@ def concat :: Copy<'a> => ref [|[|'a|]|] -> [|'a|] = \lists ->
 /// ```tsuzuri run=[|(1,%20true),%20(2,%20false)|]
 /// List.zip [|1, 2|] [|true, false|]
 /// ```
-def zip :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> [|('a * 'b)|] = \left right -> Array.to_list (Array.zip (List.to_array left) (List.to_array right))
+def zip :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> [|('a * 'b)|] = \left right ->
+    assert (left.length == right.length)
+    let mut pairs = Vec.with_cap left.length
+    for (a, b) in List.__zip_scan left right do Vec.__push_within (a, b) pairs
+    List.__of_vec_move pairs
 
 /// The triples of the elements at the same index of three lists; lists of different lengths trap.
 ///
@@ -1211,7 +1240,14 @@ def zip :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> [|('a * 'b)|] = \
 /// List.zip3 [|1, 2|] [|true, false|] [|1.5, 2.5|]
 /// ```
 def zip3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => ref [|'a|] -> ref [|'b|] -> ref [|'c|] -> [|('a * 'b * 'c)|] = \first second third ->
-    Array.to_list (Array.zip3 (List.to_array first) (List.to_array second) (List.to_array third))
+    assert (first.length == second.length && second.length == third.length)
+    let three = List.to_array third
+    let mut triples = Vec.with_cap first.length
+    let mut index = 0
+    for (a, b) in List.__zip_scan first second do
+        Vec.__push_within (a, b, three[index]) triples
+        index = index + 1
+    List.__of_vec_move triples
 
 /// The first items and the second items of `pairs`, as two lists.
 ///
@@ -1221,8 +1257,12 @@ def zip3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => ref [|'a|] -> ref [|'b|] -> ref [|
 /// List.unzip [|(1, true), (2, false)|]
 /// ```
 def unzip :: (Copy<'a>, Copy<'b>) => ref [|('a * 'b)|] -> ([|'a|] * [|'b|]) = \pairs ->
-    match Array.unzip (List.to_array pairs) with
-    | (left, right) -> (list_of left, list_of right)
+    let mut left = Vec.with_cap pairs.length
+    let mut right = Vec.with_cap pairs.length
+    for (a, b) in pairs do
+        Vec.__push_within a left
+        Vec.__push_within b right
+    (List.__of_vec_move left, List.__of_vec_move right)
 
 /// The first, the second and the third items of `triples`, as three lists.
 ///
@@ -1232,8 +1272,14 @@ def unzip :: (Copy<'a>, Copy<'b>) => ref [|('a * 'b)|] -> ([|'a|] * [|'b|]) = \p
 /// List.unzip3 [|(1, true, 1.5), (2, false, 2.5)|]
 /// ```
 def unzip3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => ref [|('a * 'b * 'c)|] -> ([|'a|] * [|'b|] * [|'c|]) = \triples ->
-    match Array.unzip3 (List.to_array triples) with
-    | (first, second, third) -> (list_of first, list_of second, list_of third)
+    let mut first = Vec.with_cap triples.length
+    let mut second = Vec.with_cap triples.length
+    let mut third = Vec.with_cap triples.length
+    for (a, b, c) in triples do
+        Vec.__push_within a first
+        Vec.__push_within b second
+        Vec.__push_within c third
+    (List.__of_vec_move first, List.__of_vec_move second, List.__of_vec_move third)
 
 /// Every pair of an element of `left` and an element of `right`, ordered by `left` first.
 ///
@@ -1242,7 +1288,13 @@ def unzip3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => ref [|('a * 'b * 'c)|] -> ([|'a|
 /// ```tsuzuri run=[|(1,%203),%20(1,%204),%20(2,%203),%20(2,%204)|]
 /// List.all_pairs [|1, 2|] [|3, 4|]
 /// ```
-def all_pairs :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> [|('a * 'b)|] = \left right -> Array.to_list (Array.all_pairs (List.to_array left) (List.to_array right))
+def all_pairs :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> [|('a * 'b)|] = \left right ->
+    if left.length == 0 || right.length == 0 then [||]
+    else
+        let mut pairs = Vec.with_cap (left.length * right.length)
+        for a in left do
+            for b in right do Vec.__push_within (a, b) pairs
+        List.__of_vec_move pairs
 
 /// Each element of `values` paired with its index.
 ///
@@ -1251,7 +1303,13 @@ def all_pairs :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> [|('a * 'b)
 /// ```tsuzuri run=[|(0,%2010),%20(1,%2020)|]
 /// List.indexed [|10, 20|]
 /// ```
-def indexed :: Copy<'a> => ref [|'a|] -> [|(i64 * 'a)|] = \values -> Array.to_list (Array.indexed (List.to_array values))
+def indexed :: Copy<'a> => ref [|'a|] -> [|(i64 * 'a)|] = \values ->
+    let mut out = Vec.with_cap values.length
+    let mut index = 0
+    for value in values do
+        Vec.__push_within (index, value) out
+        index = index + 1
+    List.__of_vec_move out
 
 /// Each element of `values` paired with the next one.
 ///
@@ -1260,7 +1318,18 @@ def indexed :: Copy<'a> => ref [|'a|] -> [|(i64 * 'a)|] = \values -> Array.to_li
 /// ```tsuzuri run=[|(1,%202),%20(2,%203)|]
 /// List.pairwise [|1, 2, 3|]
 /// ```
-def pairwise :: Copy<'a> => ref [|'a|] -> [|('a * 'a)|] = \values -> Array.to_list (Array.pairwise (List.to_array values))
+def pairwise :: Copy<'a> => ref [|'a|] -> [|('a * 'a)|] = \values ->
+    if values.length < 2 then [||]
+    else
+        let mut pairs = Vec.with_cap (values.length - 1)
+        let mut prev = values[0]
+        let mut first = true
+        for value in values do
+            if first then first = false
+            else
+                Vec.__push_within (prev, value) pairs
+                prev = value
+        List.__of_vec_move pairs
 
 /// The `length` elements of `source` from `start`, as a list.
 private def slice_list :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> [|'a|] = \source start length -> new [|'a|](length, \offset -> source[start + offset])
@@ -1277,14 +1346,8 @@ private def windows_of :: Copy<'a> => own i64 -> ref ['a] -> [|[|'a|]|] = \size 
 /// ```
 def windowed :: Copy<'a> => own i64 -> ref [|'a|] -> [|[|'a|]|] = \size values ->
     assert (size > 0)
-    windows_of size (List.to_array values)
-
-private def chunk_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> [|'a|] = \source size index ->
-    let start = index * size
-    slice_list source start (if source.length - start < size then source.length - start else size)
-
-private def chunks_of :: Copy<'a> => own i64 -> ref ['a] -> [|[|'a|]|] = \size source ->
-    new [|[|'a|]|](source.length / size + (if source.length % size == 0 then 0 else 1), \index -> chunk_at source size index)
+    if size > values.length then [||]
+    else windows_of size (List.to_array values)
 
 /// Cuts `values` into lists of `size` elements, the last of which may be shorter; a `size` below 1 traps.
 ///
@@ -1295,15 +1358,20 @@ private def chunks_of :: Copy<'a> => own i64 -> ref ['a] -> [|[|'a|]|] = \size s
 /// ```
 def chunk_by_size :: Copy<'a> => own i64 -> ref [|'a|] -> [|[|'a|]|] = \size values ->
     assert (size > 0)
-    chunks_of size (List.to_array values)
-
-private def part_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> [|'a|] = \source base extra index ->
-    slice_list source (index * base + (if index < extra then index else extra)) (if index < extra then base + 1 else base)
-
-private def parts_of :: Copy<'a> => own i64 -> ref ['a] -> [|[|'a|]|] = \count source ->
-    if source.length == 0 then [||] else
-        let parts = if count < source.length then count else source.length
-        new [|[|'a|]|](parts, \index -> part_at source (source.length / parts) (source.length % parts) index)
+    if values.length == 0 then [||]
+    else
+        let total = values.length / size + (if values.length % size == 0 then 0 else 1)
+        let mut chunks = Vec.with_cap total
+        let mut remaining = values.length
+        let mut current = Vec.with_cap (if remaining < size then remaining else size)
+        for value in values do
+            Vec.__push_within value current
+            remaining = remaining - 1
+            if Vec.len current == size || remaining == 0 then
+                Vec.__push_within (List.__of_vec_move current) chunks
+                let next_cap = if remaining < size then remaining else size
+                current = Vec.with_cap next_cap
+        List.__of_vec_move chunks
 
 /// Splits `values` into at most `count` lists whose lengths differ by at most 1, the longer ones first; a `count`
 /// below 1 traps.
@@ -1315,7 +1383,23 @@ private def parts_of :: Copy<'a> => own i64 -> ref ['a] -> [|[|'a|]|] = \count s
 /// ```
 def split_into :: Copy<'a> => own i64 -> ref [|'a|] -> [|[|'a|]|] = \count values ->
     assert (count > 0)
-    parts_of count (List.to_array values)
+    if values.length == 0 then [||]
+    else
+        let parts = if count < values.length then count else values.length
+        let base = values.length / parts
+        let extra = values.length % parts
+        let mut out = Vec.with_cap parts
+        let mut part = 0
+        let mut target = if extra > 0 then base + 1 else base
+        let mut current = Vec.with_cap target
+        for value in values do
+            Vec.__push_within value current
+            if Vec.len current == target then
+                Vec.__push_within (List.__of_vec_move current) out
+                part = part + 1
+                target = if part < extra then base + 1 else base
+                current = if part < parts then Vec.with_cap target else Vec.empty()
+        List.__of_vec_move out
 
 /// The elements that `generator` yields from the state `initial` until it returns `None`.
 ///
@@ -1346,7 +1430,7 @@ def unfold :: own ('state -> Maybe<('a * 'state)>) -> own 'state -> [|'a|] = \ge
 /// ```tsuzuri run=[|3,%201,%202|]
 /// List.permute (\i -> (i + 1) % 3) [|1, 2, 3|]
 /// ```
-def permute :: Copy<'a> => own (i64 -> i64) -> ref [|'a|] -> [|'a|] = \index_map values -> Array.to_list (Array.permute index_map (List.to_array values))
+def permute :: Copy<'a> => own (i64 -> i64) -> ref [|'a|] -> [|'a|] = \index_map values -> list_of (Array.permute index_map (List.to_array values))
 
 // ---- Updating ----
 
@@ -1357,7 +1441,16 @@ def permute :: Copy<'a> => own (i64 -> i64) -> ref [|'a|] -> [|'a|] = \index_map
 /// ```tsuzuri run=[|1,%209,%202,%203|]
 /// List.insert_at 1 9 [|1, 2, 3|]
 /// ```
-def insert_at :: Copy<'a> => own i64 -> own 'a -> ref [|'a|] -> [|'a|] = \index value values -> Array.to_list (Array.insert_at index value (List.to_array values))
+def insert_at :: Copy<'a> => own i64 -> own 'a -> ref [|'a|] -> [|'a|] = \index value values ->
+    assert (index >= 0 && index <= values.length)
+    let mut out = Vec.with_cap (values.length + 1)
+    let mut pos = 0
+    for item in values do
+        if pos == index then Vec.__push_within value out
+        Vec.__push_within item out
+        pos = pos + 1
+    if index == values.length then Vec.__push_within value out
+    List.__of_vec_move out
 
 /// A copy of `values` with the elements of `items` inserted at `index`; a negative `index` or one above the length
 /// traps.
@@ -1368,7 +1461,17 @@ def insert_at :: Copy<'a> => own i64 -> own 'a -> ref [|'a|] -> [|'a|] = \index 
 /// List.insert_many_at 1 [|8, 9|] [|1, 2|]
 /// ```
 def insert_many_at :: Copy<'a> => own i64 -> ref [|'a|] -> ref [|'a|] -> [|'a|] = \index items values ->
-    Array.to_list (Array.insert_many_at index (List.to_array items) (List.to_array values))
+    assert (index >= 0 && index <= values.length)
+    let mut out = Vec.with_cap (values.length + items.length)
+    let mut pos = 0
+    for value in values do
+        if pos == index then
+            for extra in items do Vec.__push_within extra out
+        Vec.__push_within value out
+        pos = pos + 1
+    if index == values.length then
+        for extra in items do Vec.__push_within extra out
+    List.__of_vec_move out
 
 /// A copy of `values` without the element at `index`; an index outside the list traps.
 ///
@@ -1377,7 +1480,14 @@ def insert_many_at :: Copy<'a> => own i64 -> ref [|'a|] -> ref [|'a|] -> [|'a|] 
 /// ```tsuzuri run=[|2,%203|]
 /// List.remove_at 0 [|1, 2, 3|]
 /// ```
-def remove_at :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \index values -> Array.to_list (Array.remove_at index (List.to_array values))
+def remove_at :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \index values ->
+    assert (index >= 0 && index < values.length)
+    let mut out = Vec.with_cap (values.length - 1)
+    let mut pos = 0
+    for value in values do
+        if pos != index then Vec.__push_within value out
+        pos = pos + 1
+    List.__of_vec_move out
 
 /// A copy of `values` without the `count` elements from `index`; a range outside the list traps.
 ///
@@ -1386,7 +1496,15 @@ def remove_at :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \index values -> 
 /// ```tsuzuri run=[|1,%204|]
 /// List.remove_many_at 1 2 [|1, 2, 3, 4|]
 /// ```
-def remove_many_at :: Copy<'a> => own i64 -> own i64 -> ref [|'a|] -> [|'a|] = \index count values -> Array.to_list (Array.remove_many_at index count (List.to_array values))
+def remove_many_at :: Copy<'a> => own i64 -> own i64 -> ref [|'a|] -> [|'a|] = \index count values ->
+    assert (index >= 0 && count >= 0 && count <= values.length - index)
+    let mut out = Vec.with_cap (values.length - count)
+    let stop = index + count
+    let mut pos = 0
+    for value in values do
+        if pos < index || pos >= stop then Vec.__push_within value out
+        pos = pos + 1
+    List.__of_vec_move out
 
 /// A copy of `values` with the element at `index` replaced by `value`; an index outside the list traps.
 ///
@@ -1395,7 +1513,14 @@ def remove_many_at :: Copy<'a> => own i64 -> own i64 -> ref [|'a|] -> [|'a|] = \
 /// ```tsuzuri run=[|1,%209,%203|]
 /// List.update_at 1 9 [|1, 2, 3|]
 /// ```
-def update_at :: Copy<'a> => own i64 -> own 'a -> ref [|'a|] -> [|'a|] = \index value values -> Array.to_list (Array.update_at index value (List.to_array values))
+def update_at :: Copy<'a> => own i64 -> own 'a -> ref [|'a|] -> [|'a|] = \index value values ->
+    assert (index >= 0 && index < values.length)
+    let mut out = Vec.with_cap values.length
+    let mut pos = 0
+    for item in values do
+        Vec.__push_within (if pos == index then value else item) out
+        pos = pos + 1
+    List.__of_vec_move out
 
 // ---- Conversions ----
 
@@ -1458,6 +1583,51 @@ def to_seq :: Copy<'a> => ref [|'a|] -> Seq<'a> = \values ->
 
 // ---- Duplicates and groups ----
 
+private def reflexive :: Eq<'a> => ref 'a -> bool = \key -> Eq.eq key key
+
+private def keep_new :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> own HashSet<'key> -> own HashSet<i64u> -> ref [|'a|] -> [|'a|] = \projection known known_codes values ->
+    let mut seen = known
+    let mut seen_codes = known_codes
+    let mut kept = Vec.empty()
+    for value in values do
+        let key = projection value
+        if reflexive key then
+            if !(HashSet.contains_ref key seen) then
+                seen = HashSet.insert key seen
+                Vec.push_mut value kept
+        else
+            let code = Hash.hash (ref key)
+            if !(HashSet.contains_ref code seen_codes) then
+                seen_codes = HashSet.insert code seen_codes
+                Vec.push_mut value kept
+    List.__of_vec_move kept
+
+private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [|'a|] -> ([i64] * ['key]) = \projection values ->
+    let mut groups = HashMap.empty()
+    let mut code_groups = HashMap.empty()
+    let mut keys = Vec.empty()
+    let mut owners = Vec.with_cap values.length
+    for value in values do
+        let key = projection value
+        let mut group = -1
+        if reflexive key then
+            match HashMap.get_ref key groups with
+            | Maybe.Some found -> group = found
+            | Maybe.None ->
+                group = Vec.len keys
+                groups = HashMap.insert key group groups
+                keys = Vec.push_owned key keys
+        else
+            let code = Hash.hash (ref key)
+            match HashMap.get_ref code code_groups with
+            | Maybe.Some found -> group = found
+            | Maybe.None ->
+                group = Vec.len keys
+                code_groups = HashMap.insert code group code_groups
+                keys = Vec.push_owned key keys
+        Vec.__push_within group owners
+    (Vec.__into_array owners, Vec.to_array keys)
+
 /// The elements of `values` without repeats, in the order of their first appearance.
 ///
 /// @complexity expected O(n), worst O(n * n)
@@ -1465,7 +1635,7 @@ def to_seq :: Copy<'a> => ref [|'a|] -> Seq<'a> = \values ->
 /// ```tsuzuri run=[|1,%202,%203|]
 /// List.distinct [|1, 2, 1, 3, 2|]
 /// ```
-def distinct :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_list (Array.distinct (List.to_array values))
+def distinct :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> distinct_by (\value -> value) values
 
 /// The elements of `values` whose `projection` no earlier element has, in order.
 ///
@@ -1474,7 +1644,7 @@ def distinct :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -
 /// ```tsuzuri run=[|1,%202,%203|]
 /// List.distinct_by (\x -> x % 3) [|1, 4, 2, 5, 3|]
 /// ```
-def distinct_by :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> Array.to_list (Array.distinct_by projection (List.to_array values))
+def distinct_by :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> keep_new projection (HashSet.empty()) (HashSet.empty()) values
 
 /// The elements of `values` that are not in `excluded`, without repeats, in order.
 ///
@@ -1483,7 +1653,16 @@ def distinct_by :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [
 /// ```tsuzuri run=[|1,%203|]
 /// List.except [|2|] [|1, 2, 3, 1|]
 /// ```
-def except :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref [|'a|] -> ref [|'a|] -> [|'a|] = \excluded values -> Array.to_list (Array.except (List.to_array excluded) (List.to_array values))
+def except :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref [|'a|] -> ref [|'a|] -> [|'a|] = \excluded values ->
+    let mut seen = HashSet.empty()
+    let mut seen_codes = HashSet.empty()
+    for value in excluded do
+        if reflexive value then
+            if !(HashSet.contains_ref value seen) then seen = HashSet.insert value seen
+        else
+            let code = Hash.hash (ref value)
+            if !(HashSet.contains_ref code seen_codes) then seen_codes = HashSet.insert code seen_codes
+    keep_new (\value -> value) seen seen_codes values
 
 /// Each distinct key that `projection` gives the elements of `values`, in the order of first appearance, with the
 /// number of elements that have it.
@@ -1493,7 +1672,14 @@ def except :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref [|'a|] -> ref [|'a|] -> [|'a|]
 /// ```tsuzuri run=[|(1,%202),%20(0,%201)|]
 /// List.count_by (\x -> x % 2) [|1, 2, 3|]
 /// ```
-def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|('key * i64)|] = \projection values -> Array.to_list (Array.count_by projection (List.to_array values))
+def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|('key * i64)|] = \projection values ->
+    match key_groups projection values with
+    | (owners, keys) ->
+        let mut counts = new [i64](keys.length, \_group -> 0)
+        for owner in owners do
+            let current = counts[owner]
+            Array.write owner (current + 1) counts
+        new [|('key * i64)|](keys.length, \group -> (keys[group], counts[group]))
 
 /// Each distinct key that `projection` gives the elements of `values`, in the order of first appearance, with the list
 /// of the elements that have it, in order.
@@ -1504,10 +1690,30 @@ def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key)
 /// List.group_by (\x -> x % 2) [|1, 2, 3|]
 /// ```
 def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|('key * [|'a|])|] = \projection values ->
-    let groups = Array.group_by projection (List.to_array values)
-    new [|('key * [|'a|])|](groups.length, \index ->
-        match groups[index] with
-        | (key, members) -> (key, list_of members))
+    match key_groups projection values with
+    | (owners, keys) ->
+        let count = keys.length
+        if count == 0 then [||]
+        else
+            let mut sizes = new [i64](count, \_group -> 0)
+            for owner in owners do
+                let current = sizes[owner]
+                Array.write owner (current + 1) sizes
+            let mut buckets = Vec.with_cap count
+            for group in 0 ..< count do Vec.__push_within (Vec.with_cap sizes[group]) buckets
+            let mut index = 0
+            for value in values do
+                let owner = owners[index]
+                Vec.__push_within value (Vec.at_mut owner buckets)
+                index = index + 1
+            let mut rev_groups = Vec.with_cap count
+            let mut group = count
+            while group > 0 do
+                group = group - 1
+                match Vec.pop_mut buckets with
+                | Maybe.Some bucket -> Vec.__push_within (keys[group], List.__of_vec_move bucket) rev_groups
+                | Maybe.None -> ()
+            of_vec_rev rev_groups
 
 // ---- Sorting ----
 
@@ -1518,7 +1724,7 @@ def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key)
 /// ```tsuzuri run=[|1,%202,%203|]
 /// List.sort [|3, 1, 2|]
 /// ```
-def sort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_list (Array.sort (List.to_array values))
+def sort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> list_of (Array.sort (List.to_array values))
 
 /// The elements of `values` in descending order.
 ///
@@ -1527,7 +1733,7 @@ def sort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_li
 /// ```tsuzuri run=[|3,%202,%201|]
 /// List.rsort [|1, 3, 2|]
 /// ```
-def rsort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_list (Array.rsort (List.to_array values))
+def rsort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> list_of (Array.rsort (List.to_array values))
 
 /// The elements of `values` ordered by `comparer`, which returns a negative number, 0 or a positive number as its first
 /// argument comes before, ties with, or comes after its second.
@@ -1537,7 +1743,10 @@ def rsort :: (Ord<'a>, Copy<'a>) => ref [|'a|] -> [|'a|] = \values -> Array.to_l
 /// ```tsuzuri run=[|3,%202,%201|]
 /// List.sort_with (\a b -> b - a) [|1, 3, 2|]
 /// ```
-def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref [|'a|] -> [|'a|] = \comparer values -> Array.to_list (Array.sort_with comparer (List.to_array values))
+def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref [|'a|] -> [|'a|] = \comparer values ->
+    let mut buffer = List.to_array values
+    Array.sort_with_mut comparer buffer
+    list_of buffer
 
 /// The elements of `values` in ascending order of `projection`.
 ///
@@ -1546,7 +1755,7 @@ def sort_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref [|'a|] -> [|'a|] = \co
 /// ```tsuzuri run=[|1,%202,%20-3|]
 /// List.sort_by (\x -> x * x) [|-3, 1, 2|]
 /// ```
-def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> Array.to_list (Array.sort_by projection (List.to_array values))
+def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> list_of (Array.sort_by projection (List.to_array values))
 
 /// The elements of `values` in descending order of `projection`.
 ///
@@ -1555,7 +1764,7 @@ def sort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|]
 /// ```tsuzuri run=[|-3,%202,%201|]
 /// List.rsort_by (\x -> x * x) [|1, -3, 2|]
 /// ```
-def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> Array.to_list (Array.rsort_by projection (List.to_array values))
+def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|] = \projection values -> list_of (Array.rsort_by projection (List.to_array values))
 
 // ---- Randomness: `_by` takes a randomizer, `_with` a `Random.Pcg`, and the plain form seeds one from the OS ----
 
@@ -1566,7 +1775,7 @@ def rsort_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref [|'a|] -> [|'a|
 /// ```tsuzuri run=[|3,%201,%202|]
 /// List.random_shuffle_by (\() -> 0.99) [|1, 2, 3|]
 /// ```
-def random_shuffle_by :: Copy<'a> => own (unit -> f64) -> ref [|'a|] -> [|'a|] = \randomizer values -> Array.to_list (Array.random_shuffle_by randomizer (List.to_array values))
+def random_shuffle_by :: Copy<'a> => own (unit -> f64) -> ref [|'a|] -> [|'a|] = \randomizer values -> list_of (Array.random_shuffle_by randomizer (List.to_array values))
 
 /// Like `random_shuffle_by`, with a `Random.Pcg` generator; the result comes with the generator to use next.
 ///
@@ -1610,7 +1819,7 @@ def random_choice_with :: Copy<'a> => own Random.Pcg -> ref [|'a|] -> ('a * Rand
 /// List.random_choices_by (\() -> 0.5) 2 [|10, 20, 30|]
 /// ```
 def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] -> [|'a|] = \randomizer count values ->
-    Array.to_list (Array.random_choices_by randomizer count (List.to_array values))
+    list_of (Array.random_choices_by randomizer count (List.to_array values))
 
 /// Like `random_choices_by`, with a `Random.Pcg` generator; the result comes with the generator to use next.
 ///
@@ -1633,7 +1842,7 @@ def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref [|'a|] -
 /// List.random_sample_by (\() -> 0.5) 2 [|10, 20, 30, 40|]
 /// ```
 def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref [|'a|] -> [|'a|] = \randomizer count values ->
-    Array.to_list (Array.random_sample_by randomizer count (List.to_array values))
+    list_of (Array.random_sample_by randomizer count (List.to_array values))
 
 /// Like `random_sample_by`, with a `Random.Pcg` generator; the result comes with the generator to use next.
 ///

@@ -2491,6 +2491,20 @@ pub enum Builtin {
     /// `List.__rev_scan :: ref [|'a|] -> ref [|'a|]` (PS12) marks a `for` loop source for reverse
     /// chunk-slice traversal with zero intermediate list allocations. Private to stdlib modules.
     ListRevScan,
+    /// `List.__skip :: Copy<'a> => i64 -> ref [|'a|] -> [|'a|]` (PS13) skips chunk headers directly
+    /// and copies the remaining tail into one chunk (0 allocs if empty); last-use owned callers
+    /// lower via `list_skip_owned` (0 allocs, 0 clones). Private to stdlib modules.
+    ListSkipCopy,
+    /// `List.__append :: Copy<'a> => ref [|'a|] -> ref [|'a|] -> [|'a|]` (PS13) pre-sums both
+    /// list lengths and copies chunks directly into one single-chunk list. Private to stdlib.
+    ListAppend,
+    /// `List.__concat :: Copy<'a> => ref [|[|'a|]|] -> [|'a|]` (PS13) pre-sums all inner list
+    /// lengths and copies chunks directly into one single-chunk list. Private to stdlib.
+    ListConcat,
+    /// `List.__zip_scan :: (Copy<'a>, Copy<'b>) => ref [|'a|] -> ref [|'b|] -> ref [|('a * 'b)|]`
+    /// (PS13) marks a `for` loop source for 2-cursor lockstep chunk-slice traversal with zero
+    /// intermediate allocations. Private to stdlib modules.
+    ListZipScan,
     VecEmpty,
     SeqNext,
     SeqState,

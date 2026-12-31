@@ -264,34 +264,12 @@ impl FunctionEmitter<'_, '_> {
         });
     }
 
-    /// PS12 (FP-H04): intercepts `for x in List.__rev_scan xs do body` and walks `xs` from the
-    /// last chunk to the first chunk (and within each chunk from its last slot down to its first
-    /// live slot) with zero intermediate list allocation.
-    pub(super) fn try_emit_rev_list_for_each(
+    /// Reads one `ref [|T|]` scan argument for `List.__rev_scan` / `List.__zip_scan`, matching
+    /// `for_each`'s temporary drop-scope rules when given an owned rvalue borrow.
+    fn read_list_scan_arg<'a>(
         &mut self,
-        local: &Local,
-        source: &TypedExpr,
-        body: &TypedExpr,
-    ) -> bool {
-        let unwrapped = match &source.kind {
-            TypedExprKind::Dereference(inner) => inner.as_ref(),
-            _ => source,
-        };
-        let TypedExprKind::Call(callee, args) = &unwrapped.kind else {
-            return false;
-        };
-        let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind else {
-            return false;
-        };
-        if instance.builtin != Builtin::ListRevScan || args.len() != 1 {
-            return false;
-        }
-        let arg = &args[0];
-        let Type::List(element) = &source.ty else {
-            return false;
-        };
-        // Unwrap borrow/borrow-operand around an owned list rvalue or place so its drop scope
-        // matches `for_each`, or dereference an already-borrowed `ref [|T|]` pointer directly.
+        arg: &'a TypedExpr,
+    ) -> (String, Option<&'a TypedExpr>, Vec<Frame>, bool) {
         let owned_source = match &arg.kind {
             TypedExprKind::BorrowOperand(inner) | TypedExprKind::Borrow(inner, false)
                 if matches!(inner.ty, Type::List(_)) =>
@@ -300,12 +278,12 @@ impl FunctionEmitter<'_, '_> {
             }
             _ => None,
         };
-        let (collection, frames, scoped_source) = if let Some(inner) = owned_source {
+        if let Some(inner) = owned_source {
             let (collection, frames) = self.read_operand(inner);
-            let scoped = (!self.is_place(inner)
+            let scoped = !self.is_place(inner)
                 && inner.ty.needs_drop(&self.module.types())
-                && (self.has_early_return || !self.try_targets.is_empty()))
-            .then(|| {
+                && (self.has_early_return || !self.try_targets.is_empty());
+            if scoped {
                 self.forget_temporary(&collection);
                 let slot = self.spill(&inner.ty, &collection);
                 if !frames.is_empty() {
@@ -315,13 +293,88 @@ impl FunctionEmitter<'_, '_> {
                     self.unowned_slots.insert(slot.clone());
                 }
                 self.scopes.push(vec![Owned::temporary(&slot, &inner.ty)]);
-            });
-            (collection, frames, scoped)
+            }
+            (collection, Some(inner), frames, scoped)
         } else {
             let ptr = self.expression(arg);
             let loaded = self.value(format!("load %tz.list, ptr {ptr}"));
-            (loaded, Vec::new(), None)
+            (loaded, None, Vec::new(), false)
+        }
+    }
+
+    fn release_list_scan_arg(
+        &mut self,
+        collection: &str,
+        owned_source: Option<&TypedExpr>,
+        frames: &[Frame],
+        scoped: bool,
+    ) {
+        if scoped {
+            let scope = self.scopes.pop().expect("list scan source scope");
+            self.drop_scope(&scope);
+        } else if let Some(inner) = owned_source {
+            self.release_operand(inner, collection, frames);
+        }
+    }
+
+    fn emit_list_loop_iteration(&mut self, body: &TypedExpr, exit: &str, advance: &str) {
+        self.loop_targets.push(LoopTargets {
+            exit: exit.to_owned(),
+            advance: advance.to_owned(),
+            scope_base: self.scopes.len(),
+            temporary_base: self.temporaries.len(),
+        });
+        self.cover(crate::coverage::RegionKind::Loop, body.span);
+        self.with_temp_scope(|this| {
+            this.expression(body);
+        });
+        self.loop_targets.pop();
+    }
+
+    fn peel_list_scan_source(mut expr: &TypedExpr) -> &TypedExpr {
+        loop {
+            match &expr.kind {
+                TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner)
+                | TypedExprKind::BorrowOperand(inner) => expr = inner,
+                _ => return expr,
+            }
+        }
+    }
+
+    fn resolve_scan_builtin(&self, callee: &TypedExpr) -> Option<Builtin> {
+        match &callee.kind {
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => Some(instance.builtin),
+            TypedExprKind::Function(FunctionRef::User(id)) => self
+                .module
+                .functions
+                .get(*id)
+                .and_then(call_specialization::builtin_wrapper)
+                .map(|instance| instance.builtin),
+            _ => None,
+        }
+    }
+
+    /// PS12 (FP-H04): intercepts `for x in List.__rev_scan xs do body` and walks `xs` from the
+    /// last chunk to the first chunk (and within each chunk from its last slot down to its first
+    /// live slot) with zero intermediate list allocation.
+    pub(super) fn try_emit_rev_list_for_each(
+        &mut self,
+        local: &Local,
+        source: &TypedExpr,
+        body: &TypedExpr,
+    ) -> bool {
+        let unwrapped = Self::peel_list_scan_source(source);
+        let TypedExprKind::Call(callee, args) = &unwrapped.kind else {
+            return false;
         };
+        if self.resolve_scan_builtin(callee) != Some(Builtin::ListRevScan) || args.len() != 1 {
+            return false;
+        }
+        let Type::List(element) = &source.ty else {
+            return false;
+        };
+        let (collection, owned_source, frames, scoped_source) = self.read_list_scan_arg(&args[0]);
         let head = self.value(format!("extractvalue %tz.list {collection}, 0"));
         let length = self.value(format!("extractvalue %tz.list {collection}, 1"));
         self.borrowed_locals.insert(local.id);
@@ -332,27 +385,82 @@ impl FunctionEmitter<'_, '_> {
             &length,
             |emitter, pointer, exit, advance| {
                 emitter.bind_storage(local.id, pointer.to_owned());
-                emitter.loop_targets.push(LoopTargets {
-                    exit: exit.to_owned(),
-                    advance: advance.to_owned(),
-                    scope_base: emitter.scopes.len(),
-                    temporary_base: emitter.temporaries.len(),
-                });
-                emitter.cover(crate::coverage::RegionKind::Loop, body.span);
-                emitter.with_temp_scope(|this| {
-                    this.expression(body);
-                });
-                emitter.loop_targets.pop();
+                emitter.emit_list_loop_iteration(body, exit, advance);
             },
         );
         self.loop_items.remove(&local.id);
         self.borrowed_locals.remove(&local.id);
-        if scoped_source.is_some() {
-            let scope = self.scopes.pop().expect("rev for_each source scope");
-            self.drop_scope(&scope);
-        } else if let Some(inner) = owned_source {
-            self.release_operand(inner, &collection, &frames);
+        self.release_list_scan_arg(&collection, owned_source, &frames, scoped_source);
+        true
+    }
+
+    /// PS13 (FP-H05 / FP-H06): intercepts `for (a, b) in List.__zip_scan left right do body` and
+    /// walks both lists in lockstep by `min(rem_left, rem_right)` chunk runs with zero heap
+    /// allocation.
+    pub(super) fn try_emit_zip_list_for_each(
+        &mut self,
+        local: &Local,
+        source: &TypedExpr,
+        body: &TypedExpr,
+    ) -> bool {
+        let unwrapped = Self::peel_list_scan_source(source);
+        let TypedExprKind::Call(callee, args) = &unwrapped.kind else {
+            return false;
+        };
+        if self.resolve_scan_builtin(callee) != Some(Builtin::ListZipScan) || args.len() != 2 {
+            return false;
         }
+        let Type::List(pair_ty) = &source.ty else {
+            return false;
+        };
+        let Type::Tuple(parts) = pair_ty.as_ref() else {
+            return false;
+        };
+        let [left_el, right_el] = parts.as_slice() else {
+            return false;
+        };
+        let (left_val, left_owned, left_frames, left_scoped) = self.read_list_scan_arg(&args[0]);
+        let (right_val, right_owned, right_frames, right_scoped) =
+            self.read_list_scan_arg(&args[1]);
+        let left_head = self.value(format!("extractvalue %tz.list {left_val}, 0"));
+        let left_len = self.value(format!("extractvalue %tz.list {left_val}, 1"));
+        let right_head = self.value(format!("extractvalue %tz.list {right_val}, 0"));
+        let right_len = self.value(format!("extractvalue %tz.list {right_val}, 1"));
+        let left_shorter = self.value(format!("icmp ult i64 {left_len}, {right_len}"));
+        let common = self.value(format!(
+            "select i1 {left_shorter}, i64 {left_len}, i64 {right_len}"
+        ));
+        let pair_slot = self.slot(&local.ty);
+        let pair_llvm = self.ty(&local.ty);
+        let left_llvm = self.ty(left_el);
+        let right_llvm = self.ty(right_el);
+        self.borrowed_locals.insert(local.id);
+        self.loop_items.insert(local.id);
+        self.list_lockstep_loop_control(
+            left_el,
+            right_el,
+            (&left_head, &left_len),
+            (&right_head, &right_len),
+            &common,
+            |emitter, left_ptr, right_ptr, exit, advance| {
+                let a = emitter.value(format!("load {left_llvm}, ptr {left_ptr}"));
+                let b = emitter.value(format!("load {right_llvm}, ptr {right_ptr}"));
+                let a_dst = emitter.value(format!(
+                    "getelementptr inbounds {pair_llvm}, ptr {pair_slot}, i32 0, i32 0"
+                ));
+                let b_dst = emitter.value(format!(
+                    "getelementptr inbounds {pair_llvm}, ptr {pair_slot}, i32 0, i32 1"
+                ));
+                emitter.instruction(format!("store {left_llvm} {a}, ptr {a_dst}"));
+                emitter.instruction(format!("store {right_llvm} {b}, ptr {b_dst}"));
+                emitter.bind_storage(local.id, pair_slot.clone());
+                emitter.emit_list_loop_iteration(body, exit, advance);
+            },
+        );
+        self.loop_items.remove(&local.id);
+        self.borrowed_locals.remove(&local.id);
+        self.release_list_scan_arg(&right_val, right_owned, &right_frames, right_scoped);
+        self.release_list_scan_arg(&left_val, left_owned, &left_frames, left_scoped);
         true
     }
 
@@ -774,6 +882,27 @@ impl FunctionEmitter<'_, '_> {
         length: &str,
         body: impl FnOnce(&mut Self, &str, &str),
     ) {
+        self.list_lockstep_loop_control(
+            element,
+            element,
+            left,
+            right,
+            length,
+            |emitter, left_ptr, right_ptr, _, _| body(emitter, left_ptr, right_ptr),
+        );
+    }
+
+    /// Heterogeneous 2-list lockstep chunk-slice walk with `exit` / `advance` loop control labels
+    /// for `List.__zip_scan` (PS13) and `list_lockstep_loop`.
+    pub(super) fn list_lockstep_loop_control(
+        &mut self,
+        left_element: &Type,
+        right_element: &Type,
+        left: (&str, &str),
+        right: (&str, &str),
+        length: &str,
+        body: impl FnOnce(&mut Self, &str, &str, &str, &str),
+    ) {
         let first = self.label();
         let runs = self.label();
         let slots = self.label();
@@ -802,8 +931,8 @@ impl FunctionEmitter<'_, '_> {
         let nonempty = self.value(format!("icmp ne i64 {length}, 0"));
         self.branch(&nonempty, &first, &exit);
         self.begin(&first);
-        let left_start = self.list_first_slot(element, left.0, left.1);
-        let right_start = self.list_first_slot(element, right.0, right.1);
+        let left_start = self.list_first_slot(left_element, left.0, left.1);
+        let right_start = self.list_first_slot(right_element, right.0, right.1);
         self.jump(&runs);
         self.begin(&runs);
         self.instruction(format!(
@@ -823,8 +952,8 @@ impl FunctionEmitter<'_, '_> {
         self.instruction(format!(
             "{compared} = phi i64 [ 0, %{first} ], [ {next_compared}, %{join} ]"
         ));
-        let left_capacity = self.list_load_field(element, &left_chunk, 2);
-        let right_capacity = self.list_load_field(element, &right_chunk, 2);
+        let left_capacity = self.list_load_field(left_element, &left_chunk, 2);
+        let right_capacity = self.list_load_field(right_element, &right_chunk, 2);
         let left_room = self.value(format!("sub i64 {left_capacity}, {left_slot}"));
         let right_room = self.value(format!("sub i64 {right_capacity}, {right_slot}"));
         let pending = self.value(format!("sub i64 {length}, {compared}"));
@@ -834,8 +963,8 @@ impl FunctionEmitter<'_, '_> {
         ));
         let room_less = self.value(format!("icmp ult i64 {room}, {pending}"));
         let run = self.value(format!("select i1 {room_less}, i64 {room}, i64 {pending}"));
-        let left_base = self.list_slot(element, &left_chunk, &left_slot);
-        let right_base = self.list_slot(element, &right_chunk, &right_slot);
+        let left_base = self.list_slot(left_element, &left_chunk, &left_slot);
+        let right_base = self.list_slot(right_element, &right_chunk, &right_slot);
         self.jump(&slots);
         self.begin(&slots);
         self.instruction(format!(
@@ -844,14 +973,15 @@ impl FunctionEmitter<'_, '_> {
         let more = self.value(format!("icmp ult i64 {offset}, {run}"));
         self.branch(&more, &current, &after);
         self.begin(&current);
-        let ty = self.ty(element);
+        let left_ty = self.ty(left_element);
+        let right_ty = self.ty(right_element);
         let left_pointer = self.value(format!(
-            "getelementptr inbounds {ty}, ptr {left_base}, i64 {offset}"
+            "getelementptr inbounds {left_ty}, ptr {left_base}, i64 {offset}"
         ));
         let right_pointer = self.value(format!(
-            "getelementptr inbounds {ty}, ptr {right_base}, i64 {offset}"
+            "getelementptr inbounds {right_ty}, ptr {right_base}, i64 {offset}"
         ));
-        body(self, &left_pointer, &right_pointer);
+        body(self, &left_pointer, &right_pointer, &exit, &advance);
         self.jump(&advance);
         self.begin(&advance);
         // `offset < run` as unsigned numbers: the step cannot wrap (R5).
@@ -1349,30 +1479,442 @@ impl FunctionEmitter<'_, '_> {
         self.begin(&exit);
     }
 
+    /// Copies every element of `(source, length)` into `builder` starting at slot `base_offset`,
+    /// cloning when `element.needs_drop` and moving chunks via `llvm.memcpy` otherwise.
+    fn list_copy_into_builder_at(
+        &mut self,
+        element: &Type,
+        builder: &ListBuilder,
+        source: &str,
+        length: &str,
+        base_offset: &str,
+    ) {
+        let is_zero = base_offset == "0";
+        if element.needs_drop(&self.module.types()) {
+            self.list_loop(element, source, length, |emitter, pointer, index| {
+                let value = emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+                let copy = emitter.clone_value(element, &value);
+                let dest = if is_zero {
+                    index.to_owned()
+                } else {
+                    emitter.value(format!("add i64 {base_offset}, {index}"))
+                };
+                emitter.list_append(element, builder, &dest, &copy);
+            });
+        } else {
+            self.list_runs(
+                element,
+                source,
+                length,
+                |emitter, base, run, position, _| {
+                    let dest = if is_zero {
+                        position.to_owned()
+                    } else {
+                        emitter.value(format!("add i64 {base_offset}, {position}"))
+                    };
+                    let target = emitter.list_slot(element, &builder.chunk, &dest);
+                    emitter.list_copy_slots(element, &target, base, run);
+                },
+            );
+        }
+    }
+
+    fn list_clone_parts(&mut self, element: &Type, source: &str, length: &str) -> String {
+        let builder = self.list_builder(element, length);
+        self.list_copy_into_builder_at(element, &builder, source, length, "0");
+        self.list_finish(element, &builder, length)
+    }
+
     /// A new list whose elements are the clones of those of the list `value`, in one chunk. The
     /// slots of elements that own nothing are copied as bytes, a chunk at a time.
     pub(super) fn list_clone(&mut self, element: &Type, value: &str) -> String {
         let source = self.value(format!("extractvalue %tz.list {value}, 0"));
         let length = self.value(format!("extractvalue %tz.list {value}, 1"));
-        let builder = self.list_builder(element, &length);
+        self.list_clone_parts(element, &source, &length)
+    }
+
+    /// PS13 (FP-H10): borrowed `List.skip` — traps on `count > length`, clamps negative `count` to
+    /// 0, skips whole chunk headers without copying, and copies the remaining tail once into a
+    /// fresh single chunk (1 alloc; 0 allocs if empty). Never aliases borrowed chunks.
+    pub(super) fn list_skip_copy(
+        &mut self,
+        element: &Type,
+        head: &str,
+        length: &str,
+        count: &str,
+    ) -> String {
+        let valid = self.value(format!("icmp sle i64 {count}, {length}"));
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let neg = self.value(format!("icmp slt i64 {count}, 0"));
+        let skip = self.value(format!("select i1 {neg}, i64 0, i64 {count}"));
+        let remaining = self.value(format!("sub i64 {length}, {skip}"));
+        let entry = self.block.clone();
+        let find_chunk = self.label();
+        let next_step = self.label();
+        let clone_tail = self.label();
+        let done = self.label();
+        let chunk = self.fresh();
+        let next_chunk = self.fresh();
+
+        let empty = self.value(format!("icmp eq i64 {remaining}, 0"));
+        self.branch(&empty, &done, &find_chunk);
+
+        self.begin(&find_chunk);
+        self.instruction(format!(
+            "{chunk} = phi ptr [ {head}, %{entry} ], [ {next_chunk}, %{next_step} ]"
+        ));
+        let rest = self.list_load_field(element, &chunk, 1);
+        let starts_here = self.value(format!("icmp ugt i64 {remaining}, {rest}"));
+        self.branch(&starts_here, &clone_tail, &next_step);
+
+        self.begin(&next_step);
+        self.instruction(format!("{next_chunk} = load ptr, ptr {chunk}"));
+        self.jump(&find_chunk);
+
+        self.begin(&clone_tail);
+        let copied = self.list_clone_parts(element, &chunk, &remaining);
+        let clone_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&done);
+        self.value(format!(
+            "phi %tz.list [ zeroinitializer, %{entry} ], [ {copied}, %{clone_end} ]"
+        ))
+    }
+
+    /// PS13 (FP-H10): last-use owned `List.skip` — frees completely skipped prefix chunks, drops
+    /// skipped elements in the boundary chunk if `element.needs_drop`, and returns `(chunk, rem)`
+    /// with 0 allocations and 0 element clones.
+    pub(super) fn list_skip_owned(
+        &mut self,
+        element: &Type,
+        head: &str,
+        length: &str,
+        count: &str,
+    ) -> String {
+        let valid = self.value(format!("icmp sle i64 {count}, {length}"));
+        self.guard(&valid, TrapKind::BoundsCheck);
+        let neg = self.value(format!("icmp slt i64 {count}, 0"));
+        let skip = self.value(format!("select i1 {neg}, i64 0, i64 {count}"));
+        let remaining = self.value(format!("sub i64 {length}, {skip}"));
+
+        let zero_skip = self.label();
+        let walk_init = self.label();
+        let skip_loop = self.label();
+        let free_chunk = self.label();
+        let free_latch = self.label();
+        let partial_chunk = self.label();
+        let all_skipped = self.label();
+        let done = self.label();
+
+        let is_zero = self.value(format!("icmp eq i64 {skip}, 0"));
+        self.branch(&is_zero, &zero_skip, &walk_init);
+
+        self.begin(&zero_skip);
+        let untouched = self.value(format!(
+            "insertvalue %tz.list zeroinitializer, ptr {head}, 0"
+        ));
+        let untouched = self.value(format!("insertvalue %tz.list {untouched}, i64 {length}, 1"));
+        self.jump(&done);
+
+        self.begin(&walk_init);
+        self.jump(&skip_loop);
+
+        let cur = self.fresh();
+        let next_c = self.fresh();
+        let cur_len = self.fresh();
+        let cur_rest = self.fresh();
+        self.begin(&skip_loop);
+        self.instruction(format!(
+            "{cur} = phi ptr [ {head}, %{walk_init} ], [ {next_c}, %{free_latch} ]"
+        ));
+        self.instruction(format!(
+            "{cur_len} = phi i64 [ {length}, %{walk_init} ], [ {cur_rest}, %{free_latch} ]"
+        ));
+        let rest_ptr = self.list_field(element, &cur, 1);
+        self.instruction(format!("{cur_rest} = load i64, ptr {rest_ptr}"));
+        let cur_cap = self.list_load_field(element, &cur, 2);
+        let cur_live = self.value(format!("sub i64 {cur_len}, {cur_rest}"));
+        let whole_chunk = self.value(format!("icmp ule i64 {remaining}, {cur_rest}"));
+        self.branch(&whole_chunk, &free_chunk, &partial_chunk);
+
+        self.begin(&free_chunk);
         if element.needs_drop(&self.module.types()) {
-            self.list_loop(element, &source, &length, |emitter, pointer, index| {
-                let value = emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
-                let copy = emitter.clone_value(element, &value);
-                emitter.list_append(element, &builder, index, &copy);
+            let first = self.value(format!("sub i64 {cur_cap}, {cur_live}"));
+            self.array_loop(&cur_live, |emitter, idx| {
+                let slot = emitter.value(format!("add i64 {first}, {idx}"));
+                let ptr = emitter.list_slot(element, &cur, &slot);
+                let val = emitter.value(format!("load {}, ptr {ptr}", emitter.ty(element)));
+                emitter.drop_value(element, &val);
             });
-        } else {
-            self.list_runs(
-                element,
-                &source,
-                &length,
-                |emitter, base, run, position, _| {
-                    let target = emitter.list_slot(element, &builder.chunk, position);
-                    emitter.list_copy_slots(element, &target, base, run);
-                },
-            );
         }
-        self.list_finish(element, &builder, &length)
+        self.instruction(format!("{next_c} = load ptr, ptr {cur}"));
+        self.instruction(format!("call void @tz.free(ptr {cur})"));
+        let more = self.value(format!("icmp ne ptr {next_c}, null"));
+        self.branch(&more, &free_latch, &all_skipped);
+
+        self.begin(&free_latch);
+        self.jump(&skip_loop);
+
+        self.begin(&partial_chunk);
+        if element.needs_drop(&self.module.types()) {
+            let new_live = self.value(format!("sub i64 {remaining}, {cur_rest}"));
+            let drop_count = self.value(format!("sub i64 {cur_live}, {new_live}"));
+            let old_first = self.value(format!("sub i64 {cur_cap}, {cur_live}"));
+            self.array_loop(&drop_count, |emitter, idx| {
+                let slot = emitter.value(format!("add i64 {old_first}, {idx}"));
+                let ptr = emitter.list_slot(element, &cur, &slot);
+                let val = emitter.value(format!("load {}, ptr {ptr}", emitter.ty(element)));
+                emitter.drop_value(element, &val);
+            });
+        }
+        let partial_list = self.value(format!(
+            "insertvalue %tz.list zeroinitializer, ptr {cur}, 0"
+        ));
+        let partial_list = self.value(format!(
+            "insertvalue %tz.list {partial_list}, i64 {remaining}, 1"
+        ));
+        let partial_end = self.block.clone();
+        self.jump(&done);
+
+        self.begin(&all_skipped);
+        self.jump(&done);
+
+        self.begin(&done);
+        self.value(format!(
+            "phi %tz.list [ {untouched}, %{zero_skip} ], [ {partial_list}, %{partial_end} ], [ zeroinitializer, %{all_skipped} ]"
+        ))
+    }
+
+    fn resolve_list_skip_builtin<'a>(
+        module: &'a CheckedModule,
+        mut callee: &'a TypedExpr,
+    ) -> Option<(&'a BuiltinInstance, Option<usize>)> {
+        fn forwards_param(mut expr: &TypedExpr, param: &Local) -> bool {
+            if expr.ty != param.ty {
+                return false;
+            }
+            loop {
+                match &expr.kind {
+                    TypedExprKind::Local(id) => return *id == param.id,
+                    TypedExprKind::Borrow(inner, _)
+                    | TypedExprKind::BorrowOperand(inner)
+                    | TypedExprKind::Dereference(inner)
+                    | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+                    _ => return false,
+                }
+            }
+        }
+        let mut visited = BTreeSet::new();
+        let mut outer_wrapper: Option<usize> = None;
+        loop {
+            match &callee.kind {
+                TypedExprKind::Function(FunctionRef::Builtin(instance))
+                    if instance.builtin == Builtin::ListSkipCopy =>
+                {
+                    return Some((instance, outer_wrapper));
+                }
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    if !visited.insert(*id) {
+                        return None;
+                    }
+                    let function = module.functions.get(*id)?;
+                    if function.parameters.len() != 2
+                        || !function.contracts.is_empty()
+                        || function.origin.module != ModuleOrigin::Std
+                    {
+                        return None;
+                    }
+                    let TypedExprKind::Call(inner_callee, args) = &function.body.kind else {
+                        return None;
+                    };
+                    if args.len() != 2
+                        || !forwards_param(&args[0], &function.parameters[0])
+                        || !forwards_param(&args[1], &function.parameters[1])
+                    {
+                        return None;
+                    }
+                    if outer_wrapper.is_none() {
+                        outer_wrapper = Some(*id);
+                    }
+                    callee = inner_callee;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn list_skip_borrow_inner(expr: &TypedExpr) -> Option<&TypedExpr> {
+        match &expr.kind {
+            TypedExprKind::BorrowOperand(inner) | TypedExprKind::Borrow(inner, false)
+                if matches!(inner.ty, Type::List(_)) =>
+            {
+                Some(inner.as_ref())
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_has_early_return(expr: &TypedExpr) -> bool {
+        if matches!(expr.kind, TypedExprKind::Return(_)) {
+            return true;
+        }
+        if matches!(expr.kind, TypedExprKind::Lambda(_)) {
+            return false;
+        }
+        expr.children().into_iter().any(Self::expr_has_early_return)
+    }
+
+    fn can_steal_list_for_skip(&self, list: &TypedExpr, count: &TypedExpr) -> bool {
+        let Some(inner) = Self::list_skip_borrow_inner(list) else {
+            return false;
+        };
+        if let TypedExprKind::Local(id) = inner.kind {
+            if self.borrowed_locals.contains(&id)
+                || self.readonly_byval_locals.contains(&id)
+                || self.borrowed_field_paths.contains_key(&id)
+                || self.ssa_locals.contains_key(&id)
+                || call_specialization::mentions_local(count, id)
+                || !self.last_uses.borrows_last_at(inner.span, id)
+            {
+                return false;
+            }
+            let Some(slot) = self.locals.get(&id) else {
+                return false;
+            };
+            !self.unowned_slots.contains(slot) && !self.frame_slots.contains_key(slot)
+        } else {
+            !self.is_place(inner)
+        }
+    }
+
+    /// PS13 (FP-H10): intercepts `List.skip count list` / `list |> List.skip count` when `list` is
+    /// a last-use owned local or owned rvalue temporary, lowering to `list_skip_owned` (0 allocs,
+    /// 0 clones) while keeping borrowed calls on `list_skip_copy` (1 single-chunk copy, 0 aliasing).
+    pub(super) fn try_emit_list_skip_call(
+        &mut self,
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<String> {
+        let (instance, wrapper_id, count_expr, list_expr, is_pipe) = match arguments {
+            [count, list] => {
+                let (instance, wrapper_id) = Self::resolve_list_skip_builtin(self.module, callee)?;
+                (instance, wrapper_id, count, list, false)
+            }
+            [list] => {
+                let TypedExprKind::Call(inner_callee, partial) = &callee.kind else {
+                    return None;
+                };
+                let [count] = partial.as_slice() else {
+                    return None;
+                };
+                let (instance, wrapper_id) =
+                    Self::resolve_list_skip_builtin(self.module, inner_callee)?;
+                (instance, wrapper_id, count, list, true)
+            }
+            _ => return None,
+        };
+        if !self.can_steal_list_for_skip(list_expr, count_expr) {
+            return None;
+        }
+        if is_pipe && Self::expr_has_early_return(count_expr) {
+            return None;
+        }
+        let inner = Self::list_skip_borrow_inner(list_expr)?;
+        let element = instance.types[0].clone();
+
+        let (count_val, list_val, stolen) = if is_pipe {
+            let (list_val, stolen) = self.take_stealable_list(inner);
+            let count_val = self.expression(count_expr);
+            (count_val, list_val, stolen)
+        } else {
+            let count_val = self.expression(count_expr);
+            let (list_val, stolen) = self.take_stealable_list(inner);
+            (count_val, list_val, stolen)
+        };
+        let head = self.value(format!("extractvalue %tz.list {list_val}, 0"));
+        let length = self.value(format!("extractvalue %tz.list {list_val}, 1"));
+        let result = if stolen {
+            self.list_skip_owned(&element, &head, &length, &count_val)
+        } else {
+            self.list_skip_copy(&element, &head, &length, &count_val)
+        };
+        if let Some(id) = wrapper_id {
+            self.cover_call(id);
+        }
+        Some(result)
+    }
+
+    fn take_stealable_list(&mut self, inner: &TypedExpr) -> (String, bool) {
+        if let TypedExprKind::Local(id) = inner.kind {
+            let slot = self.locals[&id].clone();
+            let loaded = self.value(format!("load %tz.list, ptr {slot}"));
+            self.instruction(format!("store %tz.list zeroinitializer, ptr {slot}"));
+            self.make_dynamic(id);
+            if self.try_targets.is_empty() {
+                self.moved_slots.insert(slot);
+            }
+            return (loaded, true);
+        }
+        let evaluated = self.expression(inner);
+        let unowned = self.is_unowned_ssa(&inner.ty, &evaluated);
+        self.forget_temporary(&evaluated);
+        (evaluated, !unowned)
+    }
+
+    /// PS13 (FP-H07): `List.__append` — pre-sums both lengths and copies chunks directly into one
+    /// single-chunk list (0 allocs if both empty).
+    pub(super) fn list_append_lists(
+        &mut self,
+        element: &Type,
+        left_head: &str,
+        left_len: &str,
+        right_head: &str,
+        right_len: &str,
+    ) -> String {
+        let available = self.value(format!("sub i64 9223372036854775807, {left_len}"));
+        let valid = self.value(format!("icmp ule i64 {right_len}, {available}"));
+        self.guard(&valid, TrapKind::AllocationSize);
+        let total = self.value(format!("add i64 {left_len}, {right_len}"));
+        let builder = self.list_builder(element, &total);
+        self.list_copy_into_builder_at(element, &builder, left_head, left_len, "0");
+        self.list_copy_into_builder_at(element, &builder, right_head, right_len, left_len);
+        self.list_finish(element, &builder, &total)
+    }
+
+    /// PS13 (FP-H07): `List.__concat` — pre-sums all inner list lengths and copies chunks directly
+    /// into one single-chunk list (0 allocs if total length is 0).
+    pub(super) fn list_concat_lists(
+        &mut self,
+        element: &Type,
+        outer_head: &str,
+        outer_len: &str,
+    ) -> String {
+        let inner_list_ty = Type::List(Box::new(element.clone()));
+        let total_slot = self.spill(&Type::I64, "0");
+        self.list_each(&inner_list_ty, outer_head, outer_len, |emitter, ptr| {
+            let inner = emitter.value(format!("load %tz.list, ptr {ptr}"));
+            let len = emitter.value(format!("extractvalue %tz.list {inner}, 1"));
+            let before = emitter.value(format!("load i64, ptr {total_slot}"));
+            let available = emitter.value(format!("sub i64 9223372036854775807, {before}"));
+            let valid = emitter.value(format!("icmp ule i64 {len}, {available}"));
+            emitter.guard(&valid, TrapKind::AllocationSize);
+            let after = emitter.value(format!("add i64 {before}, {len}"));
+            emitter.instruction(format!("store i64 {after}, ptr {total_slot}"));
+        });
+        let total = self.value(format!("load i64, ptr {total_slot}"));
+        let builder = self.list_builder(element, &total);
+        let offset_slot = self.spill(&Type::I64, "0");
+        self.list_each(&inner_list_ty, outer_head, outer_len, |emitter, ptr| {
+            let inner = emitter.value(format!("load %tz.list, ptr {ptr}"));
+            let head = emitter.value(format!("extractvalue %tz.list {inner}, 0"));
+            let len = emitter.value(format!("extractvalue %tz.list {inner}, 1"));
+            let start = emitter.value(format!("load i64, ptr {offset_slot}"));
+            emitter.list_copy_into_builder_at(element, &builder, &head, &len, &start);
+            let next = emitter.value(format!("add i64 {start}, {len}"));
+            emitter.instruction(format!("store i64 {next}, ptr {offset_slot}"));
+        });
+        self.list_finish(element, &builder, &total)
     }
 
     /// Copies the elements of the list `(head, length)` as bytes, a chunk at a time, into the

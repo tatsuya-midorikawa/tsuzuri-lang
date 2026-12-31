@@ -3263,8 +3263,15 @@ impl Checker<'_> {
                 span,
             ));
         }
-        if matches!(builtin, Builtin::ListOfVecMove | Builtin::ListRevScan)
-            && self.names.origin(self.module) != ModuleOrigin::Std
+        if matches!(
+            builtin,
+            Builtin::ListOfVecMove
+                | Builtin::ListRevScan
+                | Builtin::ListSkipCopy
+                | Builtin::ListAppend
+                | Builtin::ListConcat
+                | Builtin::ListZipScan
+        ) && self.names.origin(self.module) != ModuleOrigin::Std
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,

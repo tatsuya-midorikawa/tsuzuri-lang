@@ -4682,6 +4682,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             TypedExprKind::ForEach(fe) => {
                 if !self.try_emit_split_for_each(&fe.local, &fe.source, &fe.body)
                     && !self.try_emit_rev_list_for_each(&fe.local, &fe.source, &fe.body)
+                    && !self.try_emit_zip_list_for_each(&fe.local, &fe.source, &fe.body)
                 {
                     self.for_each(&fe.local, &fe.source, &fe.body);
                 }
@@ -5028,6 +5029,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return result;
                 }
                 if let Some(result) = self.try_emit_array_sort_pipe(argument, callee) {
+                    return result;
+                }
+                if let Some(result) =
+                    self.try_emit_list_skip_call(callee, std::slice::from_ref(argument.as_ref()))
+                {
                     return result;
                 }
                 if matches!(callee.kind, TypedExprKind::Function(_)) {
@@ -8376,6 +8382,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // before the generic `BorrowOperand` -> `comparison_call` fallback so temporary rvalues
         // such as `indices keys.length` and `make_items n` steal their buffers instead of cloning.
         if let Some(result) = self.try_emit_array_sort_call(callee, arguments) {
+            return result;
+        }
+        if let Some(result) = self.try_emit_list_skip_call(callee, arguments) {
             return result;
         }
         // W25 / GD26: the built-ins of `Com` lower inline at their call sites, including when
