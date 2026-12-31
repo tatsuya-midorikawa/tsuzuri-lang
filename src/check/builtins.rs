@@ -489,6 +489,10 @@ impl Builtin {
         Self::ListFoldRef,
         Self::ListOfVecMove,
         Self::ListRevScan,
+        Self::ListSkipCopy,
+        Self::ListAppend,
+        Self::ListConcat,
+        Self::ListZipScan,
         Self::VecEmpty,
         Self::SeqNext,
         Self::SeqState,
@@ -1121,6 +1125,10 @@ impl Builtin {
             Self::ListFoldRef => "List.foldr",
             Self::ListOfVecMove => "List.__of_vec_move",
             Self::ListRevScan => "List.__rev_scan",
+            Self::ListSkipCopy => "List.__skip",
+            Self::ListAppend => "List.__append",
+            Self::ListConcat => "List.__concat",
+            Self::ListZipScan => "List.__zip_scan",
             Self::VecEmpty => "Vec.empty",
             Self::SeqNext => "Seq.next",
             Self::SeqState => "Seq.__state",
@@ -2419,7 +2427,11 @@ impl Builtin {
             | Self::ListToArray
             | Self::ListFoldRef
             | Self::ListOfVecMove
-            | Self::ListRevScan => {
+            | Self::ListRevScan
+            | Self::ListSkipCopy
+            | Self::ListAppend
+            | Self::ListConcat
+            | Self::ListZipScan => {
                 let list = || BuiltinType::List(Box::new(a()));
                 let array = || Array(Box::new(a()));
                 let borrowed = || Reference(Box::new(a()), false);
@@ -2501,6 +2513,37 @@ impl Builtin {
                         (vec![BuiltinType::Vec(Box::new(a()))], list(), Vec::new())
                     }
                     Self::ListRevScan => (vec![read_list()], read_list(), Vec::new()),
+                    Self::ListSkipCopy => (vec![Concrete(Type::I64), read_list()], list(), copy),
+                    Self::ListAppend => (vec![read_list(), read_list()], list(), copy),
+                    Self::ListConcat => (
+                        vec![Reference(
+                            Box::new(BuiltinType::List(Box::new(list()))),
+                            false,
+                        )],
+                        list(),
+                        copy,
+                    ),
+                    Self::ListZipScan => {
+                        let b = Var("b");
+                        let list_b = BuiltinType::List(Box::new(b.clone()));
+                        let read_list_b = Reference(Box::new(list_b), false);
+                        let pair_list =
+                            BuiltinType::List(Box::new(BuiltinType::Tuple(vec![a(), b.clone()])));
+                        (
+                            vec![read_list(), read_list_b],
+                            Reference(Box::new(pair_list), false),
+                            vec![
+                                BuiltinConstraint {
+                                    class: "Copy",
+                                    ty: a(),
+                                },
+                                BuiltinConstraint {
+                                    class: "Copy",
+                                    ty: b,
+                                },
+                            ],
+                        )
+                    }
                     _ => unreachable!(),
                 }
             }

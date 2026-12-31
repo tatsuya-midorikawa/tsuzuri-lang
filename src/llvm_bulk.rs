@@ -2446,7 +2446,28 @@ impl FunctionEmitter<'_, '_> {
                 SortBufferMode::InPlaceMut,
             ),
             Builtin::ListOfVecMove => self.list_of_vec_move(element, "%arg0"),
-            Builtin::ListRevScan => "%arg0".to_owned(),
+            Builtin::ListRevScan | Builtin::ListZipScan => "%arg0".to_owned(),
+            Builtin::ListSkipCopy => {
+                let list = self.value("load %tz.list, ptr %arg1");
+                let head = self.value(format!("extractvalue %tz.list {list}, 0"));
+                let length = self.value(format!("extractvalue %tz.list {list}, 1"));
+                self.list_skip_copy(element, &head, &length, "%arg0")
+            }
+            Builtin::ListAppend => {
+                let left = self.value("load %tz.list, ptr %arg0");
+                let left_head = self.value(format!("extractvalue %tz.list {left}, 0"));
+                let left_len = self.value(format!("extractvalue %tz.list {left}, 1"));
+                let right = self.value("load %tz.list, ptr %arg1");
+                let right_head = self.value(format!("extractvalue %tz.list {right}, 0"));
+                let right_len = self.value(format!("extractvalue %tz.list {right}, 1"));
+                self.list_append_lists(element, &left_head, &left_len, &right_head, &right_len)
+            }
+            Builtin::ListConcat => {
+                let outer = self.value("load %tz.list, ptr %arg0");
+                let outer_head = self.value(format!("extractvalue %tz.list {outer}, 0"));
+                let outer_len = self.value(format!("extractvalue %tz.list {outer}, 1"));
+                self.list_concat_lists(element, &outer_head, &outer_len)
+            }
             Builtin::ListMap
             | Builtin::ListMapRef
             | Builtin::ListReverse
