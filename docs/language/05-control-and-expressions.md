@@ -946,17 +946,18 @@ let map = Map.remove 2 map
 ```
 
 `Map` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key value`、`len (ref map)`、`is_empty (ref map)`、`insert key value map`、`change key f map`、`remove key map`、
-`has key (ref map)`、`get key (ref map)`、`at key (ref map)`、`to_array (ref map)`、`keys (ref map)`、`values (ref map)`、`fold folder initial (ref map)`、診断用の `chunk_count (ref map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (ref map)`（チャンクの規則を満たすか）。
-`get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
+`empty()`、`singleton key value`、`of_array pairs`、`len (ref map)`、`is_empty (ref map)`、`insert key value map`、`change key f map`、`remove key map`、
+`has key (ref map)`、`has_ref (ref key) (ref map)`、`get key (ref map)`、`get_ref (ref key) (ref map)`、`at key (ref map)`、`at_ref (ref key) (ref map)`、`try_at_ref (ref key) (ref map)`、
+`map transform source`、`filter predicate source`、`union left right`、`to_array (ref map)`、`keys (ref map)`、`values (ref map)`、`fold folder initial (ref map)`、`try_fold folder initial (ref map)`、`iter (ref map)`、診断用の `chunk_count (ref map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (ref map)`（チャンクの規則を満たすか）。
+`get` と `get_ref` は Copy 型の値に対して `Maybe<V>` を返し、`at` と `at_ref` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`try_at_ref` はキーが存在すれば `Maybe.Some (ref V)`、存在しなければ `Maybe.None` を返します。`has_ref`・`get_ref`・`at_ref`・`try_at_ref` はキーを共有借用参照で受け取るため、`string` のような所有キーを検索するときもヒープ確保や複製が発生しません（`at_ref` の戻り値はマップ自身のみを借用します）。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。`of_array` は `(key, value)` ペアの所有配列を安定ソート・重複集約してチャンクを直接構築し、重複キーは先頭のキー代表値と末尾の値を保持します（左から `insert` を畳み込んだ結果と一致します）。`map`・`filter`・`union` はマップの所有権を消費して非 Copy のキー・値のまま変換・抽出・統合します（`union` で重複キーがある場合は左辺のエントリが保持されます）。`try_fold` はキーの昇順に畳み込み、最初の `Result.Error` を受け取った時点で残りのエントリを走査せずに即座に終了します。
 既存のキーと同一のキーに対して `insert` を行った場合は、最初に格納されていたキーの代表値がそのまま維持され、新しく渡されたキーと古い値が解放されて値のみが新しい値へと置換されます（キーが存在しない `remove` はマップを変更せずにそのまま返却します）。
-`to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state` です。
+`to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state`、`try_fold` は `state -> ref K -> ref V -> Result<state, error>` です。
 
 `Set` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (ref set)`、
-`to_array (ref set)`、`fold folder initial (ref set)`、`union left right`、`intersect (ref left) (ref right)`、`difference (ref left) (ref right)`、診断用の `chunk_count (ref set)` と `invariants_hold (ref set)`。
-`union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
-`fold` のコールバックシグネチャは `state -> ref K -> state` であり、非 Copy なキーに対しても安全に適用可能です。
+`empty()`、`singleton key`、`of_array keys`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (ref set)`、`contains_ref (ref key) (ref set)`、
+`to_array (ref set)`、`fold folder initial (ref set)`、`try_fold folder initial (ref set)`、`iter (ref set)`、`union left right`、`intersect (ref left) (ref right)`、`difference (ref left) (ref right)`、診断用の `chunk_count (ref set)` と `invariants_hold (ref set)`。
+`contains_ref` はキーを共有借用参照で検索するため、`string` などの所有キーでもヒープ確保が発生しません。`of_array` は所有配列を安定ソート・重複除去してチャンクを直接構築し、重複キーは先頭のキー代表値を保持します。`union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
+`fold` のコールバックシグネチャは `state -> ref K -> state`、`try_fold` は `state -> ref K -> Result<state, error>` であり、非 Copy なキーに対しても利用でき、`try_fold` は最初の `Result.Error` で即座に走査を終了します。
 
 内部は、キーの昇順に並べたソート済み配列構造です（先頭のチャンクが `head`、残りのチャンク列が `rest`）。`rest` が空の単層状態では `head` に 1〜1,024 エントリを保持し、1 段の二分探索で検索します。1,024 エントリを超える挿入時に `head` を 512 エントリずつのチャンクへ分割（`head` の容量も 512 へ縮小）し、以降は 1〜512 エントリのチャンク列として管理します。複数チャンク状態では隣り合う 2 つのチャンクのエントリ数の合計は常に 256 を超え、チャンク数 $c$ は $2n/257 + 1$ 以下です（併合で `rest` が空に戻った場合は再び単層として 1,024 エントリまで伸長します）。診断用のチャンク数は実装の詳細であり、将来の版で変更されえます。
 各操作の計算量は、検索（`has`・`get`・`at`・`contains`）が $O(\log n)$ 回の比較で確保なし、挿入および削除が $O(\log n)$ 回の比較と 1 チャンク内の要素移動（単層時は最大 1,023 エントリ、複数チャンク時は最大 511 エントリ）、チャンクの分割・併合を伴う更新がさらに $O(c)$ のチャンク移動、スナップショット生成および `fold` が $O(n)$、集合演算が $O(n + m)$ です。最大キーより大きいキーの挿入（昇順挿入）は末尾への追加となり、単層時は 1,024 エントリを超えた時点で 512 エントリずつのチャンクへ分割して新規チャンクを開始し、複数チャンク時は末尾チャンクが 512 エントリに達した時点で次のチャンクを開始します。`invariants_hold` はこれらの不変条件を $O(n)$ で検査します。
@@ -1183,10 +1184,11 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 
 | 提供 API | 型シグネチャおよび仕様契約 |
 |---|---|
-| `empty()`／`with_cap count` | 空のマップ、または `count` 件まで再確保なしで挿入可能な容量を事前確保したマップを生成（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一） |
+| `empty()`／`with_cap count`／`of_array pairs` | 空のマップ、`count` 件まで再確保なしで挿入可能な事前確保マップ（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一）、または `(key, value)` ペアの所有配列から容量を一括予約して構築したマップを生成（重複キーは先頭のキー代表値と末尾の値を保持） |
 | `len (ref map)`／`is_empty (ref map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
 | `insert key value map` | マップを消費して更新結果を返却。新しいキーは末尾に追加。`Eq` で等しい既存キーが存在する場合は最初のキー代表値を維持し、新しいキーと古い値を解放して値のみをインプレース置換（順序位置は変更なし） |
 | `insert_mut key value (ref mut map)` | `ref mut HashMap` をインプレース更新し、既存キーを置換した場合は旧値を `Maybe.Some old`、新規挿入なら `Maybe.None` を返却（単一ハッシュ・単一プローブ。A31 により `key`・`value` が保持する借用は `map` の所有者へ記録される） |
+| `change key f map`／`change_mut key f (ref mut map)` | 単一ハッシュ・単一プローブで `key` を検索し、既存値があれば `Maybe.Some value`、不在なら `Maybe.None` を `f` へ渡す。`Maybe.Some new_val` が返れば挿入または旧キー代表値を維持した値置換を行い、`Maybe.None` が返れば既存エントリを削除する（非 Copy のキーと値にも対応） |
 | `remove key map` | マップを消費して結果を返却。キーが存在しなければそのまま返し、存在すればエントリを安全に解放（要素順序への影響は後述） |
 | `remove_mut (ref key) (ref mut map)` | `ref 'key` で検索して `ref mut HashMap` からインプレース削除し、削除した値を `Maybe<V>` として返却（キーの複製・消費なし） |
 | `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
@@ -1195,13 +1197,13 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | `has key (ref map)`／`get key (ref map)`／`at key (ref map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `has_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
 | `to_array (ref map)`／`keys (ref map)`／`values (ref map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
-| `fold folder initial (ref map)`／`iter (ref map)` | `folder` の型は `'state -> ref K -> ref V -> 'state`、`iter` は具体 `Iterator` レコード `HashMap.Iter<K, V> { r }` を返却（`Seq` が必要な場合は `Seq.of_iter` を使用。テーブル破損を防ぐためキーの排他借用は提供されない） |
+| `fold folder initial (ref map)`／`try_fold folder initial (ref map)`／`iter (ref map)` | `folder` の型は `fold` が `'state -> ref K -> ref V -> 'state`、`try_fold` が `'state -> ref K -> ref V -> Result<'state, 'error>`（最初の `Result.Error` で残りを走査せず即座に終了）、`iter` は具体 `Iterator` レコード `HashMap.Iter<K, V> { r }` を返却（`Seq` が必要な場合は `Seq.of_iter` を使用。テーブル破損を防ぐためキーの排他借用は提供されない） |
 | `with_seed seed`／`with_cap_seed count seed` | 指定された `seed: i64u` でハッシュ計算を鍵付けしたマップを生成（後述の [seed と HashDoS](#seed-と-hashdos) 参照） |
 | `randomized ()`／`try_randomized ()` | OS の暗号論的乱数によって安全にシード鍵付けされたマップを生成する `IO` アクション（[seed と HashDoS](#seed-と-hashdos) 参照） |
 | `longest_probe (ref map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
 | `sip13 key0 key1 word` | `i64u` の 1 ワードに対する SipHash-1-3 を計算して返す純粋関数（シード付きマップが内部で使用するアルゴリズムと同一） |
 
-`HashSet` モジュールも同様に、`empty()`、`with_cap`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (ref set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は具体 `Iterator` レコード `HashSet.Iter<K> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用）、`to_array` は `[K]` を返します）。
+`HashSet` モジュールも同様に、`empty()`、`with_cap`、`of_array`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (ref set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`try_fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`try_fold` は `'state -> ref K -> Result<'state, 'error>`、`iter` は具体 `Iterator` レコード `HashSet.Iter<K> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用）、`to_array` は `[K]` を返します）。
 所有権の管理規則は `Map` と同一です。`insert` や `remove` によって消費されたマップ変数を再利用しようとするとコンパイルエラー `E1012`、`at` による借用参照の生存中にマップ自身を更新・移動しようとすると `E1014`、`at` で得た参照を関数の外側へ返却しようとすると `E1013` エラーとなります。また、キー型に `Hash` または `Eq` インスタンスが定義されていない場合、ならびに `get`、`keys`、`values`、`to_array` において対象型に `Copy` 制約が満たされていない場合は `E1005` エラーとなります。
 
 #### 反復順序
@@ -1634,7 +1636,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 
 要素の値を値として読み出すコールバック関数や、新しい所有コレクションへの要素コピーを伴う操作は、要素型に対して `Copy` 制約を要求します。
 要素を共有借用参照で取り扱う関数は、非 Copy な所有要素（文字列や配列の配列）に対しても安全に適用できます。`Array` モジュールでは、その借用版の名前は F# の関数名の最初の語の直後に `r` を付けたものです（`map` に対する `mapr`、`fold` に対する `foldr`、`fold_back` に対する `foldr_back`、`try_find` に対する `try_findr`）。
-借用版は `mapr`、`mapir`、`foldr`、`foldr_back`、`iterr`、`iterir`、`existsr`、`forallr`、`countr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` で、コールバックは `ref 'a` を受け取ります。`findr`、`minr`、`maxr` は要素への参照を返し、`try_findr` は `Maybe<ref T>` を返します。`List` の借用版も同じ規則で、`mapr`、`mapir`、`foldr`、`foldr_back`、`iterr`、`iterir`、`existsr`、`forallr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` です（以前の `map_ref` と `fold_ref` は `mapr` と `foldr` になりました）。`Maybe`、`Result`、`HashMap`、`HashSet`、`Parallel` の `_ref` の名前は変わりません。
+借用版は `mapr`、`mapir`、`foldr`、`foldr_back`、`iterr`、`iterir`、`existsr`、`forallr`、`countr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` で、コールバックは `ref 'a` を受け取ります。`findr`、`minr`、`maxr` は要素への参照を返し、`try_findr` は `Maybe<ref T>` を返します。`List` の借用版も同じ規則で、`mapr`、`mapir`、`foldr`、`foldr_back`、`iterr`、`iterir`、`existsr`、`forallr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` です（以前の `map_ref` と `fold_ref` は `mapr` と `foldr` になりました）。`Maybe`、`Result`、`Map`、`Set`、`HashMap`、`HashSet`、`Parallel` の `_ref` の名前は変わりません。
 `find`、`min`、`max`、`get`、`reduce` は値を返し、失敗する場面（空配列、範囲外、見つからない検索）ではトラップします。`index_of` および `bsearch` は `Maybe<i64>` を返します。
 `at` は要素への参照を、`get` と `item` は要素の値を返し、いずれも範囲外の添字に対して安全にトラップします（`Maybe` を返す形は `try_item`）。`sub start count values` は不正な範囲指定に対してトラップします。
 `zip` は 2 つのコレクションの長さが一致しない場合に安全にトラップします。

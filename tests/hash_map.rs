@@ -822,3 +822,239 @@ test "PS16 packed slot fingerprints handle collisions and relink across B1 and B
         }
     }
 }
+
+/// C28: `HashMap.change` / `HashMap.change_mut` (single-probe insert/update/delete on non-`Copy`
+/// keys and values + A31 borrow soundness + NaN traps), `HashMap.of_array` / `HashSet.of_array`
+/// (exact left-to-right fold equivalence + first-key representative), and short-circuiting
+/// `HashMap.try_fold` / `HashSet.try_fold` on native and WebAssembly at `-O0` and `-O3`.
+#[test]
+fn c28_hashmap_change_of_array_and_try_fold() {
+    // A31 stored-borrow soundness for `change_mut` and `change`.
+    for bad in [
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let mut map: HashMap<i64, ref i64> = HashMap.empty()
+    let _ = { let local = 42; HashMap.change_mut 1 (\_ -> Maybe.Some (ref local)) (ref mut map); 0 }
+    deref (deref (HashMap.at 1 (ref map)))
+bad ()"#,
+        r#"def bad :: unit -> i64
+fn bad _u =
+    let map = { let local = 42; HashMap.empty() |> HashMap.change 1 (\_ -> Maybe.Some (ref local)) }
+    deref (deref (HashMap.at 1 (ref map)))
+bad ()"#,
+    ] {
+        rejects(bad, "E1013");
+    }
+
+    let source = r#"record CountedKey { id: i64, tag: string, hashes: Arc<Atomic<i64>>, drops: Arc<Atomic<i64>> }
+instance Eq<CountedKey> {
+    fn eq a b = a.id == b.id
+    fn ne a b = a.id != b.id
+}
+instance Hash<CountedKey> {
+    fn hash k =
+        let _ = Atomic.fetch_add (Arc.get (ref k.hashes)) 1
+        Hash.hash (ref k.id)
+}
+instance Drop<CountedKey> {
+    fn drop k =
+        let _ = Atomic.fetch_add (Arc.get (ref k.drops)) 1
+}
+
+record TrackedVal { id: i64, label: string, drops: Arc<Atomic<i64>> }
+instance Drop<TrackedVal> {
+    fn drop v =
+        let _ = Atomic.fetch_add (Arc.get (ref v.drops)) 1
+}
+
+def make_ckey :: own i64 -> own string -> ref Arc<Atomic<i64>> -> ref Arc<Atomic<i64>> -> CountedKey
+fn make_ckey id tag hashes drops = CountedKey { id: id, tag: tag, hashes: Arc.share hashes, drops: Arc.share drops }
+
+def make_tval :: own i64 -> own string -> ref Arc<Atomic<i64>> -> TrackedVal
+fn make_tval id label drops = TrackedVal { id: id, label: label, drops: Arc.share drops }
+
+test "C28 HashMap.change and change_mut do single-probe insert update delete on non-Copy types" =
+    let hashes = Arc.new (Atomic.create 0)
+    let kdrops = Arc.new (Atomic.create 0)
+    let vdrops = Arc.new (Atomic.create 0)
+    let vdrops_ref = ref vdrops
+    let mut map: HashMap<CountedKey, TrackedVal> = HashMap.empty()
+    // 1. No-op on absent key: 1 hash, key dropped once, map stays empty.
+    HashMap.change_mut (make_ckey 1 "miss" (ref hashes) (ref kdrops)) (\_ -> Maybe.None) (ref mut map)
+    let step1_ok = Atomic.load (Arc.get (ref hashes)) == 1 && HashMap.is_empty (ref map) && Atomic.load (Arc.get (ref kdrops)) == 1
+
+    // 2. Insert 3 entries via change and change_mut (1 hash each).
+    map = HashMap.change (make_ckey 1 "k1_first" (ref hashes) (ref kdrops)) (\_ -> Maybe.Some (make_tval 10 "v10" vdrops_ref)) map
+    HashMap.change_mut (make_ckey 2 "k2_first" (ref hashes) (ref kdrops)) (\_ -> Maybe.Some (make_tval 20 "v20" vdrops_ref)) (ref mut map)
+    HashMap.change_mut (make_ckey 3 "k3_first" (ref hashes) (ref kdrops)) (\_ -> Maybe.Some (make_tval 30 "v30" vdrops_ref)) (ref mut map)
+    let step2_ok = Atomic.load (Arc.get (ref hashes)) == 4 && HashMap.len (ref map) == 3
+
+    // 3. Update middle entry (id=2, non-last) in 1 hash: keeps "k2_first", drops old value + incoming key, preserves order [1, 2, 3].
+    HashMap.change_mut (make_ckey 2 "k2_second" (ref hashes) (ref kdrops)) (\prev ->
+        match prev with
+        | Maybe.Some old -> Maybe.Some (make_tval (old.id + 5) $"{old.label}+5" vdrops_ref)
+        | Maybe.None -> Maybe.None) (ref mut map)
+    let step3_ok = Atomic.load (Arc.get (ref hashes)) == 5 && HashMap.len (ref map) == 3
+    let order_after_upd = HashMap.fold (\acc k v -> $"{acc}{k.tag}={v.id};") "" (ref map)
+
+    // 4. Delete first entry (id=1, non-last -> swap-removes id=3 into slot 0) in 1 hash.
+    map = HashMap.change (make_ckey 1 "k1_del" (ref hashes) (ref kdrops)) (\prev ->
+        match prev with
+        | Maybe.Some _ -> Maybe.None
+        | Maybe.None -> Maybe.None) map
+    let step4_ok = Atomic.load (Arc.get (ref hashes)) == 6 && HashMap.len (ref map) == 2
+    let order_after_del = HashMap.fold (\acc k v -> $"{acc}{k.tag}={v.id};") "" (ref map)
+    // Verify remaining keys (2 and 3) are still reachable after swap-remove + relink!
+    let k2_probe = make_ckey 2 "probe2" (ref hashes) (ref kdrops)
+    let k3_probe = make_ckey 3 "probe3" (ref hashes) (ref kdrops)
+    let k1_probe = make_ckey 1 "probe1" (ref hashes) (ref kdrops)
+    let lookup_ok = !(HashMap.has_ref (ref k1_probe) (ref map))
+        && (HashMap.at_ref (ref k2_probe) (ref map)).id == 25
+        && (HashMap.at_ref (ref k3_probe) (ref map)).id == 30
+    HashMap.clear_mut (ref mut map)
+    let drops_ok = Atomic.load (Arc.get (ref vdrops)) == 4
+    Test.is_true (step1_ok && step2_ok && step3_ok && step4_ok && lookup_ok && drops_ok
+        && order_after_upd == "k1_first=10;k2_first=25;k3_first=30;"
+        && order_after_del == "k3_first=30;k2_first=25;")
+
+test "C28 HashMap.change across resize and collision clusters" =
+    let bump = \prev -> Maybe.Some (Maybe.or 0 prev + 1)
+    let mut map: HashMap<i64, i64> = HashMap.empty()
+    for i in 0 ..< 80 do
+        map = HashMap.change (i % 70) bump map
+    let mut ok = HashMap.len (ref map) == 70
+    for i in 0 ..< 70 do
+        let expected = if i < 10 then 2 else 1
+        ok = ok && Maybe.or (-1) (HashMap.get i (ref map)) == expected
+    for i in 0 ..< 35 do
+        HashMap.change_mut (i * 2) (\_ -> Maybe.None) (ref mut map)
+    ok = ok && HashMap.len (ref map) == 35
+    for i in 0 ..< 70 do
+        if i % 2 == 0 then ok = ok && !(HashMap.has i (ref map))
+        else ok = ok && HashMap.has i (ref map)
+    Test.is_true ok
+
+test "C28 HashMap.of_array and HashSet.of_array match left-to-right insert fold" =
+    let empty_m: HashMap<i64, i64> = HashMap.of_array []
+    let empty_s: HashSet<i64> = HashSet.of_array []
+    let mut ok = HashMap.is_empty (ref empty_m) && HashSet.is_empty (ref empty_s)
+
+    let pairs = [("b", 1), ("a", 2), ("b", 3), ("c", 4), ("a", 5)]
+    let bulk_m = HashMap.of_array pairs
+    let fold_m = HashMap.empty()
+        |> HashMap.insert "b" 1
+        |> HashMap.insert "a" 2
+        |> HashMap.insert "b" 3
+        |> HashMap.insert "c" 4
+        |> HashMap.insert "a" 5
+    let bulk_str = HashMap.fold (\acc k v -> $"{acc}{k}={deref v};") "" (ref bulk_m)
+    let fold_str = HashMap.fold (\acc k v -> $"{acc}{k}={deref v};") "" (ref fold_m)
+    ok = ok && bulk_str == fold_str && bulk_str == "b=3;a=5;c=4;"
+
+    // Signed zero keeps first key representative (-0.0) and last value (2).
+    let fm = HashMap.of_array [(-0.0, 1), (0.0, 2)]
+    let fkeys = HashMap.keys (ref fm)
+    let fs = HashSet.of_array [-0.0, 0.0]
+    let fskeys = HashSet.to_array (ref fs)
+    ok = ok && fkeys.length == 1 && (1.0 / fkeys[0]) < 0.0 && Maybe.get (HashMap.get 0.0 (ref fm)) == 2
+        && fskeys.length == 1 && (1.0 / fskeys[0]) < 0.0
+
+    let bulk_s = HashSet.of_array ["c", "a", "b", "a", "c"]
+    let fold_s = HashSet.empty() |> HashSet.insert "c" |> HashSet.insert "a" |> HashSet.insert "b" |> HashSet.insert "a" |> HashSet.insert "c"
+    let s1 = HashSet.fold (\acc k -> $"{acc}{k},") "" (ref bulk_s)
+    let s2 = HashSet.fold (\acc k -> $"{acc}{k},") "" (ref fold_s)
+    Test.is_true (ok && s1 == s2 && s1 == "c,a,b,")
+
+test "C28 HashMap.try_fold and HashSet.try_fold short-circuit immediately on first Error" =
+    let map = HashMap.of_array [("a", 1), ("b", 2), ("c", 3), ("d", 4), ("e", 5)]
+    let mut visited_m = 0
+    let res_m = HashMap.try_fold (\acc k v -> {
+        visited_m = visited_m + 1
+        if deref v == 3 then Result.Error $"{k}"
+        else Result.Ok (acc + deref v)
+    }) 0 (ref map)
+    let m_err_ok = match res_m with | Result.Error tag -> tag == "c" && visited_m == 3 | Result.Ok _ -> false
+    let m_ok_res: Result<i64, i64> = HashMap.try_fold (\acc _k v -> Result.Ok (acc + deref v)) 0 (ref map)
+    let m_ok = Result.or (-1) m_ok_res == 15
+
+    let set = HashSet.of_array [10, 20, 30, 40, 50]
+    let mut visited_s = 0
+    let res_s = HashSet.try_fold (\acc k -> {
+        visited_s = visited_s + 1
+        if deref k == 20 then Result.Error 20
+        else Result.Ok (acc + deref k)
+    }) 0 (ref set)
+    let s_err_ok = match res_s with | Result.Error e -> e == 20 && visited_s == 2 | Result.Ok _ -> false
+    let s_ok_res: Result<i64, i64> = HashSet.try_fold (\acc k -> Result.Ok (acc + deref k)) 0 (ref set)
+    let s_ok = Result.or (-1) s_ok_res == 150
+    let empty_m: HashMap<i64, i64> = HashMap.empty()
+    let empty_s: HashSet<i64> = HashSet.empty()
+    let empty_m_res: Result<i64, i64> = HashMap.try_fold (\_acc _k _v -> Result.Error 0) 99 (ref empty_m)
+    let empty_s_res: Result<i64, i64> = HashSet.try_fold (\_acc _k -> Result.Error 0) 77 (ref empty_s)
+    let empty_ok = Result.or (-1) empty_m_res == 99 && Result.or (-1) empty_s_res == 77
+    Test.is_true (m_err_ok && m_ok && s_err_ok && s_ok && empty_ok)
+"#;
+    let module = analyze_with_edition(source, Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // NaN traps on HashMap.change / of_array and HashSet.of_array.
+    let nan_source = r#"test "HashMap.change NaN traps on empty" =
+    let nan = 0.0 / 0.0
+    let empty: HashMap<f64, i64> = HashMap.empty()
+    let _ = HashMap.change nan (\_ -> Maybe.None) empty
+
+test "HashMap.of_array NaN traps" =
+    let nan = 0.0 / 0.0
+    let _ = HashMap.of_array [(1.0, 1), (nan, 2)]
+
+test "HashSet.of_array NaN traps" =
+    let nan = 0.0 / 0.0
+    let _ = HashSet.of_array [1.0, nan]
+"#;
+    let nan_module = analyze_with_edition(nan_source, Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &nan_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "{target:?} -O{optimization} {} should have trapped on NaN",
+                    result.case.name
+                );
+            }
+        }
+    }
+}

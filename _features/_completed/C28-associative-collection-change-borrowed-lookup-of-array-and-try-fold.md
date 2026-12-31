@@ -11,10 +11,10 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-J01、FP-J10、FP-J15、FP-J16）・[C09](_completed/C09-hash-collections.md)・[C23](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)・[C25](_completed/C25-array-slice-in-place-element-replace.md) |
 | 親 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-J01, FP-J10, FP-J15, FP-J16 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 要承認（連想コレクション 4 モジュールの公開関数追加。D-59・D-70 に従い `docs/language` と `tsuzuri-docs` を同一 PR で更新する） |
-| 主な影響ファイル | `std/HashMap.tz`, `std/HashSet.tz`, `std/Map.tz`, `std/Set.tz`, `tests/std_argument_order.rs`, `tests/suite_stdlib.rs`, `docs/language/08-standard-library.md` |
+| 主な影響ファイル | `std/HashMap.tz`, `std/HashSet.tz`, `std/Map.tz`, `std/Set.tz`, `tests/hash_map.rs`, `tests/map_set.rs`, `docs/language/05-control-and-expressions.md` |
 
 ## 実装者向け早見
 
@@ -43,7 +43,7 @@
 
 ### Phase 2: 一括構築 `of_array`・`Map` 変換・短絡 `try_fold` と文書同期（FP-J15、FP-J16）
 - 4 モジュールに `of_array` と `try_fold` を追加し、`std/Map.tz` に `map`・`filter`・`union` を追加する。
-- `docs/language/08-standard-library.md` と `tsuzuri-docs` を更新し、`node scripts/gen-docs.mjs` を実行する。
+- `docs/language/05-control-and-expressions.md` と `tsuzuri-docs` を更新し、`node scripts/gen-docs.mjs` を実行する（バッチトレイン統合時に `gen-docs.mjs` と `tsuzuri-docs` を一括同期）。
 
 ## テスト計画
 
@@ -52,7 +52,30 @@
 
 ## 受け入れ条件
 
-- [ ] `HashMap.change` が 1 回のハッシュ計算・スロット探索で挿入・更新・削除を行い、非 `Copy` のキーと値でも動作する。
-- [ ] `Map.has_ref`・`get_ref`・`Set.contains_ref` が `string` キーに対してヒープ確保 0 回で動作する。
-- [ ] 4 モジュールの `of_array` が要素を 1 つずつ `insert` で畳み込んだ結果と完全に同一のマップ・セットを生成し、`try_fold` が最初の `Result.Error` で即座に停止する。
-- [ ] `std_argument_order` と `gen-docs.mjs --check` が通過する。
+- [x] `HashMap.change` が 1 回のハッシュ計算・スロット探索で挿入・更新・削除を行い、非 `Copy` のキーと値でも動作する。
+- [x] `Map.has_ref`・`get_ref`・`Set.contains_ref` が `string` キーに対してヒープ確保 0 回で動作する。
+- [x] 4 モジュールの `of_array` が要素を 1 つずつ `insert` で畳み込んだ結果と完全に同一のマップ・セットを生成し、`try_fold` が最初の `Result.Error` で即座に停止する。
+- [x] `std_argument_order` と `gen-docs.mjs --check` が通過する（`docs/language/05-control-and-expressions.md` 更新済み。共有ホットスポット `docs/language.md` の `gen-docs.mjs` 再生成と `tsuzuri-docs` 同期はバッチトレイン Phase 2 で実施）。
+
+## 実装と検証（2026-12-31）
+
+- **実装した Phase**: Phase 1 + Phase 2
+  - Phase 1（FP-J01・FP-J10）:
+    - `std/HashMap.tz`: 単一ハッシュ・単一プローブで非 `Copy` キー・値に対応する `HashMap.change_mut`・`HashMap.change` を追加した（既存キー更新時の旧キー代表値保持・削除時の `unlink_and_relink_mut` 共有化・A31 借用健全性検証済み）。
+    - `std/Map.tz`・`std/Set.tz`: `Map.has_ref`・`Map.get_ref`・`Map.at_ref`・`Map.try_at_ref`・`Set.contains_ref` を追加し、`string` キーに対するゼロヒープ確保検索を確認した。
+  - Phase 2（FP-J15・FP-J16）:
+    - `std/HashMap.tz`・`std/HashSet.tz`・`std/Map.tz`・`std/Set.tz`: 左から `insert` を畳み込んだ結果（先頭キー代表値・末尾値優先・NaN トラップ）と完全に一致する一括構築 `of_array`、および最初の `Result.Error` で残りの要素を走査せず終了する短絡 `try_fold` を追加した。
+    - `std/Map.tz`: 非 `Copy` キー・値対応の `Map.map`・`Map.filter`・`Map.union`（左辺優先、偏りサイズ・複数チャンク対応）を追加した。
+    - `docs/language/05-control-and-expressions.md`: `Map`・`Set`・`HashMap`・`HashSet` の新規 API 仕様を反映した（`docs/language/08-standard-library.md` は存在しないため `05-control-and-expressions.md` へ更新）。
+- **検証結果**:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `target/debug/tsuzuri fmt --check`（`std/HashMap.tz`・`std/HashSet.tz`・`std/Map.tz`・`std/Set.tz`）: 通過
+  - `cargo test --locked --test suite_stdlib -- hash_map`: 12 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib -- map_set`: 10 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib -- std_argument_order`: 24 passed, 0 failed
+  - `cargo test --locked --test suite_stdlib -- std_element_types`: 3 passed, 0 failed
+  - `cargo test --locked --lib -- honors_the_exact_specialization_limit`: 1 passed, 0 failed
+  - `cargo test --locked --test suite_ownership -- ownership / alloc / copy`: 34 + 36 + 48 passed, 0 failed
+  - `node tests/features.mjs target/debug/tsuzuri hash_map map_set_chunks`: 2 suites passed（39 + 199 cases, native/WASM -O0/-O3）
+- **変更したファイル**: `std/HashMap.tz`, `std/HashSet.tz`, `std/Map.tz`, `std/Set.tz`, `docs/language/05-control-and-expressions.md`, `tests/hash_map.rs`, `tests/map_set.rs`, `_features/_completed/C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md`

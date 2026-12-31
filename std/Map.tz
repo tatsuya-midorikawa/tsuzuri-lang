@@ -15,6 +15,17 @@ private const SINGLE_LIMIT: i64 = 1024
 /// Two neighbouring chunks that hold this many entries or fewer together are merged into one.
 private const MERGE_LIMIT: i64 = 256
 
+/// The number of entries of the chunks that `of_array`, `filter`, and `union` build, except for the last one.
+private const BULK_FILL: i64 = 384
+
+private def reverse_mut :: ref mut Vec<'a> -> unit = \items ->
+    let view = Vec.as_mut_slice items
+    let count = view.length
+    let mut index = 0
+    while index < count / 2 do
+        Array.swap_in index (count - 1 - index) view
+        index = index + 1
+
 /// Allocates a new multi-chunk node with capacity `MAX_CHUNK` containing `item`.
 private def fresh_chunk :: own 'a -> Vec<'a> = \item ->
     let mut chunk: Vec<'a> = Vec.with_cap MAX_CHUNK
@@ -139,21 +150,56 @@ private def locate :: Ord<'key> => ref Map<'key, 'value> -> ref 'key -> (i64 * i
         if map.length == 1 then assert (Eq.eq map.head[0].key map.head[0].key)
         locate_slices (Vec.as_slice map.head) (Vec.as_slice map.rest) key
 
+/// Whether an entry has `key`, which is borrowed.
+///
+/// @complexity O(log n)
+/// @since 0.1.0
+/// @see Map.has
+///
+/// ```tsuzuri run=true%20false
+/// let map = Map.singleton "tea" 3
+/// let tea = "tea"
+/// let cake = "cake"
+/// $"{Map.has_ref tea map} {Map.has_ref cake map}"
+/// ```
+def has_ref :: Ord<'key> => ref 'key -> ref Map<'key, 'value> -> bool = \key map ->
+    let (_chunk, offset) = locate map key
+    offset >= 0
+
 /// Whether an entry has `key`.
 ///
 /// @complexity O(log n)
+/// @see Map.has_ref
 ///
 /// ```tsuzuri run=true%20false
 /// let map = Map.singleton "tea" 3
 /// $"{Map.has "tea" map} {Map.has "cake" map}"
 /// ```
-def has :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> bool = \key map ->
-    match locate map key with
-    | (_chunk, offset) -> offset >= 0
+def has :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> bool = \key map -> has_ref key map
+
+/// The value for `key`, which is borrowed, or `None`.
+///
+/// @complexity O(log n)
+/// @since 0.1.0
+/// @see Map.get
+///
+/// ```tsuzuri run=3%200
+/// let prices = Map.singleton "tea" 3
+/// let tea_key = "tea"
+/// let cake_key = "cake"
+/// let tea = Map.get_ref tea_key prices |> Maybe.or 0
+/// let cake = Map.get_ref cake_key prices |> Maybe.or 0
+/// $"{tea} {cake}"
+/// ```
+@inline
+def get_ref :: (Ord<'key>, Copy<'value>) => ref 'key -> ref Map<'key, 'value> -> Maybe<'value> = \key map ->
+    let (chunk, offset) = locate map key
+    if offset >= 0 then Maybe.Some (value_at map chunk offset) else Maybe.None
 
 /// The value for `key`, or `None`.
 ///
 /// @complexity O(log n)
+/// @see Map.get_ref
 ///
 /// ```tsuzuri run=3%200
 /// let prices = Map.singleton "tea" 3
@@ -163,24 +209,57 @@ def has :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> bool = \key map ->
 /// ```
 @inline
 def get :: (Ord<'key>, Copy<'value>) => own 'key -> ref Map<'key, 'value> -> Maybe<'value> = \key map ->
-    match locate map key with
-    | (chunk, offset) ->
-        if offset >= 0 then Maybe.Some (value_at map chunk offset) else Maybe.None
+    let (chunk, offset) = locate map key
+    if offset >= 0 then Maybe.Some (value_at map chunk offset) else Maybe.None
+
+/// A reference to the value for `key`, which is borrowed; traps when no entry has it.
+///
+/// @complexity O(log n)
+/// @since 0.1.0
+/// @see Map.at
+///
+/// ```tsuzuri run=two
+/// let names = Map.empty() |> Map.insert 2 "two" |> Map.insert 1 "one"
+/// let key = 2
+/// $"{Map.at_ref key names}"
+/// ```
+def at_ref { r s } :: Ord<'key> => ref { s } 'key -> ref { r } Map<'key, 'value> -> ref { r } 'value = \key map ->
+    let (chunk, offset) = locate map key
+    assert (offset >= 0)
+    let entries = chunk_of map chunk
+    ref entries[offset].value
+
+/// A reference to the value for `key`, which is borrowed, or `None` when no entry has it.
+///
+/// @complexity O(log n)
+/// @since 0.1.0
+/// @see Map.at_ref
+///
+/// ```tsuzuri run=one%20none
+/// let names = Map.singleton 1 "one"
+/// let one = 1
+/// let two = 2
+/// let first = match Map.try_at_ref one names with | Maybe.Some name -> $"{name}" | Maybe.None -> "none"
+/// let second = match Map.try_at_ref two names with | Maybe.Some name -> $"{name}" | Maybe.None -> "none"
+/// $"{first} {second}"
+/// ```
+def try_at_ref :: Ord<'key> => ref 'key -> ref Map<'key, 'value> -> Maybe<ref 'value> = \key map ->
+    let (chunk, offset) = locate map key
+    if offset >= 0 then
+        let entries = chunk_of map chunk
+        Maybe.Some (ref entries[offset].value)
+    else Maybe.None
 
 /// A reference to the value for `key`; traps when no entry has it.
 ///
 /// @complexity O(log n)
+/// @see Map.at_ref
 ///
 /// ```tsuzuri run=two
 /// let names = Map.empty() |> Map.insert 2 "two" |> Map.insert 1 "one"
 /// $"{Map.at 2 names}"
 /// ```
-def at :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> ref 'value = \key map ->
-    match locate map key with
-    | (chunk, offset) ->
-        assert (offset >= 0)
-        let entries = chunk_of map chunk
-        ref entries[offset].value
+def at :: Ord<'key> => own 'key -> ref Map<'key, 'value> -> ref 'value = \key map -> at_ref key map
 
 private def __try_at { r s } :: Ord<'key> => ref { s } 'key -> ref { r } Map<'key, 'value> -> Maybe<ref { r } 'value> = \key map ->
     match locate map key with
@@ -493,6 +572,337 @@ def values :: Copy<'value> => ref Map<'key, 'value> -> ['value] = \map ->
             Vec.__push_within entry.value output
     Vec.__into_array output
 
+private def from_chunks :: own Vec<Vec<Entry<'key, 'value>>> -> i64 -> Map<'key, 'value> = \chunks total ->
+    if total == 0 then empty()
+    else
+        let (others, first) = remove_at chunks 0
+        Map { head: first, rest: others, length: total }
+
+private def flush_push_chunk :: own Entry<'key, 'value> -> own bool -> own Vec<Entry<'key, 'value>> -> own Vec<Vec<Entry<'key, 'value>>> -> (Vec<Entry<'key, 'value>> * Vec<Vec<Entry<'key, 'value>>>) = \entry single current finished ->
+    let mut buf = current
+    Vec.__push_within entry buf
+    if !single && Vec.len buf == BULK_FILL then
+        (Vec.with_cap BULK_FILL, Vec.push_owned buf finished)
+    else (buf, finished)
+
+private def from_sorted_unique :: own Vec<Entry<'key, 'value>> -> Map<'key, 'value> = \deduped ->
+    let total = Vec.len deduped
+    if total == 0 then empty()
+    elif total <= SINGLE_LIMIT then Map { head: deduped, rest: Vec.empty(), length: total }
+    else
+        let mut remaining = deduped
+        let tail_count = (total - 1) / BULK_FILL
+        let mut tail_rev: Vec<Vec<Entry<'key, 'value>>> = Vec.with_cap tail_count
+        let mut cut = tail_count * BULK_FILL
+        while cut >= BULK_FILL do
+            let (left, right) = split_off remaining cut
+            remaining = left
+            Vec.__push_within right tail_rev
+            cut = cut - BULK_FILL
+        reverse_mut tail_rev
+        Map { head: Vec.set_cap MAX_CHUNK remaining, rest: tail_rev, length: total }
+
+/// Builds a map from an array of `(key, value)` pairs by sorting and packing chunks directly. Duplicate keys keep the
+/// first key representative and the last value, matching a left-to-right fold of `Map.insert`.
+///
+/// @complexity O(n log n)
+/// @since 0.1.0
+/// @see Map.to_array
+///
+/// ```tsuzuri run=[(1,%2010),%20(2,%2030)]
+/// Map.of_array [(2, 20), (1, 10), (2, 30)] |> Map.to_array
+/// ```
+def of_array :: Ord<'key> => own [('key * 'value)] -> Map<'key, 'value> = \pairs ->
+    let count = pairs.length
+    if count == 0 then empty()
+    else
+        let mut raw = Vec.of_array pairs
+        reverse_mut raw
+        let mut entries: Vec<Entry<'key, 'value>> = Vec.with_cap count
+        while Vec.len raw > 0 do
+            match Vec.pop_mut raw with
+            | Maybe.Some (key, value) ->
+                assert (Eq.eq key key)
+                Vec.__push_within (Entry { key: key, value: value }) entries
+            | Maybe.None -> ()
+        let mut sorted = Vec.sort_withr (\a b -> if Ord.lt a.key b.key then -1 else if Ord.lt b.key a.key then 1 else 0) entries
+        reverse_mut sorted
+        let mut deduped: Vec<Entry<'key, 'value>> = Vec.with_cap count
+        while Vec.len sorted > 0 do
+            match Vec.pop_mut sorted with
+            | Maybe.Some entry ->
+                let dlen = Vec.len deduped
+                if dlen == 0 || Ord.lt deduped[dlen - 1].key entry.key then
+                    Vec.__push_within entry deduped
+                else
+                    let slot = Vec.at_mut (dlen - 1) deduped
+                    slot.value = entry.value
+            | Maybe.None -> ()
+        from_sorted_unique deduped
+
+private def map_chunk :: own (ref 'key -> 'value -> 'result) -> own Vec<Entry<'key, 'value>> -> Vec<Entry<'key, 'result>> = \transform source ->
+    let mut src = source
+    let count = Vec.len src
+    reverse_mut src
+    let mut out: Vec<Entry<'key, 'result>> = Vec.with_cap count
+    while Vec.len src > 0 do
+        match Vec.pop_mut src with
+        | Maybe.Some (Entry { key = key, value = value }) ->
+            let mapped = transform (ref key) value
+            Vec.__push_within (Entry { key: key, value: mapped }) out
+        | Maybe.None -> ()
+    out
+
+/// Transforms every value in ascending key order with `transform`, preserving the keys and chunk layout without
+/// cloning keys or values.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=[(1,%2010),%20(2,%2040)]
+/// Map.of_array [(1, 10), (2, 20)] |> Map.map (\key value -> value * deref key) |> Map.to_array
+/// ```
+def map :: own (ref 'key -> 'value -> 'result) -> own Map<'key, 'value> -> Map<'key, 'result> = \transform source ->
+    let count = source.length
+    if count == 0 then empty()
+    else
+        let new_head = map_chunk transform source.head
+        let mut old_rest = source.rest
+        let rlen = Vec.len old_rest
+        let mut new_rest: Vec<Vec<Entry<'key, 'result>>> = Vec.with_cap rlen
+        let mut idx = 0
+        while idx < rlen do
+            let chunk = Array.replace_in idx (Vec.empty()) (Vec.as_mut_slice old_rest)
+            Vec.__push_within (map_chunk transform chunk) new_rest
+            idx = idx + 1
+        Map { head: new_head, rest: new_rest, length: count }
+
+private def filter_chunk :: own (ref 'key -> ref 'value -> bool) -> own Vec<Entry<'key, 'value>> -> own bool -> own Vec<Entry<'key, 'value>> -> own Vec<Vec<Entry<'key, 'value>>> -> (Vec<Entry<'key, 'value>> * Vec<Vec<Entry<'key, 'value>>> * i64) = \predicate source single current finished ->
+    let mut src = source
+    reverse_mut src
+    let mut buf = current
+    let mut out = finished
+    let mut kept = 0
+    while Vec.len src > 0 do
+        match Vec.pop_mut src with
+        | Maybe.Some entry ->
+            if predicate (ref entry.key) (ref entry.value) then
+                let (next_buf, next_out) = flush_push_chunk entry single buf out
+                buf = next_buf
+                out = next_out
+                kept = kept + 1
+        | Maybe.None -> ()
+    (buf, out, kept)
+
+/// Keeps only the entries for which `predicate` returns `true`, visited in ascending key order, without cloning keys
+/// or values.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=[(2,%2020)]
+/// Map.of_array [(1, 10), (2, 20), (3, 5)] |> Map.filter (\_key value -> deref value > 10) |> Map.to_array
+/// ```
+def filter :: own (ref 'key -> ref 'value -> bool) -> own Map<'key, 'value> -> Map<'key, 'value> = \predicate source ->
+    let count = source.length
+    if count == 0 then empty()
+    else
+        let single = count <= SINGLE_LIMIT
+        let init_cap = if single then count elif count < BULK_FILL then count else BULK_FILL
+        let (buf0, fin0, n0) = filter_chunk predicate source.head single (Vec.with_cap init_cap) (Vec.empty())
+        let mut buf = buf0
+        let mut fin = fin0
+        let mut total = n0
+        let mut old_rest = source.rest
+        let rlen = Vec.len old_rest
+        let mut idx = 0
+        while idx < rlen do
+            let chunk = Array.replace_in idx (Vec.empty()) (Vec.as_mut_slice old_rest)
+            let (next_buf, next_fin, kept) = filter_chunk predicate chunk single buf fin
+            buf = next_buf
+            fin = next_fin
+            total = total + kept
+            idx = idx + 1
+        let final_chunks = if Vec.len buf > 0 then Vec.push_owned buf fin else fin
+        from_chunks final_chunks total
+
+private def insert_if_absent :: Ord<'key> => own Entry<'key, 'value> -> own Map<'key, 'value> -> Map<'key, 'value> = \entry map ->
+    if beyond_last map entry.key then
+        let chunk = chunk_total map - 1
+        let size = Vec.len (chunk_of map chunk)
+        add_entry map chunk size entry
+    else
+        let (chunk, offset) = locate_checked map entry.key
+        if offset >= 0 then map
+        else add_entry map chunk (-1 - offset) entry
+
+private def insert_overwrite_entry :: Ord<'key> => own Entry<'key, 'value> -> own Map<'key, 'value> -> Map<'key, 'value> = \entry map ->
+    if beyond_last map entry.key then
+        let chunk = chunk_total map - 1
+        let size = Vec.len (chunk_of map chunk)
+        add_entry map chunk size entry
+    else
+        let (chunk, offset) = locate_checked map entry.key
+        if offset >= 0 then
+            let mut owned = map
+            if chunk == 0 then
+                ignore (Array.replace_in offset entry (Vec.as_mut_slice owned.head))
+            else
+                let target = Vec.at_mut (chunk - 1) owned.rest
+                ignore (Array.replace_in offset entry (Vec.as_mut_slice target))
+            owned
+        else add_entry map chunk (-1 - offset) entry
+
+private def drain_into_map :: Ord<'key> => own Map<'key, 'value> -> own Map<'key, 'value> -> bool -> Map<'key, 'value> = \source target overwrite ->
+    let mut result = target
+    let mut src_head = source.head
+    let mut src_rest = source.rest
+    while Vec.len src_head > 0 do
+        match Vec.pop_mut src_head with
+        | Maybe.Some entry -> result = if overwrite then insert_overwrite_entry entry result else insert_if_absent entry result
+        | Maybe.None -> ()
+    let rlen = Vec.len src_rest
+    let mut idx = 0
+    while idx < rlen do
+        let mut chunk = Array.replace_in idx (Vec.empty()) (Vec.as_mut_slice src_rest)
+        while Vec.len chunk > 0 do
+            match Vec.pop_mut chunk with
+            | Maybe.Some entry -> result = if overwrite then insert_overwrite_entry entry result else insert_if_absent entry result
+            | Maybe.None -> ()
+        idx = idx + 1
+    result
+
+private def take_next_rev :: ref mut Vec<Vec<Entry<'key, 'value>>> -> i64 -> (Vec<Entry<'key, 'value>> * i64) = \rest pos ->
+    if pos >= Vec.len rest then (Vec.empty(), pos)
+    else
+        let mut chunk = Array.replace_in pos (Vec.empty()) (Vec.as_mut_slice rest)
+        reverse_mut chunk
+        (chunk, pos + 1)
+
+private def drain_rev_buf :: own Vec<Entry<'key, 'value>> -> own bool -> own Vec<Entry<'key, 'value>> -> own Vec<Vec<Entry<'key, 'value>>> -> (Vec<Entry<'key, 'value>> * Vec<Vec<Entry<'key, 'value>>> * i64) = \source single current finished ->
+    let mut src = source
+    let mut buf = current
+    let mut out = finished
+    let mut added = 0
+    while Vec.len src > 0 do
+        match Vec.pop_mut src with
+        | Maybe.Some entry ->
+            let (next_buf, next_out) = flush_push_chunk entry single buf out
+            buf = next_buf
+            out = next_out
+            added = added + 1
+        | Maybe.None -> ()
+    (buf, out, added)
+
+private def drain_rest_chunks :: ref mut Vec<Vec<Entry<'key, 'value>>> -> i64 -> own bool -> own Vec<Entry<'key, 'value>> -> own Vec<Vec<Entry<'key, 'value>>> -> (Vec<Entry<'key, 'value>> * Vec<Vec<Entry<'key, 'value>>> * i64) = \rest start single current finished ->
+    let mut buf = current
+    let mut out = finished
+    let mut added = 0
+    let mut pos = start
+    let rlen = Vec.len rest
+    while pos < rlen do
+        let mut chunk = Array.replace_in pos (Vec.empty()) (Vec.as_mut_slice rest)
+        pos = pos + 1
+        let clen = Vec.len chunk
+        if !single && Vec.len buf == 0 && clen > MERGE_LIMIT && clen <= MAX_CHUNK then
+            out = Vec.push_owned chunk out
+            added = added + clen
+        else
+            reverse_mut chunk
+            let (next_buf, next_out, n) = drain_rev_buf chunk single buf out
+            buf = next_buf
+            out = next_out
+            added = added + n
+    (buf, out, added)
+
+/// Combines `left` and `right` into one map, consuming both. When a key is present in both maps, the entry from
+/// `left` is kept (matching `Set.union`).
+///
+/// @complexity O(n + m)
+/// @since 0.1.0
+///
+/// ```tsuzuri run=[(1,%2010),%20(2,%2020),%20(3,%2030)]
+/// let left = Map.of_array [(1, 10), (2, 20)]
+/// let right = Map.of_array [(2, 99), (3, 30)]
+/// Map.union left right |> Map.to_array
+/// ```
+def union :: Ord<'key> => own Map<'key, 'value> -> own Map<'key, 'value> -> Map<'key, 'value> = \left right ->
+    let left_count = left.length
+    let right_count = right.length
+    assert (left_count <= 9223372036854775807 - right_count)
+    if left_count == 1 then assert (Eq.eq left.head[0].key left.head[0].key)
+    if right_count == 1 then assert (Eq.eq right.head[0].key right.head[0].key)
+    if left_count == 0 then right
+    elif right_count == 0 then left
+    elif right_count * 16 < left_count then drain_into_map right left false
+    elif left_count * 16 < right_count then drain_into_map left right true
+    else
+        let upper = left_count + right_count
+        let single = upper <= SINGLE_LIMIT
+        let init_cap = if single then upper elif upper < BULK_FILL then upper else BULK_FILL
+        let mut finished: Vec<Vec<Entry<'key, 'value>>> = Vec.empty()
+        let mut current: Vec<Entry<'key, 'value>> = Vec.with_cap init_cap
+        let mut total = 0
+        let mut l_buf = left.head
+        let mut l_rest = left.rest
+        let mut l_idx = 0
+        reverse_mut l_buf
+        let mut r_buf = right.head
+        let mut r_rest = right.rest
+        let mut r_idx = 0
+        reverse_mut r_buf
+        while Vec.len l_buf > 0 && Vec.len r_buf > 0 do
+            let l_last = Vec.len l_buf - 1
+            let r_last = Vec.len r_buf - 1
+            if Ord.lt l_buf[l_last].key r_buf[r_last].key then
+                match Vec.pop_mut l_buf with
+                | Maybe.Some entry ->
+                    let (next_cur, next_fin) = flush_push_chunk entry single current finished
+                    current = next_cur
+                    finished = next_fin
+                    total = total + 1
+                | Maybe.None -> ()
+                if Vec.len l_buf == 0 then
+                    let (nb, ni) = take_next_rev l_rest l_idx
+                    l_buf = nb
+                    l_idx = ni
+            elif Ord.lt r_buf[r_last].key l_buf[l_last].key then
+                match Vec.pop_mut r_buf with
+                | Maybe.Some entry ->
+                    let (next_cur, next_fin) = flush_push_chunk entry single current finished
+                    current = next_cur
+                    finished = next_fin
+                    total = total + 1
+                | Maybe.None -> ()
+                if Vec.len r_buf == 0 then
+                    let (nb, ni) = take_next_rev r_rest r_idx
+                    r_buf = nb
+                    r_idx = ni
+            else
+                match Vec.pop_mut l_buf with
+                | Maybe.Some entry ->
+                    let (next_cur, next_fin) = flush_push_chunk entry single current finished
+                    current = next_cur
+                    finished = next_fin
+                    total = total + 1
+                | Maybe.None -> ()
+                ignore (Vec.pop_mut r_buf)
+                if Vec.len l_buf == 0 then
+                    let (nb, ni) = take_next_rev l_rest l_idx
+                    l_buf = nb
+                    l_idx = ni
+                if Vec.len r_buf == 0 then
+                    let (nb, ni) = take_next_rev r_rest r_idx
+                    r_buf = nb
+                    r_idx = ni
+        let (buf1, fin1, n1) = drain_rev_buf l_buf single current finished
+        let (buf2, fin2, n2) = drain_rest_chunks l_rest l_idx single buf1 fin1
+        let (buf3, fin3, n3) = drain_rev_buf r_buf single buf2 fin2
+        let (buf4, fin4, n4) = drain_rest_chunks r_rest r_idx single buf3 fin3
+        total = total + n1 + n2 + n3 + n4
+        let final_chunks = if Vec.len buf4 > 0 then Vec.push_owned buf4 fin4 else fin4
+        from_chunks final_chunks total
+
 /// Folds `folder` over the entries in ascending key order, starting from `initial`.
 ///
 /// @complexity O(n)
@@ -509,6 +919,31 @@ def fold :: own ('state -> ref 'key -> ref 'value -> 'state) -> own 'state -> re
         for entry in Vec.as_slice chunk do
             state = folder state (ref entry.key) (ref entry.value)
     state
+
+/// Folds `folder` over the entries in ascending key order, stopping immediately on the first `Result.Error`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Map.fold
+///
+/// ```tsuzuri run=3%20-1
+/// let map = Map.of_array [("a", 1), ("b", 2)]
+/// let ok_res: Result<i64, string> = Map.try_fold (\total _key value -> Result.Ok (total + deref value)) 0 map
+/// let err_res = Map.try_fold (\total key value -> if deref key == "a" then Result.Error "stop" else Result.Ok (total + deref value)) 0 map
+/// $"{Result.or (-1) ok_res} {Result.or (-1) err_res}"
+/// ```
+def try_fold :: own ('state -> ref 'key -> ref 'value -> Result<'state, 'error>) -> own 'state -> ref Map<'key, 'value> -> Result<'state, 'error> = \folder initial map ->
+    let mut state = initial
+    for entry in Vec.as_slice map.head do
+        match folder state (ref entry.key) (ref entry.value) with
+        | Result.Ok next -> state = next
+        | Result.Error error -> return Result.Error error
+    for chunk in Vec.as_slice map.rest do
+        for entry in Vec.as_slice chunk do
+            match folder state (ref entry.key) (ref entry.value) with
+            | Result.Ok next -> state = next
+            | Result.Error error -> return Result.Error error
+    Result.Ok state
 
 record Iter<'key, 'value> { r } {
     map: ref { r } Map<'key, 'value>,
