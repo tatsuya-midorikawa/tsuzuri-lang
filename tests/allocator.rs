@@ -124,14 +124,14 @@ fn small_allocator_swaps_only_the_heap_runtime() {
     assert_eq!(
         count(
             &small,
-            "noinline allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tsuzuri_small\" {"
+            "noinline allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_heap\" {"
         ),
         1
     );
     assert_eq!(
         count(
             &small,
-            "noinline allockind(\"free\") \"alloc-family\"=\"tsuzuri_small\" {"
+            "noinline allockind(\"free\") \"alloc-family\"=\"tz_heap\" {"
         ),
         1
     );
@@ -812,16 +812,22 @@ fn pm29_small_allocator_alloc_family_and_stack_buffer_promotion() {
     use std::process::Command;
     use tsuzuri::driver::OptLevel;
 
-    // 1. Phase 3: `@tz.alloc` and `@tz.free` in `heap-small-native.ll` use `"alloc-family"="tsuzuri_small"`
-    //    matching `@tsuzuri_small_alloc`/`@tsuzuri_small_free` and keep `@llvm.trap()` OOM traps without `willreturn`.
+    // 1. Phase 3 / PM42 (FP-L09): `@tz.alloc`, `@tz.free`, and `@tz.realloc` in
+    //    `heap-small-native.ll` use the unified `"alloc-family"="tz_heap"` matching
+    //    `@tsuzuri_small_alloc`/`@tsuzuri_small_free` and keep `@llvm.trap()` OOM traps without
+    //    `willreturn`.
     let small = emit(&fixture(), false, Allocator::Small);
     assert!(small.contains(
-        "define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tsuzuri_small\" {"
+        "define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_heap\" {"
     ));
     assert!(small.contains(
-        "define internal void @tz.free(ptr allocptr %pointer) nounwind allockind(\"free\") \"alloc-family\"=\"tsuzuri_small\" {"
+        "define internal void @tz.free(ptr allocptr %pointer) nounwind allockind(\"free\") \"alloc-family\"=\"tz_heap\" {"
+    ));
+    assert!(small.contains(
+        "define internal ptr @tz.realloc(ptr allocptr %old, i64 %old_size, i64 %new_size) nounwind allockind(\"realloc\") allocsize(2) \"alloc-family\"=\"tz_heap\" {"
     ));
     assert!(!small.contains("\"alloc-family\"=\"tz.small\""));
+    assert!(!small.contains("\"alloc-family\"=\"tsuzuri_small\""));
     let alloc_start = small
         .find("define internal noalias ptr @tz.alloc(")
         .unwrap();
@@ -1063,5 +1069,306 @@ export def make_tree :: own i64 -> i64 = \d ->
         tree_body.contains("@tz.alloc.fast(i64 ptrtoint (ptr getelementptr (%\"tz.rec.node."),
         "build_tree must keep inline @tz.alloc.fast for small recursive union nodes:\n{tree_body}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PM42 (FP-L02, FP-L05, FP-L09, PW39 D1):
+/// - Verifies `@tz.free.sized` and `@tz.free.batch` are used for statically known <= 256 B
+///   recursive-union destructors and fixed closure environment drops under `--allocator small -O3`.
+/// - Enforces the PW39 D1 hard safety invariant: whenever `go` (`tzroutine`) is reachable,
+///   `@tz.free.sized`, `@tz.alloc.fast`, and `@tz.free.batch` MUST carry `noinline` so LLVM CSE
+///   never caches a stale OS thread's TLS address across coroutine migration; in binaries without
+///   `go`, `@tz.free.sized` stays inlineable.
+#[test]
+fn pm42_sized_free_batch_drop_and_go_noinline_invariant() {
+    use tsuzuri::driver::OptLevel;
+
+    let base_source = r#"
+union Tree = Leaf | Node of Tree * i64 * Tree
+
+def rec build_tree :: own i64 -> Tree = \d ->
+    if d == 0 then Leaf else Node (build_tree (d - 1), d, build_tree (d - 1))
+
+def make_adder :: own i64 -> (i64 -> i64) = \base ->
+    let f = \x -> x + base
+    f
+
+export def run_tree :: own i64 -> i64 = \d ->
+    let t = build_tree d
+    let add = make_adder d
+    let k = match t with
+        | Leaf -> 0
+        | Node (_, v, _) -> v
+    add k
+"#;
+
+    let go_source = format!(
+        r#"{base_source}
+export def run_with_go :: own i64 -> i64 = \d ->
+    let ch: Channel<i64> = Channel.make 1
+    let tx = Channel.share ch
+    tzroutine {{
+        let v = run_tree d
+        Channel.send tx v
+    }}
+    match Channel.recv ch with
+    | Maybe.Some v -> v
+    | Maybe.None -> 0
+"#
+    );
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pm42-sized-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let emit_ll = |name: &str, src: &str| -> String {
+        let sub = dir.join(name);
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("Main.tz"), src).unwrap();
+        let project = Project::load(&sub.join("Main.tz")).unwrap();
+        let checked = project.analyze().unwrap();
+        let ll = sub.join("out.ll");
+        let opts = BuildOptions {
+            target: Target::Native,
+            emit: Emit::Llvm,
+            allocator: Allocator::Small,
+            optimization: OptLevel::O3,
+            ..BuildOptions::default()
+        };
+        tsuzuri::driver::build(&checked, &project, &ll, opts).unwrap();
+        std::fs::read_to_string(&ll).unwrap()
+    };
+
+    // 1. Binary WITHOUT `go`: `@tz.free.sized` is inlineable (no `noinline`), recursive drop uses
+    //    `@tz.free.sized` (fast entry) and `@tz.free.batch` (deep worker), and closure env drop
+    //    uses `@tz.free.sized`.
+    let no_go_ir = emit_ll("no_go", base_source);
+    let sized_def = no_go_ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tz.free.sized("))
+        .expect("missing @tz.free.sized definition");
+    assert!(
+        sized_def.contains("allockind(\"free\")")
+            && sized_def.contains("\"alloc-family\"=\"tz_heap\""),
+        "expected unified allocator attributes on @tz.free.sized:\n{sized_def}"
+    );
+    assert!(
+        !sized_def.contains(" noinline"),
+        "binary without go must allow inlining @tz.free.sized:\n{sized_def}"
+    );
+    assert!(
+        no_go_ir.contains("call void @tz.free.sized(ptr "),
+        "expected @tz.free.sized calls in non-go small-allocator IR"
+    );
+    assert!(
+        no_go_ir.contains("call void @tz.free.batch(ptr "),
+        "expected @tz.free.batch call in recursive destructor deep worker"
+    );
+
+    // 2. Binary WITH `go` (`tzroutine`): `@tz.free.sized`, `@tz.alloc.fast`, and `@tz.free.batch`
+    //    MUST all carry `noinline` (PW39 D1 hard safety invariant).
+    let with_go_ir = emit_ll("with_go", &go_source);
+    for helper in ["@tz.free.sized(", "@tz.alloc.fast(", "@tz.free.batch("] {
+        let def = with_go_ir
+            .lines()
+            .find(|l| l.starts_with("define ") && l.contains(helper))
+            .unwrap_or_else(|| panic!("missing {helper} definition in go IR"));
+        assert!(
+            def.contains(" noinline"),
+            "PW39 D1 violation: {helper} MUST be noinline when go/tzroutine is reachable:\n{def}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// PM42 Phase 2 (FP-L04): standalone single-threaded executables enable the strictly bounded
+/// 2-slot medium-buffer cache (513 B..64 KiB, <= 128 KiB retained) while preserving `"tz_heap"`
+/// `noalias` attributes, whereas executables with `go` (`tzroutine`) never enable it.
+#[test]
+fn pm42_medium_buffer_cache_single_threaded_only_and_executes() {
+    use tsuzuri::driver::OptLevel;
+
+    let st_source = r#"
+def step :: own i64 -> own i64 -> i64 = \n seed ->
+    let a = Array.init n (\i -> (i + seed) * 3)
+    let b = Array.map (\x -> x ^ (Bits.ushr x 3)) (ref a)
+    b[n / 2] + b[n - 1]
+
+def grow_and_reuse :: own i64 -> i64 = \seed ->
+    let mut v: Vec<i64> = Vec.empty()
+    for i in 0 ..< 4096 do Vec.push_mut (i + seed) (ref mut v)
+    let a = Vec.to_array v
+    a[0] + a[4095]
+
+io def main :: unit -> i32 = \() ->
+    let mut total = 0
+    for r in 0 ..< 32 do
+        total = total + step 512 r + step 2048 r + step 8192 r
+    total = total + grow_and_reuse 7 + grow_and_reuse 13
+    IO.puts total
+    0
+"#;
+
+    let mt_source = r#"
+def step :: own i64 -> own i64 -> i64 = \n seed ->
+    let a = Array.init n (\i -> (i + seed) * 3)
+    a[n - 1]
+
+io def main :: unit -> i32 = \() ->
+    let ch: Channel<i64> = Channel.make 1
+    let tx = Channel.share ch
+    tzroutine {
+        let v = step 2048 1
+        Channel.send tx v
+    }
+    let out = match Channel.recv ch with
+        | Maybe.Some v -> v
+        | Maybe.None -> 0
+    IO.puts out
+    0
+"#;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("pm42-med-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. Small-allocator IR defines `@tsuzuri_small_alloc_med` and `@tsuzuri_small_free_med` with
+    //    unified `"tz_heap"` allocator attributes; `Emit::Llvm` leaves `@tz.alloc` on the generic
+    //    entry point (only standalone single-threaded executables enable the 2-slot medium cache).
+    let st_dir = dir.join("st");
+    std::fs::create_dir_all(&st_dir).unwrap();
+    std::fs::write(st_dir.join("Main.tz"), st_source).unwrap();
+    let st_project = Project::load(&st_dir.join("Main.tz")).unwrap();
+    let st_checked = st_project.analyze().unwrap();
+    let st_ll = st_dir.join("st.ll");
+    tsuzuri::driver::build(
+        &st_checked,
+        &st_project,
+        &st_ll,
+        BuildOptions {
+            target: Target::Native,
+            emit: Emit::Llvm,
+            allocator: Allocator::Small,
+            optimization: OptLevel::O3,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    let st_ir = std::fs::read_to_string(&st_ll).unwrap();
+    let alloc_med_def = st_ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tsuzuri_small_alloc_med("))
+        .expect("missing @tsuzuri_small_alloc_med definition");
+    assert!(
+        alloc_med_def.contains(" noalias ptr @tsuzuri_small_alloc_med(")
+            && alloc_med_def.contains("allockind(\"alloc,uninitialized\")")
+            && alloc_med_def.contains("\"alloc-family\"=\"tz_heap\""),
+        "expected unified allocator attributes on @tsuzuri_small_alloc_med:\n{alloc_med_def}"
+    );
+    let free_med_def = st_ir
+        .lines()
+        .find(|l| l.starts_with("define ") && l.contains("@tsuzuri_small_free_med("))
+        .expect("missing @tsuzuri_small_free_med definition");
+    assert!(
+        free_med_def.contains("allockind(\"free\")")
+            && free_med_def.contains("\"alloc-family\"=\"tz_heap\""),
+        "expected unified allocator attributes on @tsuzuri_small_free_med:\n{free_med_def}"
+    );
+
+    // 2. Multi-threaded (`go`) executable builds and executes cleanly without using the ST cache,
+    //    and marks TLS alloc/free helpers `noinline` (PW39 D1).
+    let mt_dir = dir.join("mt");
+    std::fs::create_dir_all(&mt_dir).unwrap();
+    std::fs::write(mt_dir.join("Main.tz"), mt_source).unwrap();
+    let mt_project = Project::load(&mt_dir.join("Main.tz")).unwrap();
+    let mt_checked = mt_project.analyze().unwrap();
+    let mt_ll = mt_dir.join("mt.ll");
+    tsuzuri::driver::build(
+        &mt_checked,
+        &mt_project,
+        &mt_ll,
+        BuildOptions {
+            target: Target::Native,
+            emit: Emit::Llvm,
+            allocator: Allocator::Small,
+            optimization: OptLevel::O3,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    let mt_ir = std::fs::read_to_string(&mt_ll).unwrap();
+    let tz_alloc_start = mt_ir
+        .find("define internal noalias ptr @tz.alloc(")
+        .expect("missing @tz.alloc definition in mt IR");
+    let tz_alloc_end = tz_alloc_start + mt_ir[tz_alloc_start..].find("\n}\n").unwrap();
+    let tz_alloc_body = &mt_ir[tz_alloc_start..tz_alloc_end];
+    assert!(
+        !tz_alloc_body.contains("@tsuzuri_small_alloc_med"),
+        "go/tzroutine executable @tz.alloc must not use the single-threaded medium-buffer cache:\n{tz_alloc_body}"
+    );
+    let mt_bin = mt_dir.join("mt-o3");
+    tsuzuri::driver::build(
+        &mt_checked,
+        &mt_project,
+        &mt_bin,
+        BuildOptions {
+            target: Target::Native,
+            emit: Emit::Executable,
+            allocator: Allocator::Small,
+            optimization: OptLevel::O3,
+            ..BuildOptions::default()
+        },
+    )
+    .unwrap();
+    let mt_run = std::process::Command::new(&mt_bin).output().unwrap();
+    assert!(
+        mt_run.status.success(),
+        "mt-o3 exited with {:?}: {}",
+        mt_run.status,
+        String::from_utf8_lossy(&mt_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&mt_run.stdout).trim(), "6144");
+
+    // 3. Execute single-threaded binary at -O0 and -O3 and verify identical output against system.
+    let mut outputs = Vec::new();
+    for (label, alloc, opt) in [
+        ("sys-o0", Allocator::System, OptLevel::O0),
+        ("small-o0", Allocator::Small, OptLevel::O0),
+        ("small-o3", Allocator::Small, OptLevel::O3),
+    ] {
+        let bin = st_dir.join(label);
+        tsuzuri::driver::build(
+            &st_checked,
+            &st_project,
+            &bin,
+            BuildOptions {
+                target: Target::Native,
+                emit: Emit::Executable,
+                allocator: alloc,
+                optimization: opt,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        let run = std::process::Command::new(&bin).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{label} exited with {:?}: {}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        outputs.push((
+            label,
+            String::from_utf8_lossy(&run.stdout).trim().to_owned(),
+        ));
+    }
+    assert_eq!(outputs[1].1, outputs[0].1, "small -O0 vs system -O0");
+    assert_eq!(outputs[2].1, outputs[0].1, "small -O3 vs system -O0");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

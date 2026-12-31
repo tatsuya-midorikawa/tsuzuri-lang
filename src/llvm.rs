@@ -447,6 +447,22 @@ pub(crate) fn single_thread_small_heap_in_place(
         .replace(
             "call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)",
             "getelementptr i8, ptr @tsuzuri_small_tc, i64 0",
+        )
+        .replace(
+            "call ptr @tsuzuri_small_alloc(i64 %size)",
+            "call ptr @tsuzuri_small_alloc_med(i64 %size)",
+        )
+        .replace(
+            "call void @tsuzuri_small_free(ptr %pointer)",
+            "call void @tsuzuri_small_free_med(ptr %pointer)",
+        )
+        .replace(
+            "call void @tsuzuri_small_free(ptr %old)",
+            "call void @tsuzuri_small_free_med(ptr %old)",
+        )
+        .replace(
+            "call ptr @tsuzuri_small_realloc(ptr %old, i64 %new_size)",
+            "call ptr @tsuzuri_small_realloc_med(ptr %old, i64 %new_size)",
         );
     ir.replace_range(start.., &rewritten);
     if let Some(symbols) = symbols {
@@ -2446,6 +2462,30 @@ fn small_alloc_fast_eligible(line: &str, call_prefix: &str) -> bool {
     // to a small compile-time constant; closure environments (`{ ... }`) stay on `@tz.alloc` so
     // LLVM's `allockind("alloc,uninitialized")` dead-allocation elimination removes temporary envs.
     arg.starts_with("ptrtoint (ptr getelementptr (%\"tz.rec.node.")
+}
+
+/// PM42 / PW39 D1: marks `@tz.alloc.fast`, `@tz.free.sized`, and `@tz.free.batch` `noinline`
+/// whenever `go` (`tzroutine`) is reachable so LLVM never CSEs a thread-local cache pointer
+/// across a coroutine migration point.
+fn mark_tls_alloc_helpers_noinline(shim: &str) -> String {
+    let mut out = String::with_capacity(shim.len() + 64);
+    for line in shim.split_inclusive('\n') {
+        let is_tls_helper = line.starts_with("define ")
+            && (line.contains("@tz.alloc.fast(")
+                || line.contains("@tz.free.sized(")
+                || line.contains("@tz.free.batch("));
+        if is_tls_helper
+            && !line.contains(" noinline")
+            && let Some(brace) = line.rfind(" {")
+        {
+            out.push_str(&line[..brace]);
+            out.push_str(" noinline");
+            out.push_str(&line[brace..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// PM11 / PM40: for `-O1`..`-O3` `--allocator small` builds, rewrites compile-time small-cell
@@ -4578,6 +4618,9 @@ fn emit_program_in_sections(
         wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
         counting_allocator: instrumentation.allocator == Allocator::Counting
             || reach.reads_counters,
+        inline_small_allocator: !wasm
+            && instrumentation.allocator == Allocator::Small
+            && instrumentation.inline_small_allocator,
         wasm_simd128: wasm && instrumentation.wasm_simd128,
         spawns: concurrency.spawns,
         scheduler: !wasm && (concurrency.spawns || concurrency.parallel),
@@ -5902,15 +5945,23 @@ go:\n\
             Allocator::Small => {
                 output.push_str(include_str!("runtime/heap-small.ll"));
                 // heap-small.ll declares the memcpy that the moves of a Mach-O target call.
-                if mach_o {
-                    output.push_str(&moving_large_blocks(
+                let mut shim: std::borrow::Cow<'static, str> = if mach_o {
+                    moving_large_blocks(
                         include_str!("runtime/heap-small-native.ll"),
                         "@tsuzuri_small_alloc",
                         "@tsuzuri_small_free",
-                    ));
+                    )
+                    .into()
                 } else {
-                    output.push_str(include_str!("runtime/heap-small-native.ll"));
+                    include_str!("runtime/heap-small-native.ll").into()
+                };
+                // PM42 / PW39 D1 HARD SAFETY INVARIANT: whenever `go` (`tzroutine`) is reachable,
+                // never inline `@tz.free.sized` or any TLS-reading alloc/free helper so LLVM CSE
+                // cannot cache a stale OS thread's TLS address across coroutine migration.
+                if concurrency.spawns || concurrency.tzroutine {
+                    shim = mark_tls_alloc_helpers_noinline(&shim).into();
                 }
+                output.push_str(&shim);
                 if instrumentation.inline_small_allocator {
                     if let Some(sec) = sections_out.as_deref_mut() {
                         for part in sec.iter_mut() {
@@ -6893,6 +6944,7 @@ struct WorkerGlobalsTemplate {
     wasm: bool,
     wasm_limited_heap: bool,
     counting_allocator: bool,
+    inline_small_allocator: bool,
     wasm_simd128: bool,
     memory64: bool,
     traps: bool,
@@ -6936,6 +6988,7 @@ impl WorkerGlobalsTemplate {
             wasm: self.wasm,
             wasm_limited_heap: self.wasm_limited_heap,
             counting_allocator: self.counting_allocator,
+            inline_small_allocator: self.inline_small_allocator,
             wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.then(traps::Marks::default),
@@ -7347,6 +7400,7 @@ struct Globals {
     wasm: bool,
     wasm_limited_heap: bool,
     counting_allocator: bool,
+    inline_small_allocator: bool,
     /// A WebAssembly build with `--wasm-feature simd128`: `Simd.to_bitmask` of 32 lanes uses `i8x16.bitmask` (F19).
     wasm_simd128: bool,
     memory64: bool,
@@ -7486,6 +7540,7 @@ impl Globals {
             wasm: self.wasm,
             wasm_limited_heap: self.wasm_limited_heap,
             counting_allocator: self.counting_allocator,
+            inline_small_allocator: self.inline_small_allocator,
             wasm_simd128: self.wasm_simd128,
             memory64: self.memory64,
             traps: self.traps.is_some(),
@@ -7618,6 +7673,7 @@ impl Default for Globals {
             wasm: false,
             wasm_limited_heap: false,
             counting_allocator: false,
+            inline_small_allocator: false,
             wasm_simd128: false,
             memory64: false,
             traps: None,
@@ -8271,7 +8327,19 @@ fn closure_wrappers(
                     drop.drop_value(ty, &value);
                 }
             }
-            drop.instruction("call void @tz.free(ptr %env)");
+            let env_class = if drop.globals.inline_small_allocator {
+                let env_tuple = Type::Tuple(function.signature.parameters[..count].into());
+                layout::exact_memcpy_size(&env_tuple, module, false)
+                    .filter(|&bytes| (1..=SMALL_ALLOC_FAST_MAX_BYTES as usize).contains(&bytes))
+                    .map(|bytes| (bytes - 1) >> 4)
+            } else {
+                None
+            };
+            if let Some(cls) = env_class {
+                drop.instruction(format!("call void @tz.free.sized(ptr %env, i64 {cls})"));
+            } else {
+                drop.instruction("call void @tz.free(ptr %env)");
+            }
             drop.instruction("ret void");
             output
                 .push_str(&drop.auxiliary(&format!("void @tz.env.drop.{name}.{count}(ptr %env)")));
@@ -11762,6 +11830,7 @@ fn emit_typed_builtin(
             wasm: shared_globals.wasm,
             wasm_limited_heap: shared_globals.wasm_limited_heap,
             counting_allocator: shared_globals.counting_allocator,
+            inline_small_allocator: shared_globals.inline_small_allocator,
             wasm_simd128: shared_globals.wasm_simd128,
             memory64: shared_globals.memory64,
             f16: shared_globals.f16,

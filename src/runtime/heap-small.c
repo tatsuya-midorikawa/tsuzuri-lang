@@ -82,6 +82,7 @@ struct tsuzuri_small_state {
     struct tsuzuri_small_cache *caches;
     tsuzuri_small_u64 leaves;
     int off;
+    tsuzuri_small_u32 fallback_used;
     struct tsuzuri_small_class classes[TZ_SMALL_CLASSES];
 };
 
@@ -211,7 +212,10 @@ __attribute__((noinline, cold)) static void *tsuzuri_small_alloc_slow(tsuzuri_sm
     tsuzuri_small_u32 class_index = tsuzuri_small_class_of(size);
     struct tsuzuri_small_cache *cache = tsuzuri_small_tc ? tsuzuri_small_tc : tsuzuri_small_cache_new();
     void *chain = cache ? tsuzuri_small_take(class_index) : 0;
-    if (!chain) return malloc(size);
+    if (!chain) {
+        __atomic_store_n(&tsuzuri_small_shared->fallback_used, 1, __ATOMIC_RELEASE);
+        return malloc(size);
+    }
     struct tsuzuri_small_slot *slot = &cache->slot[class_index];
     slot->head = *(void **)chain;
     slot->count = slot->limit / 2 - 1;
@@ -276,6 +280,51 @@ TZ_SMALL_HIDDEN void tsuzuri_small_free(void *pointer) {
     if (++slot->count > slot->limit) tsuzuri_small_flush(slot, found - 1);
 }
 
+/* PM42 (FP-L02): cold flush entry called by inline @tz.free.sized when a slot overflows. */
+TZ_SMALL_HIDDEN __attribute__((noinline, cold)) void tsuzuri_small_flush_sized(struct tsuzuri_small_slot *slot, tsuzuri_small_u32 class_index) {
+    tsuzuri_small_flush(slot, class_index);
+}
+
+/* PM42 (FP-L05): splices a same-class singly-linked list (head..tail, count blocks) from a
+   recursive destructor directly onto the caller's thread-local slot in O(1), falling back to
+   per-node tsuzuri_small_free if any small allocation previously fell back to libc malloc. */
+TZ_SMALL_HIDDEN __attribute__((noinline)) void tsuzuri_small_free_batch(void *head, void *tail, tsuzuri_small_usize count, tsuzuri_small_u32 class_index) {
+    if (!head || count == 0) return;
+    if (__atomic_load_n(&tsuzuri_small_shared->fallback_used, __ATOMIC_ACQUIRE)) {
+        void *cur = head;
+        while (cur) {
+            void *next = *(void **)cur;
+            tsuzuri_small_free(cur);
+            cur = next;
+        }
+        return;
+    }
+    struct tsuzuri_small_cache *cache = tsuzuri_small_tc ? tsuzuri_small_tc : tsuzuri_small_cache_new();
+    if (!cache) return;
+    struct tsuzuri_small_slot *slot = &cache->slot[class_index];
+    *(void **)tail = slot->head;
+    slot->head = head;
+    slot->count += (tsuzuri_small_u32)count;
+    if (slot->count > slot->limit) {
+        struct tsuzuri_small_class *state = &tsuzuri_small_shared->classes[class_index];
+        if (tsuzuri_small_try_lock(state)) {
+            tsuzuri_small_u32 batch = slot->limit / 2;
+            while (slot->count > slot->limit) {
+                void *first = slot->head;
+                void *last = first;
+                for (tsuzuri_small_u32 index = 1; index < batch; index++) last = *(void **)last;
+                slot->head = *(void **)last;
+                slot->count -= batch;
+                *(void **)last = 0;
+                ((void **)first)[1] = state->chains;
+                state->chains = first;
+                state->chain_count++;
+            }
+            tsuzuri_small_unlock(state);
+        }
+    }
+}
+
 /* A block of a class stays where it is if the new size has the same class, otherwise it moves.
    A block that is not in a region stays with the C library. new_size 0 frees. */
 TZ_SMALL_HIDDEN void *tsuzuri_small_realloc(void *old, tsuzuri_small_usize size) {
@@ -293,6 +342,80 @@ TZ_SMALL_HIDDEN void *tsuzuri_small_realloc(void *old, tsuzuri_small_usize size)
     __builtin_memcpy(fresh, old, block < size ? block : size);
     tsuzuri_small_free(old);
     return fresh;
+}
+
+/* PM42 Phase 2 (FP-L04): strictly bounded 2-slot medium-buffer cache (513 B..64 KiB, <= 128 KiB
+   retained) used only by standalone single-threaded executables (single_thread_small_heap_in_place). */
+#define TZ_SMALL_MED_MAX 65536
+#define TZ_SMALL_MED_SLOTS 2
+
+struct tsuzuri_small_med_slot {
+    void *ptr;
+    tsuzuri_small_usize cap;
+    int in_use;
+};
+
+static struct tsuzuri_small_med_slot tsuzuri_small_med[TZ_SMALL_MED_SLOTS];
+
+TZ_SMALL_HIDDEN __attribute__((noinline)) void *tsuzuri_small_alloc_med(tsuzuri_small_usize size) {
+    if (size <= TZ_SMALL_MAX) return tsuzuri_small_alloc(size);
+    if (size <= TZ_SMALL_MED_MAX) {
+        for (int index = 0; index < TZ_SMALL_MED_SLOTS; index++) {
+            struct tsuzuri_small_med_slot *slot = &tsuzuri_small_med[index];
+            if (!slot->in_use && slot->ptr && slot->cap >= size && slot->cap <= size * 2) {
+                slot->in_use = 1;
+                return slot->ptr;
+            }
+        }
+        for (int index = 0; index < TZ_SMALL_MED_SLOTS; index++) {
+            struct tsuzuri_small_med_slot *slot = &tsuzuri_small_med[index];
+            if (!slot->in_use) {
+                if (slot->ptr) free(slot->ptr);
+                void *fresh = malloc(size);
+                if (!fresh) {
+                    slot->ptr = 0;
+                    slot->cap = 0;
+                    return 0;
+                }
+                slot->ptr = fresh;
+                slot->cap = size;
+                slot->in_use = 1;
+                return fresh;
+            }
+        }
+    }
+    return malloc(size);
+}
+
+TZ_SMALL_HIDDEN __attribute__((noinline)) void tsuzuri_small_free_med(void *pointer) {
+    if (tsuzuri_small_med[0].ptr == pointer) {
+        tsuzuri_small_med[0].in_use = 0;
+        return;
+    }
+    if (tsuzuri_small_med[1].ptr == pointer) {
+        tsuzuri_small_med[1].in_use = 0;
+        return;
+    }
+    tsuzuri_small_free(pointer);
+}
+
+TZ_SMALL_HIDDEN void *tsuzuri_small_realloc_med(void *old, tsuzuri_small_usize size) {
+    if (!old) return tsuzuri_small_alloc_med(size);
+    if (size == 0) {
+        tsuzuri_small_free_med(old);
+        return 0;
+    }
+    for (int index = 0; index < TZ_SMALL_MED_SLOTS; index++) {
+        struct tsuzuri_small_med_slot *slot = &tsuzuri_small_med[index];
+        if (slot->ptr == old) {
+            if (size > TZ_SMALL_MAX && size <= slot->cap && slot->cap <= size * 2) return old;
+            slot->ptr = 0;
+            slot->cap = 0;
+            slot->in_use = 0;
+            return realloc(old, size);
+        }
+    }
+    return tsuzuri_small_realloc(old, size);
 }
 
 /* For the tests only; generated code never calls it, and the threads that allocate must have stopped.
