@@ -1,13 +1,15 @@
 ; Generated from heap-small.c by generate_heap.py. Do not edit.
-%struct.tsuzuri_small_state = type { [16384 x ptr], ptr, i64, i32, [44 x i8], [32 x %struct.tsuzuri_small_class] }
+%struct.tsuzuri_small_state = type { [16384 x ptr], ptr, i64, i32, i32, [40 x i8], [32 x %struct.tsuzuri_small_class] }
 %struct.tsuzuri_small_class = type { i32, i32, i64, i64, ptr, i64, i64, [16 x i8] }
+%struct.tsuzuri_small_med_slot = type { ptr, i64, i32 }
 %struct.tsuzuri_small_slot = type { ptr, i32, i32 }
 
 @tsuzuri_small_own = internal global %struct.tsuzuri_small_state zeroinitializer, align 64
 @tsuzuri_small_shared = weak hidden global ptr @tsuzuri_small_own, align 8
 @tsuzuri_small_tc = internal thread_local unnamed_addr global ptr null, align 8
+@tsuzuri_small_med = internal unnamed_addr global [2 x %struct.tsuzuri_small_med_slot] zeroinitializer, align 16
 
-define internal noalias ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tsuzuri_small" {
+define internal noalias ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_heap" {
   %2 = icmp ugt i64 %0, 512
   br i1 %2, label %3, label %5
 
@@ -236,31 +238,34 @@ define internal fastcc ptr @tsuzuri_small_alloc_slow(i64 noundef %0) unnamed_add
 117:                                              ; preds = %109, %94, %29, %22, %14, %11
   %118 = phi ptr [ null, %11 ], [ null, %22 ], [ null, %14 ], [ %27, %29 ], [ %101, %109 ], [ null, %94 ]
   %119 = icmp eq ptr %118, null
-  br i1 %119, label %120, label %122
+  br i1 %119, label %120, label %124
 
 120:                                              ; preds = %117
-  %121 = tail call ptr @malloc(i64 noundef %0) nounwind
-  br label %131
+  %121 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %122 = getelementptr inbounds i8, ptr %121, i64 131092
+  store atomic i32 1, ptr %122 release, align 4
+  %123 = tail call ptr @malloc(i64 noundef %0) nounwind
+  br label %133
 
-122:                                              ; preds = %117
-  %123 = and i64 %5, 4294967295
-  %124 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %12, i64 0, i64 %123
-  %125 = load ptr, ptr %118, align 8
-  store ptr %125, ptr %124, align 8
-  %126 = getelementptr inbounds i8, ptr %124, i64 12
-  %127 = load i32, ptr %126, align 4
-  %128 = lshr i32 %127, 1
-  %129 = add i32 %128, -1
-  %130 = getelementptr inbounds i8, ptr %124, i64 8
-  store i32 %129, ptr %130, align 8
-  br label %131
+124:                                              ; preds = %117
+  %125 = and i64 %5, 4294967295
+  %126 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %12, i64 0, i64 %125
+  %127 = load ptr, ptr %118, align 8
+  store ptr %127, ptr %126, align 8
+  %128 = getelementptr inbounds i8, ptr %126, i64 12
+  %129 = load i32, ptr %128, align 4
+  %130 = lshr i32 %129, 1
+  %131 = add i32 %130, -1
+  %132 = getelementptr inbounds i8, ptr %126, i64 8
+  store i32 %131, ptr %132, align 8
+  br label %133
 
-131:                                              ; preds = %122, %120
-  %132 = phi ptr [ %118, %122 ], [ %121, %120 ]
-  ret ptr %132
+133:                                              ; preds = %124, %120
+  %134 = phi ptr [ %118, %124 ], [ %123, %120 ]
+  ret ptr %134
 }
 
-define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tsuzuri_small" {
+define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tz_heap" {
   %2 = ptrtoint ptr %0 to i64
   %3 = icmp ult ptr %0, inttoptr (i64 281474976710656 to ptr)
   br i1 %3, label %4, label %17
@@ -318,7 +323,7 @@ define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_
   br i1 %36, label %37, label %38
 
 37:                                               ; preds = %27
-  tail call fastcc void @tsuzuri_small_flush(ptr noundef %29, i32 noundef %25) cold
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef nonnull %29, i32 noundef %25) cold
   br label %38
 
 38:                                               ; preds = %26, %37, %27, %20
@@ -345,7 +350,7 @@ define internal fastcc void @tsuzuri_small_free_slow(ptr noundef %0, i32 noundef
   ret void
 }
 
-define internal fastcc void @tsuzuri_small_flush(ptr noundef nonnull %0, i32 noundef %1) unnamed_addr cold noinline nounwind {
+define internal fastcc void @tsuzuri_small_flush(ptr noundef %0, i32 noundef %1) unnamed_addr cold noinline nounwind {
   %3 = load ptr, ptr @tsuzuri_small_shared, align 8
   %4 = getelementptr inbounds i8, ptr %3, i64 131136
   %5 = zext i32 %1 to i64
@@ -393,6 +398,272 @@ define internal fastcc void @tsuzuri_small_flush(ptr noundef nonnull %0, i32 nou
 
 33:                                               ; preds = %2, %15
   ret void
+}
+
+define internal void @tsuzuri_small_flush_sized(ptr noundef %0, i32 noundef %1) local_unnamed_addr cold noinline nounwind {
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef %0, i32 noundef %1) cold
+  ret void
+}
+
+define internal void @tsuzuri_small_free_batch(ptr noundef %0, ptr noundef writeonly %1, i64 noundef %2, i32 noundef %3) local_unnamed_addr noinline nounwind {
+  %5 = icmp eq ptr %0, null
+  %6 = icmp eq i64 %2, 0
+  %7 = or i1 %5, %6
+  br i1 %7, label %135, label %8
+
+8:                                                ; preds = %4
+  %9 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %10 = getelementptr inbounds i8, ptr %9, i64 131092
+  %11 = load atomic i32, ptr %10 acquire, align 4
+  %12 = icmp eq i32 %11, 0
+  %13 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
+  br i1 %12, label %54, label %14
+
+14:                                               ; preds = %8, %52
+  %15 = phi ptr [ %16, %52 ], [ %0, %8 ]
+  %16 = load ptr, ptr %15, align 8
+  %17 = ptrtoint ptr %15 to i64
+  %18 = icmp ult ptr %15, inttoptr (i64 281474976710656 to ptr)
+  br i1 %18, label %19, label %32
+
+19:                                               ; preds = %14
+  %20 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %21 = lshr i64 %17, 34
+  %22 = getelementptr inbounds [16384 x ptr], ptr %20, i64 0, i64 %21
+  %23 = load atomic i64, ptr %22 acquire, align 8
+  %24 = icmp eq i64 %23, 0
+  br i1 %24, label %32, label %25
+
+25:                                               ; preds = %19
+  %26 = inttoptr i64 %23 to ptr
+  %27 = lshr i64 %17, 20
+  %28 = and i64 %27, 16383
+  %29 = getelementptr inbounds i8, ptr %26, i64 %28
+  %30 = load i8, ptr %29, align 1
+  %31 = zext i8 %30 to i32
+  br label %32
+
+32:                                               ; preds = %25, %19, %14
+  %33 = phi i32 [ 0, %14 ], [ %31, %25 ], [ 0, %19 ]
+  %34 = icmp eq i32 %33, 0
+  br i1 %34, label %35, label %36
+
+35:                                               ; preds = %32
+  tail call void @free(ptr noundef nonnull %15) nounwind
+  br label %52
+
+36:                                               ; preds = %32
+  %37 = load ptr, ptr %13, align 8
+  %38 = icmp eq ptr %37, null
+  %39 = add i32 %33, -1
+  br i1 %38, label %40, label %41
+
+40:                                               ; preds = %36
+  tail call fastcc void @tsuzuri_small_free_slow(ptr noundef nonnull %15, i32 noundef %39) cold
+  br label %52
+
+41:                                               ; preds = %36
+  %42 = zext i32 %39 to i64
+  %43 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %37, i64 0, i64 %42
+  %44 = load ptr, ptr %43, align 8
+  store ptr %44, ptr %15, align 8
+  store ptr %15, ptr %43, align 8
+  %45 = getelementptr inbounds i8, ptr %43, i64 8
+  %46 = load i32, ptr %45, align 8
+  %47 = add i32 %46, 1
+  store i32 %47, ptr %45, align 8
+  %48 = getelementptr inbounds i8, ptr %43, i64 12
+  %49 = load i32, ptr %48, align 4
+  %50 = icmp ugt i32 %47, %49
+  br i1 %50, label %51, label %52
+
+51:                                               ; preds = %41
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef nonnull %43, i32 noundef %39) cold
+  br label %52
+
+52:                                               ; preds = %35, %40, %41, %51
+  %53 = icmp eq ptr %16, null
+  br i1 %53, label %135, label %14
+
+54:                                               ; preds = %8
+  %55 = load ptr, ptr %13, align 8
+  %56 = icmp eq ptr %55, null
+  br i1 %56, label %57, label %85
+
+57:                                               ; preds = %54
+  %58 = tail call ptr @malloc(i64 noundef 520) nounwind
+  %59 = icmp eq ptr %58, null
+  br i1 %59, label %85, label %60
+
+60:                                               ; preds = %57
+  tail call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(520) %58, i8 0, i64 520, i1 false)
+  br label %69
+
+61:                                               ; preds = %69
+  %62 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %63 = getelementptr inbounds i8, ptr %62, i64 131072
+  %64 = getelementptr inbounds i8, ptr %58, i64 512
+  %65 = ptrtoint ptr %58 to i64
+  %66 = load i64, ptr %64, align 8
+  %67 = cmpxchg weak ptr %63, i64 %66, i64 %65 release monotonic, align 64
+  %68 = extractvalue { i64, i1 } %67, 1
+  br i1 %68, label %84, label %79
+
+69:                                               ; preds = %69, %60
+  %70 = phi i64 [ 0, %60 ], [ %77, %69 ]
+  %71 = trunc i64 %70 to i32
+  %72 = shl i32 %71, 4
+  %73 = add i32 %72, 16
+  %74 = udiv i32 4096, %73
+  %75 = shl i32 %74, 1
+  %76 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %58, i64 0, i64 %70, i32 2
+  store i32 %75, ptr %76, align 4
+  %77 = add i64 %70, 1
+  %78 = icmp eq i64 %77, 32
+  br i1 %78, label %61, label %69
+
+79:                                               ; preds = %61, %79
+  %80 = phi { i64, i1 } [ %82, %79 ], [ %67, %61 ]
+  %81 = extractvalue { i64, i1 } %80, 0
+  store i64 %81, ptr %64, align 8
+  %82 = cmpxchg weak ptr %63, i64 %81, i64 %65 release monotonic, align 64
+  %83 = extractvalue { i64, i1 } %82, 1
+  br i1 %83, label %84, label %79
+
+84:                                               ; preds = %79, %61
+  store ptr %58, ptr %13, align 8
+  br label %85
+
+85:                                               ; preds = %84, %57, %54
+  %86 = phi ptr [ %55, %54 ], [ %58, %84 ], [ null, %57 ]
+  %87 = icmp eq ptr %86, null
+  br i1 %87, label %135, label %88
+
+88:                                               ; preds = %85
+  %89 = zext i32 %3 to i64
+  %90 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %86, i64 0, i64 %89
+  %91 = load ptr, ptr %90, align 8
+  store ptr %91, ptr %1, align 8
+  store ptr %0, ptr %90, align 8
+  %92 = trunc i64 %2 to i32
+  %93 = getelementptr inbounds i8, ptr %90, i64 8
+  %94 = load i32, ptr %93, align 8
+  %95 = add i32 %94, %92
+  store i32 %95, ptr %93, align 8
+  %96 = getelementptr inbounds i8, ptr %90, i64 12
+  %97 = load i32, ptr %96, align 4
+  %98 = icmp ugt i32 %95, %97
+  br i1 %98, label %99, label %135
+
+99:                                               ; preds = %88
+  %100 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %101 = getelementptr inbounds i8, ptr %100, i64 131136
+  %102 = getelementptr inbounds [32 x %struct.tsuzuri_small_class], ptr %101, i64 0, i64 %89
+  %103 = atomicrmw xchg ptr %102, i32 1 acquire, align 64
+  %104 = icmp eq i32 %103, 0
+  br i1 %104, label %105, label %135
+
+105:                                              ; preds = %99
+  %106 = load i32, ptr %96, align 4
+  %107 = lshr i32 %106, 1
+  %108 = load i32, ptr %93, align 8
+  %109 = icmp ugt i32 %108, %106
+  br i1 %109, label %110, label %134
+
+110:                                              ; preds = %105
+  %111 = icmp ugt i32 %106, 3
+  %112 = getelementptr inbounds i8, ptr %102, i64 24
+  %113 = getelementptr inbounds i8, ptr %102, i64 32
+  br label %114
+
+114:                                              ; preds = %110, %117
+  %115 = phi i32 [ %108, %110 ], [ %125, %117 ]
+  %116 = load ptr, ptr %90, align 8
+  br i1 %111, label %128, label %117
+
+117:                                              ; preds = %128, %114
+  %118 = phi ptr [ %116, %114 ], [ %131, %128 ]
+  %119 = load ptr, ptr %118, align 8
+  store ptr %119, ptr %90, align 8
+  %120 = sub i32 %115, %107
+  store i32 %120, ptr %93, align 8
+  store ptr null, ptr %118, align 8
+  %121 = load ptr, ptr %112, align 8
+  %122 = getelementptr inbounds i8, ptr %116, i64 8
+  store ptr %121, ptr %122, align 8
+  store ptr %116, ptr %112, align 8
+  %123 = load i64, ptr %113, align 32
+  %124 = add i64 %123, 1
+  store i64 %124, ptr %113, align 32
+  %125 = load i32, ptr %93, align 8
+  %126 = load i32, ptr %96, align 4
+  %127 = icmp ugt i32 %125, %126
+  br i1 %127, label %114, label %134
+
+128:                                              ; preds = %114, %128
+  %129 = phi i32 [ %132, %128 ], [ 1, %114 ]
+  %130 = phi ptr [ %131, %128 ], [ %116, %114 ]
+  %131 = load ptr, ptr %130, align 8
+  %132 = add i32 %129, 1
+  %133 = icmp eq i32 %132, %107
+  br i1 %133, label %117, label %128
+
+134:                                              ; preds = %117, %105
+  store atomic i32 0, ptr %102 release, align 64
+  br label %135
+
+135:                                              ; preds = %52, %85, %99, %134, %88, %4
+  ret void
+}
+
+define internal fastcc ptr @tsuzuri_small_cache_new() unnamed_addr nounwind {
+  %1 = tail call ptr @malloc(i64 noundef 520) nounwind
+  %2 = icmp eq ptr %1, null
+  br i1 %2, label %29, label %3
+
+3:                                                ; preds = %0
+  tail call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(520) %1, i8 0, i64 520, i1 false)
+  br label %12
+
+4:                                                ; preds = %12
+  %5 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %6 = getelementptr inbounds i8, ptr %5, i64 131072
+  %7 = getelementptr inbounds i8, ptr %1, i64 512
+  %8 = ptrtoint ptr %1 to i64
+  %9 = load i64, ptr %7, align 8
+  %10 = cmpxchg weak ptr %6, i64 %9, i64 %8 release monotonic, align 64
+  %11 = extractvalue { i64, i1 } %10, 1
+  br i1 %11, label %27, label %22
+
+12:                                               ; preds = %3, %12
+  %13 = phi i64 [ 0, %3 ], [ %20, %12 ]
+  %14 = trunc i64 %13 to i32
+  %15 = shl i32 %14, 4
+  %16 = add i32 %15, 16
+  %17 = udiv i32 4096, %16
+  %18 = shl i32 %17, 1
+  %19 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %1, i64 0, i64 %13, i32 2
+  store i32 %18, ptr %19, align 4
+  %20 = add i64 %13, 1
+  %21 = icmp eq i64 %20, 32
+  br i1 %21, label %4, label %12
+
+22:                                               ; preds = %4, %22
+  %23 = phi { i64, i1 } [ %25, %22 ], [ %10, %4 ]
+  %24 = extractvalue { i64, i1 } %23, 0
+  store i64 %24, ptr %7, align 8
+  %25 = cmpxchg weak ptr %6, i64 %24, i64 %8 release monotonic, align 64
+  %26 = extractvalue { i64, i1 } %25, 1
+  br i1 %26, label %27, label %22
+
+27:                                               ; preds = %22, %4
+  %28 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
+  store ptr %1, ptr %28, align 8
+  br label %29
+
+29:                                               ; preds = %0, %27
+  %30 = phi ptr [ %1, %27 ], [ null, %0 ]
+  ret ptr %30
 }
 
 define internal ptr @tsuzuri_small_realloc(ptr noundef %0, i64 noundef %1) local_unnamed_addr nounwind {
@@ -499,7 +770,7 @@ define internal ptr @tsuzuri_small_realloc(ptr noundef %0, i64 noundef %1) local
   br i1 %65, label %66, label %159
 
 66:                                               ; preds = %56
-  tail call fastcc void @tsuzuri_small_flush(ptr noundef %58, i32 noundef %54) cold
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef nonnull %58, i32 noundef %54) cold
   br label %159
 
 67:                                               ; preds = %28
@@ -646,7 +917,7 @@ define internal ptr @tsuzuri_small_realloc(ptr noundef %0, i64 noundef %1) local
   br i1 %157, label %158, label %159
 
 158:                                              ; preds = %148
-  tail call fastcc void @tsuzuri_small_flush(ptr noundef %150, i32 noundef %146) cold
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef nonnull %150, i32 noundef %146) cold
   br label %159
 
 159:                                              ; preds = %158, %148, %147, %141, %66, %56, %55, %49, %26, %21, %6, %84, %88, %116
@@ -657,6 +928,290 @@ define internal ptr @tsuzuri_small_realloc(ptr noundef %0, i64 noundef %1) local
 declare ptr @realloc(ptr noundef, i64 noundef) local_unnamed_addr nounwind
 
 declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)
+
+define internal noalias ptr @tsuzuri_small_alloc_med(i64 noundef %0) local_unnamed_addr noinline nounwind allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_heap" {
+  %2 = icmp ult i64 %0, 513
+  br i1 %2, label %3, label %23
+
+3:                                                ; preds = %1
+  %4 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
+  %5 = load ptr, ptr %4, align 8
+  %6 = icmp eq ptr %5, null
+  br i1 %6, label %21, label %7
+
+7:                                                ; preds = %3
+  %8 = icmp ne i64 %0, 0
+  %9 = sext i1 %8 to i64
+  %10 = add i64 %0, %9
+  %11 = lshr i64 %10, 4
+  %12 = and i64 %11, 4294967295
+  %13 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %5, i64 0, i64 %12
+  %14 = load ptr, ptr %13, align 8
+  %15 = icmp eq ptr %14, null
+  br i1 %15, label %21, label %16
+
+16:                                               ; preds = %7
+  %17 = load ptr, ptr %14, align 8
+  store ptr %17, ptr %13, align 8
+  %18 = getelementptr inbounds i8, ptr %13, i64 8
+  %19 = load i32, ptr %18, align 8
+  %20 = add i32 %19, -1
+  store i32 %20, ptr %18, align 8
+  br label %76
+
+21:                                               ; preds = %7, %3
+  %22 = tail call fastcc ptr @tsuzuri_small_alloc_slow(i64 noundef %0) cold
+  br label %76
+
+23:                                               ; preds = %1
+  %24 = icmp ult i64 %0, 65537
+  br i1 %24, label %25, label %74
+
+25:                                               ; preds = %23
+  %26 = shl i64 %0, 1
+  br label %27
+
+27:                                               ; preds = %44, %25
+  %28 = phi i64 [ 0, %25 ], [ %47, %44 ]
+  %29 = phi ptr [ undef, %25 ], [ %46, %44 ]
+  %30 = getelementptr inbounds [2 x %struct.tsuzuri_small_med_slot], ptr @tsuzuri_small_med, i64 0, i64 %28
+  %31 = getelementptr inbounds i8, ptr %30, i64 16
+  %32 = load i32, ptr %31, align 8
+  %33 = icmp eq i32 %32, 0
+  br i1 %33, label %34, label %44
+
+34:                                               ; preds = %27
+  %35 = load ptr, ptr %30, align 8
+  %36 = icmp eq ptr %35, null
+  br i1 %36, label %44, label %37
+
+37:                                               ; preds = %34
+  %38 = getelementptr inbounds i8, ptr %30, i64 8
+  %39 = load i64, ptr %38, align 8
+  %40 = icmp ult i64 %39, %0
+  %41 = icmp ugt i64 %39, %26
+  %42 = select i1 %40, i1 true, i1 %41
+  br i1 %42, label %44, label %43
+
+43:                                               ; preds = %37
+  store i32 1, ptr %31, align 8
+  br label %44
+
+44:                                               ; preds = %27, %34, %37, %43
+  %45 = phi i1 [ false, %43 ], [ true, %37 ], [ true, %34 ], [ true, %27 ]
+  %46 = phi ptr [ %35, %43 ], [ %29, %37 ], [ %29, %34 ], [ %29, %27 ]
+  %47 = add i64 %28, 1
+  %48 = icmp eq i64 %28, 0
+  %49 = and i1 %45, %48
+  br i1 %49, label %27, label %50
+
+50:                                               ; preds = %44
+  br i1 %45, label %51, label %76
+
+51:                                               ; preds = %50, %68
+  %52 = phi i64 [ %70, %68 ], [ 0, %50 ]
+  %53 = phi ptr [ %69, %68 ], [ %46, %50 ]
+  %54 = getelementptr inbounds [2 x %struct.tsuzuri_small_med_slot], ptr @tsuzuri_small_med, i64 0, i64 %52
+  %55 = getelementptr inbounds i8, ptr %54, i64 16
+  %56 = load i32, ptr %55, align 8
+  %57 = icmp ne i32 %56, 0
+  br i1 %57, label %68, label %58
+
+58:                                               ; preds = %51
+  %59 = load ptr, ptr %54, align 8
+  %60 = icmp eq ptr %59, null
+  br i1 %60, label %62, label %61
+
+61:                                               ; preds = %58
+  tail call void @free(ptr noundef nonnull %59) nounwind
+  br label %62
+
+62:                                               ; preds = %61, %58
+  %63 = tail call ptr @malloc(i64 noundef %0) nounwind
+  %64 = icmp eq ptr %63, null
+  %65 = getelementptr inbounds i8, ptr %54, i64 8
+  br i1 %64, label %66, label %67
+
+66:                                               ; preds = %62
+  store ptr null, ptr %54, align 8
+  store i64 0, ptr %65, align 8
+  br label %68
+
+67:                                               ; preds = %62
+  store ptr %63, ptr %54, align 8
+  store i64 %0, ptr %65, align 8
+  store i32 1, ptr %55, align 8
+  br label %68
+
+68:                                               ; preds = %51, %66, %67
+  %69 = phi ptr [ %63, %67 ], [ null, %66 ], [ %53, %51 ]
+  %70 = add i64 %52, 1
+  %71 = icmp eq i64 %52, 0
+  %72 = and i1 %57, %71
+  br i1 %72, label %51, label %73
+
+73:                                               ; preds = %68
+  br i1 %57, label %74, label %76
+
+74:                                               ; preds = %73, %23
+  %75 = tail call ptr @malloc(i64 noundef %0) nounwind
+  br label %76
+
+76:                                               ; preds = %21, %16, %73, %50, %74
+  %77 = phi ptr [ %75, %74 ], [ %69, %73 ], [ %46, %50 ], [ %22, %21 ], [ %14, %16 ]
+  ret ptr %77
+}
+
+define internal void @tsuzuri_small_free_med(ptr noundef allocptr %0) local_unnamed_addr noinline nounwind allockind("free") "alloc-family"="tz_heap" {
+  %2 = load ptr, ptr @tsuzuri_small_med, align 16
+  %3 = icmp eq ptr %2, %0
+  br i1 %3, label %4, label %5
+
+4:                                                ; preds = %1
+  store i32 0, ptr getelementptr inbounds (i8, ptr @tsuzuri_small_med, i64 16), align 16
+  br label %46
+
+5:                                                ; preds = %1
+  %6 = load ptr, ptr getelementptr inbounds (i8, ptr @tsuzuri_small_med, i64 24), align 8
+  %7 = icmp eq ptr %6, %0
+  br i1 %7, label %8, label %9
+
+8:                                                ; preds = %5
+  store i32 0, ptr getelementptr inbounds (i8, ptr @tsuzuri_small_med, i64 40), align 8
+  br label %46
+
+9:                                                ; preds = %5
+  %10 = ptrtoint ptr %0 to i64
+  %11 = icmp ult ptr %0, inttoptr (i64 281474976710656 to ptr)
+  br i1 %11, label %12, label %25
+
+12:                                               ; preds = %9
+  %13 = load ptr, ptr @tsuzuri_small_shared, align 8
+  %14 = lshr i64 %10, 34
+  %15 = getelementptr inbounds [16384 x ptr], ptr %13, i64 0, i64 %14
+  %16 = load atomic i64, ptr %15 acquire, align 8
+  %17 = icmp eq i64 %16, 0
+  br i1 %17, label %25, label %18
+
+18:                                               ; preds = %12
+  %19 = inttoptr i64 %16 to ptr
+  %20 = lshr i64 %10, 20
+  %21 = and i64 %20, 16383
+  %22 = getelementptr inbounds i8, ptr %19, i64 %21
+  %23 = load i8, ptr %22, align 1
+  %24 = zext i8 %23 to i32
+  br label %25
+
+25:                                               ; preds = %18, %12, %9
+  %26 = phi i32 [ 0, %9 ], [ %24, %18 ], [ 0, %12 ]
+  %27 = icmp eq i32 %26, 0
+  br i1 %27, label %28, label %29
+
+28:                                               ; preds = %25
+  tail call void @free(ptr noundef %0) nounwind
+  br label %46
+
+29:                                               ; preds = %25
+  %30 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
+  %31 = load ptr, ptr %30, align 8
+  %32 = icmp eq ptr %31, null
+  %33 = add i32 %26, -1
+  br i1 %32, label %34, label %35
+
+34:                                               ; preds = %29
+  tail call fastcc void @tsuzuri_small_free_slow(ptr noundef %0, i32 noundef %33) cold
+  br label %46
+
+35:                                               ; preds = %29
+  %36 = zext i32 %33 to i64
+  %37 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %31, i64 0, i64 %36
+  %38 = load ptr, ptr %37, align 8
+  store ptr %38, ptr %0, align 8
+  store ptr %0, ptr %37, align 8
+  %39 = getelementptr inbounds i8, ptr %37, i64 8
+  %40 = load i32, ptr %39, align 8
+  %41 = add i32 %40, 1
+  store i32 %41, ptr %39, align 8
+  %42 = getelementptr inbounds i8, ptr %37, i64 12
+  %43 = load i32, ptr %42, align 4
+  %44 = icmp ugt i32 %41, %43
+  br i1 %44, label %45, label %46
+
+45:                                               ; preds = %35
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef nonnull %37, i32 noundef %33) cold
+  br label %46
+
+46:                                               ; preds = %45, %35, %34, %28, %8, %4
+  ret void
+}
+
+define internal ptr @tsuzuri_small_realloc_med(ptr noundef %0, i64 noundef %1) local_unnamed_addr nounwind {
+  %3 = icmp eq ptr %0, null
+  br i1 %3, label %4, label %6
+
+4:                                                ; preds = %2
+  %5 = tail call ptr @tsuzuri_small_alloc_med(i64 noundef %1)
+  br label %37
+
+6:                                                ; preds = %2
+  %7 = icmp eq i64 %1, 0
+  br i1 %7, label %11, label %8
+
+8:                                                ; preds = %6
+  %9 = icmp ugt i64 %1, 512
+  %10 = shl i64 %1, 1
+  br label %12
+
+11:                                               ; preds = %6
+  tail call void @tsuzuri_small_free_med(ptr noundef nonnull %0)
+  br label %37
+
+12:                                               ; preds = %29, %8
+  %13 = phi i64 [ 0, %8 ], [ %31, %29 ]
+  %14 = phi ptr [ undef, %8 ], [ %30, %29 ]
+  %15 = getelementptr inbounds [2 x %struct.tsuzuri_small_med_slot], ptr @tsuzuri_small_med, i64 0, i64 %13
+  %16 = load ptr, ptr %15, align 8
+  %17 = icmp ne ptr %16, %0
+  br i1 %17, label %29, label %18
+
+18:                                               ; preds = %12
+  br i1 %9, label %19, label %25
+
+19:                                               ; preds = %18
+  %20 = getelementptr inbounds i8, ptr %15, i64 8
+  %21 = load i64, ptr %20, align 8
+  %22 = icmp ugt i64 %1, %21
+  %23 = icmp ugt i64 %21, %10
+  %24 = or i1 %22, %23
+  br i1 %24, label %25, label %29
+
+25:                                               ; preds = %19, %18
+  store ptr null, ptr %15, align 8
+  %26 = getelementptr inbounds i8, ptr %15, i64 8
+  store i64 0, ptr %26, align 8
+  %27 = getelementptr inbounds i8, ptr %15, i64 16
+  store i32 0, ptr %27, align 8
+  %28 = tail call ptr @realloc(ptr noundef nonnull %0, i64 noundef %1) nounwind
+  br label %29
+
+29:                                               ; preds = %12, %19, %25
+  %30 = phi ptr [ %28, %25 ], [ %0, %19 ], [ %14, %12 ]
+  %31 = add i64 %13, 1
+  %32 = icmp eq i64 %13, 0
+  %33 = and i1 %17, %32
+  br i1 %33, label %12, label %34
+
+34:                                               ; preds = %29
+  br i1 %17, label %35, label %37
+
+35:                                               ; preds = %34
+  %36 = tail call ptr @tsuzuri_small_realloc(ptr noundef nonnull %0, i64 noundef %1)
+  br label %37
+
+37:                                               ; preds = %34, %35, %11, %4
+  %38 = phi ptr [ null, %11 ], [ %36, %35 ], [ %30, %34 ], [ %5, %4 ]
+  ret ptr %38
+}
 
 define weak hidden void @tsuzuri_small_stats(ptr noundef writeonly %0) local_unnamed_addr nounwind {
   %2 = load ptr, ptr @tsuzuri_small_shared, align 8
@@ -755,56 +1310,6 @@ define weak hidden void @tsuzuri_small_stats(ptr noundef writeonly %0) local_unn
   %71 = add i64 %62, 1
   %72 = icmp eq i64 %71, 32
   br i1 %72, label %56, label %61
-}
-
-define internal fastcc ptr @tsuzuri_small_cache_new() unnamed_addr nounwind {
-  %1 = tail call ptr @malloc(i64 noundef 520) nounwind
-  %2 = icmp eq ptr %1, null
-  br i1 %2, label %29, label %3
-
-3:                                                ; preds = %0
-  tail call void @llvm.memset.p0.i64(ptr noundef nonnull align 8 dereferenceable(520) %1, i8 0, i64 520, i1 false)
-  br label %12
-
-4:                                                ; preds = %12
-  %5 = load ptr, ptr @tsuzuri_small_shared, align 8
-  %6 = getelementptr inbounds i8, ptr %5, i64 131072
-  %7 = getelementptr inbounds i8, ptr %1, i64 512
-  %8 = ptrtoint ptr %1 to i64
-  %9 = load i64, ptr %7, align 8
-  %10 = cmpxchg weak ptr %6, i64 %9, i64 %8 release monotonic, align 64
-  %11 = extractvalue { i64, i1 } %10, 1
-  br i1 %11, label %27, label %22
-
-12:                                               ; preds = %3, %12
-  %13 = phi i64 [ 0, %3 ], [ %20, %12 ]
-  %14 = trunc i64 %13 to i32
-  %15 = shl i32 %14, 4
-  %16 = add i32 %15, 16
-  %17 = udiv i32 4096, %16
-  %18 = shl i32 %17, 1
-  %19 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %1, i64 0, i64 %13, i32 2
-  store i32 %18, ptr %19, align 4
-  %20 = add i64 %13, 1
-  %21 = icmp eq i64 %20, 32
-  br i1 %21, label %4, label %12
-
-22:                                               ; preds = %4, %22
-  %23 = phi { i64, i1 } [ %25, %22 ], [ %10, %4 ]
-  %24 = extractvalue { i64, i1 } %23, 0
-  store i64 %24, ptr %7, align 8
-  %25 = cmpxchg weak ptr %6, i64 %24, i64 %8 release monotonic, align 64
-  %26 = extractvalue { i64, i1 } %25, 1
-  br i1 %26, label %27, label %22
-
-27:                                               ; preds = %22, %4
-  %28 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
-  store ptr %1, ptr %28, align 8
-  br label %29
-
-29:                                               ; preds = %0, %27
-  %30 = phi ptr [ %1, %27 ], [ null, %0 ]
-  ret ptr %30
 }
 
 declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)

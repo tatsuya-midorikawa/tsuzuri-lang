@@ -956,6 +956,86 @@ fn emit_headerless_drop_visit(
     (node, collector)
 }
 
+/// PM42 (FP-L02 / FP-L05): returns the exact `small` allocator size class (`0..=15`, for
+/// `1..=256` B cells) when `globals.inline_small_allocator` is active and `ty` is a headerless,
+/// non-`user_drop` recursive union whose exact node size is statically guaranteed to match every
+/// cell that can ever inhabit a value of `ty` (including PM41 cross-union reuse).
+fn small_node_class(ty: &Type, module: &CheckedModule, globals: &Globals) -> Option<usize> {
+    if !globals.inline_small_allocator {
+        return None;
+    }
+    let (size, _) = node_exact_size_align(ty, module, false)?;
+    (1..=256).contains(&size).then_some((size - 1) >> 4)
+}
+
+struct FreeBatch {
+    head_slot: String,
+    tail_slot: String,
+    count_slot: String,
+    class_index: usize,
+}
+
+impl FreeBatch {
+    fn new(drop: &mut FunctionEmitter<'_, '_>, class_index: usize) -> Self {
+        let head_slot = drop.fresh();
+        let tail_slot = drop.fresh();
+        let count_slot = drop.fresh();
+        drop.allocas.push(format!("{head_slot} = alloca ptr"));
+        drop.allocas.push(format!("{tail_slot} = alloca ptr"));
+        drop.allocas.push(format!("{count_slot} = alloca i64"));
+        Self {
+            head_slot,
+            tail_slot,
+            count_slot,
+            class_index,
+        }
+    }
+
+    fn init(&self, drop: &mut FunctionEmitter<'_, '_>) {
+        drop.instruction(format!("store ptr null, ptr {}", self.head_slot));
+        drop.instruction(format!("store ptr null, ptr {}", self.tail_slot));
+        drop.instruction(format!("store i64 0, ptr {}", self.count_slot));
+    }
+
+    fn push(&self, drop: &mut FunctionEmitter<'_, '_>, node: &str) {
+        let old_head = drop.value(format!("load ptr, ptr {}", self.head_slot));
+        drop.instruction(format!("store ptr {old_head}, ptr {node}"));
+        drop.instruction(format!("store ptr {node}, ptr {}", self.head_slot));
+        let old_tail = drop.value(format!("load ptr, ptr {}", self.tail_slot));
+        let was_empty = drop.value(format!("icmp eq ptr {old_tail}, null"));
+        let new_tail = drop.value(format!("select i1 {was_empty}, ptr {node}, ptr {old_tail}"));
+        drop.instruction(format!("store ptr {new_tail}, ptr {}", self.tail_slot));
+        let old_cnt = drop.value(format!("load i64, ptr {}", self.count_slot));
+        let new_cnt = drop.value(format!("add nuw nsw i64 {old_cnt}, 1"));
+        drop.instruction(format!("store i64 {new_cnt}, ptr {}", self.count_slot));
+    }
+
+    fn flush(&self, drop: &mut FunctionEmitter<'_, '_>) {
+        let h = drop.value(format!("load ptr, ptr {}", self.head_slot));
+        let t = drop.value(format!("load ptr, ptr {}", self.tail_slot));
+        let c = drop.value(format!("load i64, ptr {}", self.count_slot));
+        drop.instruction(format!(
+            "call void @tz.free.batch(ptr {h}, ptr {t}, i64 {c}, i64 {})",
+            self.class_index
+        ));
+    }
+}
+
+fn emit_free_node_or_batch(
+    drop: &mut FunctionEmitter<'_, '_>,
+    node: &str,
+    batch: Option<&FreeBatch>,
+    sized_class: Option<usize>,
+) {
+    if let Some(batch) = batch {
+        batch.push(drop, node);
+    } else if let Some(cls) = sized_class {
+        drop.instruction(format!("call void @tz.free.sized(ptr {node}, i64 {cls})"));
+    } else {
+        drop.instruction(format!("call void @tz.free(ptr {node})"));
+    }
+}
+
 /// Emits a constant-stack iterative drop loop for a headerless single self-recursive union (PM18).
 /// Uses pointer-chasing for `max_children == 1`, a zero-stack-frame fast path paired with a
 /// `[64 x ptr]` + dead-parent spill worker for `max_children == 2`, and the general `[64 x ptr]`
@@ -975,6 +1055,7 @@ fn emit_headerless_drop(
     specializations: &mut Specializations,
     output: &mut String,
 ) {
+    let sized_class = small_node_class(ty, module, globals);
     if max_children == 2 {
         let deep_name = action(ty, module, "drop.deep");
 
@@ -1030,7 +1111,7 @@ fn emit_headerless_drop(
         fast.branch(&c0_null, &free_done, &has_one);
 
         fast.begin(&free_done);
-        fast.instruction(format!("call void @tz.free(ptr {node})"));
+        emit_free_node_or_batch(&mut fast, &node, None, sized_class);
         fast.jump(&done);
 
         fast.begin(&has_one);
@@ -1039,12 +1120,12 @@ fn emit_headerless_drop(
         fast.branch(&c1_null, &chase_only, &fork_deep);
 
         fast.begin(&chase_only);
-        fast.instruction(format!("call void @tz.free(ptr {node})"));
+        emit_free_node_or_batch(&mut fast, &node, None, sized_class);
         fast.instruction(format!("store ptr {c0}, ptr {cur_slot}"));
         fast.jump(&loop_lbl);
 
         fast.begin(&fork_deep);
-        fast.instruction(format!("call void @tz.free(ptr {node})"));
+        emit_free_node_or_batch(&mut fast, &node, None, sized_class);
         fast.instruction(format!("call void {deep_name}(ptr {c0}, ptr {c1})"));
         fast.jump(&done);
 
@@ -1063,6 +1144,7 @@ fn emit_headerless_drop(
             globals,
             specializations,
         );
+        let batch = sized_class.map(|cls| FreeBatch::new(&mut drop, cls));
         let cur_slot = drop.fresh();
         let stack = drop.fresh();
         let sp_slot = drop.fresh();
@@ -1077,6 +1159,9 @@ fn emit_headerless_drop(
         drop.allocas.push(format!("{first} = alloca ptr"));
         drop.allocas.push(format!("{second} = alloca ptr"));
 
+        if let Some(ref b) = batch {
+            b.init(&mut drop);
+        }
         let slot0 = drop.value(format!(
             "getelementptr inbounds [{INLINE_STACK_CAP} x ptr], ptr {stack}, i64 0, i64 0"
         ));
@@ -1116,7 +1201,7 @@ fn emit_headerless_drop(
         drop.branch(&c0_null, &free_and_pop, &has_one);
 
         drop.begin(&free_and_pop);
-        drop.instruction(format!("call void @tz.free(ptr {node})"));
+        emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
         drop.jump(&pop_lbl);
 
         drop.begin(&has_one);
@@ -1125,7 +1210,7 @@ fn emit_headerless_drop(
         drop.branch(&c1_null, &chase_only, &has_two);
 
         drop.begin(&chase_only);
-        drop.instruction(format!("call void @tz.free(ptr {node})"));
+        emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
         drop.instruction(format!("store ptr {c0}, ptr {cur_slot}"));
         drop.jump(&loop_lbl);
 
@@ -1141,7 +1226,7 @@ fn emit_headerless_drop(
         drop.instruction(format!("store ptr {c0}, ptr {dst}"));
         let sp1 = drop.value(format!("add nuw nsw i64 {sp}, 1"));
         drop.instruction(format!("store i64 {sp1}, ptr {sp_slot}"));
-        drop.instruction(format!("call void @tz.free(ptr {node})"));
+        emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
         drop.instruction(format!("store ptr {c1}, ptr {cur_slot}"));
         drop.jump(&loop_lbl);
 
@@ -1165,9 +1250,14 @@ fn emit_headerless_drop(
             &spill_slot,
             None,
             2,
+            batch.as_ref(),
+            sized_class,
         );
 
         drop.begin(&done);
+        if let Some(ref b) = batch {
+            b.flush(&mut drop);
+        }
         drop.instruction("ret void");
         output.push_str(&drop.auxiliary_with(
             &format!("void {deep_name}(ptr %pending_first, ptr %initial_cur)"),
@@ -1185,6 +1275,7 @@ fn emit_headerless_drop(
         globals,
         specializations,
     );
+    let batch = sized_class.map(|cls| FreeBatch::new(&mut drop, cls));
     let cur_slot = drop.fresh();
     drop.allocas.push(format!("{cur_slot} = alloca ptr"));
     let (collector, multi_state) = if max_children == 1 {
@@ -1216,6 +1307,9 @@ fn emit_headerless_drop(
         )
     };
 
+    if let Some(ref b) = batch {
+        b.init(&mut drop);
+    }
     let root_null = drop.value("icmp eq ptr %root, null");
     let start = drop.label();
     let loop_lbl = drop.label();
@@ -1244,7 +1338,7 @@ fn emit_headerless_drop(
 
     match collector {
         DropCollector::Single(next_slot) => {
-            drop.instruction(format!("call void @tz.free(ptr {node})"));
+            emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
             let next = drop.value(format!("load ptr, ptr {next_slot}"));
             drop.instruction(format!("store ptr {next}, ptr {cur_slot}"));
             drop.jump(&loop_lbl);
@@ -1278,7 +1372,7 @@ fn emit_headerless_drop(
             drop.branch(&zero, &free_and_pop, &has_children);
 
             drop.begin(&free_and_pop);
-            drop.instruction(format!("call void @tz.free(ptr {node})"));
+            emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
             drop.jump(&pop_lbl);
 
             drop.begin(&has_children);
@@ -1291,7 +1385,7 @@ fn emit_headerless_drop(
             drop.branch(&only_one, &chase_only, &defer_rest);
 
             drop.begin(&chase_only);
-            drop.instruction(format!("call void @tz.free(ptr {node})"));
+            emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
             drop.instruction(format!("store ptr {tail}, ptr {cur_slot}"));
             drop.jump(&loop_lbl);
 
@@ -1329,7 +1423,7 @@ fn emit_headerless_drop(
 
             drop.begin(&inline_done);
             drop.instruction(format!("store i64 {new_sp}, ptr {sp_slot}"));
-            drop.instruction(format!("call void @tz.free(ptr {node})"));
+            emit_free_node_or_batch(&mut drop, &node, batch.as_ref(), sized_class);
             drop.instruction(format!("store ptr {tail}, ptr {cur_slot}"));
             drop.jump(&loop_lbl);
 
@@ -1389,11 +1483,16 @@ fn emit_headerless_drop(
                 &spill_slot,
                 Some(&idx_slot),
                 capacity,
+                batch.as_ref(),
+                sized_class,
             );
         }
     }
 
     drop.begin(&done);
+    if let Some(ref b) = batch {
+        b.flush(&mut drop);
+    }
     drop.instruction("ret void");
     let drop_name = action(ty, module, "drop");
     output.push_str(&drop.auxiliary(&format!("void {drop_name}(ptr %root)")));
@@ -1411,6 +1510,8 @@ fn emit_headerless_drop_pop(
     spill_slot: &str,
     idx_slot: Option<&str>,
     max_children: usize,
+    batch: Option<&FreeBatch>,
+    sized_class: Option<usize>,
 ) {
     // Preserve one strict logical LIFO stack across both tiers: newer spilled cells sit above
     // the inline array, so `spill_slot` is always drained before `stack`.
@@ -1463,7 +1564,7 @@ fn emit_headerless_drop_pop(
         drop.begin(&free_cell);
         let next_spill = drop.value(format!("load ptr, ptr {dead}"));
         drop.instruction(format!("store ptr {next_spill}, ptr {spill_slot}"));
-        drop.instruction(format!("call void @tz.free(ptr {dead})"));
+        emit_free_node_or_batch(drop, &dead, batch, sized_class);
         drop.instruction(format!("store ptr {ek}, ptr {cur_slot}"));
         drop.jump(loop_lbl);
     } else {
@@ -1471,7 +1572,7 @@ fn emit_headerless_drop_pop(
         drop.instruction(format!("store ptr {next_spill}, ptr {spill_slot}"));
         let dead1 = drop.value(format!("getelementptr inbounds ptr, ptr {dead}, i64 1"));
         let spilled_child = drop.value(format!("load ptr, ptr {dead1}"));
-        drop.instruction(format!("call void @tz.free(ptr {dead})"));
+        emit_free_node_or_batch(drop, &dead, batch, sized_class);
         drop.instruction(format!("store ptr {spilled_child}, ptr {cur_slot}"));
         drop.jump(loop_lbl);
     }
@@ -2811,13 +2912,14 @@ impl FunctionEmitter<'_, '_> {
             return false;
         }
         let cfg = self.analyze_scrutinee_cfg(&candidates);
+        let sized_class = small_node_class(ty, self.module, self.globals);
         match cfg.loaded_values.get(value).copied() {
             Some(SlotState::Null) => true,
             Some(SlotState::EmptyShell {
                 guaranteed_nonnull: true,
                 ..
             }) => {
-                self.instruction(format!("call void @tz.free(ptr {value})"));
+                emit_free_node_or_batch(self, value, None, sized_class);
                 true
             }
             Some(SlotState::EmptyShell {
@@ -2829,7 +2931,7 @@ impl FunctionEmitter<'_, '_> {
                 let done_lbl = self.label();
                 self.branch(&nonnull, &free_lbl, &done_lbl);
                 self.begin(&free_lbl);
-                self.instruction(format!("call void @tz.free(ptr {value})"));
+                emit_free_node_or_batch(self, value, None, sized_class);
                 self.jump(&done_lbl);
                 self.begin(&done_lbl);
                 true
@@ -2865,7 +2967,7 @@ impl FunctionEmitter<'_, '_> {
                     let loaded = self.value(format!("load {}, ptr {ptr}", self.ty(&leaf.ty)));
                     self.drop_value(&leaf.ty, &loaded);
                 }
-                self.instruction(format!("call void @tz.free(ptr {value})"));
+                emit_free_node_or_batch(self, value, None, sized_class);
                 true
             }
             _ => false,
