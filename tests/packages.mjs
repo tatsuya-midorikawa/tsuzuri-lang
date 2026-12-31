@@ -635,6 +635,54 @@ try {
   assert.deepEqual(guiErrors.map(error => [error.code, error.kind]), [["E1036", "capability_denied"]], guiDenied.stderr);
   assert.ok(guiErrors[0].path.endsWith("Window.tz"), guiErrors[0].path);
   console.log("Packages: @cfg in a library with [sources] and in its .tzlib, check --target for every operating system, native/WASM O0/O3, fmt and audit over every branch (W1010, E1036)");
+
+  // E44: `.tzmod` precompiled target sidecar output and consumer builds (explicit & auto-detected).
+  const modLib = join(directory, "tzmod", "math");
+  writeFiles(modLib, {
+    "Tsuzuri.toml": `[package]\nname = "math-kit"\nversion = "1.0.0"\n`,
+    "Ops.tz": `def scale :: i64 -> i64 -> i64 = \\a b -> a * b + 2\n`,
+  });
+  const modArchive = join(directory, "tzmod", "math-kit.tzlib");
+  const modO0 = join(directory, "tzmod", "math-kit-o0.tzmod");
+  const modO3Thin = join(directory, "tzmod", "math-kit-o3.tzmod");
+  cli(["build", modLib, "--emit", "tzlib", "-o", modArchive]);
+  cli(["build", modLib, "--emit", "tzmod", "-O0", "-o", modO0]);
+  cli(["build", modArchive, "--emit", "tzmod", "-O3", "--lto", "thin", "-o", modO3Thin]);
+  assert.ok(readFileSync(modO0).subarray(0, 8).equals(Buffer.from("TZMOD\0\0\x01", "binary")));
+  assert.ok(readFileSync(modO3Thin).subarray(0, 8).equals(Buffer.from("TZMOD\0\0\x01", "binary")));
+
+  const modAppExplicit = join(directory, "tzmod", "app-explicit");
+  writeFiles(modAppExplicit, {
+    "Tsuzuri.toml": `[package]\nname = "app-explicit"\nversion = "0.1.0"\n[dependencies]\nmath-kit = { path = "vendor/math-kit.tzlib", tzmod = "vendor/math-kit.tzmod" }\n`,
+    "Main.tz": `def main :: unit -> i32 = \\() ->\n    IO.puts (str (MathKit::Ops.scale 4 10))\n    0\n`,
+  });
+  mkdirSync(join(modAppExplicit, "vendor"), { recursive: true });
+  writeFileSync(join(modAppExplicit, "vendor", "math-kit.tzlib"), readFileSync(modArchive));
+  writeFileSync(join(modAppExplicit, "vendor", "math-kit.tzmod"), readFileSync(modO0));
+  const explicitBin = join(directory, "tzmod", `explicit${exe}`);
+  cli(["build", modAppExplicit, "-O0", "--no-cache", "-o", explicitBin]);
+  assert.equal(run(explicitBin, []).stdout, "42\n");
+
+  const modAppAuto = join(directory, "tzmod", "app-auto");
+  writeFiles(modAppAuto, {
+    "Tsuzuri.toml": `[package]\nname = "app-auto"\nversion = "0.1.0"\n[dependencies]\nmath-kit = { path = "vendor/math-kit.tzlib" }\n`,
+    "Main.tz": `def main :: unit -> i32 = \\() ->\n    IO.puts (str (MathKit::Ops.scale 4 10))\n    0\n`,
+  });
+  mkdirSync(join(modAppAuto, "vendor"), { recursive: true });
+  writeFileSync(join(modAppAuto, "vendor", "math-kit.tzlib"), readFileSync(modArchive));
+  writeFileSync(join(modAppAuto, "vendor", "math-kit.tzmod"), readFileSync(modO3Thin));
+  const autoBin = join(directory, "tzmod", `auto${exe}`);
+  cli(["build", modAppAuto, "-O3", "--lto", "thin", "--no-cache", "-o", autoBin]);
+  assert.equal(run(autoBin, []).stdout, "42\n");
+
+  // Corrupt `.tzmod` sidecar is rejected with E2007.
+  const brokenBytes = Buffer.from(readFileSync(modO3Thin));
+  brokenBytes[brokenBytes.length - 1] ^= 0x01;
+  writeFileSync(join(modAppAuto, "vendor", "math-kit.tzmod"), brokenBytes);
+  const brokenResult = cli(["build", modAppAuto, "-O3", "--lto", "thin", "-o", autoBin], false);
+  assert.notEqual(brokenResult.status, 0);
+  assert.match(brokenResult.stderr, /E2007/);
+  console.log("Packages: --emit tzmod (-O0 and -O3 --lto thin), explicit & adjacent sidecar builds under --no-cache, and E2007 corruption rejection");
 } finally {
   rmSync(directory, { recursive: true, force: true });
 }

@@ -617,6 +617,9 @@ pub struct Dependency {
     /// writes the dependency's modules in place of the dependency's default namespace.
     pub namespace: Option<String>,
     pub source: DependencySource,
+    /// Optional precompiled target module sidecar (`tzmod = "vendor/foo.tzmod"`, E44) on a local
+    /// `.tzlib` path dependency, relative to the declaring package root.
+    pub tzmod: Option<PathBuf>,
     /// The entry, from its key through its closing `}`.
     pub span: Span,
     /// `native = true`: the root package lets this dependency's `[native]` link inputs into the build.
@@ -1660,19 +1663,19 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                     package = Some(name);
                     (form, form_span) = cursor.key()?;
                 }
-                let (source, native, options) = match form.as_str() {
+                let (source, tzmod, native, options) = match form.as_str() {
                     "path" => cursor.path_dependency()?,
                     "git" => {
                         let (source, options) = cursor.git_dependency()?;
-                        (source, false, options)
+                        (source, None, false, options)
                     }
                     "version" => {
                         let (source, options) = cursor.registry_dependency()?;
-                        (source, false, options)
+                        (source, None, false, options)
                     }
                     "tzlib" => {
                         let (source, options) = cursor.tzlib_dependency()?;
-                        (source, false, options)
+                        (source, None, false, options)
                     }
                     "rev" | "branch" | "tag" => {
                         return Err(Diagnostic::of(
@@ -1703,6 +1706,7 @@ pub fn parse_manifest(source: &str, source_id: usize) -> Result<Manifest, Diagno
                             package: package.unwrap_or(key),
                             namespace: options.namespace,
                             source,
+                            tzmod,
                             span: cursor.since(key_span.start),
                             native,
                             trusted: options.trusted,
@@ -2681,26 +2685,32 @@ impl<'a> Line<'a> {
         Ok(text.replace("::", "."))
     }
 
-    /// The rest of `{ path = "...", native = true, trusted = true, namespace = "...", capabilities = [...] }` after `path`, through `}`.
+    /// The rest of `{ path = "...", tzmod = "...", native = true, trusted = true, namespace = "...", capabilities = [...] }` after `path`, through `}`.
     fn path_dependency(
         &mut self,
-    ) -> Result<(DependencySource, bool, DependencyOptions), Diagnostic> {
+    ) -> Result<(DependencySource, Option<PathBuf>, bool, DependencyOptions), Diagnostic> {
         const KEYS: &str = "only the path, native, trusted, namespace, and capabilities keys are supported in a dependency";
+        const TZLIB_KEYS: &str = "only the path, tzmod, native, trusted, namespace, and capabilities keys are supported in a dependency";
+        let is_invalid_relative = |value: &str| {
+            let rooted = Path::new(value).has_root()
+                || matches!(
+                    Path::new(value).components().next(),
+                    Some(Component::Prefix(_))
+                );
+            value.is_empty() || value.contains('\0') || rooted
+        };
         self.expect("=")?;
         let (path, path_span) = self.string()?;
         // Windows treats `/dir` and `C:dir` as non-absolute, but both escape the package root.
-        let rooted = Path::new(&path).has_root()
-            || matches!(
-                Path::new(&path).components().next(),
-                Some(Component::Prefix(_))
-            );
-        if path.is_empty() || path.contains('\0') || rooted {
+        if is_invalid_relative(&path) {
             return Err(Diagnostic::of(
                 DiagnosticKind::InvalidDependencyPath,
                 "dependency path must be a nonempty relative path",
                 path_span,
             ));
         }
+        let path_is_tzlib = crate::tzlib::has_extension(Path::new(&path));
+        let mut tzmod: Option<PathBuf> = None;
         let mut native: Option<bool> = None;
         let mut trusted: Option<bool> = None;
         let mut namespace: Option<String> = None;
@@ -2708,6 +2718,39 @@ impl<'a> Line<'a> {
         while capabilities.is_none() && self.take(",") {
             let (key, key_span) = self.key()?;
             match key.as_str() {
+                "tzmod" => {
+                    if tzmod.is_some() {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::DuplicateManifestKey,
+                            "duplicate key 'tzmod' in a dependency",
+                            key_span,
+                        ));
+                    }
+                    self.expect("=")?;
+                    let (tzmod_path, tzmod_span) = self.string()?;
+                    if !path_is_tzlib {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidTzlibDependency,
+                            "tzmod can only be specified for a .tzlib path dependency",
+                            key_span,
+                        ));
+                    }
+                    if is_invalid_relative(&tzmod_path) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidDependencyPath,
+                            "tzmod path must be a nonempty relative path",
+                            tzmod_span,
+                        ));
+                    }
+                    if !crate::tzmod::has_extension(Path::new(&tzmod_path)) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::InvalidTzlibDependency,
+                            "tzmod path must end with '.tzmod'",
+                            tzmod_span,
+                        ));
+                    }
+                    tzmod = Some(PathBuf::from(tzmod_path));
+                }
                 "namespace" => {
                     if namespace.is_some() {
                         return Err(Diagnostic::of(
@@ -2757,7 +2800,7 @@ impl<'a> Line<'a> {
                 _ => {
                     return Err(Diagnostic::of(
                         DiagnosticKind::UnknownManifestKey,
-                        KEYS,
+                        if path_is_tzlib { TZLIB_KEYS } else { KEYS },
                         key_span,
                     ));
                 }
@@ -2766,6 +2809,7 @@ impl<'a> Line<'a> {
         self.expect("}")?;
         Ok((
             DependencySource::Path(path.into()),
+            tzmod,
             native.unwrap_or(false),
             DependencyOptions {
                 trusted: trusted.unwrap_or(false),

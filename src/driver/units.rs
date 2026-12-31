@@ -6,7 +6,7 @@
 //! the files, on this thread's workers) and the wait for Clang as `tool.<clang>`. A worker never touches the
 //! timings, so the phases are wall-clock time and do not overlap.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -147,14 +147,26 @@ pub(crate) struct ThinSplit<'a> {
 
 /// The options of the split of a build: the units of the fast backend keep their tail marks, and the units of
 /// `thin` are those of a ThinLTO link.
-fn split_options(is_fast: bool, thin: Option<ThinSplit<'_>>) -> SplitOptions<'_> {
+fn split_options<'a>(
+    is_fast: bool,
+    thin: Option<ThinSplit<'a>>,
+    dedicated_modules: Option<&'a std::collections::BTreeSet<String>>,
+) -> SplitOptions<'a> {
+    // E44 + PB58: keep `follow_users` off when seeding `.tzmod` units so that small helpers
+    // stay out of `m.<module>` units regardless of what other modules in the consumer call.
+    let follow_users = if dedicated_modules.is_some() {
+        None
+    } else {
+        thin.map(|thin| thin.libraries)
+    };
     SplitOptions {
         mark_tail: is_fast,
         max_module_buckets: thin.map(|thin| thin.buckets.0),
         generic_buckets: thin.map(|thin| thin.buckets.1),
         promote_dominant_modules: thin.is_some(),
         literal_structs: thin.is_some(),
-        follow_users: thin.map(|thin| thin.libraries),
+        follow_users,
+        dedicated_modules,
     }
 }
 
@@ -195,8 +207,11 @@ pub(crate) enum CompileBackend<'a> {
         /// `-x ir -Wno-override-module -O0 ...`: everything but `-c` and the inputs.
         args: Vec<OsString>,
         hint: String,
-        /// The identity of the Clang when the unit cache is enabled.
+        /// The identity of the Clang (used for both `<cache>/units/` keys and `.tzmod` seed keys).
         identity: Option<&'a ToolIdentity>,
+        /// Whether reads and writes against `<cache>/units/` are enabled (`--no-cache` disables
+        /// disk cache while still allowing `.tzmod` sidecar seeding via `identity`).
+        cache_enabled: bool,
         /// Active PGO profile when compiling `--lto thin` units with `--profile-generate`/`--profile-use` (PR19).
         profile: Option<&'a super::profile::PreparedProfile>,
     },
@@ -206,6 +221,68 @@ pub(crate) enum CompileBackend<'a> {
         wasm_multivalue: Option<bool>,
         cache_enabled: bool,
     },
+}
+
+/// Precompiled codegen units loaded from `.tzmod` sidecar archives (E44).
+#[derive(Clone, Copy)]
+pub(crate) struct UnitSeeds<'a> {
+    /// Module names (without `m.`) kept in dedicated `m.<module>` units even under ThinLTO.
+    pub dedicated_modules: &'a BTreeSet<String>,
+    /// Verified `.tzmod` archives whose target matches this build.
+    pub archives: &'a [crate::tzmod::TzmodArchive],
+}
+
+impl CompileBackend<'_> {
+    pub(crate) fn kind(&self) -> crate::tzmod::BackendKind {
+        match self {
+            Self::Fast { .. } => crate::tzmod::BackendKind::FastObject,
+            Self::Clang { args, .. } if args.iter().any(|arg| arg == "-flto=thin") => {
+                crate::tzmod::BackendKind::ClangThinLtoBitcode
+            }
+            Self::Clang { .. } => crate::tzmod::BackendKind::ClangObject,
+        }
+    }
+
+    pub(crate) fn cache_prefix(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Clang {
+                args,
+                identity,
+                profile,
+                ..
+            } => identity
+                .and_then(|id| cache::unit_key_prefix(args, id, profile.map(|p| p.cache_field()))),
+            Self::Fast {
+                platform,
+                wasm_multivalue,
+                ..
+            } => cache::fast_unit_key_prefix(*platform, *wasm_multivalue),
+        }
+    }
+
+    pub(crate) fn portable_prefix(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Clang {
+                args,
+                identity,
+                profile,
+                ..
+            } => identity.and_then(|id| {
+                cache::portable_unit_key_prefix(args, id, profile.map(|p| p.cache_field()))
+            }),
+            Self::Fast {
+                platform,
+                wasm_multivalue,
+                ..
+            } => cache::portable_fast_unit_key_prefix(*platform, *wasm_multivalue),
+        }
+    }
+
+    fn cache_enabled(&self) -> bool {
+        match self {
+            Self::Clang { cache_enabled, .. } | Self::Fast { cache_enabled, .. } => *cache_enabled,
+        }
+    }
 }
 
 pub(crate) fn jobs() -> usize {
@@ -336,14 +413,16 @@ fn object_name(index: usize) -> String {
     format!("u{index:05}.o")
 }
 
-/// What the unit cache says about one unit.
+/// What the unit cache or `.tzmod` seed says about one unit.
 #[derive(Default)]
 struct Lookup {
     key: Option<String>,
-    /// The cached object, until it is written for the linker.
+    /// The cached or seeded object, until it is written for the linker.
     object: Option<Vec<u8>>,
-    /// The unit is in the cache and its object is written for the linker.
+    /// The unit is in the cache or `.tzmod` seed and its object is written for the linker.
     hit: bool,
+    /// The object bytes came directly from a `.tzmod` sidecar (not `<cache>/units/`).
+    from_seed: bool,
     /// The metadata of the entry when its time of use is to be written.
     touch: Option<serde_json::Value>,
     /// The cache holds the object of the unit: it was read from there, or this build stored it.
@@ -446,6 +525,9 @@ pub(crate) struct Built {
     /// The same objects where the unit cache keeps them (`<cache>/units/<key>/artifact`), when it holds every one
     /// at the end of the build: files that outlive the build, which a macOS debug map can name (PB23).
     pub cached: Option<Vec<PathBuf>>,
+    /// Number of units satisfied directly from `.tzmod` sidecar archives without invoking Clang or
+    /// the fast backend (E44).
+    pub seeded_hits: usize,
 }
 
 /// `program` as a child that starts in another directory finds it. A name with a directory part (`./clang`,
@@ -478,30 +560,36 @@ pub(crate) fn build_with_backend(
         None,
         reachability,
         None,
+        None,
         messages,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_sections_with_backend(
     sections: &[&str],
     modules: &[&str],
     parent_directory: &Path,
     backend: CompileBackend<'_>,
     thin: Option<ThinSplit<'_>>,
+    seeds: Option<UnitSeeds<'_>>,
     slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
     let is_fast = matches!(backend, CompileBackend::Fast { .. });
     let split_time = crate::timings::Phase::start("split");
+    let dedicated_modules = seeds
+        .map(|s| s.dedicated_modules)
+        .filter(|set| !set.is_empty());
     let units = match crate::llvm::split::split_sections(
         &crate::llvm::split::SplitSections { sections, modules },
-        split_options(is_fast, thin),
+        split_options(is_fast, thin, dedicated_modules),
     ) {
         Ok(units) => units,
         Err(_) => return Ok(None),
     };
     drop(split_time);
-    compile_split_units(units, parent_directory, backend, slots, messages)
+    compile_split_units(units, parent_directory, backend, seeds, slots, messages)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -512,6 +600,7 @@ pub(crate) fn build_with_options(
     backend: CompileBackend<'_>,
     thin: Option<ThinSplit<'_>>,
     reachability: Option<&BTreeMap<String, u8>>,
+    seeds: Option<UnitSeeds<'_>>,
     slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
@@ -523,24 +612,89 @@ pub(crate) fn build_with_options(
         ir: &stripped,
         modules,
     };
-    let mut units =
-        match split_with_reachability(&split_input, split_options(is_fast, thin), reachability) {
-            Ok(units) => units,
-            Err(_) => return Ok(None),
-        };
+    let dedicated_modules = seeds
+        .map(|s| s.dedicated_modules)
+        .filter(|set| !set.is_empty());
+    let mut units = match split_with_reachability(
+        &split_input,
+        split_options(is_fast, thin, dedicated_modules),
+        reachability,
+    ) {
+        Ok(units) => units,
+        Err(_) => return Ok(None),
+    };
     if had_coff_comdats && !is_fast {
         for unit in &mut units {
             unit.text = crate::llvm::with_coff_comdats(&unit.text);
         }
     }
     drop(split_time);
-    compile_split_units(units, parent_directory, backend, slots, messages)
+    compile_split_units(units, parent_directory, backend, seeds, slots, messages)
+}
+
+/// One compiled codegen unit prepared for `.tzmod` packaging (E44).
+pub(crate) struct CompiledTzmodUnit {
+    pub unit: Unit,
+    pub unit_key: [u8; 32],
+    pub bytes: Vec<u8>,
+}
+
+/// Output of [`compile_units_for_tzmod`]: the shared prefix and each compiled unit.
+pub(crate) struct CompiledTzmod {
+    pub unit_key_prefix: [u8; 32],
+    pub units: Vec<CompiledTzmodUnit>,
+}
+
+/// Compiles pre-split `units` for `--emit tzmod` (E44), returning the `unit_key_prefix` and each
+/// unit paired with its 32-byte `unit_key` and compiled object/bitcode bytes.
+pub(crate) fn compile_units_for_tzmod(
+    units: Vec<Unit>,
+    parent_directory: &Path,
+    backend: CompileBackend<'_>,
+    messages: &mut Vec<String>,
+) -> Result<Option<CompiledTzmod>, Diagnostic> {
+    let Some(unit_key_prefix) = backend.portable_prefix() else {
+        return Err(driver_error_of(
+            DiagnosticKind::ExternalToolFailed,
+            "cannot determine codegen unit key prefix for .tzmod output",
+        ));
+    };
+    let keys: Vec<[u8; 32]> = units
+        .iter()
+        .map(|unit| cache::unit_key_bytes(&unit_key_prefix, &unit.text, &unit.reachability))
+        .collect();
+    let Some(built) = compile_split_units(
+        units.clone(),
+        parent_directory,
+        backend,
+        None,
+        None,
+        messages,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut results = Vec::with_capacity(units.len());
+    for ((unit, unit_key), path) in units.into_iter().zip(keys).zip(built.objects) {
+        let bytes = fs::read(&path)
+            .map_err(|error| io_error("read compiled unit for .tzmod", &path, error))?;
+        results.push(CompiledTzmodUnit {
+            unit,
+            unit_key,
+            bytes,
+        });
+    }
+    Ok(Some(CompiledTzmod {
+        unit_key_prefix,
+        units: results,
+    }))
 }
 
 fn compile_split_units(
     units: Vec<Unit>,
     parent_directory: &Path,
     backend: CompileBackend<'_>,
+    seeds: Option<UnitSeeds<'_>>,
     slots: Option<&SlotPool>,
     messages: &mut Vec<String>,
 ) -> Result<Option<Built>, Diagnostic> {
@@ -557,42 +711,65 @@ fn compile_split_units(
         CompileBackend::Clang { profile, .. } => *profile,
         CompileBackend::Fast { .. } => None,
     };
-    let prefix_opt = match &backend {
-        CompileBackend::Clang {
-            args,
-            identity,
-            profile,
-            ..
-        } => identity
-            .and_then(|id| cache::unit_key_prefix(args, id, profile.map(|p| p.cache_field()))),
-        CompileBackend::Fast {
-            platform,
-            wasm_multivalue,
-            cache_enabled,
-        } => (*cache_enabled)
-            .then(|| cache::fast_unit_key_prefix(*platform, *wasm_multivalue))
-            .flatten(),
-    };
-    let cache = prefix_opt.and_then(|prefix| {
-        let root = cache::default_root()?;
-        match BuildCache::open(&root).and_then(|_| BuildCache::open(&root.join("units"))) {
-            Ok(unit_cache) => Some((unit_cache.for_units(), prefix)),
-            Err(error) => {
-                messages.push(format!("unit cache disabled: {error}"));
-                None
+    let cache_prefix_opt = backend.cache_prefix();
+    let portable_prefix_opt = backend.portable_prefix();
+    let backend_kind = backend.kind();
+    let mut seed_map: BTreeMap<[u8; 32], &[u8]> = BTreeMap::new();
+    if let (Some(prefix), Some(seeds)) = (portable_prefix_opt, seeds) {
+        for archive in seeds.archives {
+            if archive.header.unit_key_prefix == prefix
+                && archive.header.backend_kind == backend_kind
+            {
+                for unit in &archive.units {
+                    seed_map
+                        .entry(unit.unit_key)
+                        .or_insert(unit.bytes.as_slice());
+                }
             }
         }
-    });
+    }
+    let cache = if backend.cache_enabled() {
+        cache_prefix_opt.and_then(|prefix| {
+            let root = cache::default_root()?;
+            match BuildCache::open(&root).and_then(|_| BuildCache::open(&root.join("units"))) {
+                Ok(unit_cache) => Some((unit_cache.for_units(), prefix)),
+                Err(error) => {
+                    messages.push(format!("unit cache disabled: {error}"));
+                    None
+                }
+            }
+        })
+    } else {
+        None
+    };
 
     // The keys and the cache reads come first and the files are written after them: on macOS the opens of a process
     // are an order of magnitude slower while its other threads create files, so reading and writing in one pass cost
     // more than compiling the units.
     let indices: Vec<usize> = (0..units.len()).collect();
     let mut lookups = parallel(&indices, |&index| {
+        if let Some(portable_prefix) = portable_prefix_opt
+            && !seed_map.is_empty()
+        {
+            let seed_key = cache::unit_key_bytes(
+                &portable_prefix,
+                &units[index].text,
+                &units[index].reachability,
+            );
+            if let Some(&seeded) = seed_map.get(&seed_key) {
+                return Lookup {
+                    object: Some(seeded.to_vec()),
+                    from_seed: true,
+                    ..Lookup::default()
+                };
+            }
+        }
         let Some((unit_cache, prefix)) = &cache else {
             return Lookup::default();
         };
-        let key = cache::unit_key(prefix, &units[index].text, &units[index].reachability);
+        let key_bytes =
+            cache::unit_key_bytes(prefix, &units[index].text, &units[index].reachability);
+        let key = cache::hex_digest(&key_bytes);
         match unit_cache.read(&key) {
             Ok(Some((mut artifact, due))) if artifact.files.len() == 1 => Lookup {
                 object: artifact.files.remove("artifact").map(|file| file.bytes),
@@ -623,11 +800,19 @@ fn compile_split_units(
             lookups[index].object.as_deref().unwrap_or_default(),
         )
     });
+    let mut seeded_hits = 0usize;
     for (index, result) in hits.into_iter().zip(restored) {
         let lookup = &mut lookups[index];
         lookup.object = None;
         match result {
-            Ok(()) => (lookup.hit, lookup.kept) = (true, true),
+            Ok(()) => {
+                lookup.hit = true;
+                if lookup.from_seed {
+                    seeded_hits += 1;
+                } else {
+                    lookup.kept = true;
+                }
+            }
             Err(error) => {
                 lookup.touch = None;
                 lookup.message = Some(format!("unit cache read failed; rebuilding: {error}"));
@@ -889,6 +1074,7 @@ fn compile_split_units(
         objects,
         localize,
         cached,
+        seeded_hits,
     }))
 }
 
@@ -1377,5 +1563,93 @@ mod tests {
         let mut unix = String::new();
         push_response_path(&mut unix, Path::new(r#"dir\sub"q.o"#), false);
         assert_eq!(unix, "\"dir\\\\sub\\\"q.o\"\n");
+    }
+
+    #[test]
+    fn tzmod_seed_reuses_unit_bytes_without_invoking_clang_even_with_cache_disabled() {
+        let temp = crate::driver::TemporaryDirectory::new(&env::temp_dir()).unwrap();
+        let identity = ToolIdentity::new(vec![("clang", b"fake-clang".to_vec())], None);
+        let args = vec![OsString::from("-O0")];
+        let prefix = cache::portable_unit_key_prefix(&args, &identity, None).unwrap();
+        let unit = Unit {
+            name: "m.Demo.Math".to_owned(),
+            text: "source_filename = \"tsuzuri\"\ndefine i64 @tz.fn.Demo.Math.id(i64 %x) { ret i64 %x }\n"
+                .to_owned(),
+            localize: Vec::new(),
+            reachability: Vec::new(),
+        };
+        let unit_key = cache::unit_key_bytes(&prefix, &unit.text, &unit.reachability);
+        let expected_bytes = b"SEEDED_OBJECT_BYTES".to_vec();
+        let archive = crate::tzmod::TzmodArchive {
+            header: crate::tzmod::TzmodHeader {
+                content_sha256: [0x11; 32],
+                api_sha256: [0; 32],
+                unit_key_prefix: prefix,
+                target: "aarch64-apple-darwin".to_owned(),
+                backend_kind: crate::tzmod::BackendKind::ClangObject,
+                opt_level: 0,
+                program_flags: 0,
+                runtime_symbols: Vec::new(),
+            },
+            units: vec![crate::tzmod::TzmodUnit {
+                name: unit.name.clone(),
+                package_owned: true,
+                unit_key,
+                bytes: expected_bytes.clone(),
+            }],
+        };
+        let dedicated = BTreeSet::from(["Demo.Math".to_owned()]);
+        let archives = [archive];
+        let seeds = UnitSeeds {
+            dedicated_modules: &dedicated,
+            archives: &archives,
+        };
+        let mut messages = Vec::new();
+        // Point clang at a non-existent binary: success proves Clang was never spawned.
+        let built = compile_split_units(
+            vec![unit.clone()],
+            &temp.path,
+            CompileBackend::Clang {
+                clang: OsString::from("/nonexistent/tsuzuri-must-not-run-clang"),
+                args: args.clone(),
+                hint: "test".to_owned(),
+                identity: Some(&identity),
+                cache_enabled: false,
+                profile: None,
+            },
+            Some(seeds),
+            None,
+            &mut messages,
+        )
+        .unwrap()
+        .expect("seeded build must succeed");
+        assert_eq!(built.seeded_hits, 1);
+        assert_eq!(built.objects.len(), 1);
+        assert_eq!(fs::read(&built.objects[0]).unwrap(), expected_bytes);
+
+        // Changing `unit_key_prefix` prevents a seed hit and attempts to spawn Clang (which fails).
+        let mut mismatched = archives[0].clone();
+        mismatched.header.unit_key_prefix[0] ^= 0xff;
+        let mismatched_archives = [mismatched];
+        let mismatched_seeds = UnitSeeds {
+            dedicated_modules: &dedicated,
+            archives: &mismatched_archives,
+        };
+        let err = compile_split_units(
+            vec![unit],
+            &temp.path,
+            CompileBackend::Clang {
+                clang: OsString::from("/nonexistent/tsuzuri-must-not-run-clang"),
+                args,
+                hint: "test".to_owned(),
+                identity: Some(&identity),
+                cache_enabled: false,
+                profile: None,
+            },
+            Some(mismatched_seeds),
+            None,
+            &mut messages,
+        );
+        assert!(err.is_err(), "prefix mismatch must fall back to Clang");
     }
 }

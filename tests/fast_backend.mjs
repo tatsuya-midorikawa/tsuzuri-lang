@@ -267,7 +267,7 @@ function checks(compilerArgument) {
       rejects([...fast, "--target", "wasm64"], `${native} wasm64`);
       rejects([...fast, "--target", "x86_64-pc-windows-msvc"], `${native} --target x86_64-pc-windows-msvc`);
       for (const emit of ["llvm", "header", "wgsl", "wgsl-relaxed", "spirv", "spirv-relaxed", "shared", "bitcode"]) {
-        rejects([...fast, "--emit", emit], `--backend fast produces only exe and object outputs; use --backend llvm for --emit ${emit}`);
+        rejects([...fast, "--emit", emit], `--backend fast produces only exe, object, and tzmod outputs; use --backend llvm for --emit ${emit}`);
       }
       // A combination that the LLVM backend rejects too is reported as it does: `--backend llvm` is no way out of it.
       rejects([...fast, "--emit", "bindings-js"], "'--emit bindings-js' requires '--target wasm32'");
@@ -276,7 +276,7 @@ function checks(compilerArgument) {
       // wasm32 modules and objects are translated too (D13); what changes the code or the link beyond that is refused.
       const wasm = [...fast, "--target", "wasm32"];
       const wasmOption = (option) => `--backend fast does not support ${option} for wasm32; remove it or use --backend llvm`;
-      rejects([...wasm, "--emit", "llvm"], "--backend fast produces only wasm and object outputs for wasm32; use --backend llvm for --emit llvm");
+      rejects([...wasm, "--emit", "llvm"], "--backend fast produces only wasm, object, and tzmod outputs for wasm32; use --backend llvm for --emit llvm");
       rejects([...wasm, "--wasm-feature", "simd128"], wasmOption("--wasm-feature simd128"));
       rejects([...wasm, "--wasm-feature", "threads"], wasmOption("--wasm-feature threads"));
       rejects([...wasm, "--wasm-host", "wasi"], wasmOption("--wasm-host"));

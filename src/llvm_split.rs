@@ -122,6 +122,10 @@ pub struct SplitOptions<'a> {
     /// then defined where its users are when they are all in one unit, as a generated function is, if those
     /// users are functions of the other modules (the program) or functions that follow them.
     pub follow_users: Option<&'a [&'a str]>,
+    /// Modules (without the `m.` prefix) that must always receive dedicated `m.<module>` units
+    /// even when `max_module_buckets` is set (E44 `.tzmod` sidecar seeding). When `None` or empty,
+    /// splitting is byte-identical to builds without `.tzmod`.
+    pub dedicated_modules: Option<&'a BTreeSet<String>>,
 }
 
 /// The most IR text of a function that follows its users (`SplitOptions::follow_users`): about the 100
@@ -1374,6 +1378,7 @@ fn place<'a>(
     module_buckets: Option<u64>,
     generic_buckets: u64,
     promote_dominant_modules: bool,
+    dedicated_modules: Option<&BTreeSet<String>>,
 ) -> Vec<Home<'a>> {
     let count = parsed.functions.len();
     let by_name = |id: usize| {
@@ -1395,8 +1400,10 @@ fn place<'a>(
     let mut homes: Vec<Home<'a>> = (0..count)
         .map(|id| match owners[id] {
             Some(module) => {
-                let dedicated = promote_dominant_modules
-                    && module_bytes.get(module).copied().unwrap_or(0) >= DEDICATED_MODULE_MIN_BYTES;
+                let dedicated = dedicated_modules.is_some_and(|set| set.contains(module))
+                    || (promote_dominant_modules
+                        && module_bytes.get(module).copied().unwrap_or(0)
+                            >= DEDICATED_MODULE_MIN_BYTES);
                 match module_buckets {
                     Some(limit) if !dedicated => {
                         Home::ModuleBucket(bucket_mod(module, limit.max(1)))
@@ -1517,12 +1524,16 @@ fn place_entries<'a>(parsed: &Parsed<'a>, owners: &[Option<&'a str>], homes: &mu
 fn plan<'a>(
     parsed: &Parsed<'a>,
     modules: &FastSet<&str>,
-    module_buckets: Option<u64>,
-    generic_buckets: u64,
-    promote_dominant_modules: bool,
+    options: SplitOptions<'_>,
     reachability: Option<&BTreeMap<String, u8>>,
     libraries: Option<&FastSet<&str>>,
 ) -> Result<Plan<'a>, SplitError> {
+    let module_buckets = options
+        .max_module_buckets
+        .filter(|&limit| (modules.len() as u64) > limit);
+    let generic_buckets = options.generic_buckets.map_or(BUCKETS, |n| n.max(1));
+    let promote_dominant_modules = options.promote_dominant_modules;
+    let dedicated_modules = options.dedicated_modules;
     let count = parsed.functions.len();
     let mut owners = Vec::with_capacity(count);
     let mut unstable = Vec::new();
@@ -1730,6 +1741,7 @@ fn plan<'a>(
         module_buckets,
         generic_buckets,
         promote_dominant_modules,
+        dedicated_modules,
     );
     Ok(Plan {
         renamed,
@@ -2430,6 +2442,68 @@ pub fn split_sections(
     split_parsed(parsed, input.modules, options, None)
 }
 
+/// Collects the strictly ascending list of external runtime helper symbols (such as `tz.rt.*`,
+/// `tz.alloc*`, `tz.trap*`, `tsuzuri_*`, `tzrt_*`) referenced by package-owned units (`E44`).
+/// Defined symbols inside package-owned units, LLVM intrinsics (`llvm.*`), and Tsuzuri module
+/// functions (`tz.fn.*`) are excluded.
+pub fn external_runtime_symbols(units: &[(&Unit, bool)]) -> Vec<String> {
+    let mut owned_defs = BTreeSet::<String>::new();
+    let mut external_refs = BTreeSet::<String>::new();
+    for &(unit, package_owned) in units {
+        if !package_owned {
+            continue;
+        }
+        for line in unit.text.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("define ") {
+                let mut first = None;
+                scan_global(trimmed, |token| {
+                    if first.is_none() && token.class == Class::Symbol {
+                        first = Some(token.name.to_owned());
+                    }
+                });
+                if let Some(name) = first {
+                    owned_defs.insert(name);
+                }
+            } else if trimmed.starts_with("declare ") {
+                let mut first = None;
+                scan_global(trimmed, |token| {
+                    if first.is_none() && token.class == Class::Symbol {
+                        first = Some(token.name.to_owned());
+                    }
+                });
+                if let Some(name) = first {
+                    external_refs.insert(name);
+                }
+            } else if trimmed.starts_with('@') {
+                let mut first = None;
+                scan_global(trimmed, |token| {
+                    if first.is_none() && token.class == Class::Symbol {
+                        first = Some((token.end, token.name.to_owned()));
+                    }
+                });
+                if let Some((end, name)) = first {
+                    let after = trimmed[end..].trim_start();
+                    if let Some(rhs) = after.strip_prefix('=') {
+                        let rhs = rhs.trim_start();
+                        if rhs.starts_with("external ") {
+                            external_refs.insert(name);
+                        } else {
+                            owned_defs.insert(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    external_refs
+        .into_iter()
+        .filter(|name| {
+            !owned_defs.contains(name) && !name.starts_with("llvm.") && !name.starts_with("tz.fn.")
+        })
+        .collect()
+}
+
 const MAX_LITERAL_TYPE_BYTES: usize = 64 * 1024;
 const MAX_TOTAL_LITERAL_TYPE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -2591,19 +2665,8 @@ fn split_parsed(
     let libraries: Option<FastSet<&str>> = options
         .follow_users
         .map(|names| names.iter().copied().collect());
-    let effective_buckets = options
-        .max_module_buckets
-        .filter(|&limit| (modules.len() as u64) > limit);
     let generic_buckets = options.generic_buckets.map_or(BUCKETS, |n| n.max(1));
-    let plan = plan(
-        &parsed,
-        &modules,
-        effective_buckets,
-        generic_buckets,
-        options.promote_dominant_modules,
-        reachability,
-        libraries.as_ref(),
-    )?;
+    let plan = plan(&parsed, &modules, options, reachability, libraries.as_ref())?;
     if options.literal_structs && !parsed.types.is_empty() {
         parsed.type_bodies = resolve_type_bodies(&parsed, &plan.canonical)?;
     }
@@ -2902,7 +2965,7 @@ entry:
         }
         let original = parse(ir).unwrap();
         let modules: FastSet<&str> = modules.iter().copied().collect();
-        let plan = plan(&original, &modules, None, BUCKETS, false, None, None).unwrap();
+        let plan = plan(&original, &modules, SplitOptions::default(), None, None).unwrap();
         let duplicates = (0..original.functions.len())
             .filter(|id| plan.canonical[*id] != *id)
             .count();
@@ -4561,9 +4624,7 @@ entry:
             let plan = plan(
                 &parsed,
                 &modules.iter().copied().collect(),
-                None,
-                BUCKETS,
-                false,
+                SplitOptions::default(),
                 None,
                 None,
             )
@@ -5281,6 +5342,82 @@ entry:
         assert!(
             matches!(err, SplitError::Unsupported { .. }),
             "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn dedicated_modules_keeps_listed_modules_out_of_thinlto_buckets() {
+        let ir = "\
+source_filename = \"tsuzuri\"
+define i64 @tz.fn.Dep.Calc.f() {
+entry:
+  ret i64 1
+}
+define i64 @tz.fn.App.A.f() {
+entry:
+  ret i64 2
+}
+define i64 @tz.fn.App.B.f() {
+entry:
+  ret i64 3
+}
+define i64 @tz.fn.App.C.f() {
+entry:
+  ret i64 4
+}
+";
+        let modules = ["Dep.Calc", "App.A", "App.B", "App.C"];
+        let base_opts = SplitOptions {
+            max_module_buckets: Some(2),
+            generic_buckets: Some(4),
+            promote_dominant_modules: true,
+            ..SplitOptions::default()
+        };
+        let empty = BTreeSet::new();
+        let baseline = split_with_options(
+            &SplitInput {
+                ir,
+                modules: &modules,
+            },
+            base_opts,
+        )
+        .unwrap();
+        let with_empty = split_with_options(
+            &SplitInput {
+                ir,
+                modules: &modules,
+            },
+            SplitOptions {
+                dedicated_modules: Some(&empty),
+                ..base_opts
+            },
+        )
+        .unwrap();
+        assert_eq!(baseline, with_empty);
+        assert!(
+            !baseline.iter().any(|u| u.name == "m.Dep.Calc"),
+            "baseline buckets small modules"
+        );
+
+        let dedicated = BTreeSet::from(["Dep.Calc".to_owned()]);
+        let with_dedicated = split_with_options(
+            &SplitInput {
+                ir,
+                modules: &modules,
+            },
+            SplitOptions {
+                dedicated_modules: Some(&dedicated),
+                ..base_opts
+            },
+        )
+        .unwrap();
+        assert!(
+            with_dedicated.iter().any(|u| u.name == "m.Dep.Calc"),
+            "dedicated module must stay m.Dep.Calc"
+        );
+        assert!(
+            with_dedicated.iter().any(|u| u.name.starts_with("b.")),
+            "other modules remain bucketed"
         );
     }
 }
