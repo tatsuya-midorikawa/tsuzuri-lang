@@ -2487,7 +2487,8 @@ impl FunctionEmitter<'_, '_> {
                 &slice_bindings,
                 tail_handoff,
             );
-            for (binding, _) in bindings {
+            let mut moved_heads_mask = 0u64;
+            for (binding, projection) in bindings {
                 if tail_handoff.is_some_and(|(id, _)| id == binding.id) {
                     continue;
                 }
@@ -2536,13 +2537,13 @@ impl FunctionEmitter<'_, '_> {
                     span: binding.span,
                 };
                 let promoted_payload_move = extra_payload_moves.contains(&binding.id);
-                if !lent
+                let moving_binding = !lent
                     && (self.last_uses.moves_binding(binding.span)
                         || promoted_payload_move
                         || (tail_handoff.is_some()
                             && !binding.ty.is_copy(&types)
-                            && !arm.borrowed.contains(&binding.id)))
-                {
+                            && !arm.borrowed.contains(&binding.id)));
+                if moving_binding {
                     if promoted_payload_move {
                         if let Some(owner) = extra_move_owner {
                             self.make_dynamic(owner);
@@ -2550,6 +2551,15 @@ impl FunctionEmitter<'_, '_> {
                         self.make_dynamic(local.id);
                     }
                     self.moving_bindings.insert(binding.id);
+                    if let Some((_, depth)) = tail_handoff
+                        && let Some((elem_idx, sub_steps)) =
+                            Self::list_elem_projection(projection, local.id, 0)
+                        && sub_steps.is_empty()
+                        && elem_idx < depth
+                        && elem_idx < 64
+                    {
+                        moved_heads_mask |= 1u64 << elem_idx;
+                    }
                 }
                 let taken = self.take_part(local.id, binding, &expression);
                 let value = (!taken).then(|| self.expression(&expression));
@@ -2588,7 +2598,7 @@ impl FunctionEmitter<'_, '_> {
                 let element = element.clone();
                 let head = self.value(format!("extractvalue %tz.list {value}, 0"));
                 let length = self.value(format!("extractvalue %tz.list {value}, 1"));
-                value = self.list_pop_front_n(&element, &head, &length, depth);
+                value = self.list_pop_front_n(&element, &head, &length, depth, moved_heads_mask);
                 self.borrowed_locals.remove(&binding.id);
                 self.frame_locals.remove(&binding.id);
                 self.bind_local(binding, &value);
@@ -2733,7 +2743,7 @@ impl FunctionEmitter<'_, '_> {
 
     /// Returns `Some(depth)` if `expr` is `ListTail^depth(Dereference^derefs(Local(subject)))`
     /// with `depth >= 1` (or `0` when `allow_zero` is true).
-    fn list_tail_chain(
+    pub(super) fn list_tail_chain(
         mut expr: &TypedExpr,
         subject: usize,
         derefs: usize,
@@ -2753,6 +2763,15 @@ impl FunctionEmitter<'_, '_> {
 
     /// Recognizes a projection rooted at element `idx` of a list subject (through `ListTail` +
     /// `Index` and optional inner `Field` / `UnionPayload` projections).
+    pub(super) fn list_direct_elem_index(
+        expr: &TypedExpr,
+        subject: usize,
+        derefs: usize,
+    ) -> Option<usize> {
+        Self::list_elem_projection(expr, subject, derefs)
+            .and_then(|(idx, sub_steps)| sub_steps.is_empty().then_some(idx))
+    }
+
     fn list_elem_projection(
         mut expr: &TypedExpr,
         subject: usize,

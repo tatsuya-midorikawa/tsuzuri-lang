@@ -4,8 +4,24 @@ pub(crate) fn staying_locals(body: &TypedExpr) -> BTreeSet<usize> {
     staying_locals_with(body, None, None)
 }
 
-/// Codegen-time staying locals (PM06 + PR27 + PR55 + PM37): also recognizes non-escaping closure
-/// arguments passed to synchronous higher-order builtins or eligible specialized functions
+/// PS21 / FP-E11: scopes recursive-escape checks to functions in the same strongly connected
+/// component (`components[callee] == caller_component`) so a recursive function calling an
+/// independent recursive helper in another SCC does not falsely mark local buffers or closures
+/// as escaping.
+#[derive(Clone, Copy)]
+pub(super) struct CycleScope<'a> {
+    pub(super) caller_component: usize,
+    pub(super) components: &'a [usize],
+}
+
+impl CycleScope<'_> {
+    fn in_cycle(self, callee_id: usize) -> bool {
+        self.components.get(callee_id).copied() == Some(self.caller_component)
+    }
+}
+
+/// Codegen-time staying locals (PM06 + PR27 + PR55 + PM37 + PS21): also recognizes non-escaping
+/// closure arguments passed to synchronous higher-order builtins or eligible specialized functions
 /// across direct calls, nested calls, and `|>` pipelines, propagates non-escape transitively
 /// into closures captured by non-escaping closures, and excludes closures passed to recursive
 /// calls in the same recursive cycle.
@@ -13,9 +29,9 @@ pub(super) fn staying_locals_in(
     body: &TypedExpr,
     module: &CheckedModule,
     eligible: &[BTreeSet<call_specialization::CallbackSlot>],
-    recursive_callees: Option<&[bool]>,
+    cycle: Option<CycleScope<'_>>,
 ) -> BTreeSet<usize> {
-    staying_locals_with(body, Some((module, eligible)), recursive_callees)
+    staying_locals_with(body, Some((module, eligible)), cycle)
 }
 
 /// Computes the per-function `(staying_locals_in, staying_array_locals)` sets for user modules
@@ -27,20 +43,18 @@ pub(crate) fn stack_escape_staying_sets(
         module,
         call_specialization::Limits::default(),
     );
-    let recursive = recursive_functions(module);
+    let (recursive, comp) = recursive_analysis(module);
     let mut sets = BTreeMap::new();
     for (id, function) in module.functions.iter().enumerate() {
         if function.origin.module != crate::check::ModuleOrigin::User {
             continue;
         }
-        let recursive_callees = recursive[id].then_some(recursive.as_slice());
-        let staying = staying_locals_in(
-            &function.body,
-            module,
-            &specializations.eligible,
-            recursive_callees,
-        );
-        let staying_arrays = staying_array_locals_in(&function.body, module, recursive_callees);
+        let cycle = recursive[id].then_some(CycleScope {
+            caller_component: comp[id],
+            components: comp.as_slice(),
+        });
+        let staying = staying_locals_in(&function.body, module, &specializations.eligible, cycle);
+        let staying_arrays = staying_array_locals_in(&function.body, module, cycle);
         sets.insert(id, (staying, staying_arrays));
     }
     sets
@@ -85,25 +99,23 @@ enum EscapeCtx {
     CaptureOf(usize),
 }
 
-fn is_recursive_callee(callee: &TypedExpr, recursive_callees: Option<&[bool]>) -> bool {
-    let Some(recursive) = recursive_callees else {
+fn is_recursive_callee(callee: &TypedExpr, cycle: Option<CycleScope<'_>>) -> bool {
+    let Some(cycle) = cycle else {
         return false;
     };
     match callee.kind {
-        TypedExprKind::Function(FunctionRef::User(id)) => {
-            recursive.get(id).copied().unwrap_or(false)
-        }
+        TypedExprKind::Function(FunctionRef::User(id)) => cycle.in_cycle(id),
         _ => false,
     }
 }
 
-fn is_recursive_pipe_target(rhs: &TypedExpr, recursive_callees: Option<&[bool]>) -> bool {
-    if is_recursive_callee(rhs, recursive_callees) {
+fn is_recursive_pipe_target(rhs: &TypedExpr, cycle: Option<CycleScope<'_>>) -> bool {
+    if is_recursive_callee(rhs, cycle) {
         return true;
     }
     matches!(
         &rhs.kind,
-        TypedExprKind::Call(callee, _) if is_recursive_callee(callee, recursive_callees)
+        TypedExprKind::Call(callee, _) if is_recursive_callee(callee, cycle)
     )
 }
 
@@ -128,7 +140,7 @@ fn staying_locals_with(
         &CheckedModule,
         &[BTreeSet<call_specialization::CallbackSlot>],
     )>,
-    recursive_callees: Option<&[bool]>,
+    cycle: Option<CycleScope<'_>>,
 ) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
@@ -145,7 +157,7 @@ fn staying_locals_with(
             if !matches!(argument.ty, Type::Function(..)) {
                 return false;
             }
-            if recursive_callees.is_some_and(|rec| rec.get(callee_id).copied().unwrap_or(false)) {
+            if cycle.is_some_and(|c| c.in_cycle(callee_id)) {
                 return false;
             }
             let function = &module.functions[callee_id];
@@ -189,8 +201,7 @@ fn staying_locals_with(
         if let Some((module, eligible)) = context
             && let Some(sat) = call_specialization::as_saturated_direct_call(expression, module)
         {
-            let recursive_call = recursive_callees
-                .is_some_and(|rec| rec.get(sat.function).copied().unwrap_or(false));
+            let recursive_call = cycle.is_some_and(|c| c.in_cycle(sat.function));
             for (step, &param_index) in sat.eval_order.iter().enumerate() {
                 let argument = sat.arguments[param_index];
                 if recursive_call && let Some(id) = direct_borrowed_local(argument) {
@@ -313,7 +324,7 @@ fn staying_locals_with(
                 pending.push((right, EscapeCtx::Inspected));
             }
             TypedExprKind::Binary(BinaryOp::Pipe, left, right) => {
-                if is_recursive_pipe_target(right, recursive_callees)
+                if is_recursive_pipe_target(right, cycle)
                     && let Some(id) = direct_borrowed_local(left)
                 {
                     escaping.insert(id);
@@ -322,7 +333,7 @@ fn staying_locals_with(
                 pending.push((right, EscapeCtx::Inspected));
             }
             TypedExprKind::Call(callee, arguments) => {
-                let recursive_call = is_recursive_callee(callee, recursive_callees);
+                let recursive_call = is_recursive_callee(callee, cycle);
                 pending.push((callee, EscapeCtx::Inspected));
                 for argument in arguments {
                     if recursive_call && let Some(id) = direct_borrowed_local(argument) {
@@ -363,7 +374,7 @@ pub(super) fn staying_array_locals(body: &TypedExpr, module: &CheckedModule) -> 
 pub(super) fn staying_array_locals_in(
     body: &TypedExpr,
     module: &CheckedModule,
-    recursive_callees: Option<&[bool]>,
+    cycle: Option<CycleScope<'_>>,
 ) -> BTreeSet<usize> {
     let mut candidates = BTreeSet::new();
     let mut escaping = BTreeSet::new();
@@ -429,7 +440,7 @@ pub(super) fn staying_array_locals_in(
             }
             TypedExprKind::Call(callee, arguments) => {
                 pending.push((callee, true));
-                let recursive_call = is_recursive_callee(callee, recursive_callees);
+                let recursive_call = is_recursive_callee(callee, cycle);
                 let in_place_target = matches!(
                     crate::kg::sites::called_builtin(module, callee),
                     Some(
@@ -459,7 +470,7 @@ pub(super) fn staying_array_locals_in(
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
-                if is_recursive_pipe_target(rhs, recursive_callees)
+                if is_recursive_pipe_target(rhs, cycle)
                     && let Some(id) = direct_borrowed_local(lhs)
                 {
                     escaping.insert(id);
@@ -511,11 +522,11 @@ pub(super) fn staying_array_locals_in(
 pub(crate) fn staying_vec_locals_in(
     body: &TypedExpr,
     module: &CheckedModule,
-    recursive_callees: Option<&[bool]>,
+    cycle: Option<CycleScope<'_>>,
 ) -> BTreeMap<usize, usize> {
     struct State<'m> {
         module: &'m CheckedModule,
-        recursive_callees: Option<&'m [bool]>,
+        cycle: Option<CycleScope<'m>>,
         candidates: BTreeSet<usize>,
         escaping: BTreeSet<usize>,
         declared_depth: BTreeMap<usize, usize>,
@@ -609,7 +620,7 @@ pub(crate) fn staying_vec_locals_in(
                     visit(&arguments[0], false, depth, state);
                     return;
                 }
-                let recursive_call = is_recursive_callee(callee, state.recursive_callees);
+                let recursive_call = is_recursive_callee(callee, state.cycle);
                 for argument in arguments {
                     if recursive_call && let Some(id) = direct_borrowed_local(argument) {
                         state.escaping.insert(id);
@@ -618,7 +629,7 @@ pub(crate) fn staying_vec_locals_in(
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
-                if is_recursive_pipe_target(rhs, state.recursive_callees)
+                if is_recursive_pipe_target(rhs, state.cycle)
                     && let Some(id) = direct_borrowed_local(lhs)
                 {
                     state.escaping.insert(id);
@@ -645,7 +656,7 @@ pub(crate) fn staying_vec_locals_in(
 
     let mut state = State {
         module,
-        recursive_callees,
+        cycle,
         candidates: BTreeSet::new(),
         escaping: BTreeSet::new(),
         declared_depth: BTreeMap::new(),
@@ -796,17 +807,24 @@ fn components(graph: &[Vec<usize>]) -> Vec<usize> {
     head
 }
 
-/// Marks cycles, including indirect recursion through lifted closures, without using the Rust stack.
-pub(super) fn recursive_functions(module: &CheckedModule) -> Vec<bool> {
+/// Marks cycles and returns `(is_recursive, component_head)` in one pass without using the Rust
+/// stack (PS21 / FP-E11).
+pub(super) fn recursive_analysis(module: &CheckedModule) -> (Vec<bool>, Vec<usize>) {
     let graph = references(module);
     let component = components(&graph);
     let mut size = vec![0usize; graph.len()];
     for &head in &component {
         size[head] += 1;
     }
-    (0..graph.len())
+    let recursive = (0..graph.len())
         .map(|id| size[component[id]] > 1 || graph[id].contains(&id))
-        .collect()
+        .collect();
+    (recursive, component)
+}
+
+/// Marks cycles, including indirect recursion through lifted closures, without using the Rust stack.
+pub(super) fn recursive_functions(module: &CheckedModule) -> Vec<bool> {
+    recursive_analysis(module).0
 }
 
 /// The group of each function for guaranteed tail calls (PM09): the functions that name one another

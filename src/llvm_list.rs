@@ -22,6 +22,7 @@
 //! `List.cons` adds chunks that grow by half up to `LIST_CHUNK_MAX_BYTES`.
 use super::drop_plan::Owned;
 use super::*;
+use crate::check::{PatternStep, TypeContext};
 
 /// The bytes of a chunk header: the next pointer, `rest` and `capacity`.
 pub(super) const LIST_HEADER_BYTES: usize = 24;
@@ -33,6 +34,39 @@ const LIST_CHUNK_MAX_BYTES: usize = 32_768;
 /// slot at least: that holds for an element of 8 bytes or less, and the chunk of an element of
 /// more bytes is larger (40 bytes for a `string`, 48 for an `i128` or a 24-byte record).
 const LIST_FIRST_CHUNK_BYTES: usize = 32;
+
+/// PS21 / FP-H03: plan for lowering a single-element list-walking self-tail recursion (`v :: rest`
+/// or `List.tail`) into an outer chunk loop + inner contiguous slice loop.
+pub(super) struct ListTwoLevelPlan<'a> {
+    pub(super) list_param: usize,
+    pub(super) owned: bool,
+    pub(super) element: Type,
+    pub(super) empty_body: &'a TypedExpr,
+    pub(super) cons_body: &'a TypedExpr,
+    pub(super) head_binding: Option<(&'a Local, bool)>,
+    pub(super) by_tail_mode: bool,
+}
+
+/// Active state while emitting the inner loop body of a `ListTwoLevelPlan`.
+#[derive(Clone)]
+pub(super) struct ListTwoLevelState {
+    pub(super) list_param: usize,
+    pub(super) list_local_id: usize,
+    pub(super) owned: bool,
+    pub(super) element: Type,
+    pub(super) outer_chunk: String,
+    pub(super) next_chunk: String,
+    pub(super) chunk_rest: String,
+    pub(super) chunk_cap: String,
+    pub(super) chunk_first: String,
+    pub(super) idx: String,
+    pub(super) elem_ptr: String,
+    pub(super) inner_latch: String,
+    pub(super) inner_scope_base: usize,
+    pub(super) by_tail_mode: bool,
+    pub(super) carried_indices: Vec<usize>,
+    pub(super) inner_back_edges: Vec<(String, Vec<String>)>,
+}
 
 /// A list under construction. `list_builder` allocates its only chunk, `list_append` or
 /// `list_prepend` store the elements, and `list_finish` yields the list.
@@ -1232,9 +1266,21 @@ impl FunctionEmitter<'_, '_> {
     /// `List.tail`: the list without its first element, which is dropped; `length` is above zero.
     /// The first chunk is freed with its last element.
     pub(super) fn list_pop_front(&mut self, element: &Type, head: &str, length: &str) -> String {
+        self.list_pop_front_opt(element, head, length, true)
+    }
+
+    /// PS21 / FP-E10: pops the first element of `(head, length)`, skipping the element reload and
+    /// `drop_value` when `drop_front` is `false` (the caller already moved the element out).
+    pub(super) fn list_pop_front_opt(
+        &mut self,
+        element: &Type,
+        head: &str,
+        length: &str,
+        drop_front: bool,
+    ) -> String {
         let rest = self.list_load_field(element, head, 1);
         let live = self.value(format!("sub i64 {length}, {rest}"));
-        if element.needs_drop(&self.module.types()) {
+        if drop_front && element.needs_drop(&self.module.types()) {
             let capacity = self.list_load_field(element, head, 2);
             let slot = self.value(format!("sub i64 {capacity}, {live}"));
             let pointer = self.list_slot(element, head, &slot);
@@ -1261,21 +1307,20 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("insertvalue %tz.list {list}, i64 {length}, 1"))
     }
 
-    /// PS22 / FP-E15: single-chunk fast path for popping `count >= 1` elements from the front of
-    /// `(head, length)`, where `length >= count`. When `live > count` (at least one element
-    /// remains in `head`), drops the `count` popped slots directly and advances the length by
-    /// `count` without freeing chunks or loading chunk links. Falls back to `count` calls to
-    /// `list_pop_front` when crossing or finishing the first chunk.
+    /// PS22 / FP-E15 + PS21 / FP-E10: single-chunk fast path for popping `count >= 1` elements
+    /// from the front of `(head, length)`, where `length >= count`. Bits set in `moved_mask` mark
+    /// front slots `0..count` already moved into match bindings so they are not reloaded or dropped.
     pub(super) fn list_pop_front_n(
         &mut self,
         element: &Type,
         head: &str,
         length: &str,
         count: usize,
+        moved_mask: u64,
     ) -> String {
         debug_assert!(count >= 1);
         if count == 1 {
-            return self.list_pop_front(element, head, length);
+            return self.list_pop_front_opt(element, head, length, (moved_mask & 1) == 0);
         }
         let rest = self.list_load_field(element, head, 1);
         let live = self.value(format!("sub i64 {length}, {rest}"));
@@ -1286,11 +1331,16 @@ impl FunctionEmitter<'_, '_> {
         self.branch(&same_chunk, &fast, &slow);
 
         self.begin(&fast);
-        if element.needs_drop(&self.module.types()) {
+        let need_any_drop = element.needs_drop(&self.module.types())
+            && (0..count).any(|offset| offset >= 64 || (moved_mask & (1u64 << offset)) == 0);
+        if need_any_drop {
             let capacity = self.list_load_field(element, head, 2);
             let first = self.value(format!("sub i64 {capacity}, {live}"));
             let elem_ty = self.ty(element);
             for offset in 0..count {
+                if offset < 64 && (moved_mask & (1u64 << offset)) != 0 {
+                    continue;
+                }
                 let slot = if offset == 0 {
                     first.clone()
                 } else {
@@ -1316,7 +1366,8 @@ impl FunctionEmitter<'_, '_> {
         let mut cur_length = length.to_owned();
         let mut slow_list = String::new();
         for step in 0..count {
-            slow_list = self.list_pop_front(element, &cur_head, &cur_length);
+            let drop_front = step >= 64 || (moved_mask & (1u64 << step)) == 0;
+            slow_list = self.list_pop_front_opt(element, &cur_head, &cur_length, drop_front);
             if step + 1 < count {
                 cur_head = self.value(format!("extractvalue %tz.list {slow_list}, 0"));
                 cur_length = self.value(format!("extractvalue %tz.list {slow_list}, 1"));
@@ -1329,6 +1380,708 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!(
             "phi %tz.list [ {fast_list}, %{fast_end} ], [ {slow_list}, %{slow_end} ]"
         ))
+    }
+
+    /// PS21 / FP-H03: drops the remaining elements of an owned list on an early exit from the
+    /// inner loop of a two-level list traversal (elements after `chunk_first + idx`, plus the
+    /// current chunk and all following chunks `(next_chunk, chunk_rest)`).
+    pub(super) fn list_drop_remaining(&mut self, state: &ListTwoLevelState) {
+        let element = &state.element;
+        if !element.needs_drop(&self.module.types()) {
+            self.list_free_chunks(&state.outer_chunk);
+            return;
+        }
+        let start = self.value(format!("add i64 {}, {}", state.chunk_first, state.idx));
+        let after = self.value(format!("add i64 {start}, 1"));
+        let rem_here = self.value(format!("sub i64 {}, {after}", state.chunk_cap));
+        let has_here = self.value(format!("icmp ugt i64 {rem_here}, 0"));
+        let drop_here = self.label();
+        let after_here = self.label();
+        self.branch(&has_here, &drop_here, &after_here);
+        self.begin(&drop_here);
+        self.array_loop(&rem_here, |emitter, offset| {
+            let slot = emitter.value(format!("add i64 {after}, {offset}"));
+            let pointer = emitter.list_slot(element, &state.outer_chunk, &slot);
+            let value = emitter.value(format!("load {}, ptr {pointer}", emitter.ty(element)));
+            emitter.drop_value(element, &value);
+        });
+        self.jump(&after_here);
+        self.begin(&after_here);
+        self.instruction(format!("call void @tz.free(ptr {})", state.outer_chunk));
+        let tail = self.value(format!(
+            "insertvalue %tz.list zeroinitializer, ptr {}, 0",
+            state.next_chunk
+        ));
+        let tail = self.value(format!(
+            "insertvalue %tz.list {tail}, i64 {}, 1",
+            state.chunk_rest
+        ));
+        self.list_drop(element, &tail);
+    }
+
+    /// PS21 / FP-H03: detects when `self.function` is a single-element self-tail list traversal
+    /// (`match xs with | [||] -> ... | v :: rest -> ...` or `if List.is_empty (ref xs) then ...
+    /// else ... List.tail xs`) that can be lowered into an outer chunk loop + inner contiguous
+    /// slice loop.
+    pub(super) fn detect_list_two_level<'a>(&self) -> Option<ListTwoLevelPlan<'a>>
+    where
+        Self: 'a,
+    {
+        if self.globals.debug.is_some()
+            || self.globals.coverage.is_some()
+            || self.globals.range_flags == RangeFlags::Audit
+            || self.join_sink
+            || self.convention.is_some()
+            || self.uses_sret()
+            || self.borrowed_worker
+            || !self.parameters_passed_on().is_empty()
+            || !self.may_self_tail_call()
+        {
+            return None;
+        }
+        let plan = self.self_tail.as_ref()?;
+        if !plan.has_jumps() || plan.has_non_jump_self() {
+            return None;
+        }
+        if matches!(plan.wrap(), Some(crate::self_tail::Wrap::Construct)) {
+            return None;
+        }
+        let types = self.module.types();
+        for (index, param) in self.function.parameters.iter().enumerate() {
+            if param.mutable || facts::promoted_param(&param.ty, self.module).is_some() {
+                return None;
+            }
+            if plan.passes(index, crate::self_tail::ParamPass::ArrayView) {
+                return None;
+            }
+        }
+
+        // Unwrap an outer empty-binding block if present.
+        let mut body: &TypedExpr = &self.function.body;
+        while let TypedExprKind::Block { bindings, result } = &body.kind {
+            if bindings.is_empty() {
+                body = result;
+            } else {
+                break;
+            }
+        }
+        if Self::expr_contains_return(body) {
+            return None;
+        }
+
+        // Pattern A: `match xs with | [||] -> empty_body | v :: rest -> cons_body`
+        if let TypedExprKind::Match(m) = &body.kind {
+            if m.arms.len() != 2
+                || m.arms
+                    .iter()
+                    .any(|arm| arm.guard.is_some() || arm.alternatives.len() != 1)
+            {
+                return None;
+            }
+            let (xs_id, owned, derefs) = match &m.value.kind {
+                TypedExprKind::Local(id) if matches!(m.value.ty, Type::List(_)) => (*id, true, 0),
+                TypedExprKind::Local(id) if matches!(&m.value.ty, Type::Reference(inner, false) if matches!(**inner, Type::List(_))) => {
+                    (*id, false, 1)
+                }
+                TypedExprKind::Dereference(inner) | TypedExprKind::ReferenceOperand(inner)
+                    if matches!(m.value.ty, Type::List(_))
+                        && matches!(inner.ty, Type::Reference(_, false)) =>
+                {
+                    let TypedExprKind::Local(id) = inner.kind else {
+                        return None;
+                    };
+                    (id, false, 0)
+                }
+                _ => return None,
+            };
+            let list_param = self
+                .function
+                .parameters
+                .iter()
+                .position(|p| p.id == xs_id)?;
+            if !self.other_params_two_level_ok(list_param, plan, &types) {
+                return None;
+            }
+            let element = match &m.value.ty {
+                Type::List(element) => (**element).clone(),
+                Type::Reference(inner, false) => {
+                    let Type::List(element) = inner.as_ref() else {
+                        return None;
+                    };
+                    (**element).clone()
+                }
+                _ => return None,
+            };
+            let (empty_arm, cons_arm) = if Self::is_empty_list_arm(&m.arms[0], m.local.id, derefs)
+                && Self::is_nonempty_list_arm(&m.arms[1], m.local.id, derefs, true)
+            {
+                (&m.arms[0], &m.arms[1])
+            } else if Self::is_nonempty_list_arm(&m.arms[0], m.local.id, derefs, false)
+                && Self::is_empty_list_arm(&m.arms[1], m.local.id, derefs)
+            {
+                (&m.arms[1], &m.arms[0])
+            } else {
+                return None;
+            };
+            let cons_alt = &cons_arm.alternatives[0];
+            let mut head_binding: Option<(&Local, bool)> = None;
+            let mut rest_local: Option<usize> = None;
+            for (binding, projection) in &cons_alt.bindings {
+                if binding.mutable {
+                    return None;
+                }
+                if Self::list_tail_chain(projection, m.local.id, derefs, false) == Some(1) {
+                    if rest_local.is_some() {
+                        return None;
+                    }
+                    rest_local = Some(binding.id);
+                } else if Self::list_direct_elem_index(projection, m.local.id, derefs) == Some(0) {
+                    if head_binding.is_some() {
+                        return None;
+                    }
+                    let is_view = cons_arm.views(binding, &types);
+                    head_binding = Some((binding, is_view));
+                } else {
+                    return None;
+                }
+            }
+            let rest_id = rest_local?;
+            // Neither `xs` nor `m.local` nor `rest` may be used in `empty_body`.
+            let forbidden_empty = BTreeSet::from([xs_id, m.local.id, rest_id]);
+            if Self::expr_mentions_any(&empty_arm.body, &forbidden_empty) {
+                return None;
+            }
+            // In `cons_body`, every jumping self-tail call must pass `rest` (or `ref rest`) at
+            // `list_param`, and `xs`/`m.local`/`rest` may appear nowhere else.
+            let mut saw_jump = false;
+            if !self.verify_cons_body_pattern(
+                &cons_arm.body,
+                plan,
+                list_param,
+                owned,
+                &forbidden_empty,
+                rest_id,
+                &mut saw_jump,
+            ) || !saw_jump
+            {
+                return None;
+            }
+            return Some(ListTwoLevelPlan {
+                list_param,
+                owned,
+                element,
+                empty_body: &empty_arm.body,
+                cons_body: &cons_arm.body,
+                head_binding,
+                by_tail_mode: false,
+            });
+        }
+
+        // Pattern B: `if List.is_empty (ref xs) then empty_body else cons_body` (owned `[|T|]`)
+        if let TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } = &body.kind
+        {
+            let (xs_id, empty_on_true) = self.match_list_empty_condition(condition)?;
+            let list_param = self
+                .function
+                .parameters
+                .iter()
+                .position(|p| p.id == xs_id)?;
+            let Type::List(element) = &self.function.parameters[list_param].ty else {
+                return None;
+            };
+            let element = (**element).clone();
+            if element.needs_drop(&types) {
+                return None;
+            }
+            if !self.other_params_two_level_ok(list_param, plan, &types) {
+                return None;
+            }
+            let (empty_body, cons_body) = if empty_on_true {
+                (then_branch.as_ref(), else_branch.as_ref())
+            } else {
+                (else_branch.as_ref(), then_branch.as_ref())
+            };
+            let forbidden = BTreeSet::from([xs_id]);
+            if Self::expr_mentions_any(empty_body, &forbidden) {
+                return None;
+            }
+            let mut saw_jump = false;
+            if !self.verify_cons_body_by_tail(cons_body, plan, list_param, xs_id, &mut saw_jump)
+                || !saw_jump
+            {
+                return None;
+            }
+            return Some(ListTwoLevelPlan {
+                list_param,
+                owned: true,
+                element,
+                empty_body,
+                cons_body,
+                head_binding: None,
+                by_tail_mode: true,
+            });
+        }
+
+        None
+    }
+
+    fn other_params_two_level_ok(
+        &self,
+        list_param: usize,
+        plan: &crate::self_tail::Plan,
+        types: &TypeContext<'_>,
+    ) -> bool {
+        self.function
+            .parameters
+            .iter()
+            .enumerate()
+            .all(|(index, param)| {
+                index == list_param
+                    || !param.ty.carries_loans(types)
+                    || plan.param_role(index) == crate::self_tail::ParamRole::Invariant
+            })
+    }
+
+    fn expr_mentions_any(expr: &TypedExpr, ids: &BTreeSet<usize>) -> bool {
+        let mut stack = vec![expr];
+        while let Some(cur) = stack.pop() {
+            if let TypedExprKind::Local(id) = cur.kind
+                && ids.contains(&id)
+            {
+                return true;
+            }
+            stack.extend(cur.children());
+        }
+        false
+    }
+
+    fn is_empty_list_arm(
+        arm: &crate::check::TypedMatchArm,
+        subject_id: usize,
+        derefs: usize,
+    ) -> bool {
+        let alt = &arm.alternatives[0];
+        if !alt.bindings.is_empty() || alt.steps.len() != 1 {
+            return false;
+        }
+        let PatternStep::Test(cond) = &alt.steps[0] else {
+            return false;
+        };
+        matches!(
+            &cond.kind,
+            TypedExprKind::Binary(BinaryOp::Equal, left, right)
+                if matches!(&left.kind, TypedExprKind::Length(target)
+                    if Self::list_tail_chain(target, subject_id, derefs, true) == Some(0))
+                    && matches!(right.kind, TypedExprKind::Int(0))
+        )
+    }
+
+    fn is_nonempty_list_arm(
+        arm: &crate::check::TypedMatchArm,
+        subject_id: usize,
+        derefs: usize,
+        after_empty: bool,
+    ) -> bool {
+        let alt = &arm.alternatives[0];
+        if after_empty && alt.steps.is_empty() {
+            return true;
+        }
+        if alt.steps.len() != 1 {
+            return false;
+        }
+        let PatternStep::Test(cond) = &alt.steps[0] else {
+            return false;
+        };
+        matches!(
+            &cond.kind,
+            TypedExprKind::Binary(BinaryOp::GreaterEqual, left, right)
+                if matches!(&left.kind, TypedExprKind::Length(target)
+                    if Self::list_tail_chain(target, subject_id, derefs, true) == Some(0))
+                    && matches!(right.kind, TypedExprKind::Int(1))
+        )
+    }
+
+    fn is_rest_arg(arg: &TypedExpr, owned: bool, rest_id: usize) -> bool {
+        if owned {
+            matches!(arg.kind, TypedExprKind::Local(id) if id == rest_id)
+        } else {
+            match &arg.kind {
+                TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+                    matches!(inner.kind, TypedExprKind::Local(id) if id == rest_id)
+                }
+                _ => false,
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_cons_body_pattern(
+        &self,
+        expr: &TypedExpr,
+        plan: &crate::self_tail::Plan,
+        list_param: usize,
+        owned: bool,
+        forbidden: &BTreeSet<usize>,
+        rest_id: usize,
+        saw_jump: &mut bool,
+    ) -> bool {
+        let mut stack = vec![expr];
+        while let Some(cur) = stack.pop() {
+            if plan.is_jump(cur)
+                && let Some((args, _)) = crate::self_tail::self_call_args(cur, self.function_id)
+            {
+                if args.len() != self.function.parameters.len()
+                    || !Self::is_rest_arg(args[list_param], owned, rest_id)
+                {
+                    return false;
+                }
+                *saw_jump = true;
+                for (index, arg) in args.into_iter().enumerate() {
+                    if index != list_param {
+                        stack.push(arg);
+                    }
+                }
+                continue;
+            }
+            if let TypedExprKind::Local(id) = cur.kind
+                && forbidden.contains(&id)
+            {
+                return false;
+            }
+            stack.extend(cur.children());
+        }
+        true
+    }
+
+    pub(super) fn is_list_head_call_on(&self, expr: &TypedExpr, xs_id: usize) -> bool {
+        match &expr.kind {
+            TypedExprKind::Call(callee, args) if args.len() == 1 => {
+                let is_head = matches!(
+                    callee.kind,
+                    TypedExprKind::Function(FunctionRef::User(id))
+                        if self.module.functions[id].origin.module == ModuleOrigin::Std
+                            && self.module.functions[id].module == "List"
+                            && self.module.functions[id].name.starts_with("head")
+                );
+                is_head && Self::is_ref_of_local(&args[0], xs_id)
+            }
+            TypedExprKind::Index(target, index) => {
+                matches!(index.kind, TypedExprKind::Int(0))
+                    && (matches!(target.kind, TypedExprKind::Local(id) if id == xs_id)
+                        || Self::is_deref_of_local(target, xs_id))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_ref_of_local(expr: &TypedExpr, id: usize) -> bool {
+        match &expr.kind {
+            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+                matches!(inner.kind, TypedExprKind::Local(local) if local == id)
+            }
+            TypedExprKind::Local(local) => *local == id,
+            _ => false,
+        }
+    }
+
+    fn is_deref_of_local(expr: &TypedExpr, id: usize) -> bool {
+        matches!(
+            &expr.kind,
+            TypedExprKind::Dereference(inner) | TypedExprKind::ReferenceOperand(inner)
+                if matches!(inner.kind, TypedExprKind::Local(local) if local == id)
+        )
+    }
+
+    fn match_list_empty_condition(&self, cond: &TypedExpr) -> Option<(usize, bool)> {
+        match &cond.kind {
+            TypedExprKind::Call(callee, args) if args.len() == 1 => {
+                let is_empty = matches!(
+                    callee.kind,
+                    TypedExprKind::Function(FunctionRef::User(id))
+                        if self.module.functions[id].origin.module == ModuleOrigin::Std
+                            && self.module.functions[id].module == "List"
+                            && self.module.functions[id].name.starts_with("is_empty")
+                );
+                if !is_empty {
+                    return None;
+                }
+                let id = match &args[0].kind {
+                    TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+                        let TypedExprKind::Local(id) = inner.kind else {
+                            return None;
+                        };
+                        id
+                    }
+                    _ => return None,
+                };
+                Some((id, true))
+            }
+            TypedExprKind::Binary(op, left, right) => {
+                let TypedExprKind::Length(target) = &left.kind else {
+                    return None;
+                };
+                let TypedExprKind::Int(0) = right.kind else {
+                    return None;
+                };
+                let id = match &target.kind {
+                    TypedExprKind::Local(id) => *id,
+                    TypedExprKind::Dereference(inner) | TypedExprKind::ReferenceOperand(inner) => {
+                        let TypedExprKind::Local(id) = inner.kind else {
+                            return None;
+                        };
+                        id
+                    }
+                    _ => return None,
+                };
+                match op {
+                    BinaryOp::Equal => Some((id, true)),
+                    BinaryOp::NotEqual | BinaryOp::Greater => Some((id, false)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn is_list_tail_call_on(&self, arg: &TypedExpr, xs_id: usize) -> bool {
+        let TypedExprKind::Call(callee, args) = &arg.kind else {
+            return false;
+        };
+        args.len() == 1
+            && self.resolve_scan_builtin(callee) == Some(Builtin::ListTail)
+            && matches!(args[0].kind, TypedExprKind::Local(id) if id == xs_id)
+    }
+
+    fn verify_cons_body_by_tail(
+        &self,
+        expr: &TypedExpr,
+        plan: &crate::self_tail::Plan,
+        list_param: usize,
+        xs_id: usize,
+        saw_jump: &mut bool,
+    ) -> bool {
+        let mut stack = vec![expr];
+        while let Some(cur) = stack.pop() {
+            if plan.is_jump(cur)
+                && let Some((args, _)) = crate::self_tail::self_call_args(cur, self.function_id)
+            {
+                if args.len() != self.function.parameters.len()
+                    || !self.is_list_tail_call_on(args[list_param], xs_id)
+                {
+                    return false;
+                }
+                *saw_jump = true;
+                for (index, arg) in args.into_iter().enumerate() {
+                    if index != list_param {
+                        stack.push(arg);
+                    }
+                }
+                continue;
+            }
+            if self.is_list_head_call_on(cur, xs_id) {
+                continue;
+            }
+            if let TypedExprKind::Local(id) = cur.kind
+                && id == xs_id
+            {
+                return false;
+            }
+            stack.extend(cur.children());
+        }
+        true
+    }
+
+    /// PS21 / FP-H03: emits the outer-chunk + inner-contiguous-slice loop body for a
+    /// `ListTwoLevelPlan`.
+    pub(super) fn emit_list_two_level_body(&mut self, plan: ListTwoLevelPlan<'_>) {
+        let self_tail_plan = self
+            .self_tail
+            .as_ref()
+            .expect("two-level list loop requires self_tail plan")
+            .clone();
+        let list_param = plan.list_param;
+        let list_local_id = self.function.parameters[list_param].id;
+        let carried_indices: Vec<usize> = (0..self.function.parameters.len())
+            .filter(|&i| {
+                i != list_param
+                    && self_tail_plan.param_role(i) == crate::self_tail::ParamRole::Carried
+            })
+            .collect();
+
+        // Bind invariant parameters once in `entry:` (and place owned invariant parameters in the
+        // outermost scope so they are dropped on exits but preserved across loop iterations).
+        for (index, parameter) in self.function.parameters.iter().enumerate() {
+            if index == list_param || carried_indices.contains(&index) {
+                continue;
+            }
+            let arg = format!("%arg{index}");
+            self.bind_local(parameter, &arg);
+        }
+
+        let (init_head, init_len) = if plan.owned {
+            let head = self.value(format!("extractvalue %tz.list %arg{list_param}, 0"));
+            let len = self.value(format!("extractvalue %tz.list %arg{list_param}, 1"));
+            (head, len)
+        } else {
+            let desc = self.value(format!("load %tz.list, ptr %arg{list_param}"));
+            let head = self.value(format!("extractvalue %tz.list {desc}, 0"));
+            let len = self.value(format!("extractvalue %tz.list {desc}, 1"));
+            (head, len)
+        };
+
+        let outer_loop = "loop".to_owned();
+        let empty_arm = self.label();
+        let chunk_prep = self.label();
+        let inner_loop = self.label();
+        let inner_latch = self.label();
+        let chunk_done = self.label();
+
+        let outer_chunk = self.fresh();
+        let outer_len = self.fresh();
+        let next_chunk = self.fresh();
+        let chunk_rest = self.fresh();
+        let idx = self.fresh();
+        let idx_next = self.fresh();
+
+        let outer_phis: Vec<String> = carried_indices.iter().map(|_| self.fresh()).collect();
+        let inner_phis: Vec<String> = carried_indices.iter().map(|_| self.fresh()).collect();
+        let latch_next: Vec<String> = carried_indices.iter().map(|_| self.fresh()).collect();
+
+        let entry_block = self.block.clone();
+        self.jump(&outer_loop);
+
+        self.begin(&outer_loop);
+        self.instruction(format!(
+            "{outer_chunk} = phi ptr [ {init_head}, %{entry_block} ], [ {next_chunk}, %{chunk_done} ]"
+        ));
+        self.instruction(format!(
+            "{outer_len} = phi i64 [ {init_len}, %{entry_block} ], [ {chunk_rest}, %{chunk_done} ]"
+        ));
+        for (slot, &param_idx) in carried_indices.iter().enumerate() {
+            let ty = self.ty(&self.function.parameters[param_idx].ty);
+            self.instruction(format!(
+                "{} = phi {ty} [ %arg{param_idx}, %{entry_block} ], [ {}, %{chunk_done} ]",
+                outer_phis[slot], latch_next[slot]
+            ));
+        }
+        let nonempty = self.value(format!("icmp ne i64 {outer_len}, 0"));
+        self.branch(&nonempty, &chunk_prep, &empty_arm);
+
+        // Empty arm: bind carried parameters to outer phis and emit `empty_body`.
+        self.begin(&empty_arm);
+        let saved_locals = self.locals.clone();
+        let saved_ssa = self.ssa_locals.clone();
+        let saved_borrowed = self.borrowed_locals.clone();
+        self.scopes.push(Vec::new());
+        for (slot, &param_idx) in carried_indices.iter().enumerate() {
+            let param = &self.function.parameters[param_idx];
+            self.bind_local(param, &outer_phis[slot]);
+        }
+        self.tail(plan.empty_body);
+        self.scopes.pop();
+        self.locals = saved_locals.clone();
+        self.ssa_locals = saved_ssa.clone();
+        self.borrowed_locals = saved_borrowed.clone();
+
+        // Outer chunk preparation.
+        self.begin(&chunk_prep);
+        self.instruction(format!("{next_chunk} = load ptr, ptr {outer_chunk}"));
+        let rest_ptr = self.list_field(&plan.element, &outer_chunk, 1);
+        self.instruction(format!("{chunk_rest} = load i64, ptr {rest_ptr}"));
+        let chunk_cap = self.list_load_field(&plan.element, &outer_chunk, 2);
+        let chunk_live = self.value(format!("sub i64 {outer_len}, {chunk_rest}"));
+        let chunk_first = self.value(format!("sub i64 {chunk_cap}, {chunk_live}"));
+        let chunk_base = self.list_slot(&plan.element, &outer_chunk, &chunk_first);
+        self.jump(&inner_loop);
+
+        // Inner contiguous slice loop.
+        self.begin(&inner_loop);
+        self.instruction(format!(
+            "{idx} = phi i64 [ 0, %{chunk_prep} ], [ {idx_next}, %{inner_latch} ]"
+        ));
+        for (slot, &param_idx) in carried_indices.iter().enumerate() {
+            let ty = self.ty(&self.function.parameters[param_idx].ty);
+            self.instruction(format!(
+                "{} = phi {ty} [ {}, %{chunk_prep} ], [ {}, %{inner_latch} ]",
+                inner_phis[slot], outer_phis[slot], latch_next[slot]
+            ));
+        }
+        let elem_ptr = self.value(format!(
+            "getelementptr inbounds {}, ptr {chunk_base}, i64 {idx}",
+            self.ty(&plan.element)
+        ));
+
+        let inner_scope_base = self.scopes.len();
+        self.scopes.push(Vec::new());
+        for (slot, &param_idx) in carried_indices.iter().enumerate() {
+            let param = &self.function.parameters[param_idx];
+            self.bind_local(param, &inner_phis[slot]);
+        }
+        if let Some((head_local, is_view)) = plan.head_binding {
+            let types = self.module.types();
+            let needs_drop = plan.element.needs_drop(&types);
+            if (plan.owned && needs_drop && !is_view)
+                || (!needs_drop && self.holds_value(head_local))
+            {
+                let loaded = self.value(format!("load {}, ptr {elem_ptr}", self.ty(&plan.element)));
+                self.bind_local(head_local, &loaded);
+            } else {
+                self.borrowed_locals.insert(head_local.id);
+                self.bind_storage(head_local.id, elem_ptr.clone());
+            }
+        }
+
+        self.two_level_list = Some(ListTwoLevelState {
+            list_param,
+            list_local_id,
+            owned: plan.owned,
+            element: plan.element.clone(),
+            outer_chunk: outer_chunk.clone(),
+            next_chunk: next_chunk.clone(),
+            chunk_rest: chunk_rest.clone(),
+            chunk_cap: chunk_cap.clone(),
+            chunk_first: chunk_first.clone(),
+            idx: idx.clone(),
+            elem_ptr: elem_ptr.clone(),
+            inner_latch: inner_latch.clone(),
+            inner_scope_base,
+            by_tail_mode: plan.by_tail_mode,
+            carried_indices: carried_indices.clone(),
+            inner_back_edges: Vec::new(),
+        });
+        self.tail(plan.cons_body);
+        let state = self.two_level_list.take().expect("two-level state");
+        self.scopes.pop();
+        self.locals = saved_locals;
+        self.ssa_locals = saved_ssa;
+        self.borrowed_locals = saved_borrowed;
+
+        // Inner latch: collect updated carried values and increment `idx`.
+        self.begin(&inner_latch);
+        for (slot, &param_idx) in carried_indices.iter().enumerate() {
+            let ty = self.ty(&self.function.parameters[param_idx].ty);
+            let incoming = state
+                .inner_back_edges
+                .iter()
+                .map(|(block, values)| format!("[ {}, %{block} ]", values[slot]))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.instruction(format!("{} = phi {ty} {incoming}", latch_next[slot]));
+        }
+        self.instruction(format!("{idx_next} = add nuw i64 {idx}, 1"));
+        let more = self.value(format!("icmp ult i64 {idx_next}, {chunk_live}"));
+        self.branch(&more, &inner_loop, &chunk_done);
+
+        // Chunk epilogue: free finished owned chunk ONCE per chunk and advance to next chunk.
+        self.begin(&chunk_done);
+        if plan.owned {
+            self.instruction(format!("call void @tz.free(ptr {outer_chunk})"));
+        }
+        self.jump(&outer_loop);
     }
 
     /// PS22 / FP-E15: single-chunk fast path for extracting the addresses of the first `count >= 2`

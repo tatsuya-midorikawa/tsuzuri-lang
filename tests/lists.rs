@@ -500,15 +500,12 @@ fn entry n =
         let by_pattern = definition(&ir, " @tz.fn.Main.by_pattern(");
         assert!(!by_pattern.contains("@tz.alloc("), "{by_pattern}");
         assert!(!by_pattern.contains("llvm.memcpy"), "{by_pattern}");
-        assert!(
-            by_pattern.contains("store %tz.list zeroinitializer, ptr "),
-            "{by_pattern}"
-        );
-        let zero = by_pattern
-            .find("store %tz.list zeroinitializer, ptr ")
-            .unwrap();
-        let back = by_pattern.rfind("br label %loop").unwrap();
-        assert!(zero < back, "{by_pattern}");
+        // PS21 (FP-H03): single-element owned `v :: rest` lowers directly into an outer chunk loop
+        // plus inner contiguous slice loop, freeing each chunk once on chunk completion with no
+        // per-element descriptor alloca or zero-clear store.
+        assert!(by_pattern.contains("add nuw i64 "), "{by_pattern}");
+        assert!(by_pattern.contains("call void @tz.free("), "{by_pattern}");
+        assert!(by_pattern.contains("br label %loop"), "{by_pattern}");
 
         let by_two = definition(&ir, " @tz.fn.Main.by_two(");
         assert!(!by_two.contains("@tz.alloc("), "{by_two}");

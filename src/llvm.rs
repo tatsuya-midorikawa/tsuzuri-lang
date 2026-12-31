@@ -1418,6 +1418,8 @@ mod parallel;
 pub(crate) mod preempt;
 #[path = "llvm_ranges.rs"]
 mod range_flags;
+#[path = "llvm_recursion.rs"]
+mod recursion;
 #[path = "llvm_recursive.rs"]
 mod recursive;
 #[path = "llvm_select.rs"]
@@ -3540,8 +3542,36 @@ fn lower_std_builders<'a>(
         if let (Some(operands), std::borrow::Cow::Owned(changed)) = (operands, &mut current) {
             changed.inlined.keep_operands(operands);
         }
-        return (current, Some(tail_groups));
+        let tail_calls = !wasm || instrumentation.wasm_tail_call;
+        let mut opt_groups = Some(tail_groups);
+        current = recursion::fuse_mutual_tail_sccs(
+            current,
+            &mut opt_groups,
+            tail_calls,
+            cover,
+            instrumentation.debug.is_some(),
+            instrumentation.multiversion && !wasm,
+        );
+        if opts.effort != simplify::Effort::Size {
+            current = recursion::optimize_multibranch_recursion(
+                current,
+                cover,
+                instrumentation.debug.is_some(),
+                opts.overflow,
+            );
+        }
+        return (current, opt_groups);
     }
+    let tail_calls = !wasm || instrumentation.wasm_tail_call;
+    let mut no_groups = None;
+    let current = recursion::fuse_mutual_tail_sccs(
+        current,
+        &mut no_groups,
+        tail_calls,
+        cover,
+        instrumentation.debug.is_some(),
+        instrumentation.multiversion && !wasm,
+    );
     (current, None)
 }
 
@@ -4572,7 +4602,9 @@ fn emit_program_in_sections(
     let mut intrinsics = BTreeSet::new();
     // Native code always has guaranteed tail calls; WebAssembly only with its tail-call feature.
     let tail_calls = !wasm || instrumentation.wasm_tail_call;
-    let recursive_functions: std::sync::Arc<[bool]> = escape::recursive_functions(module).into();
+    let (recursive_flags, recursive_comps) = escape::recursive_analysis(module);
+    let recursive_functions: std::sync::Arc<[bool]> = recursive_flags.into();
+    let recursive_components: std::sync::Arc<[usize]> = recursive_comps.into();
     let entry_facts: std::sync::Arc<crate::ranges::EntryTable> =
         std::sync::Arc::new(crate::ranges::entry_table(module));
     let tail_groups: std::sync::Arc<[usize]> = if tail_calls {
@@ -4648,6 +4680,7 @@ fn emit_program_in_sections(
         coverage: instrumentation.coverage.cloned(),
         seed: instrumentation.seed,
         recursive_functions,
+        recursive_components,
         entry_facts,
         tail_calls,
         tail_groups,
@@ -6996,6 +7029,7 @@ struct WorkerGlobalsTemplate {
     coverage: Option<crate::coverage::CoveragePlan>,
     seed: Option<u64>,
     recursive_functions: std::sync::Arc<[bool]>,
+    recursive_components: std::sync::Arc<[usize]>,
     entry_facts: std::sync::Arc<crate::ranges::EntryTable>,
     tail_calls: bool,
     tail_groups: std::sync::Arc<[usize]>,
@@ -7041,6 +7075,7 @@ impl WorkerGlobalsTemplate {
             coverage: self.coverage.clone(),
             seed: self.seed,
             recursive_functions: std::sync::Arc::clone(&self.recursive_functions),
+            recursive_components: std::sync::Arc::clone(&self.recursive_components),
             entry_facts: std::sync::Arc::clone(&self.entry_facts),
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
@@ -7515,6 +7550,7 @@ struct Globals {
     /// once, at its first use.
     statics: BTreeSet<usize>,
     recursive_functions: std::sync::Arc<[bool]>,
+    recursive_components: std::sync::Arc<[usize]>,
     /// PR72: entry facts proven across lambda capture and closed-function call sites.
     entry_facts: std::sync::Arc<crate::ranges::EntryTable>,
     /// Whether a call that the language guarantees to be a tail call is a `musttail` call (PM09).
@@ -7603,6 +7639,7 @@ impl Globals {
             coverage: self.coverage.clone(),
             seed: self.seed,
             recursive_functions: std::sync::Arc::clone(&self.recursive_functions),
+            recursive_components: std::sync::Arc::clone(&self.recursive_components),
             entry_facts: std::sync::Arc::clone(&self.entry_facts),
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
@@ -7760,6 +7797,7 @@ impl Default for Globals {
             emitted_copies: BTreeSet::new(),
             statics: BTreeSet::new(),
             recursive_functions: std::sync::Arc::new([]),
+            recursive_components: std::sync::Arc::new([]),
             entry_facts: std::sync::Arc::default(),
             tail_calls: false,
             tail_groups: std::sync::Arc::new([]),
@@ -7825,7 +7863,9 @@ pub(crate) fn placed_frame_locals_for(
     }
     let emitted = vec![true; module.functions.len()];
     let emitted_names = build_passthrough_names(module, &emitted);
-    let recursive_functions: std::sync::Arc<[bool]> = escape::recursive_functions(module).into();
+    let (recursive_flags, recursive_comps) = escape::recursive_analysis(module);
+    let recursive_functions: std::sync::Arc<[bool]> = recursive_flags.into();
+    let recursive_components: std::sync::Arc<[usize]> = recursive_comps.into();
     let entry_facts: std::sync::Arc<crate::ranges::EntryTable> =
         std::sync::Arc::new(crate::ranges::entry_table(module));
     let emitted_vtables = std::sync::Arc::new(collect_emitted_vtables(module, &emitted, None));
@@ -7834,6 +7874,7 @@ pub(crate) fn placed_frame_locals_for(
     let mut intrinsics = BTreeSet::new();
     let mut globals = Globals {
         recursive_functions,
+        recursive_components,
         entry_facts,
         user_drops: std::sync::Arc::new(identity_drops(module, &emitted)),
         emitted_vtables,
@@ -11924,6 +11965,8 @@ struct FunctionEmitter<'a, 'b> {
     self_tail: Option<crate::self_tail::Plan>,
     /// PS02: where the rounds of the wrapped self calls of `self_tail` keep what they set aside.
     wrap: Option<emitter_expr::WrapSlots>,
+    /// PS21 / FP-H03: active two-level chunk-slice list self-tail loop state.
+    two_level_list: Option<list::ListTwoLevelState>,
     /// PS03: by parameter index, the slot that owns the whole array of a parameter whose rounds
     /// read parts of it (`ParamPass::ArrayView`).
     array_bases: BTreeMap<usize, String>,
