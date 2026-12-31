@@ -2546,3 +2546,67 @@ test "oob_high32" = assert (at 4294967296 == 10uy)
         );
     }
 }
+
+#[test]
+fn ps22_guarded_non_copy_fallthrough_and_side_effect_order() {
+    let source = r#"
+union BoxV = BEmpty | BOne of Vec<i64> | BTwo of (Vec<i64> * Vec<i64>)
+
+def tick :: ref mut i64 -> bool -> bool = \hits ok ->
+    deref hits = deref hits + 1
+    ok
+
+def make_vec :: i64 -> Vec<i64> = \n ->
+    let mut v = Vec.empty()
+    for i in 0 ..< n do
+        v = Vec.push i v
+    v
+
+def take_vec :: own Vec<i64> -> i64 = \v -> Vec.len (ref v)
+
+def eval_guarded :: own BoxV -> i64 -> (i64 * i64) = \b mode ->
+    let mut hits = 0
+    let ans =
+        match (mode, b) with
+        | (1, BOne v) when tick (ref mut hits) (Vec.len (ref v) > 10) -> 1000 + take_vec v
+        | (1, BOne v) when tick (ref mut hits) (Vec.len (ref v) > 5) -> 2000 + take_vec v
+        | (1, BOne v) -> 3000 + take_vec v
+        | (_, BTwo (x, y)) when tick (ref mut hits) (Vec.len (ref x) == 0) -> 4000 + take_vec x + take_vec y
+        | (_, BTwo (x, y)) -> 5000 + take_vec x + take_vec y
+        | (_, BOne v) -> 6000 + take_vec v
+        | (_, BEmpty) -> 7000
+    (ans, hits)
+
+test "ps22 guarded non-copy fallthrough preserves exact guard order and ownership" =
+    Test.is_true (eval_guarded (BOne (make_vec 12)) 1 == (1012, 1))
+    Test.is_true (eval_guarded (BOne (make_vec 7)) 1 == (2007, 2))
+    Test.is_true (eval_guarded (BOne (make_vec 2)) 1 == (3002, 2))
+    Test.is_true (eval_guarded (BOne (make_vec 4)) 2 == (6004, 0))
+    Test.is_true (eval_guarded (BTwo (make_vec 0, make_vec 3)) 1 == (4003, 1))
+    Test.is_true (eval_guarded (BTwo (make_vec 2, make_vec 3)) 1 == (5005, 1))
+    Test.is_true (eval_guarded BEmpty 1 == (7000, 0))
+"#;
+    let module = analyze(source).unwrap();
+    for (target, optimization) in [
+        (tsuzuri::driver::Target::Native, 0),
+        (tsuzuri::driver::Target::Native, 3),
+        (tsuzuri::driver::Target::Wasm32, 0),
+        (tsuzuri::driver::Target::Wasm32, 3),
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(
+            report.results[0].failure, None,
+            "{target:?} -O{optimization}: {:?}",
+            report.results[0]
+        );
+    }
+}

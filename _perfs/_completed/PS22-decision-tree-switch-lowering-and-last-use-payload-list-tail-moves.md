@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-E06、FP-E14、FP-E15）・[PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)・[PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md) |
 | 親 | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) |
 | 担当提案 ID | FP-E06, FP-E14, FP-E15 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（ガード式の評価順とフォールスルー時の未消費不変条件を厳守した内部パターンマッチ引き下げ改善） |
 | 主な影響ファイル | `src/llvm_control.rs`, `src/llvm_list.rs`, `src/ownership.rs`, `tests/suite_codegen.rs`, `tests/suite_ownership.rs` |
@@ -57,5 +57,48 @@
 
 ## 受け入れ条件
 
-- [ ] ネストした共用体・タプルの `match`（ガード付きを含む）で、各タグ位置が 1 パス上で 1 回しか `load`／`switch` されず、最終使用所有ペイロードのクローン回数が **0 回**になる。
-- [ ] ガード内で借用参照を読みガード失敗で後続アームへフォールスルーする非 `Copy` 所有権テストが全件通過する。
+- [x] ネストした共用体・タプルの `match`（ガード付きを含む）で、各タグ位置が 1 パス上で 1 回しか `load`／`switch` されず、最終使用所有ペイロードのクローン回数が **0 回**になる。
+- [x] ガード内で借用参照を読みガード失敗で後続アームへフォールスルーする非 `Copy` 所有権テストが全件通過する。
+
+## 実装と検証（2026-12-31）
+
+### 実装した Phase と手順
+
+- **Phase 1（FP-E14・FP-E15）**:
+  - `src/llvm_list.rs`: 2 要素以上の連続先頭分解 `x1 :: x2 :: ... :: xk :: rest` 向けに、同一チャンク内に `k` 要素以上残る高速パスを提供する `list_cons_head_pointers`（`icmp uge i64 live, k` と `select` による分岐なし tail ビュー生成）および `list_pop_front_n`（`icmp ugt i64 live, k` でのチャンク解放なし一括長更新とチャンク境界フォールバック）を追加した。
+  - `src/llvm_control.rs`: 単一選択肢アームの先頭リスト分解を `emit_single_alt_bindings` と `list_cons_binding_plan` 経由で `list_cons_head_pointers` へ接続し、tail 引き継ぎを `list_pop_front_n` へ切り替えた。また、最終使用所有共用体の複数フィールド・ネスト・再帰・ガード付き分解でクローンを除去するため、`movable_union_payload_bindings` と単一変数の後方生存解析 `is_local_dead_in_match_arm`、ニッチ共用体保護検査（`niche_field_affected`・`all_needs_drop_covered`）、`TagInPadding` 保護および `make_dynamic` 通知を実装し、ガード評価中は借用参照で読み、ガード確定後のみ直接ムーブ抽出するよう統一した。
+- **Phase 2（FP-E06）**:
+  - `src/llvm_control.rs`: `switch_plan` と `seq_dispatch_plan` に該当しない `match` 式に対して、Maranget 型の決定木コンパイラ（`decision_tree_plan`・`build_dt_node`・`emit_dt_node`）を追加した。ネストした共用体・タプル・`ref` 共用体・リスト長（`[||]`／`[|x|]`／`x :: y :: rest` の `ListTail` 長正規化）を単一 `switch` ノードへ統合し、全ケース網羅時の既定先を `TagFacts::Proven` で `unreachable` にした。各アーム本体とガードの重複出力上限を 1 回（`MAX_DT_TAIL_EMITS = 1`）に制限し、ガード付き分岐の検証ブロックを各アーム本体の直前へ遅延出力することで評価順序とコードサイズ線形性を保ち、ガードで参照されない束縛の事前射影も省略した。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 差分 0 で通過した。
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告 0 件で通過した。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_frontend pattern_matching -- --quiet`: 11 件通過・0 件失敗（新規 PS22 テスト 3 件を含む。Native `-O0`/`-O3`、WASM32 `-O0`/`-O3`、IR 決定性・宣言重複なしを確認した）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_frontend control -- --quiet`: 51 件通過・0 件失敗（新規 PS22 テスト 1 件を含む）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_frontend match_exhaustiveness -- --quiet`: 14 件通過・0 件失敗。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib lists -- --quiet`: 15 件通過・0 件失敗。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership ownership -- --quiet`: 34 件通過・0 件失敗。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership user_drop -- --quiet`: 32 件通過・0 件失敗。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership copy_ -- --quiet`: 45 件通過・0 件失敗・1 件無視。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen drop_plan -- --quiet`: 14 件通過・0 件失敗。
+- `TSUZURI_DROP_PLAN=audit` で `ps22_` 4 件、`TSUZURI_TAG_FACTS=audit` でガード付き非 `Copy`／ゼロクローンテスト 2 件が全件通過した。
+
+### チケットから外れた判断・統合時の確認事項
+
+- `src/ownership.rs` は既存実装（`src/ownership_control.rs` の 2 フェーズガード／本体検査）がガード内借用とガード後ムーブを既に受理するため変更不要とした。
+- Lane G 所有外ファイルの既存 IR スナップショットテスト 2 件が、PS22 実装前の制限を前提としているため、統合ブランチ側で期待値更新が必要である。
+  1. `tests/last_use.rs:417`（`copies_fields_nested_inside_a_union_payload`）: `Maybe.Some (items, _) -> items` の確保回数を `1` と検査しているが、FP-E14 により `0` に改善された。
+  2. `tests/tag_facts.rs:198`（`non_exhaustive_guarded_and_list_matches_keep_trap_in_proven`）: 全バリアントとフォールバック分岐を備えた `guarded` が `proven` モードで `@llvm.trap()` を残す前提になっているが、FP-E06 の決定木 `switch` 統合により到達不能トラップが除去された（フォールバックなしの非網羅ガード付き `match` では引き続きトラップが保持される）。
+
+### 更新した文書
+
+- `_perfs/_completed/PS22-decision-tree-switch-lowering-and-last-use-payload-list-tail-moves.md`（共有ホットスポット文書および台帳はバッチトレイン統合時に更新する）
+
+### 変更したファイル
+
+- `src/llvm_control.rs`
+- `src/llvm_list.rs`
+- `tests/pattern_matching.rs`
+- `tests/control.rs`
+- `_perfs/_completed/PS22-decision-tree-switch-lowering-and-last-use-payload-list-tail-moves.md`（`_perfs/` から移動）
