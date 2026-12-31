@@ -3249,13 +3249,21 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     .filter(|&((k_id, _), _)| *k_id == cap_id)
                     .map(|((_, path), c)| (path.clone(), c.clone()))
                     .collect();
+                let types = self.module.types();
+                let fields_paths: Vec<&[usize]> =
+                    fields.iter().map(|(p, _)| p.as_slice()).collect();
+                let choice_paths: Vec<&[usize]> =
+                    field_choices.iter().map(|(p, _)| p.as_slice()).collect();
                 if !fields.is_empty()
+                    && !sibling_fields_drop_runs_code(&param.ty, &fields_paths, &types)
                     && fields
                         .iter()
                         .all(|(_, k)| !k.bound.iter().any(KnownArg::has_scoped_local))
                 {
                     embedded_fields.push((param.id, cap_id, fields));
-                } else if !field_choices.is_empty() {
+                } else if !field_choices.is_empty()
+                    && !sibling_fields_drop_runs_code(&param.ty, &choice_paths, &types)
+                {
                     embedded_field_choices.push((param.id, cap_id, field_choices));
                 } else {
                     kept_caps.push((param.clone(), cap.clone()));
@@ -5731,6 +5739,66 @@ fn is_record_or_tuple_or_ref(ty: &Type) -> bool {
         }
         _ => false,
     }
+}
+
+/// Returns true if stripping an owned record/tuple capture down to only `embedded_paths` could
+/// change the drop timing of any non-embedded sibling field (for example, an `Arc<T>` or user-`Drop`
+/// sibling whose destructor would run on producer return instead of when the returned closure drops).
+fn sibling_fields_drop_runs_code(
+    ty: &Type,
+    embedded_paths: &[&[usize]],
+    types: &TypeContext<'_>,
+) -> bool {
+    fn walk(
+        ty: &Type,
+        prefix: &mut Vec<usize>,
+        embedded_paths: &[&[usize]],
+        types: &TypeContext<'_>,
+    ) -> bool {
+        if embedded_paths.contains(&prefix.as_slice()) {
+            return false;
+        }
+        let has_descendant = embedded_paths
+            .iter()
+            .any(|p| p.len() > prefix.len() && p.starts_with(prefix));
+        if !has_descendant {
+            return ty.drop_runs_code(types);
+        }
+        if ty.has_user_drop(types) {
+            return true;
+        }
+        match ty {
+            Type::Record(id, args) => {
+                for (idx, field_ty) in types.record_fields(*id, args).into_iter().enumerate() {
+                    prefix.push(idx);
+                    let runs = walk(&field_ty, prefix, embedded_paths, types);
+                    prefix.pop();
+                    if runs {
+                        return true;
+                    }
+                }
+                false
+            }
+            Type::Tuple(items) => {
+                for (idx, item_ty) in items.iter().enumerate() {
+                    prefix.push(idx);
+                    let runs = walk(item_ty, prefix, embedded_paths, types);
+                    prefix.pop();
+                    if runs {
+                        return true;
+                    }
+                }
+                false
+            }
+            _ => ty.drop_runs_code(types),
+        }
+    }
+
+    if matches!(ty, Type::Reference(_, false)) {
+        return false;
+    }
+    let mut prefix = Vec::new();
+    walk(ty, &mut prefix, embedded_paths, types)
 }
 
 fn expr_constructs_fn_aggregate(expr: &TypedExpr) -> bool {

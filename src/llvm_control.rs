@@ -45,6 +45,293 @@ struct SeqDispatchPlan {
     body_labels: BTreeMap<usize, String>,
 }
 
+/// PS22: per-function cache of locals ineligible for match-arm payload stealing and locals live
+/// on entry to each match arm body, computed once in linear time.
+pub(super) struct MatchArmDeadCache {
+    ineligible: BTreeSet<usize>,
+    live_at_match_arm: BTreeMap<(usize, usize), BTreeSet<usize>>,
+    overflowed: bool,
+}
+
+impl MatchArmDeadCache {
+    fn compute(function: &CheckedFunction, module: &CheckedModule) -> Self {
+        let mut ineligible: BTreeSet<usize> = BTreeSet::new();
+        if function.owned_captures {
+            for param in &function.parameters[..function.capture_count] {
+                ineligible.insert(param.id);
+            }
+        }
+        let types = module.types();
+        let mut approved_borrows: BTreeSet<usize> = BTreeSet::new();
+        let mut stack = vec![&function.body];
+        while let Some(expr) = stack.pop() {
+            match &expr.kind {
+                TypedExprKind::ForEach(fe) => {
+                    ineligible.insert(fe.owner.id);
+                    ineligible.insert(fe.local.id);
+                    if let Some(root) = FunctionEmitter::place_root_local_id(&fe.source) {
+                        ineligible.insert(root);
+                    }
+                }
+                TypedExprKind::ForRange(fr) => {
+                    ineligible.insert(fr.local.id);
+                }
+                TypedExprKind::Match(m) => {
+                    ineligible.insert(m.local.id);
+                    for arm in &m.arms {
+                        for alt in &arm.alternatives {
+                            for step in &alt.steps {
+                                if let PatternStep::Bind(l, _) = step {
+                                    ineligible.insert(l.id);
+                                }
+                            }
+                            for (b, _) in &alt.bindings {
+                                if arm.views(b, &types) {
+                                    ineligible.insert(b.id);
+                                }
+                            }
+                        }
+                    }
+                }
+                TypedExprKind::Lambda(lam) => {
+                    for l in &lam.captures {
+                        ineligible.insert(l.id);
+                    }
+                }
+                TypedExprKind::Call(_, args) if !expr.ty.carries_loans(&types) => {
+                    for arg in args {
+                        if matches!(
+                            arg.kind,
+                            TypedExprKind::Borrow(_, false)
+                                | TypedExprKind::BorrowOperand(_)
+                                | TypedExprKind::Slice { .. }
+                        ) {
+                            approved_borrows.insert(arg as *const TypedExpr as usize);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(expr.children());
+        }
+        let mut check_borrows = vec![&function.body];
+        while let Some(expr) = check_borrows.pop() {
+            match &expr.kind {
+                TypedExprKind::Borrow(inner, true) => {
+                    if let Some(root) = FunctionEmitter::place_root_local_id(inner) {
+                        ineligible.insert(root);
+                    }
+                }
+                TypedExprKind::Borrow(inner, false)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Slice { value: inner, .. }
+                    if !approved_borrows.contains(&(expr as *const TypedExpr as usize)) =>
+                {
+                    if let Some(root) = FunctionEmitter::place_root_local_id(inner) {
+                        ineligible.insert(root);
+                    }
+                }
+                _ => {}
+            }
+            check_borrows.extend(expr.children());
+        }
+
+        struct LiveWalk {
+            loops: Vec<(BTreeSet<usize>, BTreeSet<usize>)>,
+            live_at_match_arm: BTreeMap<(usize, usize), BTreeSet<usize>>,
+            overflowed: bool,
+        }
+        impl LiveWalk {
+            fn collect_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+                let mut stack = vec![expr];
+                while let Some(node) = stack.pop() {
+                    if let TypedExprKind::Local(id) = node.kind {
+                        out.insert(id);
+                    }
+                    stack.extend(node.children());
+                }
+            }
+
+            fn walk(
+                &mut self,
+                expr: &TypedExpr,
+                mut live_out: BTreeSet<usize>,
+                depth: usize,
+            ) -> BTreeSet<usize> {
+                if depth > crate::syntax::MAX_NESTING {
+                    self.overflowed = true;
+                    return live_out;
+                }
+                use TypedExprKind::*;
+                match &expr.kind {
+                    Local(id) => {
+                        live_out.insert(*id);
+                        live_out
+                    }
+                    Assign(lhs, rhs) => {
+                        let after_rhs = if let Local(id) = lhs.kind {
+                            live_out.remove(&id);
+                            live_out
+                        } else {
+                            self.walk(lhs, live_out, depth + 1)
+                        };
+                        self.walk(rhs, after_rhs, depth + 1)
+                    }
+                    Block { bindings, result } => {
+                        let mut live = self.walk(result, live_out, depth + 1);
+                        for (local, init) in bindings.iter().rev() {
+                            live.remove(&local.id);
+                            live = self.walk(init, live, depth + 1);
+                        }
+                        live
+                    }
+                    If {
+                        condition,
+                        then_branch,
+                        else_branch,
+                    } => {
+                        let mut t = self.walk(then_branch, live_out.clone(), depth + 1);
+                        let e = self.walk(else_branch, live_out, depth + 1);
+                        t.extend(e);
+                        self.walk(condition, t, depth + 1)
+                    }
+                    While { condition, body } => {
+                        let mut head = live_out.clone();
+                        loop {
+                            self.loops.push((live_out.clone(), head.clone()));
+                            let mut b = self.walk(body, head.clone(), depth + 1);
+                            self.loops.pop();
+                            b.extend(live_out.iter().copied());
+                            let next = self.walk(condition, b, depth + 1);
+                            if next.is_subset(&head) {
+                                break;
+                            }
+                            head.extend(next);
+                        }
+                        head
+                    }
+                    ForRange(fr) => {
+                        let mut head = live_out.clone();
+                        loop {
+                            self.loops.push((live_out.clone(), head.clone()));
+                            let b = self.walk(&fr.body, head.clone(), depth + 1);
+                            self.loops.pop();
+                            if b.is_subset(&head) {
+                                break;
+                            }
+                            head.extend(b);
+                        }
+                        let l = self.walk(&fr.step, head, depth + 1);
+                        let l = self.walk(&fr.finish, l, depth + 1);
+                        self.walk(&fr.start, l, depth + 1)
+                    }
+                    ForEach(fe) => {
+                        let mut head = live_out.clone();
+                        loop {
+                            self.loops.push((live_out.clone(), head.clone()));
+                            let b = self.walk(&fe.body, head.clone(), depth + 1);
+                            self.loops.pop();
+                            if b.is_subset(&head) {
+                                break;
+                            }
+                            head.extend(b);
+                        }
+                        self.walk(&fe.source, head, depth + 1)
+                    }
+                    Return(value) => self.walk(value, BTreeSet::new(), depth + 1),
+                    Break => self.loops.last().map_or(live_out, |(exit, _)| exit.clone()),
+                    Continue => self.loops.last().map_or(live_out, |(_, head)| head.clone()),
+                    Try(t) => {
+                        let after = match &t.finally {
+                            Some(fin) => self.walk(fin, live_out, depth + 1),
+                            None => live_out,
+                        };
+                        let mut h = self.walk(&t.handler, after.clone(), depth + 1);
+                        h.extend(after);
+                        self.walk(&t.body, h, depth + 1)
+                    }
+                    Match(m) => {
+                        let mut bodies = Vec::with_capacity(m.arms.len());
+                        for (i, arm) in m.arms.iter().enumerate() {
+                            let body_live = self.walk(&arm.body, live_out.clone(), depth + 1);
+                            self.live_at_match_arm
+                                .entry((m.local.id, i))
+                                .or_default()
+                                .extend(body_live.iter().copied());
+                            bodies.push(body_live);
+                        }
+                        let mut fall: BTreeSet<usize> = BTreeSet::new();
+                        let mut entry: BTreeSet<usize>;
+                        loop {
+                            let mut next_entry = BTreeSet::new();
+                            for (arm, body_live) in m.arms.iter().zip(&bodies) {
+                                let mut arm_live = body_live.clone();
+                                if let Some(guard) = &arm.guard {
+                                    arm_live.extend(fall.iter().copied());
+                                    arm_live = self.walk(guard, arm_live, depth + 1);
+                                }
+                                for alt in &arm.alternatives {
+                                    let mut alt_live = arm_live.clone();
+                                    for (_, proj) in alt.bindings.iter().rev() {
+                                        alt_live = self.walk(proj, alt_live, depth + 1);
+                                    }
+                                    for step in alt.steps.iter().rev() {
+                                        match step {
+                                            PatternStep::Bind(_, val) => {
+                                                alt_live = self.walk(val, alt_live, depth + 1);
+                                            }
+                                            PatternStep::Test(cond) => {
+                                                alt_live.extend(fall.iter().copied());
+                                                alt_live = self.walk(cond, alt_live, depth + 1);
+                                            }
+                                        }
+                                    }
+                                    next_entry.extend(alt_live);
+                                }
+                            }
+                            entry = next_entry;
+                            if entry.is_subset(&fall) {
+                                break;
+                            }
+                            fall.extend(entry.iter().copied());
+                        }
+                        self.walk(&m.value, entry, depth + 1)
+                    }
+                    RecordUpdate { base, fields } => {
+                        let mut base_locals = BTreeSet::new();
+                        Self::collect_locals(base, &mut base_locals);
+                        let mut live = live_out;
+                        for (_, fexpr) in fields.iter().rev() {
+                            live.extend(base_locals.iter().copied());
+                            live = self.walk(fexpr, live, depth + 1);
+                        }
+                        self.walk(base, live, depth + 1)
+                    }
+                    _ => {
+                        let mut live = live_out;
+                        for child in expr.children().into_iter().rev() {
+                            live = self.walk(child, live, depth + 1);
+                        }
+                        live
+                    }
+                }
+            }
+        }
+
+        let mut walker = LiveWalk {
+            loops: Vec::new(),
+            live_at_match_arm: BTreeMap::new(),
+            overflowed: false,
+        };
+        walker.walk(&function.body, BTreeSet::new(), 0);
+        Self {
+            ineligible,
+            live_at_match_arm: walker.live_at_match_arm,
+            overflowed: walker.overflowed,
+        }
+    }
+}
+
 /// A match whose arms select on constants, lowered to one `switch`.
 struct SwitchPlan {
     /// The type of the switched value: the subject's, or `i32` for a union tag.
@@ -2764,13 +3051,7 @@ impl FunctionEmitter<'_, '_> {
                     .scalar_param_values
                     .keys()
                     .any(|(id, _)| *id == root_id)
-                || !Self::is_local_dead_in_match_arm(
-                    self.function,
-                    self.module,
-                    root_id,
-                    local.id,
-                    arm_index,
-                )
+                || !self.is_local_dead_in_match_arm(root_id, local.id, arm_index)
             {
                 return (BTreeSet::new(), None);
             }
@@ -2952,274 +3233,23 @@ impl FunctionEmitter<'_, '_> {
 
     /// Exact single-variable backward liveness check proving `target` is never read during
     /// `arm_index`'s body or on any path after the `match` identified by `match_local_id`.
+    /// Queries the lazily cached per-function liveness analysis for whether `target` is eligible
+    /// and dead on entry to arm `arm_index` of the match owning `match_local_id`.
     fn is_local_dead_in_match_arm(
-        function: &CheckedFunction,
-        module: &CheckedModule,
+        &self,
         target: usize,
         match_local_id: usize,
         arm_index: usize,
     ) -> bool {
-        if function.owned_captures
-            && function.parameters[..function.capture_count]
-                .iter()
-                .any(|param| param.id == target)
-        {
-            return false;
-        }
-        let types = module.types();
-        let mut approved_borrows: BTreeSet<usize> = BTreeSet::new();
-        let mut stack = vec![&function.body];
-        while let Some(expr) = stack.pop() {
-            match &expr.kind {
-                TypedExprKind::ForEach(fe) => {
-                    if fe.owner.id == target
-                        || fe.local.id == target
-                        || Self::place_root_local_id(&fe.source) == Some(target)
-                    {
-                        return false;
-                    }
-                }
-                TypedExprKind::ForRange(fr) => {
-                    if fr.local.id == target {
-                        return false;
-                    }
-                }
-                TypedExprKind::Match(m) => {
-                    if m.local.id == target {
-                        return false;
-                    }
-                    for arm in &m.arms {
-                        for alt in &arm.alternatives {
-                            if alt
-                                .steps
-                                .iter()
-                                .any(|s| matches!(s, PatternStep::Bind(l, _) if l.id == target))
-                            {
-                                return false;
-                            }
-                            if alt
-                                .bindings
-                                .iter()
-                                .any(|(b, _)| b.id == target && arm.views(b, &types))
-                            {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                TypedExprKind::Lambda(lam) => {
-                    if lam.captures.iter().any(|l| l.id == target) {
-                        return false;
-                    }
-                }
-                TypedExprKind::Call(_, args) if !expr.ty.carries_loans(&types) => {
-                    for arg in args {
-                        if matches!(
-                            arg.kind,
-                            TypedExprKind::Borrow(_, false)
-                                | TypedExprKind::BorrowOperand(_)
-                                | TypedExprKind::Slice { .. }
-                        ) {
-                            approved_borrows.insert(arg as *const TypedExpr as usize);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            stack.extend(expr.children());
-        }
-        let mut check_borrows = vec![&function.body];
-        while let Some(expr) = check_borrows.pop() {
-            match &expr.kind {
-                TypedExprKind::Borrow(inner, true)
-                    if Self::place_root_local_id(inner) == Some(target) =>
-                {
-                    return false;
-                }
-                TypedExprKind::Borrow(inner, false)
-                | TypedExprKind::BorrowOperand(inner)
-                | TypedExprKind::Slice { value: inner, .. }
-                    if Self::place_root_local_id(inner) == Some(target)
-                        && !approved_borrows.contains(&(expr as *const TypedExpr as usize)) =>
-                {
-                    return false;
-                }
-                _ => {}
-            }
-            check_borrows.extend(expr.children());
-        }
-
-        struct LiveWalk {
-            loops: Vec<(bool, bool)>,
-            target: usize,
-            match_local_id: usize,
-            arm_index: usize,
-            verdict: Option<bool>,
-        }
-        impl LiveWalk {
-            fn walk(&mut self, expr: &TypedExpr, live_out: bool, depth: usize) -> bool {
-                if depth > crate::syntax::MAX_NESTING {
-                    self.verdict = Some(false);
-                    return true;
-                }
-                use TypedExprKind::*;
-                match &expr.kind {
-                    Local(id) => live_out || *id == self.target,
-                    Assign(lhs, rhs) => {
-                        let after_rhs = if matches!(lhs.kind, Local(id) if id == self.target) {
-                            false
-                        } else {
-                            self.walk(lhs, live_out, depth + 1)
-                        };
-                        self.walk(rhs, after_rhs, depth + 1)
-                    }
-                    Block { bindings, result } => {
-                        let mut live = self.walk(result, live_out, depth + 1);
-                        for (local, init) in bindings.iter().rev() {
-                            if local.id == self.target {
-                                live = false;
-                            }
-                            live = self.walk(init, live, depth + 1);
-                        }
-                        live
-                    }
-                    If {
-                        condition,
-                        then_branch,
-                        else_branch,
-                    } => {
-                        let t = self.walk(then_branch, live_out, depth + 1);
-                        let e = self.walk(else_branch, live_out, depth + 1);
-                        self.walk(condition, t || e, depth + 1)
-                    }
-                    While { condition, body } => {
-                        let mut head = live_out;
-                        loop {
-                            self.loops.push((live_out, head));
-                            let b = self.walk(body, head, depth + 1);
-                            self.loops.pop();
-                            let next = self.walk(condition, live_out || b, depth + 1);
-                            if next == head {
-                                break;
-                            }
-                            head = next;
-                        }
-                        head
-                    }
-                    ForRange(fr) => {
-                        let mut head = live_out;
-                        loop {
-                            self.loops.push((live_out, head));
-                            let b = self.walk(&fr.body, head, depth + 1);
-                            self.loops.pop();
-                            let next = live_out || b;
-                            if next == head {
-                                break;
-                            }
-                            head = next;
-                        }
-                        let l = self.walk(&fr.step, head, depth + 1);
-                        let l = self.walk(&fr.finish, l, depth + 1);
-                        self.walk(&fr.start, l, depth + 1)
-                    }
-                    ForEach(fe) => {
-                        let mut head = live_out;
-                        loop {
-                            self.loops.push((live_out, head));
-                            let b = self.walk(&fe.body, head, depth + 1);
-                            self.loops.pop();
-                            let next = live_out || b;
-                            if next == head {
-                                break;
-                            }
-                            head = next;
-                        }
-                        self.walk(&fe.source, head, depth + 1)
-                    }
-                    Return(value) => self.walk(value, false, depth + 1),
-                    Break => self.loops.last().map_or(live_out, |&(exit, _)| exit),
-                    Continue => self.loops.last().map_or(live_out, |&(_, head)| head),
-                    Try(t) => {
-                        let after = match &t.finally {
-                            Some(fin) => self.walk(fin, live_out, depth + 1),
-                            None => live_out,
-                        };
-                        let h = self.walk(&t.handler, after, depth + 1);
-                        self.walk(&t.body, after || h, depth + 1)
-                    }
-                    Match(m) => {
-                        let mut bodies = Vec::with_capacity(m.arms.len());
-                        for (i, arm) in m.arms.iter().enumerate() {
-                            let body_live = self.walk(&arm.body, live_out, depth + 1);
-                            if m.local.id == self.match_local_id && i == self.arm_index {
-                                self.verdict = Some(self.verdict.unwrap_or(true) && !body_live);
-                            }
-                            bodies.push(body_live);
-                        }
-                        let mut fall = false;
-                        let mut entry;
-                        loop {
-                            let mut next_entry = false;
-                            for (arm, &body_live) in m.arms.iter().zip(&bodies) {
-                                let mut arm_live = body_live;
-                                if let Some(guard) = &arm.guard {
-                                    arm_live = self.walk(guard, arm_live || fall, depth + 1);
-                                }
-                                for alt in &arm.alternatives {
-                                    let mut alt_live = arm_live;
-                                    for (_, proj) in alt.bindings.iter().rev() {
-                                        alt_live = self.walk(proj, alt_live, depth + 1);
-                                    }
-                                    for step in alt.steps.iter().rev() {
-                                        match step {
-                                            PatternStep::Bind(_, val) => {
-                                                alt_live = self.walk(val, alt_live, depth + 1);
-                                            }
-                                            PatternStep::Test(cond) => {
-                                                alt_live =
-                                                    self.walk(cond, alt_live || fall, depth + 1);
-                                            }
-                                        }
-                                    }
-                                    next_entry |= alt_live;
-                                }
-                            }
-                            entry = next_entry;
-                            if !next_entry || fall {
-                                break;
-                            }
-                            fall = true;
-                        }
-                        self.walk(&m.value, entry, depth + 1)
-                    }
-                    RecordUpdate { base, fields } => {
-                        let base_mentions = FunctionEmitter::expr_mentions_local(base, self.target);
-                        let mut live = live_out;
-                        for (_, fexpr) in fields.iter().rev() {
-                            live = self.walk(fexpr, live || base_mentions, depth + 1);
-                        }
-                        self.walk(base, live, depth + 1)
-                    }
-                    _ => {
-                        let mut live = live_out;
-                        for child in expr.children().into_iter().rev() {
-                            live = self.walk(child, live, depth + 1);
-                        }
-                        live
-                    }
-                }
-            }
-        }
-
-        let mut walker = LiveWalk {
-            loops: Vec::new(),
-            target,
-            match_local_id,
-            arm_index,
-            verdict: None,
-        };
-        walker.walk(&function.body, false, 0);
-        walker.verdict == Some(true)
+        let cache = self
+            .match_arm_dead
+            .get_or_init(|| MatchArmDeadCache::compute(self.function, self.module));
+        !cache.overflowed
+            && !cache.ineligible.contains(&target)
+            && cache
+                .live_at_match_arm
+                .get(&(match_local_id, arm_index))
+                .is_some_and(|live| !live.contains(&target))
     }
 
     // -------------------------------------------------------------------------

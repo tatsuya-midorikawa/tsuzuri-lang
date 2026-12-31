@@ -1422,6 +1422,20 @@ impl FunctionEmitter<'_, '_> {
         if !all_parts_only {
             return false;
         }
+        fn reads_ok_payload(expr: &TypedExpr, id: usize, ok_case: usize) -> bool {
+            match &expr.kind {
+                TypedExprKind::UnionPayload { value, case_id }
+                    if *case_id == ok_case
+                        && matches!(value.kind, TypedExprKind::Local(other) if other == id) =>
+                {
+                    true
+                }
+                _ => expr
+                    .children()
+                    .into_iter()
+                    .any(|child| reads_ok_payload(child, id, ok_case)),
+            }
+        }
         let ok_step = drop_plan::PAYLOAD + ok_case;
         arms.iter().all(|arm| {
             let excludes_ok = arm.alternatives.iter().all(|alt| {
@@ -1444,7 +1458,17 @@ impl FunctionEmitter<'_, '_> {
             if arm.guard.is_some() || arm.alternatives.len() != 1 {
                 return false;
             }
-            arm.alternatives[0].bindings.iter().any(|(binding, proj)| {
+            let alt = &arm.alternatives[0];
+            if alt.bindings.len() != 1
+                || alt.steps.iter().any(|step| match step {
+                    PatternStep::Test(v) | PatternStep::Bind(_, v) => {
+                        reads_ok_payload(v, local.id, ok_case)
+                    }
+                })
+            {
+                return false;
+            }
+            alt.bindings.iter().any(|(binding, proj)| {
                 let is_ok_payload = matches!(
                     &proj.kind,
                     TypedExprKind::UnionPayload { value, case_id }

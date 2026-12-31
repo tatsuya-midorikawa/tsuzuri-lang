@@ -135,6 +135,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             moved_slots: BTreeSet::new(),
             drop_plan: drop_plan::DropPlan::default(),
             written_moves: BTreeMap::new(),
+            match_arm_dead: std::cell::OnceCell::new(),
             audited_moves: BTreeMap::new(),
             auditing: false,
             hands_over: true,

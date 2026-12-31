@@ -732,6 +732,10 @@ test "FP-F02 union return Result and Maybe ok, error, closure, and fold" =
         match apply_res step_res 1 (big log 1) with
         | Result.Ok _ -> -1
         | Result.Error msg -> if msg == "err:100" then 100 else -2)
+    check 410 23 (\log ->
+        match step_res 5 (big log 2) with
+        | Result.Ok (Big { mark: m } as s) -> m + s.mark
+        | Result.Error _ -> -1)
 
 test "FP-F04 dead vs live-Copy-field record reconstruction" =
     check 207 23 (\log -> (rebuild_dead (big log 2)).mark)

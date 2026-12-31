@@ -3222,6 +3222,29 @@ def check_pipe_order :: bool -> (i64 * i64) = \flag ->
     let result = push_trace 1 (ref mut log) |> f (push_trace 2 (ref mut log))
     (result, log)
 
+record DropGuard {
+    counter: Arc<Atomic<i64>>,
+}
+
+instance Drop<DropGuard> {
+    fn drop guard =
+        let c = Arc.get (ref guard.counter)
+        ignore (Atomic.fetch_add c 1)
+}
+
+record GuardedRunner {
+    run: i64 -> i64,
+    guard: Arc<DropGuard>,
+}
+
+@inline(never)
+def make_guarded_closure :: ref Arc<Atomic<i64>> -> (i64 -> i64) = \counter ->
+    let holder = GuardedRunner {
+        run: \x -> x + 7,
+        guard: Arc.new (DropGuard { counter: Arc.share counter }),
+    }
+    \x -> holder.run x
+
 test "ps06 owned tuple callback cleanup and piped choice eval order" =
     assert (call_tuple_discard 10 20 == 45)
     let (r1, l1) = check_pipe_order true
@@ -3230,6 +3253,17 @@ test "ps06 owned tuple callback cleanup and piped choice eval order" =
     let (r2, l2) = check_pipe_order false
     assert (r2 == 2001)
     assert (l2 == 12)
+    let counter = Arc.new (Atomic.create 0)
+    let counter_for_run = Arc.share (ref counter)
+    let before_drop = (\() ->
+        let f = make_guarded_closure (ref counter_for_run)
+        let mid = Atomic.load (Arc.get (ref counter_for_run))
+        let v = f 35
+        assert (v == 42)
+        mid
+    ) ()
+    assert (before_drop == 0)
+    assert (Atomic.load (Arc.get (ref counter)) == 1)
 "#;
     let module =
         tsuzuri::analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
