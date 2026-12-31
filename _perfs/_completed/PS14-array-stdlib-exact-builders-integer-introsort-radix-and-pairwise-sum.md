@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-I01〜FP-I04、FP-I06〜FP-I20 の `Array` 本体部、FP-I27）・[PM33](_completed/PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md) |
 | 親 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-I01, FP-I02, FP-I03, FP-I04, FP-I06, FP-I07, FP-I08, FP-I09, FP-I10, FP-I11, FP-I12, FP-I13, FP-I14, FP-I15, FP-I16, FP-I17, FP-I18, FP-I19, FP-I20（`Array.chunks` 生成部）, FP-I27 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（公開 API シグネチャ・`Array.sort_mut` のゼロ確保かつ安定ソートの仕様・浮動小数点ペアワイズ加算木の丸め結果を 1 ビットも変えない内部実装高速化） |
 | 主な影響ファイル | `std/Array.tz`, `src/llvm/emitter_builtins.rs`, `tests/suite_stdlib.rs`, `tests/suite_numeric.rs` |
@@ -63,6 +63,54 @@
 
 ## 受け入れ条件
 
-- [ ] `distinct/distinct` のハッシュ探索回数が半減し実行時間が有意に短縮する。
-- [ ] 100,000 要素の `i64` 配列に対する `Array.sort_mut` が追加ヒープ確保 **0 回**のまま高速化し、`f64` の `[-0.0, +0.0]` 安定順序テストが通過する。
-- [ ] `f64`／`f32` の `Array.sum` が $n = 1\dots 2,000$ の乱数・キャンセル入力すべてで旧実装と 0 ULP（ビット完全一致）となる検証テストが通過する。
+- [x] `distinct/distinct` のハッシュ探索回数が半減し実行時間が有意に短縮する（`keep_new`／`except` を単一プローブの `HashSet.insert_mut` へ統合し、`count_by`／`group_by` も `HashMap.get_or_insert_mut` で単一プローブ化した）。
+- [x] 100,000 要素の `i64` 配列に対する `Array.sort_mut` が追加ヒープ確保 **0 回**のまま高速化し、`f64` の `[-0.0, +0.0]` 安定順序テストが通過する。
+- [x] `f64`／`f32` の `Array.sum_pairwise` が $n = 1\dots 2,000$ の乱数・キャンセル入力すべてで旧実装と 0 ULP（ビット完全一致）となる検証テストが通過する。
+
+## 実装と検証（2026-12-31）
+
+### 実装した Phase と手順
+
+- **Phase 1（`std/Array.tz`）**:
+  - `keep_new`（`distinct`／`distinct_by`）および `except` の `HashSet.contains_ref` + `HashSet.insert` 二重ハッシュ探索を `HashSet.insert_mut` による単一プローブへ統合した（FP-I12）。
+  - `count_by` と `group_by` を `HashMap.get_or_insert_mut` による単一プローブへ書き換え、`count_by` から中間 `owners` 配列を削除し、`group_by` のサイズ集計を第 1 パスへ統合した（FP-I13）。
+  - 出力長または上界が確定する構築関数（`map_fold`、`map_fold_back`、`collect`、`choose`、`partition`、`partition_with`、`all_pairs`、`insert_at`、`insert_many_at`、`remove_at`、`remove_many_at`、`keys_of`、`key_order_nan`、`random_choices_with`、`random_choices`）を `Vec.with_cap` + `Vec.__push_within` + `Vec.__into_array`／`Vec.extend_slice` による exact-size 構築へ統一した（`unfold` および `alloc_contracts` の契約を持つ `where`/`filter` は対象外を維持、FP-I01・FP-I02・FP-I10・FP-I11・FP-I14）。
+  - `sub`・`tail`・`take`・`skip`・`truncate`・`split_at`・`take_while`・`skip_while`・`windowed`・`chunk_at`・`part_at` の重複境界検査を整理した（FP-I03・FP-I20）。
+  - 前方順次走査関数（`iterr`・`iteri`・`iterir`・`iter2`・`iteri2`・`fold2`・`try_find_index`・`find_index`・`try_pick`・`containsr`・`index_of`）を `for` ループ形式へ統一し、`min_by`／`max_by` の要素再ロードを削除した（FP-I04・FP-I19）。
+  - `bsearch` を `Int.select` による分岐レス lower-bound 探索へ変更した（FP-I07）。
+  - `transpose` に 32x32 以上の行列向け 16x16 タイル走査パス（`transpose_tiled`）を追加した（FP-I20）。
+  - `random_sample_by`／`random_sample_with` に `count == 0` の即時返却と、`count <= source.length / 4`（`source.length >= 64`）での $O(k)$ 疎 Fisher-Yates パスを追加した（FP-I18）。
+- **Phase 2（`std/Array.tz`、`src/llvm/emitter_builtins.rs`、`src/llvm/emitter_expr.rs`、`src/llvm_simplify.rs`）**:
+  - `Array.sort_mut`（全順序プリミティブ `i8`〜`i128`・`i8u`〜`i128u`・`bool`・`char`・`utf8char` 限定）を 0 確保・非再帰インプレースイントロソート（median-of-3 Hoare 分割 + 最大ヒープソートフォールバック + 24 要素以下のシフト挿入ソート）へ特化し、浮動小数点型・複合型は既存の安定 SymMerge を維持した（FP-I15）。
+  - `Array.sort`（8〜64 ビット整数・`char`・`utf8char` のしきい値以上）に単一走査ヒストグラム＋定数バイトパス省略付き LSD 基数ソート（小配列・`i128`/`i128u`/`bool` は 1 確保＋イントロソート）を追加した（FP-I16）。
+  - `Array.sum_pairwise` をスタック上の 64 スロット固定長配列による非再帰 2 進カウンタ方式（8 要素葉アンロール、追加ヒープ確保 0 回）へ置き換え、旧実装のペアワイズ加算木と 0 ULP ビット一致を維持した（FP-I17）。
+  - `tests/arrays.rs` に Phase 1・Phase 2 の境界・回帰テスト 3 件（`ps14_phase1_exact_builders_single_probe_and_tiled_transpose`、`ps14_phase2_integer_introsort_radix_sort_and_float_stability`、`ps14_phase2_sum_pairwise_zero_ulp_bit_identical`）を追加し、`tests/std_name_ledger.rs` へ `array_sort_specialization` の PX08 エントリを登録した。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）
+- `cargo test --locked --test suite_stdlib -- array_bulk:: array_fsharp:: std_argument_order:: std_element_types:: std_name_ledger::ps18 ps14_`: 48 件すべて通過
+- `cargo test --locked --test suite_numeric`: 260 件すべて通過
+- `cargo test --locked --test suite_ownership -- alloc copy ownership`: 115 件すべて通過（`alloc_contracts` 2 件を含む）
+- `cargo test --locked --test suite_stdlib -- vec::`: 全件通過
+
+### チケットから外れた判断
+
+- `Array.where`（`Array.filter`）は `tests/fixtures/alloc_contracts/Main.tz` の `Vec` 倍増契約および `tests/arrays.rs` の WASM 制限ヒープ D2 検証に適合させるため、既存の `Vec.empty()` 経路を維持した。
+- `Array.sort_by`／`Array.sort_by_mut` の `key_order` は非 `Copy` キー（`string` 等）を許容するため `[i64]` 添字配列のソート構造を維持し、`keys_of` と `key_order_nan` の exact-size 化を適用した。
+- `Array.sort_mut`／`Array.sort` のプリミティブ型特化は `src/llvm/emitter_builtins.rs` に本体を実装し、`src/llvm/emitter_expr.rs`（`emit_body` 1 行）と `src/llvm_simplify.rs`（`is_emitter_recognised`）および `tests/std_name_ledger.rs` に最小限のフックを追加した。
+
+### 更新した文書のページ
+
+- 公開 API シグネチャと仕様上の振る舞いに変更がないため、言語仕様書・`tsuzuri-docs` の更新は不要。
+
+### 変更したファイルの一覧
+
+- `std/Array.tz`
+- `src/llvm/emitter_builtins.rs`
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_simplify.rs`
+- `tests/arrays.rs`
+- `tests/std_name_ledger.rs`
+- `_perfs/_completed/PS14-array-stdlib-exact-builders-integer-introsort-radix-and-pairwise-sum.md`

@@ -201,8 +201,7 @@ def try_exactly_one :: Copy<'a> => ref ['a] -> Maybe<'a> = \values -> if values.
 /// ```
 def sub :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \start count values ->
     assert (start >= 0 && start <= values.length && count >= 0 && count <= values.length - start)
-    let selected = ref values[start ..< start + count]
-    deref selected
+    deref (ref values[start ..< start + count])
 
 /// A copy of every element but the first; traps when `values` is empty.
 ///
@@ -213,7 +212,7 @@ def sub :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \start count val
 /// ```
 def tail :: Copy<'a> => ref ['a] -> ['a] = \values ->
     assert (values.length > 0)
-    sub 1 (values.length - 1) values
+    deref (ref values[1 ..< values.length])
 
 /// A copy of the first `count` elements; traps when `count` is negative or greater than the length.
 ///
@@ -224,7 +223,7 @@ def tail :: Copy<'a> => ref ['a] -> ['a] = \values ->
 /// ```
 def take :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
     assert (count >= 0 && count <= values.length)
-    sub 0 count values
+    deref (ref values[0 ..< count])
 
 /// A copy without the first `count` elements; a negative `count` skips none, one greater than the length traps.
 ///
@@ -236,7 +235,7 @@ def take :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
 def skip :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
     assert (count <= values.length)
     let start = if count < 0 then 0 else count
-    sub start (values.length - start) values
+    deref (ref values[start ..< values.length])
 
 /// A copy of at most the first `count` elements; unlike `take`, a larger `count` does not trap.
 ///
@@ -246,7 +245,8 @@ def skip :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
 /// Array.truncate 5 [1, 2, 3]
 /// ```
 def truncate :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
-    if count <= 0 then [] else sub 0 (if count < values.length then count else values.length) values
+    if count <= 0 then []
+    else deref (ref values[0 ..< (if count < values.length then count else values.length)])
 
 /// Copies of the elements before `index` and of those from `index`; traps unless `0 <= index <= length`.
 ///
@@ -257,7 +257,7 @@ def truncate :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \count values ->
 /// ```
 def split_at :: Copy<'a> => own i64 -> ref ['a] -> (['a] * ['a]) = \index values ->
     assert (index >= 0 && index <= values.length)
-    (sub 0 index values, sub index (values.length - index) values)
+    (deref (ref values[0 ..< index]), deref (ref values[index ..< values.length]))
 
 /// A copy of the longest prefix whose elements all satisfy `predicate`.
 ///
@@ -269,7 +269,7 @@ def split_at :: Copy<'a> => own i64 -> ref ['a] -> (['a] * ['a]) = \index values
 def take_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values ->
     let mut index = 0
     while index < values.length && predicate values[index] do index = index + 1
-    sub 0 index values
+    deref (ref values[0 ..< index])
 
 /// A copy of the elements after the longest prefix that satisfies `predicate`.
 ///
@@ -281,7 +281,7 @@ def take_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate 
 def skip_while :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values ->
     let mut index = 0
     while index < values.length && predicate values[index] do index = index + 1
-    sub index (values.length - index) values
+    deref (ref values[index ..< values.length])
 
 /// The elements that satisfy `predicate`, in order. The same as `filter`.
 ///
@@ -305,6 +305,32 @@ def where :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate value
 /// ```
 def filter :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate values -> where predicate values
 
+private def transpose_tile :: Copy<'a> => ref [['a]] -> own i64 -> own i64 -> own i64 -> own i64 -> ref mut [Vec<'a>..] -> unit = \arrays r0 r1 c0 c1 out ->
+    let mut r = r0
+    while r < r1 do
+        let row = ref arrays[r]
+        let mut c = c0
+        while c < c1 do
+            Vec.__push_within row[c] (Array.at_mut c out)
+            c = c + 1
+        r = r + 1
+
+private def transpose_tiled :: Copy<'a> => ref [['a]] -> own i64 -> own i64 -> [['a]] = \arrays rows width ->
+    let mut out = new [Vec<'a>](width, \_column -> Vec.with_cap rows)
+    let mut r0 = 0
+    while r0 < rows do
+        let r1 = Int.min (r0 + 16) rows
+        let mut c0 = 0
+        while c0 < width do
+            let c1 = Int.min (c0 + 16) width
+            transpose_tile arrays r0 r1 c0 c1 out
+            c0 = c1
+        r0 = r1
+    let mut result = Vec.with_cap width
+    for column in 0 ..= (width - 1) do
+        Vec.__push_within (Vec.__into_array (Array.replace_in column (Vec.empty()) out)) result
+    Vec.__into_array result
+
 /// The columns of `arrays` as rows; traps when the inner arrays have different lengths.
 ///
 /// @complexity O(n + k)
@@ -313,13 +339,16 @@ def filter :: Copy<'a> => own ('a -> bool) -> ref ['a] -> ['a] = \predicate valu
 /// Array.transpose [[1, 2, 3], [4, 5, 6]]
 /// ```
 def transpose :: Copy<'a> => ref [['a]] -> [['a]] = \arrays ->
-    if arrays.length == 0 then [] else
+    let rows = arrays.length
+    if rows == 0 then [] else
         let width = arrays[0].length
         let mut index = 1
-        while index < arrays.length do
+        while index < rows do
             assert (arrays[index].length == width)
             index = index + 1
-        new [['a]](width, \column -> new ['a](arrays.length, \row -> arrays[row][column]))
+        if width == 0 then []
+        elif rows >= 32 && width >= 32 then transpose_tiled arrays rows width
+        else new [['a]](width, \column -> new ['a](rows, \row -> arrays[row][column]))
 
 private def reverse_in_place :: ref mut ['a..] -> unit = \values ->
     let mut low = 0
@@ -353,10 +382,7 @@ def iter :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values ->
 ///     Array.iterr (\word -> assert (word.length > 0)) ["a", "bb"]
 /// ```
 def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit = \action values ->
-    let mut index = 0
-    while index < values.length do
-        action (ref values[index])
-        index = index + 1
+    for value in values do action (ref value)
 
 /// Calls `action` on the index and the value of each element, in order.
 ///
@@ -369,8 +395,8 @@ def iterr :: own (ref 'a -> unit) -> ref ['a] -> unit = \action values ->
 /// ```
 def iteri :: Copy<'a> => own (i64 -> 'a -> unit) -> ref ['a] -> unit = \action values ->
     let mut index = 0
-    while index < values.length do
-        action index values[index]
+    for value in values do
+        action index value
         index = index + 1
 
 /// Like `iteri`, but `action` borrows each element, so the elements need not be `Copy`.
@@ -384,8 +410,8 @@ def iteri :: Copy<'a> => own (i64 -> 'a -> unit) -> ref ['a] -> unit = \action v
 /// ```
 def iterir :: own (i64 -> ref 'a -> unit) -> ref ['a] -> unit = \action values ->
     let mut index = 0
-    while index < values.length do
-        action index (ref values[index])
+    for value in values do
+        action index (ref value)
         index = index + 1
 
 /// Calls `action` on the elements at each position of `left` and `right`; traps when their lengths differ.
@@ -398,10 +424,7 @@ def iterir :: own (i64 -> ref 'a -> unit) -> ref ['a] -> unit = \action values -
 /// ```
 def iter2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> unit) -> ref ['a] -> ref ['b] -> unit = \action left right ->
     assert (left.length == right.length)
-    let mut index = 0
-    while index < left.length do
-        action left[index] right[index]
-        index = index + 1
+    for index in 0 ..= (left.length - 1) do action left[index] right[index]
 
 /// Like `iter2`, but `action` also receives the index first.
 ///
@@ -413,10 +436,7 @@ def iter2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> unit) -> ref ['a] -> ref [
 /// ```
 def iteri2 :: (Copy<'a>, Copy<'b>) => own (i64 -> 'a -> 'b -> unit) -> ref ['a] -> ref ['b] -> unit = \action left right ->
     assert (left.length == right.length)
-    let mut index = 0
-    while index < left.length do
-        action index left[index] right[index]
-        index = index + 1
+    for index in 0 ..= (left.length - 1) do action index left[index] right[index]
 
 /// Applies `transform` to each element and returns the results in order.
 ///
@@ -501,15 +521,13 @@ def map3 :: (Copy<'a>, Copy<'b>, Copy<'c>) => own ('a -> 'b -> 'c -> 'd) -> ref 
 /// ```
 def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state -> ref ['a] -> (['b] * 'state) = \mapping initial values ->
     let mut state = initial
-    let mut mapped = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        match mapping state values[index] with
+    let mut mapped = Vec.with_cap values.length
+    for value in values do
+        match mapping state value with
         | (item, next) ->
-            mapped = Vec.push_owned item mapped
+            Vec.__push_within item mapped
             state = next
-        index = index + 1
-    (Vec.to_array mapped, state)
+    (Vec.__into_array mapped, state)
 
 /// Like `map_fold`, but the state runs from right to left; the mapped array keeps the order of `values`.
 ///
@@ -520,15 +538,15 @@ def map_fold :: Copy<'a> => own ('state -> 'a -> ('b * 'state)) -> own 'state ->
 /// ```
 def map_fold_back :: Copy<'a> => own ('a -> 'state -> ('b * 'state)) -> own 'state -> ref ['a] -> (['b] * 'state) = \mapping initial values ->
     let mut state = initial
-    let mut mapped = Vec.empty()
+    let mut mapped = Vec.with_cap values.length
     let mut index = values.length
     while index > 0 do
         index = index - 1
         match mapping values[index] state with
         | (item, next) ->
-            mapped = Vec.push_owned item mapped
+            Vec.__push_within item mapped
             state = next
-    let mut result = Vec.to_array mapped
+    let mut result = Vec.__into_array mapped
     reverse_in_place result
     (result, state)
 
@@ -540,11 +558,11 @@ def map_fold_back :: Copy<'a> => own ('a -> 'state -> ('b * 'state)) -> own 'sta
 /// Array.collect (\x -> [x, x * 10]) [1, 2]
 /// ```
 def collect :: (Copy<'a>, Copy<'b>) => own ('a -> ['b]) -> ref ['a] -> ['b] = \mapping values ->
-    let mut result = Vec.empty()
+    let mut result = Vec.with_cap values.length
     for value in values do
         let chunk = mapping value
         for item in chunk do Vec.push_mut item result
-    Vec.to_array result
+    Vec.__into_array result
 
 /// The values in the `Some` results of `chooser`, in the order of the elements.
 ///
@@ -554,12 +572,12 @@ def collect :: (Copy<'a>, Copy<'b>) => own ('a -> ['b]) -> ref ['a] -> ['b] = \m
 /// Array.choose (\x -> if x > 1 then Maybe.Some (x * 10) else Maybe.None) [1, 2, 3]
 /// ```
 def choose :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> ['b] = \chooser values ->
-    let mut chosen = Vec.empty()
+    let mut chosen = Vec.with_cap values.length
     for value in values do
         match chooser value with
-        | Maybe.Some item -> Vec.push_mut item chosen
+        | Maybe.Some item -> Vec.__push_within item chosen
         | Maybe.None -> ()
-    Vec.to_array chosen
+    Vec.__into_array chosen
 
 // ---- Folding ----
 
@@ -615,10 +633,7 @@ def foldr :: own ('state -> ref 'a -> 'state) -> own 'state -> ref ['a] -> 'stat
 def fold2 :: (Copy<'a>, Copy<'b>) => own ('state -> 'a -> 'b -> 'state) -> own 'state -> ref ['a] -> ref ['b] -> 'state = \folder initial left right ->
     assert (left.length == right.length)
     let mut state = initial
-    let mut index = 0
-    while index < left.length do
-        state = folder state left[index] right[index]
-        index = index + 1
+    for index in 0 ..= (left.length - 1) do state = folder state left[index] right[index]
     state
 
 /// Combines each element with a state from right to left through `folder`, starting from `initial`.
@@ -869,9 +884,14 @@ def countr :: own (ref 'a -> bool) -> ref ['a] -> i64 = \predicate values ->
 /// | None -> "none"
 /// ```
 def try_find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64> = \predicate values ->
+    let mut found: Maybe<i64> = Maybe.None
     let mut index = 0
-    while index < values.length && !(predicate values[index]) do index = index + 1
-    if index < values.length then Maybe.Some index else Maybe.None
+    for value in values do
+        if predicate value then
+            found = Maybe.Some index
+            break
+        index = index + 1
+    found
 
 /// The position of the first element that satisfies `predicate`; traps when none does.
 ///
@@ -881,10 +901,15 @@ def try_find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> Maybe<i64> = \
 /// Array.find_index (\x -> x > 1) [1, 2, 3]
 /// ```
 def find_index :: Copy<'a> => own ('a -> bool) -> ref ['a] -> i64 = \predicate values ->
+    let mut found = -1
     let mut index = 0
-    while index < values.length && !(predicate values[index]) do index = index + 1
-    assert (index < values.length)
-    index
+    for value in values do
+        if predicate value then
+            found = index
+            break
+        index = index + 1
+    assert (found >= 0)
+    found
 
 /// The position of the last element that satisfies `predicate`, or `None` when none does.
 ///
@@ -1016,10 +1041,12 @@ def findr :: own (ref 'a -> bool) -> ref ['a] -> ref 'a = \predicate values ->
 /// ```
 def try_pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> Maybe<'b> = \chooser values ->
     let mut found: Maybe<'b> = Maybe.None
-    let mut index = 0
-    while index < values.length && Maybe.is_none found do
-        found = chooser values[index]
-        index = index + 1
+    for value in values do
+        match chooser value with
+        | Maybe.Some item ->
+            found = Maybe.Some item
+            break
+        | Maybe.None -> ()
     found
 
 /// The value in the first `Some` that `chooser` returns for the elements in order; traps when every result is `None`.
@@ -1042,12 +1069,12 @@ def pick :: Copy<'a> => own ('a -> Maybe<'b>) -> ref ['a] -> 'b = \chooser value
 /// Array.partition (\x -> x % 2 == 0) [1, 2, 3, 4]
 /// ```
 def partition :: Copy<'a> => own ('a -> bool) -> ref ['a] -> (['a] * ['a]) = \predicate values ->
-    let mut accepted = Vec.empty()
-    let mut rejected = Vec.empty()
+    let mut accepted = Vec.with_cap values.length
+    let mut rejected = Vec.with_cap values.length
     for value in values do
-        if predicate value then Vec.push_mut value accepted
-        else Vec.push_mut value rejected
-    (Vec.to_array accepted, Vec.to_array rejected)
+        if predicate value then Vec.__push_within value accepted
+        else Vec.__push_within value rejected
+    (Vec.__into_array accepted, Vec.__into_array rejected)
 
 /// The values of the `Ok` results of `partitioner` and those of its `Error` results, each in the order of the
 /// elements.
@@ -1058,13 +1085,13 @@ def partition :: Copy<'a> => own ('a -> bool) -> ref ['a] -> (['a] * ['a]) = \pr
 /// Array.partition_with (\x -> if x > 0 then Result.Ok x else Result.Error $"bad {x}") [1, -2, 3]
 /// ```
 def partition_with :: Copy<'a> => own ('a -> Result<'b, 'c>) -> ref ['a] -> (['b] * ['c]) = \partitioner values ->
-    let mut left = Vec.empty()
-    let mut right = Vec.empty()
+    let mut left = Vec.with_cap values.length
+    let mut right = Vec.with_cap values.length
     for value in values do
         match partitioner value with
-        | Result.Ok item -> Vec.push_mut item left
-        | Result.Error item -> Vec.push_mut item right
-    (Vec.to_array left, Vec.to_array right)
+        | Result.Ok item -> Vec.__push_within item left
+        | Result.Error item -> Vec.__push_within item right
+    (Vec.__into_array left, Vec.__into_array right)
 
 // ---- Aggregates ----
 
@@ -1232,12 +1259,13 @@ def maxr :: Ord<'a> => ref ['a] -> ref 'a = \values ->
 def min_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a = \projection values ->
     assert (values.length > 0)
     let mut best = values[0]
-    let mut best_key = projection values[0]
+    let mut best_key = projection best
     let mut index = 1
     while index < values.length do
-        let key = projection values[index]
+        let value = values[index]
+        let key = projection value
         if Ord.lt key best_key then
-            best = values[index]
+            best = value
             best_key = key
         index = index + 1
     best
@@ -1252,12 +1280,13 @@ def min_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a = \pro
 def max_by :: (Copy<'a>, Ord<'key>) => own ('a -> 'key) -> ref ['a] -> 'a = \projection values ->
     assert (values.length > 0)
     let mut best = values[0]
-    let mut best_key = projection values[0]
+    let mut best_key = projection best
     let mut index = 1
     while index < values.length do
-        let key = projection values[index]
+        let value = values[index]
+        let key = projection value
         if Ord.lt best_key key then
-            best = values[index]
+            best = value
             best_key = key
         index = index + 1
     best
@@ -1294,9 +1323,12 @@ def compare_with :: Copy<'a> => own ('a -> 'a -> i64) -> ref ['a] -> ref ['a] ->
 /// Array.containsr "b" words
 /// ```
 def containsr :: Eq<'a> => ref 'a -> ref ['a] -> bool = \target values ->
-    let mut index = 0
-    while index < values.length && !(Eq.eq values[index] target) do index = index + 1
-    index < values.length
+    let mut found = false
+    for value in values do
+        if Eq.eq (ref value) target then
+            found = true
+            break
+    found
 
 /// Whether some element equals `target`.
 ///
@@ -1318,9 +1350,14 @@ def contains :: Eq<'a> => own 'a -> ref ['a] -> bool = \target values -> contain
 /// | None -> "missing"
 /// ```
 def index_of :: Eq<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
+    let mut found: Maybe<i64> = Maybe.None
     let mut index = 0
-    while index < values.length && !(Eq.eq values[index] target) do index = index + 1
-    if index < values.length then Maybe.Some index else Maybe.None
+    for value in values do
+        if Eq.eq (ref value) target then
+            found = Maybe.Some index
+            break
+        index = index + 1
+    found
 
 /// Whether `left` and `right` have the same length and equal elements at every position.
 ///
@@ -1342,12 +1379,15 @@ def equal :: Eq<'a> => ref ['a] -> ref ['a] -> bool = \left right -> Eq.eq left 
 /// | None -> "missing"
 /// ```
 def bsearch :: Ord<'a> => ref 'a -> ref ['a] -> Maybe<i64> = \target values ->
-    let mut lower = 0
-    let mut upper = values.length
-    while lower < upper do
-        let middle = lower + (upper - lower) / 2
-        if Ord.lt values[middle] target then lower = middle + 1 else upper = middle
-    if lower < values.length && Ord.le values[lower] target then Maybe.Some lower else Maybe.None
+    let mut base = 0
+    let mut size = values.length
+    while size > 1 do
+        let half = size >>> 1
+        let mid = base + half
+        base = Int.select (Ord.lt values[mid - 1] target) mid base
+        size = size - half
+    if size == 1 && Ord.lt values[base] target then base = base + 1
+    if base < values.length && Ord.le values[base] target then Maybe.Some base else Maybe.None
 
 // ---- Combining and reshaping ----
 
@@ -1451,7 +1491,10 @@ def unzip3 :: ref [('a * 'b * 'c)] -> (['a] * ['b] * ['c]) = \triples ->
 /// ```
 def all_pairs :: (Copy<'a>, Copy<'b>) => ref ['a] -> ref ['b] -> [('a * 'b)] = \left right ->
     assert (right.length == 0 || left.length <= 9223372036854775807 / right.length)
-    new [('a * 'b)](left.length * right.length, \index -> (left[index / right.length], right[index % right.length]))
+    let mut result = Vec.with_cap (left.length * right.length)
+    for a in left do
+        for b in right do Vec.__push_within (a, b) result
+    Vec.__into_array result
 
 /// Each element paired with its position.
 ///
@@ -1481,11 +1524,13 @@ def pairwise :: Copy<'a> => ref ['a] -> [('a * 'a)] = \values ->
 /// ```
 def windowed :: Copy<'a> => own i64 -> ref ['a] -> [['a]] = \size values ->
     assert (size > 0)
-    if size > values.length then [] else new [['a]](values.length - size + 1, \index -> sub index size values)
+    if size > values.length then []
+    else new [['a]](values.length - size + 1, \index -> deref (ref values[index ..< index + size]))
 
 private def chunk_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> ['a] = \values size index ->
     let start = index * size
-    sub start (if values.length - start < size then values.length - start else size) values
+    let len = if values.length - start < size then values.length - start else size
+    deref (ref values[start ..< start + len])
 
 /// Consecutive chunks of `size` elements, the last of which may be shorter; traps when `size` is not positive.
 ///
@@ -1501,7 +1546,8 @@ def chunk_by_size :: Copy<'a> => own i64 -> ref ['a] -> [['a]] = \size values ->
 
 private def part_at :: Copy<'a> => ref ['a] -> own i64 -> own i64 -> own i64 -> ['a] = \values base extra index ->
     let start = index * base + (if index < extra then index else extra)
-    sub start (if index < extra then base + 1 else base) values
+    let len = if index < extra then base + 1 else base
+    deref (ref values[start ..< start + len])
 
 /// At most `count` consecutive parts whose lengths differ by at most one, the longer parts first; traps when `count`
 /// is not positive.
@@ -1568,10 +1614,11 @@ def permute :: Copy<'a> => own (i64 -> i64) -> ref ['a] -> ['a] = \index_map val
 /// ```
 def insert_at :: Copy<'a> => own i64 -> own 'a -> ref ['a] -> ['a] = \index value values ->
     assert (index >= 0 && index <= values.length)
-    new ['a](values.length + 1, \position ->
-        if position < index then values[position]
-        elif position == index then value
-        else values[position - 1])
+    let mut result = Vec.with_cap (values.length + 1)
+    Vec.extend_slice (ref values[0 ..< index]) result
+    Vec.__push_within value result
+    Vec.extend_slice (ref values[index ..< values.length]) result
+    Vec.__into_array result
 
 /// A copy of `values` with the elements of `items` inserted at position `index`; traps unless `0 <= index <= length`.
 ///
@@ -1583,10 +1630,11 @@ def insert_at :: Copy<'a> => own i64 -> own 'a -> ref ['a] -> ['a] = \index valu
 def insert_many_at :: Copy<'a> => own i64 -> ref ['a] -> ref ['a] -> ['a] = \index items values ->
     assert (index >= 0 && index <= values.length)
     assert (items.length <= 9223372036854775807 - values.length)
-    new ['a](values.length + items.length, \position ->
-        if position < index then values[position]
-        elif position < index + items.length then items[position - index]
-        else values[position - items.length])
+    let mut result = Vec.with_cap (values.length + items.length)
+    Vec.extend_slice (ref values[0 ..< index]) result
+    Vec.extend_slice items result
+    Vec.extend_slice (ref values[index ..< values.length]) result
+    Vec.__into_array result
 
 /// A copy of `values` without the element at `index`; traps when `index` is out of range.
 ///
@@ -1597,7 +1645,10 @@ def insert_many_at :: Copy<'a> => own i64 -> ref ['a] -> ref ['a] -> ['a] = \ind
 /// ```
 def remove_at :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \index values ->
     assert (index >= 0 && index < values.length)
-    new ['a](values.length - 1, \position -> if position < index then values[position] else values[position + 1])
+    let mut result = Vec.with_cap (values.length - 1)
+    Vec.extend_slice (ref values[0 ..< index]) result
+    Vec.extend_slice (ref values[(index + 1) ..< values.length]) result
+    Vec.__into_array result
 
 /// A copy of `values` without the `count` elements from position `index`; traps unless they all lie inside `values`.
 ///
@@ -1608,7 +1659,10 @@ def remove_at :: Copy<'a> => own i64 -> ref ['a] -> ['a] = \index values ->
 /// ```
 def remove_many_at :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \index count values ->
     assert (count >= 0 && index >= 0 && index <= values.length - count)
-    new ['a](values.length - count, \position -> if position < index then values[position] else values[position + count])
+    let mut result = Vec.with_cap (values.length - count)
+    Vec.extend_slice (ref values[0 ..< index]) result
+    Vec.extend_slice (ref values[(index + count) ..< values.length]) result
+    Vec.__into_array result
 
 /// A copy of `source` with the element at `index` replaced. It consumes `source`, whose buffer is reused unless
 /// `source` is used again (then it is copied first); `index` out of range traps. F# `updateAt`.
@@ -1778,21 +1832,15 @@ def distinct :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref ['a] -> ['a] = \values -> di
 private def keep_new :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> own HashSet<'key> -> own HashSet<i64u> -> ref ['a] -> ['a] = \projection known known_codes values ->
     let mut seen = known
     let mut seen_codes = known_codes
-    let mut kept = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        let key = projection values[index]
+    let mut kept = Vec.with_cap values.length
+    for value in values do
+        let key = projection value
         if reflexive key then
-            if !(HashSet.contains_ref key seen) then
-                seen = HashSet.insert key seen
-                kept = Vec.push_owned values[index] kept
+            if HashSet.insert_mut key seen then Vec.__push_within value kept
         else
             let code = Hash.hash (ref key)
-            if !(HashSet.contains_ref code seen_codes) then
-                seen_codes = HashSet.insert code seen_codes
-                kept = Vec.push_owned values[index] kept
-        index = index + 1
-    Vec.to_array kept
+            if HashSet.insert_mut code seen_codes then Vec.__push_within value kept
+    Vec.__into_array kept
 
 /// The first element for each key under `projection`, in order.
 ///
@@ -1813,46 +1861,10 @@ def distinct_by :: (Copy<'a>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref [
 def except :: (Hash<'a>, Eq<'a>, Copy<'a>) => ref ['a] -> ref ['a] -> ['a] = \excluded values ->
     let mut seen = HashSet.empty()
     let mut seen_codes = HashSet.empty()
-    let mut index = 0
-    while index < excluded.length do
-        let value = excluded[index]
-        if reflexive value then
-            if !(HashSet.contains_ref value seen) then seen = HashSet.insert value seen
-        else
-            let code = Hash.hash (ref value)
-            if !(HashSet.contains_ref code seen_codes) then seen_codes = HashSet.insert code seen_codes
-        index = index + 1
+    for value in excluded do
+        if reflexive value then ignore (HashSet.insert_mut value seen)
+        else ignore (HashSet.insert_mut (Hash.hash (ref value)) seen_codes)
     keep_new (\value -> value) seen seen_codes values
-
-/// For every element the number of its key's group, and the distinct keys, both in order of first occurrence. Keys that
-/// differ from themselves (see `reflexive`) are grouped by `Hash.hash`.
-private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> ([i64] * ['key]) = \projection values ->
-    let mut groups = HashMap.empty()
-    let mut code_groups = HashMap.empty()
-    let mut keys = Vec.empty()
-    let mut owners = Vec.empty()
-    let mut index = 0
-    while index < values.length do
-        let key = projection values[index]
-        let mut group = -1
-        if reflexive key then
-            match HashMap.get_ref key groups with
-            | Maybe.Some found -> group = found
-            | Maybe.None ->
-                group = Vec.len keys
-                groups = HashMap.insert key group groups
-                keys = Vec.push_owned key keys
-        else
-            let code = Hash.hash (ref key)
-            match HashMap.get_ref code code_groups with
-            | Maybe.Some found -> group = found
-            | Maybe.None ->
-                group = Vec.len keys
-                code_groups = HashMap.insert code group code_groups
-                keys = Vec.push_owned key keys
-        owners = Vec.push_owned group owners
-        index = index + 1
-    (Vec.to_array owners, Vec.to_array keys)
 
 /// Each key under `projection` with the number of elements that have it, in order of first occurrence.
 ///
@@ -1862,13 +1874,24 @@ private def key_groups :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('
 /// Array.count_by (\x -> x % 2) [1, 2, 3, 5]
 /// ```
 def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> [('key * i64)] = \projection values ->
-    match key_groups projection values with
-    | (owners, keys) ->
-        let mut counts = new [i64](keys.length, \_group -> 0)
-        for owner in owners do
-            let current = counts[owner]
-            Array.write owner (current + 1) counts
-        new [('key * i64)](keys.length, \group -> (keys[group], counts[group]))
+    let mut groups: HashMap<'key, i64> = HashMap.empty()
+    let mut code_groups: HashMap<i64u, i64> = HashMap.empty()
+    let mut keys: Vec<'key> = Vec.empty()
+    let mut counts: Vec<i64> = Vec.empty()
+    for value in values do
+        let key = projection value
+        let next = Vec.len keys
+        let group = if reflexive key then HashMap.get_or_insert_mut key next groups
+            else HashMap.get_or_insert_mut (Hash.hash (ref key)) next code_groups
+        if group == next then
+            Vec.push_mut key keys
+            Vec.push_mut 1 counts
+        else
+            let slot = Vec.at_mut group counts
+            deref slot = deref slot + 1
+    let key_slice = Vec.as_slice keys
+    let count_slice = Vec.as_slice counts
+    new [('key * i64)](key_slice.length, \group -> (key_slice[group], count_slice[group]))
 
 /// Each key under `projection` with the elements that have it, in order of first occurrence.
 ///
@@ -1878,30 +1901,43 @@ def count_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key)
 /// Array.group_by (\x -> x % 2) [1, 2, 3, 4]
 /// ```
 def group_by :: (Copy<'a>, Copy<'key>, Hash<'key>, Eq<'key>) => own ('a -> 'key) -> ref ['a] -> [('key * ['a])] = \projection values ->
-    match key_groups projection values with
-    | (owners, keys) ->
-        let count = keys.length
-        let mut sizes = new [i64](count, \_group -> 0)
-        for owner in owners do
-            let current = sizes[owner]
-            Array.write owner (current + 1) sizes
+    if values.length == 0 then [] else
+        let mut groups: HashMap<'key, i64> = HashMap.empty()
+        let mut code_groups: HashMap<i64u, i64> = HashMap.empty()
+        let mut keys: Vec<'key> = Vec.empty()
+        let mut sizes: Vec<i64> = Vec.empty()
+        let mut owners: Vec<i64> = Vec.with_cap values.length
+        for value in values do
+            let key = projection value
+            let next = Vec.len keys
+            let group = if reflexive key then HashMap.get_or_insert_mut key next groups
+                else HashMap.get_or_insert_mut (Hash.hash (ref key)) next code_groups
+            if group == next then
+                Vec.push_mut key keys
+                Vec.push_mut 1 sizes
+            else
+                let slot = Vec.at_mut group sizes
+                deref slot = deref slot + 1
+            Vec.__push_within group owners
+        let count = Vec.len keys
+        let sizes_arr = Vec.__into_array sizes
         let mut starts = new [i64](count, \_group -> 0)
-        let mut next = 0
-        let mut group = 0
-        while group < count do
-            Array.write group next starts
-            next = next + sizes[group]
-            group = group + 1
+        let mut next_start = 0
+        for group in 0 ..= (count - 1) do
+            Array.write group next_start starts
+            next_start = next_start + sizes_arr[group]
         let mut cursors = copy starts
         let mut order = new [i64](values.length, \_position -> 0)
-        for index in 0 ..= values.length - 1 do
-            let owner = owners[index]
+        let owners_arr = Vec.__into_array owners
+        for index in 0 ..= (values.length - 1) do
+            let owner = owners_arr[index]
             let position = cursors[owner]
             Array.write position index order
             Array.write owner (position + 1) cursors
+        let keys_arr = Vec.__into_array keys
         new [('key * ['a])](count, \member ->
             let start = starts[member]
-            (keys[member], new ['a](sizes[member], \offset -> values[order[start + offset]])))
+            (keys_arr[member], new ['a](sizes_arr[member], \offset -> values[order[start + offset]])))
 
 // ---- Sorting ----
 
@@ -1941,19 +1977,20 @@ private def indices :: own i64 -> [i64] = \count -> new [i64](count, \index -> i
 @inline(never)
 private def key_order_nan<const DOWN: bool> :: Ord<'key> => ref ['key] -> [i64] = \keys ->
     let total = keys.length
-    let mut ordered: Vec<i64> = Vec.empty()
+    let mut ordered: Vec<i64> = Vec.with_cap total
     let mut unordered: Vec<i64> = Vec.empty()
     let mut index = 0
     while index < total do
         let key = ref keys[index]
-        if Eq.eq key key then Vec.push_mut index ordered
+        if Eq.eq key key then Vec.__push_within index ordered
         else Vec.push_mut index unordered
         index = index + 1
     let sorted = Array.__sort_with (\left right ->
-        if (if DOWN then Ord.lt keys[deref left] keys[deref right] else Ord.lt keys[deref right] keys[deref left]) then 1 else 0) (Vec.to_array ordered)
-    let mut result = Vec.of_array sorted
+        if (if DOWN then Ord.lt keys[deref left] keys[deref right] else Ord.lt keys[deref right] keys[deref left]) then 1 else 0) (Vec.__into_array ordered)
+    let mut result = Vec.with_cap total
+    Vec.extend_slice sorted result
     Vec.extend_slice (Vec.as_slice unordered) result
-    Vec.to_array result
+    Vec.__into_array result
 
 /// The stable order of the positions of `keys`. Self-unequal keys (NaN, or composites containing NaN) go last
 /// in input order in both directions; when no key is self-unequal, sorts directly with `Ord.lt` only.
@@ -1975,11 +2012,8 @@ private def key_order<const DOWN: bool> :: Ord<'key> => ref ['key] -> [i64] = \k
 /// initializer of `new` would) cannot be specialized, and then every call copies its environment.
 private def keys_of :: Copy<'a> => own ('a -> 'key) -> ref ['a] -> ['key] = \projection values ->
     let mut keys = Vec.with_cap values.length
-    let mut index = 0
-    while index < values.length do
-        keys = Vec.push_owned (projection values[index]) keys
-        index = index + 1
-    Vec.to_array keys
+    for value in values do Vec.__push_within (projection value) keys
+    Vec.__into_array keys
 
 /// The elements in ascending order of their keys under `projection`; elements with equal keys keep their order.
 ///
@@ -2127,7 +2161,7 @@ private def sort_in_place_rotate :: ref mut ['a..] -> own i64 -> own i64 -> own 
 // ---- Floating-point reductions in a fixed order (not in F#) ----
 
 /// Sums adjacent pairs in a fixed tree, carrying an odd final element unchanged.
-/// Uses one working copy. Empty input returns positive zero.
+/// Uses a fixed 64-slot stack binary counter with zero heap allocations. Empty input returns positive zero.
 ///
 /// @complexity O(n)
 /// @see Array.sum
@@ -2137,19 +2171,42 @@ private def sort_in_place_rotate :: ref mut ['a..] -> own i64 -> own i64 -> own 
 /// Array.sum_pairwise [0.5, 0.25, 0.125]
 /// ```
 def sum_pairwise :: Float<'a> => ref ['a] -> 'a = \values ->
-    if values.length == 0 then 0 as 'a else
-        let mut buffer = deref values
-        let mut remaining = values.length
-        while remaining > 1 do
-            let next = remaining / 2 + remaining % 2
-            let mut index = 0
-            while index < next do
-                let left = index * 2
-                let value = if left + 1 < remaining then buffer[left] + buffer[left + 1] else buffer[left]
-                buffer = Array.__set index value buffer
-                index = index + 1
-            remaining = next
-        buffer[0]
+    let n = values.length
+    if n == 0 then 0 as 'a
+    elif n == 1 then values[0]
+    else
+        let mut slots: ['a; 64] = FixedArray.init (\_index -> 0 as 'a)
+        let mut index = 0
+        while index + 8 <= n do
+            let q0 = (values[index] + values[index + 1]) + (values[index + 2] + values[index + 3])
+            let q1 = (values[index + 4] + values[index + 5]) + (values[index + 6] + values[index + 7])
+            let mut carry = q0 + q1
+            let mut bit = 3
+            let mut mask = index >>> 3
+            while (mask & 1) != 0 do
+                carry = slots[bit] + carry
+                mask = mask >>> 1
+                bit = bit + 1
+            Array.write bit carry slots
+            index = index + 8
+        while index < n do
+            let mut carry = values[index]
+            let mut bit = 0
+            let mut mask = index
+            while (mask & 1) != 0 do
+                carry = slots[bit] + carry
+                mask = mask >>> 1
+                bit = bit + 1
+            Array.write bit carry slots
+            index = index + 1
+        let mut bit = Int.trailing_zeros n
+        let mut total = slots[bit]
+        let mut rest = (n >>> bit) >>> 1
+        while rest != 0 do
+            bit = bit + 1
+            if (rest & 1) != 0 then total = slots[bit] + total
+            rest = rest >>> 1
+        total
 
 /// Computes the left-to-right Kahan-Babuska-Neumaier compensated sum.
 /// Intermediate operations are not fused or reassociated.
@@ -2269,6 +2326,20 @@ def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] ->
     assert (count >= 0 && (count == 0 || source.length > 0))
     new ['a](count, \_index -> source[draw randomizer 0 source.length])
 
+private def sparse_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> ['a] = \randomizer count source ->
+    let mut swaps: HashMap<i64, i64> = HashMap.with_cap count
+    let mut out = Vec.with_cap count
+    let mut index = 0
+    while index < count do
+        let other = draw randomizer index source.length
+        let picked = Maybe.or other (HashMap.get_ref other swaps)
+        if other != index then
+            let current = Maybe.or index (HashMap.get_ref index swaps)
+            ignore (HashMap.insert_mut other current swaps)
+        Vec.__push_within source[picked] out
+        index = index + 1
+    Vec.__into_array out
+
 /// `count` random elements, each of which is chosen at most once. `count` outside `0 ..= source.length` traps.
 ///
 /// @complexity O(n)
@@ -2278,12 +2349,15 @@ def random_choices_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] ->
 /// ```
 def random_sample_by :: Copy<'a> => own (unit -> f64) -> own i64 -> ref ['a] -> ['a] = \randomizer count source ->
     assert (count >= 0 && count <= source.length)
-    let mut pool = copy source
-    let mut index = 0
-    while index < count do
-        Array.swap_in index (draw randomizer index source.length) pool
-        index = index + 1
-    Vec.to_array (Vec.truncate count (Vec.of_array pool))
+    if count == 0 then []
+    elif source.length >= 64 && count <= source.length / 4 then sparse_sample_by randomizer count source
+    else
+        let mut pool = copy source
+        let mut index = 0
+        while index < count do
+            Array.swap_in index (draw randomizer index source.length) pool
+            index = index + 1
+        deref (ref pool[0 ..< count])
 
 private def next_unit :: own Random.Pcg -> (f64 * Random.Pcg) = \generator ->
     match Random.pcg_next_u64 generator with
@@ -2355,15 +2429,32 @@ def random_choice_with :: Copy<'a> => own Random.Pcg -> ref ['a] -> ('a * Random
 def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg) = \generator count source ->
     assert (count >= 0 && (count == 0 || source.length > 0))
     let mut state = generator
-    let mut chosen = Vec.empty()
+    let mut chosen = Vec.with_cap count
     let mut taken = 0
     while taken < count do
         match draw_with state 0 source.length with
         | (index, next) ->
-            chosen = Vec.push_owned source[index] chosen
+            Vec.__push_within source[index] chosen
             state = next
         taken = taken + 1
-    (Vec.to_array chosen, state)
+    (Vec.__into_array chosen, state)
+
+private def sparse_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg) = \generator count source ->
+    let mut swaps: HashMap<i64, i64> = HashMap.with_cap count
+    let mut out = Vec.with_cap count
+    let mut state = generator
+    let mut index = 0
+    while index < count do
+        match draw_with state index source.length with
+        | (other, next) ->
+            let picked = Maybe.or other (HashMap.get_ref other swaps)
+            if other != index then
+                let current = Maybe.or index (HashMap.get_ref index swaps)
+                ignore (HashMap.insert_mut other current swaps)
+            Vec.__push_within source[picked] out
+            state = next
+        index = index + 1
+    (Vec.__into_array out, state)
 
 /// Like `random_sample_by`, with a `Random.Pcg` generator; the result comes with the generator to use next.
 ///
@@ -2375,16 +2466,19 @@ def random_choices_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> 
 /// ```
 def random_sample_with :: Copy<'a> => own Random.Pcg -> own i64 -> ref ['a] -> (['a] * Random.Pcg) = \generator count source ->
     assert (count >= 0 && count <= source.length)
-    let mut pool = copy source
-    let mut state = generator
-    let mut index = 0
-    while index < count do
-        match draw_with state index source.length with
-        | (other, next) ->
-            Array.swap_in index other pool
-            state = next
-        index = index + 1
-    (Vec.to_array (Vec.truncate count (Vec.of_array pool)), state)
+    if count == 0 then ([], generator)
+    elif source.length >= 64 && count <= source.length / 4 then sparse_sample_with generator count source
+    else
+        let mut pool = copy source
+        let mut state = generator
+        let mut index = 0
+        while index < count do
+            match draw_with state index source.length with
+            | (other, next) ->
+                Array.swap_in index other pool
+                state = next
+            index = index + 1
+        (deref (ref pool[0 ..< count]), state)
 
 /// Runs `use` with a generator seeded from the operating system.
 private def entropy :: own (Random.Pcg -> 'b) -> IO<Result<'b, Os.Error>> = \use -> IO {
@@ -2465,10 +2559,10 @@ def random_choices :: Copy<'a> => own i64 -> own ['a] -> IO<Result<['a], Os.Erro
     while taken < count do
         match draw_with state 0 source.length with
         | (index, next) ->
-            Vec.push_mut index picks
+            Vec.__push_within index picks
             state = next
         taken = taken + 1
-    let chosen = Vec.to_array picks
+    let chosen = Vec.__into_array picks
     new ['a](count, \i -> source[chosen[i]]))
 
 /// `count` distinct random elements, from a generator seeded from the operating system when the action runs.
