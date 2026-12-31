@@ -13,8 +13,21 @@ fn emit(source: &str, wasm: bool) -> String {
 }
 
 fn body_of<'a>(ir: &'a str, name: &str) -> &'a str {
-    ir.split_once(&format!("@tz.fn.Main.{name}("))
-        .unwrap_or_else(|| panic!("missing {name}"))
+    let needle = format!("@tz.fn.Main.{name}(");
+    let def_start = ir
+        .lines()
+        .scan(0usize, |offset, line| {
+            let start = *offset;
+            *offset += line.len() + 1;
+            Some((start, line))
+        })
+        .find_map(|(start, line)| {
+            (line.starts_with("define ") && line.contains(&needle)).then_some(start)
+        })
+        .unwrap_or_else(|| panic!("missing definition of {name}"));
+    ir[def_start..]
+        .split_once(&needle)
+        .unwrap()
         .1
         .split("\n}")
         .next()
@@ -339,17 +352,14 @@ fn leaves_buffers_and_environments_without_markers_and_skips_unsettled_layouts()
              fn wide n = { let values = [|n, n + 1|]; List.len values }",
             wasm,
         );
-        // The buffers and the environments are heap values on a Windows host. They have allocas and
-        // no markers: an alloca that has them keeps LLVM's inliner from adding its own around the
-        // body of an inlined function, and these frames are released on paths that carry no `end`.
-        if !(cfg!(windows) && !wasm) {
-            let f = body_of(&ir, "f");
-            assert_eq!(allocas(f, "[256 x i8]").len(), 1, "{f}");
-            assert!(!f.contains("@llvm.lifetime."), "{f}");
-            let g = body_of(&ir, "g");
-            assert_eq!(allocas(g, "{ i64, i64 }").len(), 1, "{g}");
-            assert!(!g.contains("@llvm.lifetime."), "{g}");
-        }
+        // PM37: buffers and environments use entry-block allocas within the 4,096 B budget on all
+        // targets (including Windows) and carry no lifetime markers.
+        let f = body_of(&ir, "f");
+        assert_eq!(allocas(f, "[256 x i8]").len(), 1, "{f}");
+        assert!(!f.contains("@llvm.lifetime."), "{f}");
+        let g = body_of(&ir, "g");
+        assert_eq!(allocas(g, "{ i64, i64 }").len(), 1, "{g}");
+        assert!(!g.contains("@llvm.lifetime."), "{g}");
         // LLVM versions disagree about the alignment of an `i128`, so its list has no markers.
         let wide = body_of(&ir, "wide");
         assert_eq!(
@@ -689,4 +699,429 @@ fn caller n =
             "{body}"
         );
     }
+}
+
+/// Checks that every `alloca` in `body` sits inside `entry:` before the first non-entry block.
+fn assert_all_allocas_in_entry(body: &str, label: &str) {
+    let split_at = body.match_indices('\n').map(|(i, _)| i + 1).find(|&i| {
+        !body[i..].starts_with("entry:")
+            && body[i..]
+                .lines()
+                .next()
+                .is_some_and(|l| l.ends_with(':') && !l.starts_with(' '))
+    });
+    if let Some(at) = split_at {
+        let (_, rest) = body.split_at(at);
+        assert!(
+            !rest.contains(" = alloca "),
+            "{label}: found non-entry alloca:\n{body}"
+        );
+    }
+}
+
+#[test]
+fn pm37_transitive_nested_non_escaping_closures_emit_zero_allocs() {
+    let source = r#"
+def nested_move :: i64 -> i64 -> i64 -> i64
+fn nested_move a b c = {
+    let inner = \x -> x + a + b;
+    let outer = \y -> inner y + c;
+    outer 1 + outer 2
+}
+
+def nested_three :: i64 -> i64 -> i64 -> i64 -> i64
+fn nested_three a b c d = {
+    let f1 = \x -> x + a + b;
+    let f2 = \y -> f1 y + c;
+    let f3 = \z -> f2 z + d;
+    f3 1 + f3 2
+}
+
+def nested_multi_use :: i64 -> i64 -> i64 -> i64
+fn nested_multi_use a b c = {
+    let inner = \x -> x + a + b;
+    let outer = \y -> inner y + c;
+    inner 1 + outer 2
+}
+
+def nested_escaping :: i64 -> i64 -> i64 -> (i64 -> i64)
+fn nested_escaping a b c = {
+    let inner = \x -> x + a + b;
+    let outer = \y -> inner y + c;
+    outer
+}
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        for name in ["nested_move", "nested_three", "nested_multi_use"] {
+            let body = body_of(&ir, name);
+            assert!(
+                !body.contains("@tz.alloc("),
+                "wasm={wasm} {name} should emit zero @tz.alloc:\n{body}"
+            );
+            assert_all_allocas_in_entry(body, name);
+        }
+        let escaped = body_of(&ir, "nested_escaping");
+        assert!(
+            escaped.contains("@tz.alloc("),
+            "wasm={wasm} nested_escaping must allocate on heap:\n{escaped}"
+        );
+    }
+}
+
+#[test]
+fn pm37_recursive_local_closures_and_musttail_emit_zero_allocs() {
+    let source = r#"
+def rec self_tail_cb :: i64 -> i64 -> i64
+fn rec self_tail_cb n acc =
+    if n <= 0 then acc
+    else
+        let add = \x -> x + n + acc
+        self_tail_cb (n - 1) (add 1)
+
+def rec even_cb :: i64 -> i64 -> i64
+def and odd_cb :: i64 -> i64 -> i64
+fn rec even_cb n acc =
+    if n <= 0 then acc
+    else
+        let f = \x -> x + n + acc
+        odd_cb (n - 1) (f 1)
+and odd_cb n acc =
+    if n <= 0 then acc
+    else
+        let g = \x -> x + n - acc
+        even_cb (n - 1) (g 2)
+
+def rec pass_to_rec :: i64 -> (i64 -> i64) -> i64
+fn rec pass_to_rec n cb =
+    if n <= 0 then cb 0
+    else
+        let a = n + 1
+        let b = n * 2
+        let next = \x -> x + a + b
+        pass_to_rec (n - 1) next
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+        let tail = body_of(&ir, "self_tail_cb");
+        assert!(
+            !tail.contains("@tz.alloc("),
+            "wasm={wasm} self_tail_cb:\n{tail}"
+        );
+        assert!(tail.contains("br label %loop"), "wasm={wasm}:\n{tail}");
+        assert_all_allocas_in_entry(tail, "self_tail_cb");
+
+        for name in ["even_cb", "odd_cb"] {
+            let body = body_of(&ir, name);
+            assert!(!body.contains("@tz.alloc("), "wasm={wasm} {name}:\n{body}");
+            assert_all_allocas_in_entry(body, name);
+            if !wasm {
+                assert!(
+                    body.contains("musttail call fastcc "),
+                    "{name} must preserve musttail:\n{body}"
+                );
+            }
+        }
+
+        let passed = body_of(&ir, "pass_to_rec");
+        assert!(
+            passed.contains("@tz.alloc("),
+            "wasm={wasm} pass_to_rec must keep heap env for UAR safety:\n{passed}"
+        );
+    }
+}
+
+#[test]
+fn pm37_win64_stack_environments_respect_4096_byte_entry_budget() {
+    use tsuzuri::target::{Platform, PlatformScope, Triple};
+
+    let _win = PlatformScope::enter(Platform::new(Some(Triple::X86_64WindowsMsvc)));
+
+    let mut budget_source = String::from(
+        "def win_closure :: i64 -> i64 -> i64
+         fn win_closure a b = {
+             let inner = \\x -> x + a + b;
+             let outer = \\y -> inner y + a;
+             outer 1 + outer 2
+         }
+         def win_budget :: i64 -> i64
+         fn win_budget n = {\n",
+    );
+    for i in 0..17 {
+        budget_source.push_str(&format!(
+            "    let s{i} = (if n > 0 then \"ab\" else \"abc\") + \"x\";\n"
+        ));
+    }
+    budget_source.push_str("    ");
+    budget_source.push_str(
+        &(0..17)
+            .map(|i| format!("s{i}.length"))
+            .collect::<Vec<_>>()
+            .join(" + "),
+    );
+    budget_source.push_str("\n}\n");
+
+    let ir = emit(&budget_source, false);
+    let closure = body_of(&ir, "win_closure");
+    assert!(
+        !closure.contains("@tz.alloc("),
+        "Win64 non-escaping nested closure must emit zero @tz.alloc:\n{closure}"
+    );
+    assert_all_allocas_in_entry(closure, "win_closure");
+
+    let budget = body_of(&ir, "win_budget");
+    assert_eq!(
+        allocas(budget, "[256 x i8]").len(),
+        16,
+        "Win64 must promote at most 4,096 B (16 x 256 B) in entry block:\n{budget}"
+    );
+    assert_eq!(budget.matches(".concat_into(").count(), 16, "{budget}");
+    assert_eq!(budget.matches(".concat(").count(), 1, "{budget}");
+    assert_all_allocas_in_entry(budget, "win_budget");
+}
+
+#[test]
+fn pm37_phase2_runtime_small_buffers_once_and_recursive_promotion() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let ir_source = r#"
+def dyn_zero :: i64 -> i64
+fn dyn_zero n = {
+    let mut buf: [ubyte] = Array.zero_create n;
+    if n > 0 then Array.write 0 7ubyte (ref mut buf) else ();
+    buf.length
+}
+
+def dyn_init :: i64 -> i64
+fn dyn_init n = {
+    let xs = Array.init n (\i -> i * 2);
+    if n > 0 then xs[n - 1] else 0
+}
+
+def rec rec_arr :: i64 -> i64 -> i64
+fn rec rec_arr n acc =
+    if n <= 0 then acc
+    else
+        let mut buf: [ubyte] = Array.zero_create 32
+        Array.write 0 (n as ubyte) (ref mut buf)
+        rec_arr (n - 1) (acc + buf[0] as i64)
+
+def rec pass_arr :: i64 -> ref [ubyte] -> i64
+fn rec pass_arr n prev =
+    if n <= 0 then prev.length
+    else
+        let buf: [ubyte] = Array.zero_create 32
+        pass_arr (n - 1) (ref buf)
+"#;
+    for wasm in [false, true] {
+        let ir = emit(ir_source, wasm);
+
+        let dyn_zero = body_of(&ir, "dyn_zero");
+        assert_eq!(
+            allocas(dyn_zero, "[512 x i8]").len(),
+            1,
+            "wasm={wasm} dyn_zero:\n{dyn_zero}"
+        );
+        assert!(
+            dyn_zero.contains("icmp ule i64 ") && dyn_zero.contains(", 512"),
+            "wasm={wasm} dyn_zero cap branch:\n{dyn_zero}"
+        );
+        assert_all_allocas_in_entry(dyn_zero, "dyn_zero");
+
+        let dyn_init = body_of(&ir, "dyn_init");
+        assert_eq!(
+            allocas(dyn_init, "[64 x i64]").len(),
+            1,
+            "wasm={wasm} dyn_init:\n{dyn_init}"
+        );
+        assert_all_allocas_in_entry(dyn_init, "dyn_init");
+
+        let rec_arr = body_of(&ir, "rec_arr");
+        assert_eq!(
+            allocas(rec_arr, "[32 x i8]").len(),
+            1,
+            "wasm={wasm} rec_arr:\n{rec_arr}"
+        );
+        assert!(
+            !rec_arr.contains("@tz.alloc("),
+            "wasm={wasm} rec_arr:\n{rec_arr}"
+        );
+        assert_all_allocas_in_entry(rec_arr, "rec_arr");
+
+        let pass_arr = body_of(&ir, "pass_arr");
+        assert!(
+            allocas(pass_arr, "[32 x i8]").is_empty(),
+            "wasm={wasm} pass_arr must not stack-promote buffer borrowed into recursive call:\n{pass_arr}"
+        );
+    }
+
+    let runtime = r#"
+record Tracked { value: i64, log: Arc<Atomic<i64>> }
+instance Drop<Tracked> {
+    fn drop item = {
+        let _ = Atomic.fetch_add (Arc.get (ref item.log)) item.value;
+        ()
+    }
+}
+
+def dyn_zero_sum :: i64 -> i64
+fn dyn_zero_sum n = {
+    let mut buf: [ubyte] = Array.zero_create n;
+    for i in 0 ..< n do
+        Array.write i ((i % 251) as ubyte) (ref mut buf);
+    let mut sum = 0i64;
+    for i in 0 ..< n do
+        sum = sum + buf[i] as i64;
+    sum
+}
+
+def dyn_create_sum :: i64 -> i64 -> i64
+fn dyn_create_sum n fill = {
+    let mut xs = Array.create n fill;
+    if n > 0 then Array.write 0 (fill + 1) (ref mut xs) else ();
+    let mut sum = 0i64;
+    for i in 0 ..< n do
+        sum = sum + xs[i];
+    sum
+}
+
+def dyn_init_sum :: i64 -> (i64 * i64)
+fn dyn_init_sum n = {
+    let start = Alloc.snapshot ();
+    let xs = Array.init n (\i -> i + 1);
+    let used = Alloc.since start;
+    let mut sum = 0i64;
+    for i in 0 ..< n do
+        sum = sum + xs[i];
+    (sum, used.allocs)
+}
+
+def dyn_tracked :: i64 -> Arc<Atomic<i64>> -> i64
+fn dyn_tracked n log = {
+    let log_ref = ref log;
+    let xs = Array.init n (\i -> Tracked { value: i + 1, log: Arc.share log_ref });
+    xs.length
+}
+
+def rec deep_tail_sum :: i64 -> i64 -> i64
+fn rec deep_tail_sum n acc =
+    if n <= 0 then acc
+    else
+        let add = \x -> x + (n % 7) + (acc % 3)
+        let mut buf: [ubyte] = Array.zero_create 32
+        Array.write 0 ((add 1) as ubyte) (ref mut buf)
+        deep_tail_sum (n - 1) (acc + buf[0] as i64)
+
+def rec even_sum :: i64 -> i64 -> i64
+def and odd_sum :: i64 -> i64 -> i64
+fn rec even_sum n acc =
+    if n <= 0 then acc
+    else
+        let f = \x -> x + n + 1
+        odd_sum (n - 1) (acc + f 2)
+and odd_sum n acc =
+    if n <= 0 then acc
+    else
+        let g = \x -> x + n + 2
+        even_sum (n - 1) (acc + g 1)
+
+test "runtime-sized zero_create below and above cap" =
+    let s0 = Alloc.snapshot ()
+    let z0 = dyn_zero_sum 0
+    let z16 = dyn_zero_sum 16
+    let z512 = dyn_zero_sum 512
+    let small = Alloc.since s0
+    let s1 = Alloc.snapshot ()
+    let z513 = dyn_zero_sum 513
+    let large = Alloc.since s1
+    Test.is_true (small.allocs == 0 && small.frees == 0 && large.allocs == 1 && large.frees == 1 && z0 == 0 && z16 == 120 && z512 > 0 && z513 > z512)
+
+test "runtime-sized create below and above cap" =
+    let s0 = Alloc.snapshot ()
+    let c64 = dyn_create_sum 64 5
+    let small = Alloc.since s0
+    let s1 = Alloc.snapshot ()
+    let c65 = dyn_create_sum 65 5
+    let large = Alloc.since s1
+    Test.is_true (small.allocs == 0 && small.frees == 0 && large.allocs == 1 && large.frees == 1 && c64 == 64 * 5 + 1 && c65 == 65 * 5 + 1)
+
+test "runtime-sized init below and above cap" =
+    let s0 = Alloc.snapshot ()
+    let (i64_sum, a64) = dyn_init_sum 64
+    let small = Alloc.since s0
+    let s1 = Alloc.snapshot ()
+    let (i65, a65) = dyn_init_sum 65
+    let large = Alloc.since s1
+    Test.is_true (a64 == 0 && small.allocs == 0 && small.frees == 0 && a65 == 1 && large.allocs == 1 && large.frees == 1 && i64_sum == 64 * 65 / 2 && i65 == 65 * 66 / 2)
+
+test "runtime-sized arrays with Drop elements drop once on both stack and heap paths" =
+    let log = Arc.new (Atomic.create 0i64)
+    let start = Alloc.snapshot ()
+    let n1 = dyn_tracked 4 (Arc.share (ref log))
+    let n2 = dyn_tracked 40 (Arc.share (ref log))
+    let used = Alloc.since start
+    let expected = 4 * 5 / 2 + 40 * 41 / 2
+    Test.is_true (n1 == 4 && n2 == 40 && Atomic.load (Arc.get (ref log)) == expected && used.allocs == used.frees)
+
+test "nested closures and deep recursion execute with zero heap allocations" =
+    let s0 = Alloc.snapshot ()
+    let a = 10i64
+    let b = 20i64
+    let c = 30i64
+    let f1 = \x -> x + a + b
+    let f2 = \y -> f1 y + c
+    let nested = f2 1 + f2 2 + f1 3
+    let deep = deep_tail_sum 20000 0
+    let mutual = even_sum 1000 0
+    let used = Alloc.since s0
+    Test.is_true (used.allocs == 0 && used.frees == 0 && nested == 61 + 62 + 33 && deep > 0 && mutual > 0)
+"#;
+    let module = analyze(runtime).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    allocator: tsuzuri::llvm::Allocator::Counting,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 5);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    let neg_trap = r#"
+def make_dyn :: i64 -> i64
+fn make_dyn n = {
+    let a: [ubyte] = Array.zero_create n;
+    a.length
+}
+
+test "negative runtime length still traps with AllocationSize" =
+    let r = Domain.run (\() -> make_dyn (-1))
+    Test.is_true (Result.is_err (ref r))
+"#;
+    let trap_module = analyze(neg_trap).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let trap_report = run_tests(
+        &trap_module,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(trap_report.results[0].failure.is_none());
 }

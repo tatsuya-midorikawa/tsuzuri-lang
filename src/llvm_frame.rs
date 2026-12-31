@@ -15,8 +15,11 @@ use crate::check::{MAX_FRAME_BYTES, MAX_VALUE_BYTES};
 const STRING_BUFFER_BYTES: usize = 256;
 const MAX_ENVIRONMENT_BYTES: usize = 1024;
 const MAX_PROMOTED_ARRAY_BYTES: usize = 1024;
+const MAX_RUNTIME_PROMOTED_ARRAY_BYTES: usize = 512;
+const MAX_RECURSIVE_RUNTIME_PROMOTED_ARRAY_BYTES: usize = 256;
 const MAX_PROMOTED_VEC_BYTES: usize = 256;
 const MAX_FUNCTION_BUFFER_BYTES: usize = 4096;
+const MAX_RECURSIVE_FUNCTION_BUFFER_BYTES: usize = 512;
 
 #[derive(Clone, Debug)]
 pub(super) enum Frame {
@@ -29,6 +32,10 @@ pub(super) enum Frame {
         elements: Vec<Vec<Frame>>,
         bytes: Option<usize>,
     },
+    /// PM37 Phase 2: non-escaping runtime-length array whose elements live in the entry-block
+    /// `buffer` when `1 <= len <= max_elems` and fall back to heap allocation above the cap.
+    /// Elements are always heap-owned when stored, so no nested stack element frames exist.
+    DynamicArray { buffer: String },
     /// PM29 Phase 2: non-escaping constant-capacity `Vec<T>` elements stored in a single
     /// entry-block `alloca [capacity x T], align 16` (`capacity * stride <= 256 B`). Elements are
     /// always heap-owned when pushed/stored so no nested stack element frames exist.
@@ -55,6 +62,8 @@ pub(super) enum Frame {
         ty: String,
         function: usize,
         count: usize,
+        /// Nested stack frames owned by captures of this closure (PM37); empty when none.
+        captures: Vec<Vec<Frame>>,
     },
     /// GB91 Rule 2: captures of a caller-allocated closure environment whose `drop_runs_code`
     /// ownership transferred into this specialized worker.
@@ -395,6 +404,11 @@ impl FunctionEmitter<'_, '_> {
         {
             return result;
         }
+        if let Some(promoted) = self.promoted_dynamic_array(expression)
+            && let Some(result) = self.frame_promoted_dynamic_array(expression, promoted)
+        {
+            return result;
+        }
         if let Some(max_pushes) = self.vec_max_pushes
             && let Some(promoted) = self.promoted_vec(expression, max_pushes)
             && let Some(result) = self.frame_promoted_vec(expression, promoted)
@@ -495,61 +509,56 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    fn is_recursive_function(&self) -> bool {
+        self.globals
+            .recursive_functions
+            .get(self.function_id)
+            .copied()
+            .unwrap_or(true)
+    }
+
+    fn buffer_budget_bytes(&self) -> usize {
+        if self.is_recursive_function() {
+            MAX_RECURSIVE_FUNCTION_BUFFER_BYTES
+        } else {
+            MAX_FUNCTION_BUFFER_BYTES
+        }
+    }
+
+    fn reserve_stack_buffer(&mut self, bytes: usize) -> bool {
+        let budget = self.buffer_budget_bytes();
+        if self.buffer_bytes.saturating_add(bytes) > budget || bytes > self.frame_bytes_left() {
+            return false;
+        }
+        // Windows probes frames exceeding one 4 KiB page via `__chkstk`; keep entry-block
+        // promoted frames strictly within the 4,096 B page budget on native Windows (PM37).
+        if self.native_windows
+            && self
+                .frame_bytes_used
+                .saturating_add(self.buffer_bytes)
+                .saturating_add(bytes)
+                > MAX_FUNCTION_BUFFER_BYTES
+        {
+            return false;
+        }
+        self.buffer_bytes += bytes;
+        true
+    }
+
     fn reserve_buffer(&mut self, bytes: usize) -> bool {
-        if self.heap_initializer
-            || self.function.is_once
-            || self
-                .globals
-                .recursive_functions
-                .get(self.function_id)
-                .copied()
-                .unwrap_or(true)
-            || self.buffer_bytes.saturating_add(bytes) > MAX_FUNCTION_BUFFER_BYTES
-            || bytes > self.frame_bytes_left()
-        {
-            return false;
-        }
-        self.buffer_bytes += bytes;
-        true
+        !self.heap_initializer && self.reserve_stack_buffer(bytes)
     }
 
-    /// Reserves stack buffer budget for a PM12 constant-length promoted array on all hosts and
-    /// WebAssembly (sharing `MAX_FUNCTION_BUFFER_BYTES` and `MAX_FRAME_BYTES` with `reserve_buffer`).
+    /// Reserves stack buffer budget for a PM12 / PM37 promoted array on all hosts and WebAssembly
+    /// (sharing `MAX_FUNCTION_BUFFER_BYTES` and `MAX_FRAME_BYTES` with `reserve_buffer`).
     fn reserve_array_buffer(&mut self, bytes: usize) -> bool {
-        if self.array_heap_initializer
-            || self.function.is_once
-            || self
-                .globals
-                .recursive_functions
-                .get(self.function_id)
-                .copied()
-                .unwrap_or(true)
-            || self.buffer_bytes.saturating_add(bytes) > MAX_FUNCTION_BUFFER_BYTES
-            || bytes > self.frame_bytes_left()
-        {
-            return false;
-        }
-        self.buffer_bytes += bytes;
-        true
+        !self.array_heap_initializer && self.reserve_stack_buffer(bytes)
     }
 
-    /// Reserves stack buffer budget for a PM29 Phase 2 non-escaping constant-capacity `Vec<T>`
-    /// (single entry-block `alloca`, capped at `MAX_PROMOTED_VEC_BYTES` = 256 B).
+    /// Reserves stack buffer budget for a PM29 Phase 2 / PM37 non-escaping constant-capacity
+    /// `Vec<T>` (single entry-block `alloca`, capped at `MAX_PROMOTED_VEC_BYTES` = 256 B).
     fn reserve_vec_buffer(&mut self, bytes: usize) -> bool {
-        if self.function.is_once
-            || self
-                .globals
-                .recursive_functions
-                .get(self.function_id)
-                .copied()
-                .unwrap_or(true)
-            || self.buffer_bytes.saturating_add(bytes) > MAX_FUNCTION_BUFFER_BYTES
-            || bytes > self.frame_bytes_left()
-        {
-            return false;
-        }
-        self.buffer_bytes += bytes;
-        true
+        self.reserve_stack_buffer(bytes)
     }
 
     fn constant_array_length(&self, expression: &TypedExpr) -> Option<usize> {
@@ -562,7 +571,10 @@ impl FunctionEmitter<'_, '_> {
             return None;
         }
         match &expression.kind {
-            TypedExprKind::Int(value) => i64::try_from(*value).ok(),
+            TypedExprKind::Int(value) => u64::try_from(*value).ok().map(|bits| bits as i64),
+            TypedExprKind::Unary(UnaryOp::Negate, inner) => self
+                .constant_i64_inner(inner, depth + 1)
+                .and_then(i64::checked_neg),
             TypedExprKind::Block { bindings, result } if bindings.is_empty() => {
                 self.constant_i64_inner(result, depth + 1)
             }
@@ -801,6 +813,86 @@ impl FunctionEmitter<'_, '_> {
         }
     }
 
+    fn promoted_dynamic_array<'e>(
+        &self,
+        expression: &'e TypedExpr,
+    ) -> Option<PromotedDynamicArray<'e>> {
+        if self.array_heap_initializer {
+            return None;
+        }
+        let Type::Array(element) = &expression.ty else {
+            return None;
+        };
+        let from_constructor = |id: usize,
+                                count_expr: &'e TypedExpr,
+                                second_arg: Option<&'e TypedExpr>,
+                                second_first: bool|
+         -> Option<PromotedDynamicArray<'e>> {
+            // Any compile-time constant length (in-range, oversized, or negative) is handled by
+            // `promoted_array` or must keep the normal heap/trap call without a dead stack slot.
+            if self.constant_i64_inner(count_expr, 0).is_some() {
+                return None;
+            }
+            match (self.classify_array_constructor(id, element)?, second_arg) {
+                (
+                    ArrayConstructorKind::ZeroCreate {
+                        lambda_id,
+                        use_memset,
+                    },
+                    None,
+                ) => Some(PromotedDynamicArray::ZeroCreate {
+                    count_expr,
+                    lambda_id,
+                    use_memset,
+                    wrapper_id: id,
+                }),
+                (ArrayConstructorKind::Fill, Some(value)) => Some(PromotedDynamicArray::Fill {
+                    count_expr,
+                    value,
+                    second_first,
+                    wrapper_id: id,
+                }),
+                (ArrayConstructorKind::Init, Some(initializer)) => {
+                    Some(PromotedDynamicArray::Init {
+                        count_expr,
+                        initializer,
+                        second_first,
+                        wrapper_id: id,
+                    })
+                }
+                _ => None,
+            }
+        };
+        match &expression.kind {
+            TypedExprKind::Call(callee, arguments) => {
+                let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+                    return None;
+                };
+                match arguments.as_slice() {
+                    [count] => from_constructor(id, count, None, false),
+                    [count, second] => from_constructor(id, count, Some(second), false),
+                    _ => None,
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => match &callee.kind {
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    from_constructor(*id, argument, None, false)
+                }
+                TypedExprKind::Call(inner, partial)
+                    if matches!(inner.kind, TypedExprKind::Function(FunctionRef::User(_)))
+                        && partial.len() == 1 =>
+                {
+                    let TypedExprKind::Function(FunctionRef::User(id)) = inner.kind else {
+                        unreachable!()
+                    };
+                    from_constructor(id, &partial[0], Some(argument), true)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn promoted_vec<'e>(
         &self,
         expression: &'e TypedExpr,
@@ -847,16 +939,6 @@ impl FunctionEmitter<'_, '_> {
         expression: &TypedExpr,
         promoted: PromotedVec<'_>,
     ) -> Option<(String, Vec<Frame>)> {
-        if self.function.is_once
-            || self
-                .globals
-                .recursive_functions
-                .get(self.function_id)
-                .copied()
-                .unwrap_or(true)
-        {
-            return None;
-        }
         let Type::Vec(element) = &expression.ty else {
             unreachable!()
         };
@@ -1001,15 +1083,7 @@ impl FunctionEmitter<'_, '_> {
         expression: &TypedExpr,
         promoted: PromotedArray<'_>,
     ) -> Option<(String, Vec<Frame>)> {
-        if self.array_heap_initializer
-            || self.function.is_once
-            || self
-                .globals
-                .recursive_functions
-                .get(self.function_id)
-                .copied()
-                .unwrap_or(true)
-        {
+        if self.array_heap_initializer {
             return None;
         }
         let Type::Array(element) = &expression.ty else {
@@ -1151,6 +1225,237 @@ impl FunctionEmitter<'_, '_> {
                 bytes,
             }],
         ))
+    }
+
+    /// PM37 Phase 2 (FP-L08): promotes a runtime-length non-escaping array constructor
+    /// (`Array.zero_create n`, `Array.create n v`, `Array.init n f`) to a fixed entry-block stack
+    /// buffer when `1 <= n <= max_elems` (`max_elems * stride <= 512 B`, or `256 B` in recursive
+    /// functions), falling back to `allocate_array` for `n > max_elems` or negative/overflowing
+    /// `n` (preserving `AllocationSize` and `WasmHeapFits` traps).
+    fn frame_promoted_dynamic_array(
+        &mut self,
+        expression: &TypedExpr,
+        promoted: PromotedDynamicArray<'_>,
+    ) -> Option<(String, Vec<Frame>)> {
+        if self.array_heap_initializer {
+            return None;
+        }
+        let Type::Array(element) = &expression.ty else {
+            unreachable!()
+        };
+        let (elem_size, elem_align) = storage_layout(element, self.module);
+        let stride = elem_size.next_multiple_of(elem_align.max(1));
+        if stride == 0 {
+            return None;
+        }
+        let max_bytes = if self.is_recursive_function() {
+            MAX_RECURSIVE_RUNTIME_PROMOTED_ARRAY_BYTES
+        } else {
+            MAX_RUNTIME_PROMOTED_ARRAY_BYTES
+        };
+        let max_elems = max_bytes / stride;
+        if max_elems == 0 {
+            return None;
+        }
+        let total_bytes = max_elems
+            .checked_mul(stride)
+            .and_then(|bytes| bytes.checked_add(16))?;
+        if !self.reserve_array_buffer(total_bytes) {
+            return None;
+        }
+        let ty = self.ty(element);
+        let buffer = self.fresh();
+        self.allocas
+            .push(format!("{buffer} = alloca [{max_elems} x {ty}], align 16"));
+
+        enum PreparedDynamic<'e> {
+            ZeroCreate {
+                lambda_id: usize,
+                use_memset: bool,
+            },
+            Fill {
+                evaluated: String,
+            },
+            Init {
+                initializer: &'e TypedExpr,
+                direct: Option<BorrowedCall>,
+                dynamic: Option<(String, Vec<Frame>)>,
+            },
+        }
+
+        let (len, prepared, wrapper_id) = match promoted {
+            PromotedDynamicArray::ZeroCreate {
+                count_expr,
+                lambda_id,
+                use_memset,
+                wrapper_id,
+            } => (
+                self.expression(count_expr),
+                PreparedDynamic::ZeroCreate {
+                    lambda_id,
+                    use_memset,
+                },
+                wrapper_id,
+            ),
+            PromotedDynamicArray::Fill {
+                count_expr,
+                value,
+                second_first,
+                wrapper_id,
+            } => {
+                let (len, evaluated) = if second_first {
+                    let evaluated = self.expression(value);
+                    let len = self.expression(count_expr);
+                    (len, evaluated)
+                } else {
+                    let len = self.expression(count_expr);
+                    let evaluated = self.expression(value);
+                    (len, evaluated)
+                };
+                (len, PreparedDynamic::Fill { evaluated }, wrapper_id)
+            }
+            PromotedDynamicArray::Init {
+                count_expr,
+                initializer,
+                second_first,
+                wrapper_id,
+            } => {
+                let (len, direct, dynamic) = if second_first {
+                    let direct = self.prepare_known_call(initializer, 1);
+                    let dynamic = direct.is_none().then(|| self.take_operand(initializer));
+                    let len = self.expression(count_expr);
+                    (len, direct, dynamic)
+                } else {
+                    let len = self.expression(count_expr);
+                    let direct = self.prepare_known_call(initializer, 1);
+                    let dynamic = direct.is_none().then(|| self.take_operand(initializer));
+                    (len, direct, dynamic)
+                };
+                (
+                    len,
+                    PreparedDynamic::Init {
+                        initializer,
+                        direct,
+                        dynamic,
+                    },
+                    wrapper_id,
+                )
+            }
+        };
+
+        let is_empty = self.value(format!("icmp eq i64 {len}, 0"));
+        let empty_from = self.block.clone();
+        let nonempty_blk = self.label();
+        let heap_blk = self.label();
+        let init_blk = self.label();
+        let done_blk = self.label();
+        self.branch(&is_empty, &done_blk, &nonempty_blk);
+
+        self.begin(&nonempty_blk);
+        // Unsigned comparison routes both `len > max_elems` and negative `len < 0` to `heap_blk`,
+        // where `allocate_array` enforces `AllocationSize` and `WasmHeapFits` traps.
+        let fits_stack = self.value(format!("icmp ule i64 {len}, {max_elems}"));
+        let stack_from = self.block.clone();
+        self.branch(&fits_stack, &init_blk, &heap_blk);
+
+        self.begin(&heap_blk);
+        let (_, heap_data) = self.allocate_array(element, &len);
+        let heap_from = self.block.clone();
+        self.jump(&init_blk);
+
+        self.begin(&init_blk);
+        let data = self.value(format!(
+            "phi ptr [ {buffer}, %{stack_from} ], [ {heap_data}, %{heap_from} ]"
+        ));
+        match &prepared {
+            PreparedDynamic::ZeroCreate {
+                lambda_id,
+                use_memset,
+            } => {
+                if *use_memset {
+                    let byte_len = self.value(format!(
+                        "mul i64 {len}, ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)"
+                    ));
+                    self.memset_bytes(&data, "0", &byte_len);
+                } else {
+                    let symbol = format!("@tz.fn.{}", self.globals.function_name(*lambda_id));
+                    self.array_loop(&len, |emitter, index| {
+                        let value = emitter.emit_fastcc_call(
+                            *lambda_id,
+                            0,
+                            &symbol,
+                            &[format!("i64 {index}")],
+                            None,
+                        );
+                        let pointer = emitter.element_pointer(element, &data, index);
+                        emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
+                    });
+                }
+            }
+            PreparedDynamic::Fill { evaluated } => {
+                if element.needs_drop(&self.module.types()) {
+                    self.array_loop(&len, |emitter, index| {
+                        let cloned = emitter.clone_value(element, evaluated);
+                        let pointer = emitter.element_pointer(element, &data, index);
+                        emitter.instruction(format!("store {ty} {cloned}, ptr {pointer}"));
+                    });
+                } else {
+                    self.fill_slots(element, &data, evaluated, &len);
+                }
+            }
+            PreparedDynamic::Init {
+                initializer,
+                direct,
+                dynamic,
+            } => {
+                self.array_loop(&len, |emitter, index| {
+                    let value = if let Some(call) = direct {
+                        emitter.emit_borrowed_call(call, &[index.to_owned()])
+                    } else {
+                        let (callee, _) = dynamic.as_ref().unwrap();
+                        emitter
+                            .apply_value(callee, &initializer.ty, Some((&Type::I64, index)), true)
+                            .0
+                    };
+                    let pointer = emitter.element_pointer(element, &data, index);
+                    emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
+                });
+            }
+        }
+        let nonempty_arr = self.value(format!(
+            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+        ));
+        let nonempty_arr = self.value(format!(
+            "insertvalue %tz.array {nonempty_arr}, i64 {len}, 1"
+        ));
+        let init_from = self.block.clone();
+        self.jump(&done_blk);
+
+        self.begin(&done_blk);
+        let array = self.value(format!(
+            "phi %tz.array [ zeroinitializer, %{empty_from} ], [ {nonempty_arr}, %{init_from} ]"
+        ));
+        match prepared {
+            PreparedDynamic::ZeroCreate { .. } => {}
+            PreparedDynamic::Fill { evaluated } => {
+                if element.needs_drop(&self.module.types()) {
+                    self.drop_value(element, &evaluated);
+                }
+            }
+            PreparedDynamic::Init {
+                initializer,
+                direct,
+                dynamic,
+            } => {
+                if let Some(call) = &direct {
+                    self.finish_borrowed_call(call);
+                } else if let Some((callee, frames)) = &dynamic {
+                    self.drop_framed(&initializer.ty, callee, frames);
+                }
+            }
+        }
+        self.cover_call(wrapper_id);
+        Some((array, vec![Frame::DynamicArray { buffer }]))
     }
 
     /// `layout_bound` for the target: 32-bit pointers on wasm32, the 64-bit layout everywhere else
@@ -1319,13 +1624,102 @@ impl FunctionEmitter<'_, '_> {
         length
     }
 
+    fn capture_frame_value(&mut self, capture: &TypedExpr) -> (String, Vec<Frame>) {
+        if !matches!(capture.ty, Type::Function(..)) {
+            return (self.expression(capture), Vec::new());
+        }
+        if !self.is_place(capture) {
+            return self.take_operand(capture);
+        }
+        if !self.clones_on_take(capture) {
+            return self.take_operand(capture);
+        }
+        let frames = self.frame_of_place(capture);
+        if frames.len() == 1
+            && let Frame::Environment {
+                environment,
+                ty,
+                function,
+                count,
+                ..
+            } = &frames[0]
+            && !capture.ty.is_owned_function(&self.module.types())
+        {
+            let env_bytes = self.module.functions[*function].signature.parameters[..*count]
+                .iter()
+                .map(|param_ty| storage_layout(param_ty, self.module).0.next_multiple_of(16))
+                .sum::<usize>();
+            if env_bytes <= MAX_ENVIRONMENT_BYTES && self.reserve_stack_buffer(env_bytes) {
+                let loaded = self.read_place(capture, false, false);
+                let is_stack = self.frame_test(&capture.ty, &loaded, &frames[0]);
+                let new_env = self.fresh();
+                self.allocas
+                    .push(format!("{new_env} = alloca {ty}, align 16"));
+                let stack_blk = self.label();
+                let heap_blk = self.label();
+                let done_blk = self.label();
+                self.branch(&is_stack, &stack_blk, &heap_blk);
+
+                self.begin(&stack_blk);
+                for index in 0..*count {
+                    let cap_ty = &self.module.functions[*function].signature.parameters[index];
+                    let src = self.value(format!(
+                        "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
+                    ));
+                    let field = self.value(format!("load {}, ptr {src}", self.ty(cap_ty)));
+                    let cloned = if cap_ty.needs_drop(&self.module.types()) {
+                        self.clone_value(cap_ty, &field)
+                    } else {
+                        field
+                    };
+                    let dst = self.value(format!(
+                        "getelementptr inbounds {ty}, ptr {new_env}, i32 0, i32 {index}"
+                    ));
+                    self.instruction(format!("store {} {cloned}, ptr {dst}", self.ty(cap_ty)));
+                }
+                let stack_val = self.closure_descriptor(*function, *count, &new_env);
+                let stack_from = self.block.clone();
+                self.jump(&done_blk);
+
+                self.begin(&heap_blk);
+                let heap_val = self.clone_value(&capture.ty, &loaded);
+                let heap_from = self.block.clone();
+                self.jump(&done_blk);
+
+                self.begin(&done_blk);
+                let result = self.value(format!(
+                    "phi %tz.closure [ {stack_val}, %{stack_from} ], [ {heap_val}, %{heap_from} ]"
+                ));
+                return (
+                    result,
+                    vec![Frame::Environment {
+                        environment: new_env,
+                        ty: ty.clone(),
+                        function: *function,
+                        count: *count,
+                        captures: Vec::new(),
+                    }],
+                );
+            }
+        }
+        (self.expression(capture), Vec::new())
+    }
+
     fn frame_closure(
         &mut self,
         id: usize,
         captures: &[TypedExpr],
         span: Span,
     ) -> (String, Vec<Frame>) {
-        let values = self.owned_capture_values(captures, span);
+        let located = self.debug_span.replace(span);
+        let mut values = Vec::with_capacity(captures.len());
+        let mut capture_frames = Vec::with_capacity(captures.len());
+        for capture in captures {
+            let (value, frames) = self.capture_frame_value(capture);
+            values.push(value);
+            capture_frames.push(frames);
+        }
+        self.debug_span = located;
         let count = captures.len();
         let ty = environment_type(&self.module.functions[id], count, self.module);
         let environment = self.fresh();
@@ -1341,6 +1735,7 @@ impl FunctionEmitter<'_, '_> {
             ));
         }
         let value = self.closure_descriptor(id, count, &environment);
+        let has_nested = capture_frames.iter().any(|frames| !frames.is_empty());
         (
             value,
             vec![Frame::Environment {
@@ -1348,6 +1743,11 @@ impl FunctionEmitter<'_, '_> {
                 ty,
                 function: id,
                 count,
+                captures: if has_nested {
+                    capture_frames
+                } else {
+                    Vec::new()
+                },
             }],
         )
     }
@@ -1618,7 +2018,7 @@ impl FunctionEmitter<'_, '_> {
     /// True when `value` still holds exactly this frame's storage.
     fn frame_test(&mut self, ty: &Type, value: &str, frame: &Frame) -> String {
         match frame {
-            Frame::Buffer { buffer, .. } => {
+            Frame::Buffer { buffer, .. } | Frame::DynamicArray { buffer } => {
                 let llvm = self.ty(ty);
                 let pointer = self.value(format!("extractvalue {llvm} {value}, 0"));
                 let same = self.value(format!("icmp eq ptr {pointer}, {buffer}"));
@@ -1664,6 +2064,7 @@ impl FunctionEmitter<'_, '_> {
             Frame::String { data, word } => (data.as_str(), *word),
             Frame::Aggregate(_) => unreachable!("aggregates are tested field by field"),
             Frame::Buffer { .. }
+            | Frame::DynamicArray { .. }
             | Frame::Environment { .. }
             | Frame::OwnedCaptures { .. }
             | Frame::Vec { .. }
@@ -1709,7 +2110,7 @@ impl FunctionEmitter<'_, '_> {
                 matches!(
                     frame,
                     Frame::Array { elements, .. } if elements.is_empty()
-                ) || matches!(frame, Frame::Vec { .. })
+                ) || matches!(frame, Frame::DynamicArray { .. } | Frame::Vec { .. })
             })
         {
             return;
@@ -1773,12 +2174,35 @@ impl FunctionEmitter<'_, '_> {
             (
                 Type::Function(..),
                 Frame::Environment {
-                    environment, ty, ..
+                    environment,
+                    ty,
+                    function,
+                    count,
+                    captures,
                 },
             ) => {
                 let heap = self.value(format!("call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64))"));
-                let captures = self.value(format!("load {ty}, ptr {environment}"));
-                self.instruction(format!("store {ty} {captures}, ptr {heap}"));
+                if captures.is_empty() {
+                    let loaded = self.value(format!("load {ty}, ptr {environment}"));
+                    self.instruction(format!("store {ty} {loaded}, ptr {heap}"));
+                } else {
+                    for index in 0..*count {
+                        let capture = &self.module.functions[*function].signature.parameters[index];
+                        let src = self.value(format!(
+                            "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
+                        ));
+                        let loaded = self.value(format!("load {}, ptr {src}", self.ty(capture)));
+                        let stored = if captures[index].is_empty() {
+                            loaded
+                        } else {
+                            self.relocate(capture, &loaded, &captures[index])
+                        };
+                        let dst = self.value(format!(
+                            "getelementptr inbounds {ty}, ptr {heap}, i32 0, i32 {index}"
+                        ));
+                        self.instruction(format!("store {} {stored}, ptr {dst}", self.ty(capture)));
+                    }
+                }
                 self.value(format!("insertvalue %tz.closure {value}, ptr {heap}, 1"))
             }
             (
@@ -1852,6 +2276,18 @@ impl FunctionEmitter<'_, '_> {
                     let moved = self.relocate(element, &value, candidates);
                     self.instruction(format!("store {llvm} {moved}, ptr {pointer}"));
                 }
+                array
+            }
+            (Type::Array(element), Frame::DynamicArray { buffer }) => {
+                let length = self.value(format!("extractvalue %tz.array {value}, 1"));
+                let (array, data) = self.allocate_array(element, &length);
+                let llvm = self.ty(element);
+                self.array_loop(&length, |emitter, index| {
+                    let source = emitter.element_pointer(element, buffer, index);
+                    let item = emitter.value(format!("load {llvm}, ptr {source}"));
+                    let target = emitter.element_pointer(element, &data, index);
+                    emitter.instruction(format!("store {llvm} {item}, ptr {target}"));
+                });
                 array
             }
             (
@@ -1970,6 +2406,7 @@ impl FunctionEmitter<'_, '_> {
             } => self.lifetime(false, address, *bytes),
             Frame::String { .. }
             | Frame::Buffer { .. }
+            | Frame::DynamicArray { .. }
             | Frame::Environment { .. }
             | Frame::OwnedCaptures { .. }
             | Frame::ArrayPrefix { .. }
@@ -2012,6 +2449,18 @@ impl FunctionEmitter<'_, '_> {
                     emitter.drop_value(element, &item);
                 });
             }
+            (Type::Array(element), Frame::DynamicArray { buffer }) => {
+                if !element.needs_drop(&self.module.types()) {
+                    return;
+                }
+                let llvm = self.ty(element);
+                let length = self.value(format!("extractvalue %tz.array {value}, 1"));
+                self.array_loop(&length, |emitter, index| {
+                    let pointer = emitter.element_pointer(element, buffer, index);
+                    let item = emitter.value(format!("load {llvm}, ptr {pointer}"));
+                    emitter.drop_value(element, &item);
+                });
+            }
             (
                 Type::Function(..),
                 Frame::Environment {
@@ -2019,7 +2468,7 @@ impl FunctionEmitter<'_, '_> {
                     ty,
                     function,
                     count,
-                    ..
+                    captures,
                 },
             ) => {
                 for index in 0..*count {
@@ -2029,7 +2478,13 @@ impl FunctionEmitter<'_, '_> {
                             "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
                         ));
                         let value = self.value(format!("load {}, ptr {pointer}", self.ty(capture)));
-                        self.drop_value(capture, &value);
+                        if let Some(frames) = captures.get(index)
+                            && !frames.is_empty()
+                        {
+                            self.drop_framed(capture, &value, frames);
+                        } else {
+                            self.drop_value(capture, &value);
+                        }
                     }
                 }
             }
@@ -2156,6 +2611,27 @@ enum PromotedArray<'a> {
         count: usize,
         value: &'a TypedExpr,
         wrapper_id: Option<usize>,
+    },
+}
+
+enum PromotedDynamicArray<'a> {
+    Init {
+        count_expr: &'a TypedExpr,
+        initializer: &'a TypedExpr,
+        second_first: bool,
+        wrapper_id: usize,
+    },
+    ZeroCreate {
+        count_expr: &'a TypedExpr,
+        lambda_id: usize,
+        use_memset: bool,
+        wrapper_id: usize,
+    },
+    Fill {
+        count_expr: &'a TypedExpr,
+        value: &'a TypedExpr,
+        second_first: bool,
+        wrapper_id: usize,
     },
 }
 

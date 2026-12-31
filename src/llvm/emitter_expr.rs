@@ -276,23 +276,30 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if !no_loop && let Some(plan) = self.wrap_plan() {
             self.self_tail = Some(plan);
         }
-        self.staying_arrays = escape::staying_array_locals(&self.function.body, self.module);
-        self.staying_vecs = escape::staying_vec_locals(&self.function.body, self.module);
+        let is_recursive = self
+            .globals
+            .recursive_functions
+            .get(self.function_id)
+            .copied()
+            .unwrap_or(false);
+        let recursive_callees = is_recursive.then_some(&*self.globals.recursive_functions);
+        self.staying_arrays =
+            escape::staying_array_locals_in(&self.function.body, self.module, recursive_callees);
+        self.staying_vecs =
+            escape::staying_vec_locals_in(&self.function.body, self.module, recursive_callees);
         self.plan_drops();
         // With debug information every binding keeps its slot, which `llvm.dbg.declare` describes
         // and whose store is the line that a debugger stops at (G16 D7).
         if self.globals.debug.is_none() {
             self.addressed_locals = Some(escape::addressed_locals(&self.function.body));
         }
-        self.staying = if self.native_windows {
-            BTreeSet::new()
-        } else {
-            escape::staying_locals_in(
-                &self.function.body,
-                self.module,
-                &self.specializations.eligible,
-            )
-        };
+        let recursive_callees = is_recursive.then_some(&*self.globals.recursive_functions);
+        self.staying = escape::staying_locals_in(
+            &self.function.body,
+            self.module,
+            &self.specializations.eligible,
+            recursive_callees,
+        );
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         let entry = self.globals.entry_facts.get(self.function_id);
         let static_entry = self.module.refinement_entries.get(&self.function_id);
