@@ -2674,10 +2674,80 @@ def effectful_prereserve_guard :: ref Atomic<i64> -> [i64] = \counter ->
             else break
     Vec.to_array out
 
+@inline(never)
+def peeled_limit_alias_skip :: own i64 -> own i64 -> (i64 * i64) = \rem0 lim ->
+    let mut rem = rem0
+    let mut i = 0
+    while rem > 0 do
+        let finish = lim
+        if i < finish then
+            i = i + 1
+            rem = rem - 1
+        else break
+    (i, rem)
+
+@inline(never)
+def continue_before_inc_collect :: unit -> [i64] = \() ->
+    let mut out: Vec<i64> = Vec.empty()
+    let mut i = 0
+    let mut visits = 0
+    while true do
+        if i < 1 then
+            Vec.push_mut visits out
+            visits = visits + 1
+            if visits < 3 then continue
+            i = i + 1
+        else break
+    Vec.to_array out
+
+@inline(never)
+def continue_opposite_inc_collect :: unit -> [i64] = \() ->
+    let mut out: Vec<i64> = Vec.empty()
+    let mut i = 0
+    let mut visits = 0
+    while true do
+        if i < 1 then
+            Vec.push_mut visits out
+            visits = visits + 1
+            if visits < 3 then continue else i = i + 1
+        else break
+    Vec.to_array out
+
+union TriState = | Empty | Idle | Active of i64
+
+@inline(never)
+def three_variant_option_loop :: unit -> i64 = \() ->
+    let mut st = TriState.Empty
+    let mut n = 0
+    let mut acc = 0
+    while true do
+        match ref mut st with
+        | TriState.Active v ->
+            acc = acc + deref v
+            st = TriState.Empty
+        | _ ->
+            if n < 3 then
+                n = n + 1
+                st = TriState.Active n
+            else break
+    acc
+
+@inline(never)
+def flat_map_conditional_break :: own i64 -> i64 = \stop_at ->
+    let mut sum = 0
+    for x in Iter.range 1 4 |> Iter.flat_map (\k -> Iter.range (k * 10) (k * 10 + 3)) do
+        if x == stop_at then break
+        sum = sum + x
+    sum
+
 test "PS10 O(1) skip residual counts, negative cursor, conditional step, mutated limit, and effectful guards" =
     let (i1, r1) = inc_skip_residual 5 3
     Test.equal (ref 3i64) (ref i1)
     Test.equal (ref 2i64) (ref r1)
+
+    let (i_alias, r_alias) = peeled_limit_alias_skip 5 3
+    Test.equal (ref 3i64) (ref i_alias)
+    Test.equal (ref 2i64) (ref r_alias)
 
     let (c1, r2) = dec_skip_residual 5 3
     Test.equal (ref 0i64) (ref c1)
@@ -2697,6 +2767,16 @@ test "PS10 O(1) skip residual counts, negative cursor, conditional step, mutated
     let mut_lim = mutated_limit_collect ()
     Test.equal (ref [0i64, 1, 2]) (ref mut_lim)
 
+    let cont1 = continue_before_inc_collect ()
+    Test.equal (ref [0i64, 1, 2]) (ref cont1)
+
+    let cont2 = continue_opposite_inc_collect ()
+    Test.equal (ref [0i64, 1, 2]) (ref cont2)
+
+    Test.equal (ref 6i64) (ref (three_variant_option_loop ()))
+    Test.equal (ref 189i64) (ref (flat_map_conditional_break 999))
+    Test.equal (ref 53i64) (ref (flat_map_conditional_break 21))
+
     let c_outer = Atomic.create 0
     let hits = effectful_outer_guard_split (ref c_outer)
     Test.equal (ref 2i64) (ref hits)
@@ -2709,7 +2789,10 @@ test "PS10 O(1) skip residual counts, negative cursor, conditional step, mutated
 "#;
     run_native_and_wasm(source, 1);
 
-    let trap_source = r#"
+    for (label, trap_source) in [
+        (
+            "post-increment OOB",
+            r#"
 @inline(never)
 def post_inc_oob_must_trap :: ref [i64] -> i64 = \xs ->
     let mut rem = 1
@@ -2725,27 +2808,69 @@ def post_inc_oob_must_trap :: ref [i64] -> i64 = \xs ->
 test "post-increment out-of-bounds read traps even at -O3" =
     let xs = [42i64]
     Test.is_true (post_inc_oob_must_trap (ref xs) == 1)
-"#;
-    let trap_mod =
-        tsuzuri::analyze_with_edition(trap_source, tsuzuri::syntax::Edition::LATEST).unwrap();
-    for (target, optimization) in [
-        (tsuzuri::driver::Target::Native, 0),
-        (tsuzuri::driver::Target::Native, 3),
-        (tsuzuri::driver::Target::Wasm32, 0),
-        (tsuzuri::driver::Target::Wasm32, 3),
+"#,
+        ),
+        (
+            "negative-start unguarded lower bound OOB",
+            r#"
+@inline(never)
+def neg_start_oob_must_trap :: ref [i64] -> i64 = \xs ->
+    let mut rem = 1
+    let mut i = -1
+    while rem > 0 do
+        if i < xs.length then
+            let _unused = xs[i]
+            i = i + 1
+            rem = rem - 1
+        else break
+    i
+
+test "negative-start index read traps even at -O3" =
+    let xs = [42i64]
+    Test.is_true (neg_start_oob_must_trap (ref xs) == 0)
+"#,
+        ),
+        (
+            "rational overflow inside skip step",
+            r#"
+@inline(never)
+def rational_overflow_must_trap :: own r64 -> own r64 -> i64 = \a b ->
+    let mut rem = 1
+    let mut i = 0
+    while rem > 0 do
+        if i < 2 then
+            let _unused = a + b
+            i = i + 1
+            rem = rem - 1
+        else break
+    i
+
+test "r64 overflow in skip step traps even at -O3" =
+    Test.is_true (rational_overflow_must_trap 9223372036854775807r 1r == 1)
+"#,
+        ),
     ] {
-        let report = tsuzuri::driver::run_tests(
-            &trap_mod,
-            &tsuzuri::driver::TestOptions {
-                target,
-                optimization,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(
-            report.results[0].failure.is_some(),
-            "expected post-increment OOB trap on {target:?} -O{optimization}"
-        );
+        let trap_mod =
+            tsuzuri::analyze_with_edition(trap_source, tsuzuri::syntax::Edition::LATEST).unwrap();
+        for (target, optimization) in [
+            (tsuzuri::driver::Target::Native, 0),
+            (tsuzuri::driver::Target::Native, 3),
+            (tsuzuri::driver::Target::Wasm32, 0),
+            (tsuzuri::driver::Target::Wasm32, 3),
+        ] {
+            let report = tsuzuri::driver::run_tests(
+                &trap_mod,
+                &tsuzuri::driver::TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                report.results[0].failure.is_some(),
+                "expected {label} trap on {target:?} -O{optimization}"
+            );
+        }
     }
 }

@@ -7356,7 +7356,7 @@ fn is_pure_trap_free_expr_with_cursor(
         TypedExprKind::Unary(op, inner) => {
             let op_ok = match op {
                 UnaryOp::Not | UnaryOp::BitNot | UnaryOp::Plus => true,
-                UnaryOp::Negate => !overflow || inner.ty.is_float(),
+                UnaryOp::Negate => (!overflow && inner.ty.is_integer()) || inner.ty.is_float(),
             };
             op_ok
                 && is_pure_trap_free_expr_with_cursor(
@@ -7383,7 +7383,7 @@ fn is_pure_trap_free_expr_with_cursor(
                 | BinaryOp::And
                 | BinaryOp::Or => true,
                 BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply => {
-                    !overflow || lhs.ty.is_float()
+                    (!overflow && lhs.ty.is_integer()) || lhs.ty.is_float()
                 }
                 _ => false,
             };
@@ -7985,6 +7985,7 @@ fn count_exact_step_writes(
         TypedExprKind::While { .. } | TypedExprKind::ForEach(_) | TypedExprKind::ForRange(_) => {
             (!expr_mutates_place(expr, target)).then_some(0)
         }
+        TypedExprKind::Continue => None,
         TypedExprKind::If {
             condition,
             then_branch,
@@ -8072,7 +8073,7 @@ fn count_exact_step_writes(
 
 fn expr_always_exits_loop(expr: &TypedExpr) -> bool {
     match &expr.kind {
-        TypedExprKind::Break | TypedExprKind::Continue | TypedExprKind::Return(_) => true,
+        TypedExprKind::Break | TypedExprKind::Return(_) => true,
         TypedExprKind::Block { bindings, result } => {
             bindings.iter().any(|(_, e)| expr_always_exits_loop(e))
                 || expr_always_exits_loop(result)
@@ -8087,6 +8088,102 @@ fn expr_always_exits_loop(expr: &TypedExpr) -> bool {
         }
         _ => false,
     }
+}
+
+fn expr_contains_loop_continue(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Continue => true,
+        TypedExprKind::While { .. } | TypedExprKind::ForEach(_) | TypedExprKind::ForRange(_) => {
+            false
+        }
+        _ => expr.children().into_iter().any(expr_contains_loop_continue),
+    }
+}
+
+fn collect_loop_local_decls(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    match &expr.kind {
+        TypedExprKind::Block { bindings, result } => {
+            for (l, init) in bindings {
+                out.insert(l.id);
+                collect_loop_local_decls(init, out);
+            }
+            collect_loop_local_decls(result, out);
+        }
+        TypedExprKind::ForEach(fe) => {
+            out.insert(fe.owner.id);
+            out.insert(fe.local.id);
+            collect_loop_local_decls(&fe.source, out);
+            collect_loop_local_decls(&fe.body, out);
+        }
+        TypedExprKind::ForRange(fr) => {
+            out.insert(fr.local.id);
+            collect_loop_local_decls(&fr.start, out);
+            collect_loop_local_decls(&fr.finish, out);
+            collect_loop_local_decls(&fr.step, out);
+            collect_loop_local_decls(&fr.body, out);
+        }
+        TypedExprKind::Match(m) => {
+            out.insert(m.local.id);
+            collect_loop_local_decls(&m.value, out);
+            for arm in &m.arms {
+                for alt in &arm.alternatives {
+                    for step in &alt.steps {
+                        match step {
+                            PatternStep::Bind(l, v) => {
+                                out.insert(l.id);
+                                collect_loop_local_decls(v, out);
+                            }
+                            PatternStep::Test(v) => collect_loop_local_decls(v, out),
+                        }
+                    }
+                    for (b, p) in &alt.bindings {
+                        out.insert(b.id);
+                        collect_loop_local_decls(p, out);
+                    }
+                }
+                if let Some(g) = &arm.guard {
+                    collect_loop_local_decls(g, out);
+                }
+                collect_loop_local_decls(&arm.body, out);
+            }
+        }
+        _ => {
+            for child in expr.children() {
+                collect_loop_local_decls(child, out);
+            }
+        }
+    }
+}
+
+fn expr_mentions_any_local(expr: &TypedExpr, locals: &BTreeSet<usize>) -> bool {
+    if let TypedExprKind::Local(id) = expr.kind
+        && locals.contains(&id)
+    {
+        return true;
+    }
+    expr.children()
+        .into_iter()
+        .any(|c| expr_mentions_any_local(c, locals))
+}
+
+/// Resolves peeled loop-local alias chains (such as `let finish = lim`) back to their outer
+/// expression, rejecting any result that still references a local declared inside the loop.
+fn resolve_hoisted_expr(
+    expr: &TypedExpr,
+    alias_exprs: &BTreeMap<usize, TypedExpr>,
+    forbidden_locals: &BTreeSet<usize>,
+) -> Option<TypedExpr> {
+    let mut cur = unwrap_empty_block(expr);
+    for _ in 0..8 {
+        if let TypedExprKind::Local(id) = cur.kind
+            && let Some(target) = alias_exprs.get(&id)
+        {
+            cur = unwrap_empty_block(target);
+            continue;
+        }
+        break;
+    }
+    (!expr_mentions_any_local(cur, forbidden_locals)).then(|| cur.clone())
 }
 
 struct LoopBound {
@@ -8115,13 +8212,20 @@ fn extract_collect_loop_bound(
     module: &CheckedModule,
     span: Span,
 ) -> Option<LoopBound> {
+    if expr_contains_loop_continue(body) {
+        return None;
+    }
+    let mut loop_decls = BTreeSet::new();
+    collect_loop_local_decls(body, &mut loop_decls);
     #[allow(clippy::too_many_arguments)]
     fn walk_spine(
         expr: &TypedExpr,
         loop_body: &TypedExpr,
+        loop_decls: &BTreeSet<usize>,
         out_id: usize,
         module: &CheckedModule,
         aliases: &mut BTreeMap<usize, FieldPath>,
+        alias_exprs: &mut BTreeMap<usize, TypedExpr>,
         place_exprs: &mut BTreeMap<FieldPath, TypedExpr>,
         bounds: &mut Vec<LoopBound>,
         span: Span,
@@ -8133,6 +8237,7 @@ fn extract_collect_loop_bound(
                         && let Some(p) = place_key(init)
                     {
                         aliases.insert(l.id, p.clone());
+                        alias_exprs.insert(l.id, init.clone());
                         place_exprs.entry(p).or_insert_with(|| init.clone());
                     }
                     if matches!(
@@ -8142,9 +8247,11 @@ fn extract_collect_loop_bound(
                         walk_spine(
                             init,
                             loop_body,
+                            loop_decls,
                             out_id,
                             module,
                             aliases,
+                            alias_exprs,
                             place_exprs,
                             bounds,
                             span,
@@ -8158,9 +8265,11 @@ fn extract_collect_loop_bound(
                     walk_spine(
                         result,
                         loop_body,
+                        loop_decls,
                         out_id,
                         module,
                         aliases,
+                        alias_exprs,
                         place_exprs,
                         bounds,
                         span,
@@ -8196,6 +8305,7 @@ fn extract_collect_loop_bound(
                         has_nonneg,
                         ..
                     }) = match_in_range_cond(condition, module, aliases)
+                    && let Some(limit) = resolve_hoisted_expr(&limit, alias_exprs, loop_decls)
                     && is_loop_invariant_limit(&limit, module, std::slice::from_ref(&idx_p))
                     && limit_unmutated(&limit)
                     && !expr_mutates_place(cont, &idx_p)
@@ -8210,7 +8320,8 @@ fn extract_collect_loop_bound(
                     let idx_e = place_exprs
                         .get(&idx_p)
                         .cloned()
-                        .or_else(|| find_step_place_expr(cont, &idx_p));
+                        .or_else(|| find_step_place_expr(cont, &idx_p))
+                        .and_then(|e| resolve_hoisted_expr(&e, alias_exprs, loop_decls));
                     if let Some(idx_e) = idx_e {
                         let mut reads = Vec::new();
                         collect_place_reads(&idx_e, &mut reads);
@@ -8252,6 +8363,7 @@ fn extract_collect_loop_bound(
                     }
                 } else if exit_on_then
                     && let Some((idx_p, _, limit)) = match_ge_exit_cond(condition, aliases)
+                    && let Some(limit) = resolve_hoisted_expr(&limit, alias_exprs, loop_decls)
                     && is_loop_invariant_limit(&limit, module, std::slice::from_ref(&idx_p))
                     && limit_unmutated(&limit)
                 {
@@ -8275,7 +8387,8 @@ fn extract_collect_loop_bound(
                         let idx_e = place_exprs
                             .get(&idx_p)
                             .cloned()
-                            .or_else(|| find_step_place_expr(cont, &idx_p));
+                            .or_else(|| find_step_place_expr(cont, &idx_p))
+                            .and_then(|e| resolve_hoisted_expr(&e, alias_exprs, loop_decls));
                         if let Some(idx_e) = idx_e {
                             let mut reads = Vec::new();
                             collect_place_reads(&idx_e, &mut reads);
@@ -8356,9 +8469,11 @@ fn extract_collect_loop_bound(
                 walk_spine(
                     cont,
                     loop_body,
+                    loop_decls,
                     out_id,
                     module,
                     aliases,
+                    alias_exprs,
                     place_exprs,
                     bounds,
                     span,
@@ -8369,14 +8484,17 @@ fn extract_collect_loop_bound(
     }
 
     let mut aliases = BTreeMap::new();
+    let mut alias_exprs = BTreeMap::new();
     let mut place_exprs = BTreeMap::new();
     let mut bounds = Vec::new();
     walk_spine(
         body,
         body,
+        &loop_decls,
         out_id,
         module,
         &mut aliases,
+        &mut alias_exprs,
         &mut place_exprs,
         &mut bounds,
         span,
@@ -8519,6 +8637,7 @@ fn vec_empty_elem_ty(expr: &TypedExpr, module: &CheckedModule) -> Option<Type> {
 #[allow(clippy::type_complexity)]
 fn match_option_state_machine(
     body: &TypedExpr,
+    module: &CheckedModule,
 ) -> Option<(
     (usize, Vec<usize>),
     usize,
@@ -8538,6 +8657,13 @@ fn match_option_state_machine(
     let Type::Union(union_id, _) = opt_place.ty else {
         return None;
     };
+    if module
+        .unions
+        .get(union_id)
+        .is_none_or(|u| u.cases.len() != 2)
+    {
+        return None;
+    }
     if m.arms.len() != 2
         || m.arms
             .iter()
@@ -8587,6 +8713,9 @@ fn match_option_state_machine(
     }
     let (some_case, cur_local, inner_body) = some_arm?;
     let (none_case_opt, outer_body) = none_arm?;
+    if some_case >= 2 {
+        return None;
+    }
     let none_case = none_case_opt.unwrap_or(1 - some_case);
     Some((
         opt_key, union_id, some_case, none_case, cur_local, inner_body, outer_body,
@@ -8801,6 +8930,7 @@ fn rewrite_some_transitions_to_inner_loop(
     target: &(usize, Vec<usize>),
     union_id: usize,
     some_case: usize,
+    none_case: usize,
     cur_local: &Local,
     inner_body_template: &TypedExpr,
     inner_has_outer_break: bool,
@@ -8871,6 +9001,8 @@ fn rewrite_some_transitions_to_inner_loop(
                         make_bool(false, span),
                     ));
                     cloned_body = instrument_top_breaks(cloned_body, break_id, next_local);
+                    cloned_body =
+                        rewrite_none_transitions_to_break(cloned_body, target, union_id, none_case);
                     let cur_borrow = TypedExpr {
                         kind: TypedExprKind::Borrow(
                             Box::new(TypedExpr {
@@ -8924,6 +9056,8 @@ fn rewrite_some_transitions_to_inner_loop(
                         span,
                     };
                 }
+                cloned_body =
+                    rewrite_none_transitions_to_break(cloned_body, target, union_id, none_case);
                 let cur_borrow = TypedExpr {
                     kind: TypedExprKind::Borrow(
                         Box::new(TypedExpr {
@@ -8981,6 +9115,7 @@ fn rewrite_some_transitions_to_inner_loop(
                     target,
                     union_id,
                     some_case,
+                    none_case,
                     cur_local,
                     inner_body_template,
                     inner_has_outer_break,
@@ -8999,6 +9134,7 @@ fn rewrite_some_transitions_to_inner_loop(
                 target,
                 union_id,
                 some_case,
+                none_case,
                 cur_local,
                 inner_body_template,
                 inner_has_outer_break,
@@ -9026,6 +9162,7 @@ fn rewrite_some_transitions_to_inner_loop(
                     target,
                     union_id,
                     some_case,
+                    none_case,
                     cur_local,
                     inner_body_template,
                     inner_has_outer_break,
@@ -9037,6 +9174,7 @@ fn rewrite_some_transitions_to_inner_loop(
                     target,
                     union_id,
                     some_case,
+                    none_case,
                     cur_local,
                     inner_body_template,
                     inner_has_outer_break,
@@ -9056,6 +9194,7 @@ fn rewrite_some_transitions_to_inner_loop(
                     target,
                     union_id,
                     some_case,
+                    none_case,
                     cur_local,
                     inner_body_template,
                     inner_has_outer_break,
@@ -9622,6 +9761,8 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let overflow = self.options.overflow;
         // Peel optional immutable alias bindings (e.g. `let i = self.index`) preceding the `If`.
         let mut idx_aliases: BTreeMap<usize, (usize, Vec<usize>)> = BTreeMap::new();
+        let mut alias_exprs: BTreeMap<usize, TypedExpr> = BTreeMap::new();
+        let mut peeled_locals: BTreeSet<usize> = BTreeSet::new();
         let mut cur = unwrap_empty_block(body);
         while let TypedExprKind::Block { bindings, result } = &cur.kind {
             let mut ok = true;
@@ -9631,6 +9772,8 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     && let Some(p) = place_key(init)
                 {
                     idx_aliases.insert(l.id, p);
+                    alias_exprs.insert(l.id, init.clone());
+                    peeled_locals.insert(l.id);
                 } else {
                     ok = false;
                     break;
@@ -9657,11 +9800,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             has_nonneg,
             base_place: base_p,
         }) = match_in_range_cond(condition, self.module, &idx_aliases)
+            && let Some(limit) = resolve_hoisted_expr(&limit, &alias_exprs, &peeled_locals)
             && let Some((zeroes_rem, done_flag)) = parse_skip_exit_arm(else_branch, rem_place)
             && is_loop_invariant_limit(&limit, self.module, &[idx_p.clone(), rem_place.clone()])
         {
             let mut guarded = Vec::new();
-            if let Some(bp) = base_p {
+            if has_nonneg && let Some(bp) = base_p {
                 guarded.push((bp, idx_p.clone()));
             }
             if let Some(idx_place_expr) = parse_skip_step_arm(
@@ -9689,6 +9833,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
 
         // Pattern A2: `if cur >= limit` then `<exit>` else `<step>` (`RangeIter`).
         if let Some((idx_p, _, limit)) = match_ge_exit_cond(condition, &idx_aliases)
+            && let Some(limit) = resolve_hoisted_expr(&limit, &alias_exprs, &peeled_locals)
             && let Some((zeroes_rem, done_flag)) = parse_skip_exit_arm(then_branch, rem_place)
             && is_loop_invariant_limit(&limit, self.module, &[idx_p.clone(), rem_place.clone()])
             && let Some(idx_place_expr) = parse_skip_step_arm(
@@ -10233,7 +10378,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         state: &mut FnState,
     ) -> Option<Vec<(Local, TypedExpr)>> {
         let (opt_key, union_id, some_case, none_case, cur_local, inner_body, outer_body) =
-            match_option_state_machine(body)?;
+            match_option_state_machine(body, self.module)?;
         if init_ctors.get(&opt_key) != Some(&(union_id, none_case)) {
             return None;
         }
@@ -10247,15 +10392,14 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             return None;
         }
         let inner_has_outer_break = expr_contains_loop_break(&inner_body);
-        let inner_loop_body =
-            rewrite_none_transitions_to_break(inner_body, &opt_key, union_id, none_case);
         let outer_loop_body = rewrite_some_transitions_to_inner_loop(
             outer_body,
             &opt_key,
             union_id,
             some_case,
+            none_case,
             &cur_local,
-            &inner_loop_body,
+            &inner_body,
             inner_has_outer_break,
             &mut self.next_local,
             &mut state.mutated,
