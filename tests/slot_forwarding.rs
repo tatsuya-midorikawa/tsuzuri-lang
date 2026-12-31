@@ -367,3 +367,220 @@ fn nested_part_of_meeting_slot_is_not_taken_over_and_disjoint_part_stays_forward
     );
     assert_eq!(slots(&apart, BAG), 0, "{apart}");
 }
+
+/// PM39 (FP-F03 / FP-M01): small aggregates (`<= 32 B`, `<= 4` leaves) join across `if` via
+/// per-field scalar `phi`s instead of an aggregate `phi`, and every fixed `alloca` stays in
+/// `entry:`.
+#[test]
+fn pm39_small_aggregate_if_phi_scalarization_and_entry_allocas() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Stats { min: i64, max: i64, sum: i64, count: i64 }
+
+def update_stats :: bool -> Stats -> i64 -> Stats
+fn update_stats c s v =
+    if c then { s with min = v; sum = s.sum + v } else s
+
+def choose_pair :: bool -> i64 -> f64 -> i64 -> f64 -> (i64 * f64)
+fn choose_pair c a b d e =
+    if c then (a, b) else (d, e)
+
+def choose_maybe :: bool -> i64 -> Maybe<i64>
+fn choose_maybe c x =
+    if c then Maybe.Some x else Maybe.None
+
+def fold_stats :: ref [i64] -> Stats
+fn fold_stats xs = {
+    let mut s = Stats { min: 1000000, max: -1000000, sum: 0, count: 0 };
+    for x in xs do {
+        let s1 = if x < s.min then { s with min = x } else s;
+        let s2 = if x > s1.max then { s1 with max = x } else s1;
+        s = { s2 with sum = s2.sum + x; count = s2.count + 1 }
+    };
+    s
+}
+
+test "small aggregate if scalarized phi executes identically at -O0 and -O3" =
+    let xs = [5i64, -3i64, 12i64, 0i64, 7i64]
+    let st = fold_stats (ref xs)
+    let (p0, p1) = choose_pair true 10 2.5 20 3.5
+    let (q0, q1) = choose_pair false 10 2.5 20 3.5
+    let m1 = match choose_maybe true 42 with | Maybe.Some v -> v | Maybe.None -> -1
+    let m2 = match choose_maybe false 42 with | Maybe.Some v -> v | Maybe.None -> -1
+    let u = update_stats true st (-9)
+    Test.is_true (
+        st.min == -3 && st.max == 12 && st.sum == 21 && st.count == 5
+        && p0 == 10 && p1 == 2.5 && q0 == 20 && q1 == 3.5
+        && m1 == 42 && m2 == -1
+        && u.min == -9 && u.sum == 12
+    )
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = emit(&module, wasm, DropPlanMode::Static);
+        assert_eq!(ir, emit(&module, wasm, DropPlanMode::Static));
+        for name in ["update_stats", "choose_pair", "choose_maybe", "fold_stats"] {
+            let needle = format!("@tz.fn.Main.{name}(");
+            let start = ir
+                .lines()
+                .scan(0usize, |off, line| {
+                    let s = *off;
+                    *off += line.len() + 1;
+                    Some((s, line))
+                })
+                .find_map(|(s, line)| {
+                    (line.starts_with("define ") && line.contains(&needle)).then_some(s)
+                })
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let fn_body = ir[start..].split("\n}\n").next().unwrap();
+            assert_eq!(
+                phis(fn_body),
+                0,
+                "wasm={wasm} {name} must emit 0 aggregate phis:\n{fn_body}"
+            );
+            // Verify every alloca is in `entry:` (FP-M01).
+            if let Some(after_entry) = fn_body.match_indices('\n').map(|(i, _)| i + 1).find(|&i| {
+                !fn_body[i..].starts_with("entry:")
+                    && fn_body[i..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| l.ends_with(':') && !l.starts_with(' '))
+            }) {
+                assert!(
+                    !fn_body[after_entry..].contains(" = alloca "),
+                    "wasm={wasm} {name} has non-entry alloca:\n{fn_body}"
+                );
+            }
+        }
+    }
+
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+/// PM39 (FP-F09 / FP-F10 / FP-M01): union payload direct construction, nested aggregate literal
+/// forwarding, tuple-to-record/tuple moves, and scoped temporary `meet_in_slot` lifetime markers.
+#[test]
+fn pm39_union_payload_nested_aggregate_and_tuple_forwarding() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // 1. Direct union constructor (`Result.Ok (make n)`) forwards payload into union slot without
+    //    building a separate Bag slot or whole-union insertvalue.
+    let [kept_union, off_union] = both(
+        "def f :: i64 -> i64 = \\n ->\n    let r: Result<Bag, i64> = Result.Ok (make n)\n    match r with | Result.Ok b -> sink b | Result.Error e -> e",
+    );
+    assert_eq!(slots(&kept_union, BAG), 0, "{kept_union}");
+    assert!(slots(&off_union, BAG) >= 1, "{off_union}");
+
+    // 2. Direct sret return of a union constructor (`Result.Ok (make_big n)`) writes directly into
+    //    `%tz.sret` with 0 local `Big` slots.
+    let [kept_sret, _] = both(
+        "@inline(never)\ndef make_big :: i64 -> Big = \\n -> Big { bag: make n, pad: FixedArray.init (\\_ -> n) }\ndef f :: i64 -> Result<Big, i64> = \\n -> Result.Ok (make_big n)",
+    );
+    assert_eq!(slots(&kept_sret, BIG), 0, "{kept_sret}");
+
+    // 3. Nested aggregate literal writes `make n` directly into the outer record field slot.
+    let [kept_nested, _] = both(
+        "record Holder { inner: Bag, tag: i64 }\ndef f :: i64 -> i64 = \\n ->\n    let h = Holder { inner: make n, tag: n }\n    sink h.inner + h.tag",
+    );
+    assert_eq!(slots(&kept_nested, BAG), 0, "{kept_nested}");
+
+    // 4. Tuple-to-record last-use move forwards fields via `memcpy` without whole-Bag SSA load/insert.
+    let [kept_tup, _] = both(
+        "record PairRec { first: Bag, second: Bag }\n@inline(never)\ndef consume_pair :: own PairRec -> i64 = \\p -> sink p.first + sink p.second\ndef f :: own (Bag * Bag) -> i64 = \\pair ->\n    let (a, b) = pair\n    let r = PairRec { first: a, second: b }\n    consume_pair r",
+    );
+    assert!(
+        !kept_tup.contains("insertvalue %tz.record.Main.PairRec"),
+        "{kept_tup}"
+    );
+
+    // 5. Scoped temporary `meet_in_slot` emits paired `llvm.lifetime.start.p0` / `end.p0` markers.
+    let [kept_temp, _] =
+        both("def f :: bool -> i64 = \\c -> sink (if c then make 1 else make 2) + 1");
+    assert_eq!(
+        kept_temp
+            .matches("call void @llvm.lifetime.start.p0(i64 -1, ptr ")
+            .count(),
+        1,
+        "{kept_temp}"
+    );
+    assert_eq!(
+        kept_temp
+            .matches("call void @llvm.lifetime.end.p0(i64 -1, ptr ")
+            .count(),
+        1,
+        "{kept_temp}"
+    );
+
+    // 6. Runtime E2E (native + wasm32 at -O0 and -O3) with leak checking.
+    let runtime = format!(
+        "{PRELUDE}\n\
+record Holder {{ inner: Bag, tag: i64 }}\n\
+record PairRec {{ first: Bag, second: Bag }}\n\
+@inline(never)\n\
+def make_big :: i64 -> Big = \\n -> Big {{ bag: make n, pad: FixedArray.init (\\_ -> n) }}\n\
+@inline(never)\n\
+def wrap_big :: i64 -> Result<Big, i64> = \\n -> Result.Ok (make_big n)\n\
+@inline(never)\n\
+def consume_pair :: own PairRec -> i64 = \\p -> sink p.first + sink p.second\n\
+@inline(never)\n\
+def check_all :: bool -> i64 -> i64 = \\c n ->\n\
+    let r: Result<Bag, i64> = Result.Ok (make n)\n\
+    let a = match r with | Result.Ok b -> sink b | Result.Error e -> e\n\
+    let b = match wrap_big n with | Result.Ok big -> width big | Result.Error e -> e\n\
+    let h = Holder {{ inner: make (n + 1), tag: 7 }}\n\
+    let d = sink h.inner + h.tag\n\
+    let (x, y) = trade (make 1) (make 2)\n\
+    let pr = PairRec {{ first: x, second: y }}\n\
+    let e = consume_pair pr\n\
+    let f = sink (if c then make 3 else make 4)\n\
+    a + b + d + e + f\n\
+test \"PM39 union payload, nested aggregate, tuple forwarding, and temp meet preserve values and drop counts\" =\n\
+    let s = Alloc.snapshot ()\n\
+    let v1 = check_all true 5\n\
+    let v2 = check_all false 5\n\
+    let used = Alloc.since s\n\
+    Test.is_true (v1 == 1 + 5 + 8 + 2 + 1 && v2 == v1 && used.allocs == used.frees)\n"
+    );
+    let module = analyze(&runtime).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    allocator: llvm::Allocator::Counting,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}: {}", e.code, e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
