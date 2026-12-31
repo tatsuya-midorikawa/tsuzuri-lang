@@ -25,8 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::check::effects::{
-    Effect, EffectSet, FUSION_FORBIDDEN_FOLD, FUSION_FORBIDDEN_MAP, FUSION_FORBIDDEN_RESIDUAL,
-    FusionEffects,
+    Effect, EffectSet, FUSION_FORBIDDEN_FOLD, FUSION_FORBIDDEN_MAP, FUSION_FORBIDDEN_NO_TRAP_PURE,
+    FUSION_FORBIDDEN_RESIDUAL, FUSION_FORBIDDEN_SILENT_CONSUMER, FusionEffects,
 };
 use crate::check::{
     Builtin, BuiltinInstance, CheckedFunction, CheckedModule, FunctionRef, Local, ModuleOrigin,
@@ -169,6 +169,13 @@ pub(super) fn run(
         let rec = recursive.get_or_insert_with(|| escape::recursive_functions(module));
         let next_id = next_local
             .get_or_insert_with(|| ce_inline::max_local_id_in_module(module).saturating_add(1));
+        let mut fn_local_types = BTreeMap::new();
+        for p in &func.parameters {
+            fn_local_types.insert(p.id, p.ty.clone());
+        }
+        collect_local_types(&func.body, &mut fn_local_types);
+        let mut fn_captured_locals = BTreeSet::new();
+        collect_captured_locals(&func.body, &mut fn_captured_locals);
         let mut ctx = FusionCtx {
             module,
             recursive: rec,
@@ -179,6 +186,8 @@ pub(super) fn run(
             user_code: func.origin.module == ModuleOrigin::User,
             fn_params: func.parameters.iter().map(|p| p.id).collect(),
             fn_mutated: call_specialization::mutated_locals(func),
+            fn_local_types,
+            fn_captured_locals,
             trace: FusionTrace::of(module, func),
         };
         let mut body: Cow<'_, TypedExpr> = Cow::Borrowed(&func.body);
@@ -191,6 +200,13 @@ pub(super) fn run(
             body = Cow::Owned(next);
             fn_changed = true;
             ctx.fn_mutated = collect_mutated(body.as_ref());
+            ctx.fn_local_types.clear();
+            for p in &func.parameters {
+                ctx.fn_local_types.insert(p.id, p.ty.clone());
+            }
+            collect_local_types(body.as_ref(), &mut ctx.fn_local_types);
+            ctx.fn_captured_locals.clear();
+            collect_captured_locals(body.as_ref(), &mut ctx.fn_captured_locals);
             if pass + 1 == MAX_PASSES_PER_FN {
                 optimization_report::budget(
                     module,
@@ -236,6 +252,10 @@ struct FusionCtx<'a> {
     user_code: bool,
     fn_params: BTreeSet<usize>,
     fn_mutated: BTreeSet<usize>,
+    /// Local variable types declared in the current function (for E3/E6 outer-local checks).
+    fn_local_types: BTreeMap<usize, Type>,
+    /// Locals captured by any closure in the current function (excluded from outer-local E3/E6).
+    fn_captured_locals: BTreeSet<usize>,
     /// The attempts of this function for `--report fusion` (GE19).
     trace: FusionTrace,
 }
@@ -243,6 +263,17 @@ struct FusionCtx<'a> {
 impl<'a> FusionCtx<'a> {
     fn types(&self) -> TypeContext<'_> {
         self.module.types()
+    }
+
+    /// PS08 (FP-D07 / FP-D10): standard heap-owned element types (`string`, arrays, records,
+    /// unions) without user-defined or opaque/hidden destructors and without loans may be streamed
+    /// per iteration and dropped at iteration end; types with user/hidden `Drop` or loans stay
+    /// rejected because drop ordering or borrowing lifetimes would change.
+    fn elem_drop_forbidden(&self, elem_ty: &Type) -> bool {
+        let types = self.types();
+        elem_ty.needs_drop(&types)
+            && (crate::check::effects::has_hidden_or_user_drop(elem_ty, &types)
+                || elem_ty.carries_loans(&types))
     }
 
     fn fresh_local_id(&mut self) -> usize {
@@ -892,11 +923,53 @@ impl<'a> FusionCtx<'a> {
             TypedExprKind::Index(base, index) => {
                 self.try_fuse_indexed_producer(base, index, &expr.ty, expr.span, aliases)
             }
-            TypedExprKind::ForEach(_)
-            | TypedExprKind::ForRange(_)
-            | TypedExprKind::NewArray(..) => None,
+            TypedExprKind::ForEach(fe) => {
+                self.try_fuse_for_each_producer(fe, &expr.ty, expr.span, aliases)
+            }
+            TypedExprKind::ForRange(_) | TypedExprKind::NewArray(..) => None,
             _ => None,
         }
+    }
+
+    /// Form 4 (PS08, FP-D02): `for y in P do K` where `P` is a direct producer expression in the
+    /// `for` header (e.g. `for y in Array.map f xs do total = total + y`).
+    fn try_fuse_for_each_producer(
+        &mut self,
+        fe: &crate::check::TypedForEach,
+        result_ty: &Type,
+        span: Span,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<TypedExpr> {
+        let source = peel_shared_ref(&fe.source);
+        if matches!(source.kind, TypedExprKind::Local(_)) {
+            return None;
+        }
+        let elem_ty = collection_elem_type(&source.ty)?;
+        if self.elem_drop_forbidden(&elem_ty) {
+            self.report_drop_elements(source, &elem_ty, aliases);
+            return None;
+        }
+        if borrow_may_escape_iteration(&fe.body, Some(fe.local.id), self.module) {
+            return None;
+        }
+        let producer = self.match_producer(source, &elem_ty, aliases)?;
+        let t_local = self.fresh_local("$fuse_fe", source.ty.clone(), false, source.span);
+        let plan = ConsumerPlan {
+            between_bindings: Vec::new(),
+            consumer: Consumer::ForEach {
+                elem_local: fe.local.clone(),
+                body: (*fe.body).clone(),
+            },
+            consumer_binding_local: None,
+            tail_bindings: Vec::new(),
+            result: None,
+            delayed_drop: DropTiming::Unaffected,
+        };
+        let fused =
+            self.try_execute_fusion(&[], &t_local, producer, plan, result_ty, span, aliases);
+        self.trace
+            .finish(self.inlined, source.span, fused.is_some());
+        fused
     }
 
     /// Form 3 (PS04): `P[index]` reads one element of a comprehension that no local holds.
@@ -1009,7 +1082,7 @@ impl<'a> FusionCtx<'a> {
             let Some(elem_ty) = collection_elem_type(&t_local.ty) else {
                 continue;
             };
-            if elem_ty.needs_drop(&self.types()) {
+            if self.elem_drop_forbidden(&elem_ty) {
                 self.report_drop_elements(p_init, &elem_ty, outer_aliases);
                 continue;
             }
@@ -1163,7 +1236,7 @@ impl<'a> FusionCtx<'a> {
             let Some(elem_ty) = collection_elem_type(&arg_expr.ty) else {
                 continue;
             };
-            if elem_ty.needs_drop(&self.types()) {
+            if self.elem_drop_forbidden(&elem_ty) {
                 self.report_drop_elements(arg_expr, &elem_ty, aliases);
                 continue;
             }
@@ -1456,6 +1529,11 @@ impl<'a> FusionCtx<'a> {
         if let Some(p) = self.match_p1(expr, elem_ty, aliases) {
             return Some(p);
         }
+        // 2b. Small array literal `[e0, e1, ...]` as a bounded P1 builder (PS08 / FP-D04:
+        // enables `Array.collect (\v -> [v, v + 1]) |> Array.sum` to fuse with 0 allocations).
+        if let Some(p) = self.match_array_literal_p1(expr, elem_ty, aliases) {
+            return Some(p);
+        }
         // 3. Call to a producer-returning function (e.g. `Array.map`, `Array.filter`, `Array.scan`).
         if let TypedExprKind::Call(callee, args) = &expr.kind
             && let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind
@@ -1622,7 +1700,7 @@ impl<'a> FusionCtx<'a> {
         else {
             return None;
         };
-        let (idx_local, elem_body, cap_bindings) = self.instantiate_index_fn(init_fn)?;
+        let (idx_local, elem_body, cap_bindings) = self.instantiate_index_fn(init_fn, aliases)?;
         let types = self.module.types();
         let mut p2_aliases = aliases.child();
         let mut delayed_drop = bindings_drop_timing(&leading_bindings, aliases, &types);
@@ -1642,6 +1720,49 @@ impl<'a> FusionCtx<'a> {
             elem_ty: elem_ty.clone(),
             delayed_drop,
             span: inner.span,
+        })
+    }
+
+    /// PS08 (FP-D04): matches a small non-empty array literal `[e0, e1, ...]` (1..=8 elements) as
+    /// a bounded `Producer::Builder` whose pushes are the literal elements in left-to-right order.
+    fn match_array_literal_p1(
+        &mut self,
+        expr: &TypedExpr,
+        elem_ty: &Type,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<Producer> {
+        let TypedExprKind::Array(elems) = &expr.kind else {
+            return None;
+        };
+        if elems.is_empty() || elems.len() > 8 {
+            return None;
+        }
+        let b_local = self.fresh_local(
+            "$fuse_lit",
+            Type::Vec(Box::new(elem_ty.clone())),
+            true,
+            expr.span,
+        );
+        let mut body_bindings = Vec::with_capacity(elems.len());
+        for elem in elems {
+            let push = make_vec_push_within(elem_ty.clone(), elem.clone(), &b_local, elem.span);
+            let unit = self.fresh_local("$fuse_lp", Type::Unit, false, elem.span);
+            body_bindings.push((unit, push));
+        }
+        let types = self.module.types();
+        let delayed_drop = bindings_drop_timing(&body_bindings, aliases, &types);
+        Some(Producer::Builder {
+            prefix_bindings: Vec::new(),
+            builder_id: b_local.id,
+            cap: Some(int_lit(elems.len() as u128, expr.span)),
+            prior_try_elem: None,
+            cap_span: Some(expr.span),
+            body_bindings,
+            elem_ty: elem_ty.clone(),
+            push_count: elems.len(),
+            has_prior_heap_check: false,
+            delayed_drop,
+            span: expr.span,
         })
     }
 
@@ -1918,8 +2039,27 @@ impl<'a> FusionCtx<'a> {
         self.inlined.copy(fn_id, inherits, site)
     }
 
-    fn instantiate_index_fn(&mut self, init_fn: &TypedExpr) -> Option<IndexFnBody> {
-        match &init_fn.peel_callable_cast().kind {
+    fn instantiate_index_fn(
+        &mut self,
+        init_fn: &TypedExpr,
+        aliases: &AliasEnv<'_>,
+    ) -> Option<IndexFnBody> {
+        // PS08 (FP-D06): chase immutable local aliases bound to a known closure/function so
+        // `let f = \i -> ...; Array.init n f |> Array.sum` fuses directly.
+        let mut resolved = init_fn.peel_callable_cast();
+        for _ in 0..8 {
+            let TypedExprKind::Local(id) = resolved.kind else {
+                break;
+            };
+            if self.fn_mutated.contains(&id) {
+                return None;
+            }
+            let Some(bound) = aliases.get(id) else {
+                break;
+            };
+            resolved = bound.peel_callable_cast();
+        }
+        match &resolved.kind {
             TypedExprKind::Closure(fn_id, captures) => {
                 if !self.can_expand_fn(*fn_id) {
                     return None;
@@ -2020,7 +2160,10 @@ impl<'a> FusionCtx<'a> {
                 continue;
             }
             if consumer_idx.is_none() && !in_result {
-                if self.match_consumer(init, t_id, &len_aliases).is_some() {
+                if self
+                    .match_consumer(init, t_id, &len_aliases, aliases)
+                    .is_some()
+                {
                     consumer_idx = Some(i);
                     continue;
                 }
@@ -2044,7 +2187,27 @@ impl<'a> FusionCtx<'a> {
                     }
                 }
             }
-            if allow_len && mentions_only_length(init, t_id) {
+            let is_builder_len_alias = !allow_len
+                && !local.mutable
+                && is_length_of(init, t_id)
+                && after_bindings[i + 1..].iter().all(|(_, e)| {
+                    !expr_mentions_local(e, local.id)
+                        || is_wasm_heap_fits_call(e, self.module)
+                        || self
+                            .match_consumer(e, t_id, &BTreeSet::from([local.id]), aliases)
+                            .is_some()
+                })
+                && (!expr_mentions_local(result, local.id)
+                    || self
+                        .match_consumer(result, t_id, &BTreeSet::from([local.id]), aliases)
+                        .is_some());
+            let is_builder_heap_fits = !allow_len
+                && is_wasm_heap_fits_call(init, self.module)
+                && mentions_only_length(init, t_id);
+            if (allow_len && mentions_only_length(init, t_id))
+                || is_builder_len_alias
+                || is_builder_heap_fits
+            {
                 if !local.mutable && is_length_of(init, t_id) {
                     len_aliases.insert(local.id);
                 }
@@ -2056,7 +2219,11 @@ impl<'a> FusionCtx<'a> {
         }
         let res_mentions = count_mentions(result, t_id);
         if res_mentions > 0 {
-            if consumer_idx.is_none() && self.match_consumer(result, t_id, &len_aliases).is_some() {
+            if consumer_idx.is_none()
+                && self
+                    .match_consumer(result, t_id, &len_aliases, aliases)
+                    .is_some()
+            {
                 in_result = true;
             } else if allow_len && mentions_only_length(result, t_id) {
                 // Allowed: `t.length` replaced with `n`.
@@ -2065,6 +2232,44 @@ impl<'a> FusionCtx<'a> {
             }
         }
         if !other_len_only || (consumer_idx.is_none() && !in_result) {
+            // PS08 (FP-D04 / FP-K02): a `P1` builder whose result `t` is only read via `t.length`
+            // (including `Array.len t` after call expansion) can be counted directly in an `i64`
+            // counter without allocating the builder's `Vec`.
+            if matches!(producer, Producer::Builder { .. }) {
+                let mut saw_mention = false;
+                let mut all_len_only = true;
+                for (l, init) in after_bindings {
+                    if l.id == t_id {
+                        all_len_only = false;
+                        break;
+                    }
+                    if count_mentions(init, t_id) > 0 {
+                        saw_mention = true;
+                        if !mentions_only_length(init, t_id) {
+                            all_len_only = false;
+                            break;
+                        }
+                    }
+                }
+                if all_len_only && res_mentions > 0 {
+                    saw_mention = true;
+                    if !mentions_only_length(result, t_id) {
+                        all_len_only = false;
+                    }
+                }
+                if saw_mention && all_len_only {
+                    return Some(ConsumerPlan {
+                        between_bindings: Vec::new(),
+                        consumer: Consumer::Length {
+                            dummy: unit_at(result.span),
+                        },
+                        consumer_binding_local: None,
+                        tail_bindings: after_bindings.to_vec(),
+                        result: Some(result.clone()),
+                        delayed_drop: DropTiming::Unaffected,
+                    });
+                }
+            }
             return None;
         }
         let types = self.module.types();
@@ -2120,22 +2325,23 @@ impl<'a> FusionCtx<'a> {
             Some(i) => &after_bindings[i].1,
             None => result,
         };
-        let consumer = self.match_consumer(target_expr, t_id, &len_aliases)?;
+        let mut consumer_aliases = aliases.child();
         let between_end = consumer_idx.unwrap_or(after_bindings.len());
-        let after_start = consumer_idx.map_or(after_bindings.len(), |i| i + 1);
-        let mut cap_aliases = aliases.child();
         for (l, e) in &after_bindings[..between_end] {
             if !l.mutable {
-                cap_aliases.insert_borrowed(l.id, e);
+                consumer_aliases.insert_borrowed(l.id, e);
             }
         }
+        let consumer = self.match_consumer(target_expr, t_id, &len_aliases, &consumer_aliases)?;
+        let after_start = consumer_idx.map_or(after_bindings.len(), |i| i + 1);
         let cap_timing = match &consumer {
             Consumer::NewArray { cap_bindings, .. } => {
-                bindings_drop_timing(cap_bindings, &cap_aliases, &types)
+                bindings_drop_timing(cap_bindings, &consumer_aliases, &types)
             }
-            Consumer::ForEach { .. } | Consumer::ForRange { .. } | Consumer::View { .. } => {
-                DropTiming::Unaffected
-            }
+            Consumer::ForEach { .. }
+            | Consumer::ForRange { .. }
+            | Consumer::View { .. }
+            | Consumer::Length { .. } => DropTiming::Unaffected,
         };
         let tail_bindings = after_bindings[after_start..].to_vec();
         let outer_result = if in_result { None } else { Some(result) };
@@ -2144,7 +2350,7 @@ impl<'a> FusionCtx<'a> {
             &tail_bindings,
             outer_result,
             false,
-            &cap_aliases,
+            &consumer_aliases,
             result.span,
         ) {
             return None;
@@ -2423,6 +2629,7 @@ impl<'a> FusionCtx<'a> {
         expr: &TypedExpr,
         t_id: usize,
         len_aliases: &BTreeSet<usize>,
+        aliases: &AliasEnv<'_>,
     ) -> Option<Consumer> {
         match &expr.kind {
             TypedExprKind::ForEach(fe)
@@ -2466,7 +2673,8 @@ impl<'a> FusionCtx<'a> {
             TypedExprKind::NewArray(count, init_fn)
                 if is_length_of_or_alias(count, t_id, len_aliases) =>
             {
-                let (idx_local, mut body, cap_bindings) = self.instantiate_index_fn(init_fn)?;
+                let (idx_local, mut body, cap_bindings) =
+                    self.instantiate_index_fn(init_fn, aliases)?;
                 // `cap_bindings` must not mention `t_id` other than via `t_id` as the array read
                 // inside `body` (remember `Closure` captures `values`!).
                 let mut only_indexed = true;
@@ -2808,6 +3016,7 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
         let is_view = matches!(plan.consumer, Consumer::View { .. });
+        let is_len_consumer = matches!(plan.consumer, Consumer::Length { .. });
         let has_early_exit = plan.consumer.has_outer_break_or_return();
         let has_continue = plan.consumer.has_outer_continue();
 
@@ -2863,25 +3072,57 @@ impl<'a> FusionCtx<'a> {
         }
 
         self.trace.checking(FusionCheck::Aliasing);
-        // E6 (structural): K and between_bindings must not write through `ref mut`, and must not
-        // assign any local read by P.
+        // E6 (structural): K and between_bindings must not write through `ref mut` except to
+        // consumer-owned locals (or function-local uncaptured owned accumulators not read/written
+        // by P), and must not assign any local read by P (PS08, FP-D02).
+        let types = self.module.types();
         let p_reads = producer.read_locals();
-        if !plan
-            .between_bindings
-            .iter()
-            .all(|(_, e)| !writes_through_ref_mut(e) && !assigns_any(e, &p_reads))
-        {
+        let mut c_allowed_mut_locals: BTreeSet<usize> = BTreeSet::new();
+        let mut c_inner_decls = BTreeSet::new();
+        for (l, e) in &plan.between_bindings {
+            c_inner_decls.insert(l.id);
+            collect_inner_decls(e, &mut c_inner_decls);
+            if !p_reads.contains(&l.id) && !l.ty.carries_loans(&types) {
+                c_allowed_mut_locals.insert(l.id);
+            }
+        }
+        collect_inner_decls(plan.consumer.body_expr(), &mut c_inner_decls);
+        let mut c_body_local_types = BTreeMap::new();
+        collect_local_types(plan.consumer.body_expr(), &mut c_body_local_types);
+        for (&id, ty) in &c_body_local_types {
+            if c_inner_decls.contains(&id) && !p_reads.contains(&id) && !ty.carries_loans(&types) {
+                c_allowed_mut_locals.insert(id);
+            }
+        }
+        let mut outer_mut_candidates: Vec<(usize, Type)> = Vec::new();
+        for (&id, ty) in &self.fn_local_types {
+            if !c_inner_decls.contains(&id)
+                && !self.fn_params.contains(&id)
+                && !self.fn_captured_locals.contains(&id)
+                && !p_reads.contains(&id)
+                && !ty.carries_loans(&types)
+                && self.fn_mutated.contains(&id)
+            {
+                c_allowed_mut_locals.insert(id);
+                outer_mut_candidates.push((id, ty.clone()));
+            }
+        }
+        if !plan.between_bindings.iter().all(|(_, e)| {
+            !writes_through_ref_mut_except_set(e, &c_allowed_mut_locals)
+                && !assigns_any(e, &p_reads)
+        }) {
             return None;
         }
-        if writes_through_ref_mut(plan.consumer.body_expr())
+        if writes_through_ref_mut_except_set(plan.consumer.body_expr(), &c_allowed_mut_locals)
             || assigns_any(plan.consumer.body_expr(), &p_reads)
         {
             return None;
         }
         if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer
-            && !cap_bindings
-                .iter()
-                .all(|(_, e)| !writes_through_ref_mut(e) && !assigns_any(e, &p_reads))
+            && !cap_bindings.iter().all(|(_, e)| {
+                !writes_through_ref_mut_except_set(e, &c_allowed_mut_locals)
+                    && !assigns_any(e, &p_reads)
+            })
         {
             return None;
         }
@@ -2889,7 +3130,6 @@ impl<'a> FusionCtx<'a> {
         // read by P (directly or through aliases). When P reads a loan-carrying local that is not
         // declared inside P, has no initializer in `alias_refs`, and is not an unmutated function
         // parameter, its owner is unknown so every `needs_drop` local is treated as an owner.
-        let types = self.module.types();
         let mut p_local_types = BTreeMap::new();
         producer.collect_local_types(&mut p_local_types);
         let p_inner = producer.declared_locals();
@@ -3211,22 +3451,48 @@ impl<'a> FusionCtx<'a> {
         // before E3 because they cannot overtake a trap or early exit in P (GB89).
         // When P is not silent, direct `WasmHeapFits` checks in `between_bindings` are deferred
         // past the fused loop (GD14), so only their count expression is checked here.
-        let mut c_check_bindings: Vec<(Local, TypedExpr)> = if p_is_silent {
-            plan.between_bindings.clone()
+        let mut c_check_bindings: Vec<(Local, TypedExpr)> = Vec::new();
+        // PS08 (FP-D02): dummy-declare eligible outer mutable locals (owned, uncaptured, not
+        // read/written by P) that `between_bindings` or `K` mutate so `FusionEffects` sees them
+        // as consumer-local accumulators rather than external mutations. When P is not silent,
+        // only drop-free outer locals are eligible so a producer trap cannot alter drop timing.
+        let mut c_mutated = BTreeSet::new();
+        for (_, e) in &plan.between_bindings {
+            collect_mutated_into(e, &mut c_mutated);
+        }
+        collect_mutated_into(plan.consumer.body_expr(), &mut c_mutated);
+        for (id, ty) in &outer_mut_candidates {
+            if c_mutated.contains(id) && (p_is_silent || !ty.needs_drop(&types)) {
+                c_check_bindings.push((
+                    Local {
+                        id: *id,
+                        name: String::new(),
+                        ty: ty.clone(),
+                        mutable: true,
+                        span: block_span,
+                        provenance: Provenance::Generated,
+                    },
+                    TypedExpr {
+                        kind: TypedExprKind::Local(usize::MAX - 2),
+                        ty: ty.clone(),
+                        span: block_span,
+                    },
+                ));
+            }
+        }
+        if p_is_silent {
+            c_check_bindings.extend(plan.between_bindings.iter().cloned());
         } else {
-            plan.between_bindings
-                .iter()
-                .map(|(l, e)| {
-                    if let Some((Builtin::WasmHeapFits, _, [cap_arg])) =
-                        match_builtin_call(e, self.module)
-                    {
-                        (l.clone(), cap_arg.clone())
-                    } else {
-                        (l.clone(), e.clone())
-                    }
-                })
-                .collect()
-        };
+            c_check_bindings.extend(plan.between_bindings.iter().map(|(l, e)| {
+                if let Some((Builtin::WasmHeapFits, _, [cap_arg])) =
+                    match_builtin_call(e, self.module)
+                {
+                    (l.clone(), cap_arg.clone())
+                } else {
+                    (l.clone(), e.clone())
+                }
+            }));
+        }
         let mut c_check_body = plan.consumer.body_expr().clone();
         match &plan.consumer {
             Consumer::ForRange { idx_local, .. } | Consumer::NewArray { idx_local, .. } => {
@@ -3237,7 +3503,7 @@ impl<'a> FusionCtx<'a> {
                 };
                 replace_indexed_access(&mut c_check_body, t_id, idx_local.id, &dummy);
             }
-            Consumer::ForEach { .. } | Consumer::View { .. } => {}
+            Consumer::ForEach { .. } | Consumer::View { .. } | Consumer::Length { .. } => {}
         }
         if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
             c_check_bindings.extend(cap_bindings.clone());
@@ -3255,13 +3521,32 @@ impl<'a> FusionCtx<'a> {
         }
         // PB57: the loop runs `K` between the elements of P, so a report of `K` would come
         // before a trap or a report of a later element. A view runs after all of P.
-        if !is_view && !p_is_silent && self.reports_overflow(&c_check_block) {
+        if !is_view && !is_len_consumer && !p_is_silent && self.reports_overflow(&c_check_block) {
             return None;
         }
-        // A silent P has no trap that a trap of `between_bindings` or `K` could overtake, and a
-        // view runs after every trap of P (PS04).
-        let c_forbidden = if is_view {
+        // PS08 (FP-D01 / FP-D03): `FUSION_FORBIDDEN_SILENT_CONSUMER` allows `Trap` and short-lived
+        // pure `Alloc` ONLY for the terminal consumer of a silent (or trap-free pure allocating
+        // without early exits) producer whose length is exact/bounded before the loop; `WasmHeapFits`
+        // stays before the loop on wasm32. `FUSION_FORBIDDEN_FOLD` stays unchanged everywhere else.
+        let producer_bounded = match &producer {
+            Producer::Comprehension { .. } => true,
+            Producer::Builder { cap, .. } => cap.is_some(),
+        };
+        let p_is_trap_free_pure = !p_is_silent
+            && !has_early_exit
+            && !owns_capture
+            && producer_bounded
+            && fe.expr_disjoint_from(
+                self.module,
+                &p_check_block,
+                FUSION_FORBIDDEN_NO_TRAP_PURE,
+                &alias_refs,
+            )
+            && !self.reports_overflow(&p_check_block);
+        let c_forbidden = if is_view || is_len_consumer {
             FUSION_FORBIDDEN_MAP
+        } else if (p_is_silent && !owns_capture && producer_bounded) || p_is_trap_free_pure {
+            FUSION_FORBIDDEN_SILENT_CONSUMER
         } else if p_is_silent && !owns_capture {
             FUSION_FORBIDDEN_RESIDUAL
         } else {
@@ -3564,6 +3849,9 @@ impl<'a> FusionCtx<'a> {
                         self.rewrite_view_reads(&mut region, &source, None);
                         region
                     }
+                    Consumer::Length { .. } => {
+                        unreachable!("length consumer only matches a builder producer")
+                    }
                 }
             }
             Producer::Builder {
@@ -3593,6 +3881,34 @@ impl<'a> FusionCtx<'a> {
                         out_bindings.push((u, check));
                     }
                 }
+
+                // Any `let len = t.length` and `WasmHeapFits(T, t.length | len)` left in
+                // `between_bindings` by an earlier comprehension fusion pass cannot read
+                // `t.length` once builder `t` is eliminated: drop unused length aliases and
+                // drop/defer the `WasmHeapFits` checks against the emitted item counter.
+                let mut builder_len_aliases = BTreeSet::new();
+                plan.between_bindings.retain(|(l, e)| {
+                    if !l.mutable && is_length_of(e, t_id) {
+                        builder_len_aliases.insert(l.id);
+                        return false;
+                    }
+                    true
+                });
+                let mut deferred_len_checks: Vec<(Type, Span)> = Vec::new();
+                plan.between_bindings.retain(|(_, e)| {
+                    if let Some((Builtin::WasmHeapFits, check_types, [arg])) =
+                        match_builtin_call(e, self.module)
+                        && is_length_of_or_alias(arg, t_id, &builder_len_aliases)
+                    {
+                        if let Some(check_ty) = check_types.first()
+                            && (self.options.wasm_limited_heap || *check_ty != elem_ty)
+                        {
+                            deferred_len_checks.push((check_ty.clone(), e.span));
+                        }
+                        return false;
+                    }
+                    true
+                });
 
                 if p_is_silent {
                     out_bindings.extend(plan.between_bindings);
@@ -3644,19 +3960,26 @@ impl<'a> FusionCtx<'a> {
                     None
                 };
 
-                // For C2/C3 with `uses_index`, add a 0-based counter incremented per emitted item.
-                let out_idx_local = match &plan.consumer {
-                    Consumer::ForRange {
-                        uses_index: true, ..
-                    }
-                    | Consumer::NewArray {
-                        uses_index: true, ..
-                    } => {
-                        let l = self.fresh_local("$fuse_oi", Type::I64, true, p_span);
-                        out_bindings.push((l.clone(), int_lit(0, p_span)));
-                        Some(l)
-                    }
-                    _ => None,
+                // For C2/C3 with `uses_index`, `Consumer::Length` (PS08 FP-D04 / FP-K02), or
+                // deferred `WasmHeapFits(T, t.length)` checks, add a 0-based counter incremented
+                // per emitted item.
+                let needs_counter = !deferred_len_checks.is_empty()
+                    || matches!(
+                        &plan.consumer,
+                        Consumer::ForRange {
+                            uses_index: true,
+                            ..
+                        } | Consumer::NewArray {
+                            uses_index: true,
+                            ..
+                        } | Consumer::Length { .. }
+                    );
+                let out_idx_local = if needs_counter {
+                    let l = self.fresh_local("$fuse_oi", Type::I64, true, p_span);
+                    out_bindings.push((l.clone(), int_lit(0, p_span)));
+                    Some(l)
+                } else {
+                    None
                 };
 
                 // Replace every push to `builder_id` in `body_bindings` with consumer step `K`.
@@ -3672,6 +3995,15 @@ impl<'a> FusionCtx<'a> {
                     );
                 }
                 out_bindings.extend(body_bindings);
+                if let Some(cnt_local) = &out_idx_local {
+                    for (check_ty, check_span) in deferred_len_checks {
+                        trailing_heap_checks.push(make_wasm_heap_fits_call(
+                            check_ty,
+                            local_at(cnt_local, check_span),
+                            check_span,
+                        ));
+                    }
+                }
 
                 if let Some((ob, out_elem_ty, bounded)) = out_builder {
                     if bounded {
@@ -3679,6 +4011,23 @@ impl<'a> FusionCtx<'a> {
                     } else {
                         make_vec_to_array(out_elem_ty, &ob, p_span)
                     }
+                } else if is_len_consumer {
+                    let cnt_local = out_idx_local.expect("Consumer::Length initializes counter");
+                    let cnt_ref = local_at(&cnt_local, p_span);
+                    if cap.is_none() {
+                        // Preserve wasm32 static heap-limit trap for the omitted builder.
+                        let check =
+                            make_wasm_heap_fits_call(elem_ty.clone(), cnt_ref.clone(), p_span);
+                        let u = self.fresh_local("$fuse_wf_cnt", Type::Unit, false, p_span);
+                        out_bindings.push((u, check));
+                    }
+                    for (_, e) in &mut plan.tail_bindings {
+                        replace_length_of(e, t_id, &cnt_ref);
+                    }
+                    out_bindings.extend(std::mem::take(&mut plan.tail_bindings));
+                    let mut res = plan.result.take().unwrap_or_else(|| unit_at(p_span));
+                    replace_length_of(&mut res, t_id, &cnt_ref);
+                    res
                 } else {
                     TypedExpr {
                         kind: TypedExprKind::Unit,
@@ -3983,6 +4332,7 @@ impl<'a> FusionCtx<'a> {
                     make_vec_push_mut(out_elem_ty.clone(), k, ob, span)
                 }
             }
+            Consumer::Length { .. } => unit_at(span),
             Consumer::View { .. } => unreachable!("a view consumer reads a comprehension"),
         };
 
@@ -4206,6 +4556,7 @@ impl<'a> FusionCtx<'a> {
         };
         if idx_local.ty != Type::I64
             || !matches!(t.ty, Type::Array(_))
+            || elem_ty.needs_drop(&self.types())
             || after.iter().any(|(l, _)| l.id == t.id)
         {
             return None;
@@ -4347,7 +4698,9 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
-        let (idx_local, mut body, cap_bindings) = self.instantiate_index_fn(init_fn)?;
+        let empty_aliases = AliasEnv::empty();
+        let (idx_local, mut body, cap_bindings) =
+            self.instantiate_index_fn(init_fn, &empty_aliases)?;
         let span = expr.span;
         let mut bindings = Vec::new();
         // `count` is evaluated once, before the captures, as the comprehension evaluates it.
@@ -5213,8 +5566,10 @@ impl Producer {
                     inner.insert(l.id);
                     collect_inner_decls(e, &mut inner);
                 }
+                let mut allowed = BTreeSet::new();
+                allowed.insert(*builder_id);
                 body_bindings.iter().any(|(_, e)| {
-                    writes_through_ref_mut_except(e, Some(*builder_id))
+                    writes_through_ref_mut_except_set(e, &allowed)
                         || assigns_outer_in(e, reads, &inner)
                 })
             }
@@ -5226,7 +5581,7 @@ impl Producer {
                 let mut inner = BTreeSet::new();
                 inner.insert(idx_local.id);
                 collect_inner_decls(elem_body, &mut inner);
-                writes_through_ref_mut_except(elem_body, None)
+                writes_through_ref_mut_except_set(elem_body, &BTreeSet::new())
                     || assigns_outer_in(elem_body, reads, &inner)
             }
         }
@@ -5262,6 +5617,10 @@ enum Consumer {
         ranges: usize,
         in_loop: bool,
     },
+    /// PS08 (FP-D04 / FP-K02): a `P1` builder whose result is only read via `.length` / `Array.len`.
+    Length {
+        dummy: TypedExpr,
+    },
 }
 
 impl Consumer {
@@ -5270,6 +5629,7 @@ impl Consumer {
             Consumer::ForEach { body, .. } | Consumer::ForRange { body, .. } => body,
             Consumer::NewArray { elem_body, .. } => elem_body,
             Consumer::View { checked, .. } => checked,
+            Consumer::Length { dummy } => dummy,
         }
     }
 
@@ -6268,15 +6628,11 @@ fn collect_mutated(expr: &TypedExpr) -> BTreeSet<usize> {
     out
 }
 
-fn writes_through_ref_mut(expr: &TypedExpr) -> bool {
-    writes_through_ref_mut_except(expr, None)
-}
-
-fn writes_through_ref_mut_except(expr: &TypedExpr, allowed_local: Option<usize>) -> bool {
+fn writes_through_ref_mut_except_set(expr: &TypedExpr, allowed_locals: &BTreeSet<usize>) -> bool {
     match &expr.kind {
         TypedExprKind::Borrow(inner, true) => {
-            if let (Some(allowed), TypedExprKind::Local(id)) = (allowed_local, &inner.kind)
-                && *id == allowed
+            if let TypedExprKind::Local(id) = &inner.kind
+                && allowed_locals.contains(id)
             {
                 return false;
             }
@@ -6284,12 +6640,23 @@ fn writes_through_ref_mut_except(expr: &TypedExpr, allowed_local: Option<usize>)
         }
         TypedExprKind::Assign(place, val) => {
             !matches!(place.kind, TypedExprKind::Local(_))
-                || writes_through_ref_mut_except(val, allowed_local)
+                || writes_through_ref_mut_except_set(val, allowed_locals)
         }
         _ => expr
             .children()
             .into_iter()
-            .any(|c| writes_through_ref_mut_except(c, allowed_local)),
+            .any(|c| writes_through_ref_mut_except_set(c, allowed_locals)),
+    }
+}
+
+fn collect_captured_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
+    if let TypedExprKind::Closure(_, captures) = &expr.kind {
+        for cap in captures {
+            collect_locals(cap, out);
+        }
+    }
+    for child in expr.children() {
+        collect_captured_locals(child, out);
     }
 }
 

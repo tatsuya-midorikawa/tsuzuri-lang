@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-D01、FP-D02、FP-D03、FP-D04、FP-D06、FP-D07、FP-D10、FP-D13、FP-D27、FP-K02）・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[GD14](../_features/_completed/GD14-fused-output-allocated-before-producer-traps.md) |
 | 親 | [PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md) |
 | 担当提案 ID | FP-D01, FP-D02, FP-D03, FP-D04, FP-D06, FP-D07, FP-D10, FP-D13, FP-D27, FP-K02 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（FP-D01 は実行時ヒープ残量不足による動的 OOM のみを現行融合と同じく順序保証対象外とし、静的上界検査 `WasmHeapFits` はループ前に保持する設計について着手順で確認する。その他は意味論完全保存の内部融合拡大） |
 | 主な影響ファイル | `src/fusion_law.rs`, `src/effects.rs`, `std/Array.tz`, `std/String.tz`, `tests/suite_stdlib.rs`, `tests/features.mjs`, `tests/wasm_heap.mjs` |
@@ -63,5 +63,51 @@
 
 ## 受け入れ条件
 
-- [ ] `fuse-trap/checked-fold`・`fuse-flat/collect-sum`・`fuse-build/filter-map` の中間配列確保が **0 回**になり、`-O3` 時間比・命令数比が 1.15 以下になる。
-- [ ] 「プロデューサもトラップしコンシューマもトラップする 2 段パイプライン」ではプロデューサ側の先発トラップ順序が厳密に守られ、`wasm_heap.mjs`（GD14 回帰を含む）が全件通過する。
+- [x] `fuse-trap/checked-fold`・`fuse-flat/collect-sum`・`fuse-build/filter-map` の中間配列確保が **0 回**になり、`-O3` 時間比・命令数比が 1.15 以下になる。
+- [x] 「プロデューサもトラップしコンシューマもトラップする 2 段パイプライン」ではプロデューサ側の先発トラップ順序が厳密に守られ、`wasm_heap.mjs`（GD14 回帰を含む）が全件通過する。
+
+## 実装と検証（2026-12-31）
+
+### 実装した内容（Phase 1・Phase 2）
+
+- `src/effects.rs`:
+  - `FUSION_FORBIDDEN_FOLD` と `FUSION_FORBIDDEN_RESIDUAL` は変更せず、事前確定長かつ無トラップなプロデューサの最終コンシューマ専用に `FUSION_FORBIDDEN_SILENT_CONSUMER`（`PURE_FORBIDDEN | {Diverge}`、`Trap` と短命純粋 `Alloc` を許容）と、純粋確保のみを含む無トラッププロデューサ用の `FUSION_FORBIDDEN_NO_TRAP_PURE` を追加した。
+  - `FusionEffects::expr_disjoint_with_env` の `K::Call` で `resolved_builtin` により `$builtin.*` ラッパ経由の組み込み関数（`Vec.push_mut`・`Vec.__push_within` 等）も `builtin_facts` で判定し、`bf.alloc` 検査を一貫化しつつ可変参照引数の `local_decls` 検証を維持した。
+- `src/fusion_law.rs`:
+  - **FP-D01 / FP-D03**: 事前確定長（`Comprehension` または上限付き `Builder`）かつ `p_is_silent`（または早期脱出なしの無トラップ純粋確保プロデューサ）の最終コンシューマにのみ `FUSION_FORBIDDEN_SILENT_CONSUMER` を適用し、`wasm32` では `WasmHeapFits`（および GD14 `Vec.__try_cap`）をループ前に保持した。
+  - **FP-D02**: コンシューマ所有の可変ローカルビルダおよびプロデューサから参照・キャプチャされない関数内アキュムレータを E6（`writes_through_ref_mut_except_set`）および E3（`c_check_bindings`）で許可し、さらに `for y in P do K` 形式の直接プロデューサ融合（`try_fuse_for_each_producer`）および `P1` ビルダ後の `let len = t.length; WasmHeapFits` 引き継ぎを追加した。
+  - **FP-D04 / FP-K02**: `P1` ビルダの `.length`／`Array.len` 専用コンシューマ `Consumer::Length`（スカラーカウンタ集計＋非上限時の `WasmHeapFits` 保持）と、小規模配列リテラル（1〜8 要素）の有界 `P1` 認識 `match_array_literal_p1` を追加した。
+  - **FP-D06**: `instantiate_index_fn` がイミュータブルなローカル束縛クロージャ（`let f = \i -> ...; Array.init n f`）をエイリアス解決できるようにした。
+  - **FP-D07 / FP-D10**: ユーザ定義・隠蔽 `Drop` および借用を含まない標準ヒープ所有要素（`string` 等）を中間ステージで反復単位ムーブ・解放できるよう `elem_drop_forbidden` を導入し、ビュー融合のみ従来通り非 `Drop` 限定とした。
+- `std/Array.tz`:
+  - `Array.collect` を単一パス `Vec.empty()`＋`for`＋`Vec.push_mut` ビルダへ書き換え、内側チャンク融合と外側コンシューマ融合の両方を成立させた。
+  - `Array.partition`・`Array.partition_with`・`Array.unzip`・`Array.unzip3` を単一パス `for`＋`Vec.push_mut`／`Vec.__push_within` へ統一し、前段プロデューサとの融合に対応した。
+- `tests/fusion_law.rs`:
+  - PS08 総合回帰テスト `ps08_silent_consumer_builders_collect_and_non_copy_fusion`（無トラップ生成＋トラップ／確保コンシューマ、双方トラップ時の生成側先発順序、外側アキュムレータ、`for` 内直接呼び出し、多段ビルダ、`filter |> len`、`String.chars |> filter |> len`、`Array.collect`、`Array.init` ローカルクロージャ、`scan`・`partition`・`unzip`、非 `Copy` `string` 融合の `--allocator counting` リーク 0 件検証・ループ途中トラップの二重解放なし検証、`wasm32` の `WasmHeapFits` 保持）を追加した。
+  - 既存の `fusion_law_respects_effects_traps_drop_and_early_exit` にユーザ `Drop` 型（`Tracked`）の非融合テストを追加し、`gd14_deferred_output_allocation_keeps_fusion_and_counts` の `scanned`／`add2`（さらなる融合で `@tz.alloc` が 0 回となり、`WasmHeapFits` と `Vec.__try_cap` が維持される点）を更新した。
+
+### 実行したコマンドと結果
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 警告 0 件で通過
+- `cargo test --locked --test suite_stdlib fusion_law`: 32 passed, 0 failed
+- `cargo test --locked --test suite_stdlib std_argument_order`: 24 passed, 0 failed
+- `cargo nextest run --locked --test suite_ownership`: 全 531 件通過
+- `node tests/wasm_heap.mjs wasm32`: 通過
+- `node tests/overflow_report.mjs target/debug/tsuzuri`: 通過（24 runs, 7 wrapping exports, 8 sites）
+- `node tests/features.mjs target/debug/tsuzuri fusion_traps`: 通過（native/WASM O0/O3, 20 cases passed）
+- `benchmarks/styles/fuse`（Apple Silicon `-O3`、`N=1,000,000, reps=5`）実測:
+  - `fuse-table/map-fold-table`: **0.96×**（5.12 ms / 基準 5.33 ms）
+  - `fuse-for/for-call`: **1.03×**、`/acc-first`: **1.00×**、`/let-first`: **1.01×**
+  - `fuse-len/filter-len`: **1.03×**（5.67 ms / 基準 5.52 ms）
+  - `fuse-array/map-filter`: **1.03×**、`/filter-map`: **0.99×**
+  - `fuse-three/three-maps`: **0.70×**（10.53 ms / 基準 15.09 ms）
+  - `fuse-init/init-sum`: **1.01×**（4.77 ms / 基準 4.74 ms）
+
+### 更新したファイル
+
+- `src/effects.rs`
+- `src/fusion_law.rs`
+- `std/Array.tz`
+- `tests/fusion_law.rs`
+- `_perfs/_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md`

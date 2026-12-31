@@ -227,6 +227,7 @@ test "shapes and edge cases" =
         wasm_filter_map.contains("@tz.fn.Array.where")
             || wasm_filter_map.contains("@tz.fn.Array.filter")
             || wasm_filter_map.contains("@tz.vec.grow_one")
+            || wasm_filter_map.contains("Vec.push_mut")
             || wasm_filter_map.contains("@tz.specialized."),
         "growing filter must NOT be eliminated under wasm limited heap:\n{wasm_filter_map}"
     );
@@ -296,6 +297,15 @@ def map2_mismatch :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
 def drop_intermediate :: ref [i64] -> i64 = \xs ->
     Array.map (\x -> $"{x}") xs |> Array.fold (\acc s -> acc + s.length) 0
 
+record Tracked { value: i64 }
+
+instance Drop<Tracked> {
+    fn drop self = IO.puts self.value
+}
+
+def user_drop_intermediate :: ref [i64] -> i64 = \xs ->
+    Array.map (\x -> Tracked { value: x }) xs |> Array.foldr (\acc item -> acc + item.value) 0
+
 def (|Above|_|) :: i64 -> i64 -> bool = \limit value -> value > limit
 
 def active_grade :: ref [i64] -> i64 -> i64 = \limits score ->
@@ -346,6 +356,7 @@ test "early exit, drop, traps, and min/max edge cases" =
     | Result.Error _ -> ()
 
     Test.equal (ref 4i64) (ref (drop_intermediate (ref [1, 22, 3])))
+    Test.equal (ref 6i64) (ref (user_drop_intermediate (ref [1, 2, 3])))
     Test.equal (ref 9i64) (ref (ref_mut_consumer (ref [1, 2, 3])))
 
     let empty: [i64] = []
@@ -379,10 +390,17 @@ test "early exit, drop, traps, and min/max edge cases" =
         !trap_body.contains("@tz.fn.Array.map") && !trap_body.contains("@tz.alloc("),
         "early-exit consumer must fuse over a trap-only producer:\n{trap_body}"
     );
+    // PS08 (FP-D07 / FP-D10): standard heap-owned intermediates without user `Drop` (`string`)
+    // fuse cleanly, while types with a user `Drop` implementation must NOT fuse.
     let drop_body = fn_body(&ir, "drop_intermediate");
     assert!(
-        drop_body.contains("@tz.alloc(") || drop_body.contains("@tz.fn.Array.map"),
-        "needs_drop intermediate must NOT fuse:\n{drop_body}"
+        !drop_body.contains("@tz.alloc(") && !drop_body.contains("@tz.fn.Array.map"),
+        "non-Copy string intermediate without user Drop must fuse:\n{drop_body}"
+    );
+    let user_drop_body = fn_body(&ir, "user_drop_intermediate");
+    assert!(
+        user_drop_body.contains("@tz.alloc(") || user_drop_body.contains("@tz.fn.Array.map"),
+        "user Drop intermediate must NOT fuse:\n{user_drop_body}"
     );
     let rmut_body = fn_body(&ir, "ref_mut_consumer");
     assert!(
@@ -4025,9 +4043,9 @@ test "GD14 runtime values" =
         ("same", 0),
         ("chained", 0),
         ("mapped", 1),
-        ("scanned", 1),
+        ("scanned", 0),
         ("live", 1),
-        ("add2", 2),
+        ("add2", 0),
     ];
     for wasm in [false, true] {
         let ir = emit_test_ir(source, wasm, llvm::Allocator::System, false);
@@ -4039,6 +4057,20 @@ test "GD14 runtime values" =
                 "wasm={wasm} {name}: expected {count} @tz.alloc( calls, got {actual}:\n{body}"
             );
         }
+        // PS08: `scanned` and `add2` now fuse their silent input arrays too while keeping
+        // pre-loop `WasmHeapFits` checks and GD14 `Vec.__try_cap` in exact trap order.
+        let scanned_body = fn_body(&ir, "scanned");
+        assert!(
+            scanned_body.contains("$wasm.__heap_fits.i8u")
+                && scanned_body.contains("$wasm.__heap_fits.i32")
+                && scanned_body.contains("Vec.__try_cap"),
+            "wasm={wasm} scanned must keep pre-loop WasmHeapFits and Vec.__try_cap:\n{scanned_body}"
+        );
+        let add2_body = fn_body(&ir, "add2");
+        assert!(
+            add2_body.contains("$wasm.__heap_fits.i32") && add2_body.contains("Vec.__try_cap"),
+            "wasm={wasm} add2 must keep pre-loop WasmHeapFits and Vec.__try_cap:\n{add2_body}"
+        );
         for name in ["silent", "same", "chained"] {
             let body = fn_body(&ir, name);
             assert!(
@@ -5182,4 +5214,229 @@ test "GE12 pure element instances keep fusion" =
         }
     }
     run_all_modes(pure_source);
+}
+
+/// PS08 (FP-D01, FP-D02, FP-D03, FP-D04, FP-D06, FP-D07, FP-D10, FP-D13, FP-K02):
+/// - Silent bounded producers fuse with trapping/allocating terminal consumers while preserving
+///   producer-before-consumer trap ordering when the producer can trap and keeping `WasmHeapFits`
+///   before the loop on `wasm32`.
+/// - Multi-stage builders (`map |> filter`, `filter |> map`, `map |> filter |> map`, 3x `map`,
+///   `map |> scan`, `map |> partition`, `map |> unzip`), outer-declared accumulators, builder
+///   `.length`/`Array.len` counting (`filter |> len`, `String.chars |> filter |> len`),
+///   `Array.collect` over literals/`Array.init`, local closure `Array.init`, and non-`Copy`
+///   (`string`) intermediates fuse with zero intermediate array allocations and zero leaks on
+///   normal runs and mid-loop traps.
+#[test]
+fn ps08_silent_consumer_builders_collect_and_non_copy_fusion() {
+    let source = r#"
+@inline(never)
+def silent_trap_fold :: ref [i64] -> ref [i64] -> i64 = \table xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.fold (\acc v -> acc + table[v & 7]) 0
+
+@inline(never)
+def silent_alloc_fold :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.fold (\acc v -> acc + (str v).length) 0
+
+@inline(never)
+def both_trap_order :: ref [i64] -> ref [i64] -> i64 = \table xs ->
+    xs |> Array.map (\v -> 100 / v) |> Array.fold (\acc v -> acc + table[v]) 0
+
+@inline(never)
+def acc_first :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    let ys = Array.map (\v -> v * 3 + 1) xs
+    for y in ys do total = total + y
+    total
+
+@inline(never)
+def for_call :: ref [i64] -> i64 = \xs ->
+    let mut total = 0
+    for y in Array.map (\v -> v * 3 + 1) xs do total = total + y
+    total
+
+@inline(never)
+def filter_len :: ref [i64] -> i64 = \xs ->
+    xs |> Array.filter (\v -> (v & 1) == 0) |> Array.len
+
+@inline(never)
+def chars_filter_len :: ref string -> i64 = \s ->
+    String.chars s |> Array.filter (\c -> c != ' ') |> Array.len
+
+@inline(never)
+def map_filter :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.filter (\y -> (y & 2) == 0)
+
+@inline(never)
+def map_filter_map :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v + 1) |> Array.filter (\v -> (v & 1) == 0) |> Array.map (\v -> v * 3)
+
+@inline(never)
+def three_maps :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v * 3) |> Array.map (\v -> (v + 1) ^ 5) |> Array.map (\v -> v + 7)
+
+@inline(never)
+def collect_lit_sum :: ref [i64] -> i64 = \xs ->
+    xs |> Array.collect (\v -> [v, v + 1]) |> Array.sum
+
+@inline(never)
+def collect_init_sum :: ref [i64] -> i64 = \xs ->
+    xs |> Array.collect (\v -> Array.init 4 (\i -> v + i)) |> Array.sum
+
+@inline(never)
+def init_local_sum :: own i64 -> i64 = \n ->
+    let f = \i -> i * 3 + 1
+    Array.init n f |> Array.sum
+
+@inline(never)
+def map_scan :: ref [i64] -> [i64] = \xs ->
+    xs |> Array.map (\v -> v * 2) |> Array.scan (\acc v -> acc + v) 0
+
+@inline(never)
+def map_partition :: ref [i64] -> ([i64] * [i64]) = \xs ->
+    xs |> Array.map (\v -> v * 3 + 1) |> Array.partition (\v -> (v & 1) == 0)
+
+@inline(never)
+def map_unzip :: ref [i64] -> ([i64] * [i64]) = \xs ->
+    xs |> Array.map (\v -> (v, v * 2)) |> Array.unzip
+
+@inline(never)
+def string_map_foldr :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> $"long-heap-item-{v}-payload") |> Array.foldr (\acc s -> acc + s.length) 0
+
+@inline(never)
+def string_map_mapr :: ref [i64] -> [string] = \xs ->
+    xs |> Array.map (\v -> $"long-heap-item-{v}-payload") |> Array.mapr (\s -> $"{s}!")
+
+@inline(never)
+def string_map_mapr_trap :: ref [i64] -> [string] = \xs ->
+    xs
+    |> Array.map (\v -> $"long-heap-item-{v}-payload")
+    |> Array.mapr (\s -> if s == "long-heap-item-2-payload" then $"{100 / 0}" else $"{s}!")
+
+test "PS08 runtime semantics, trap ordering, and leak-free drops" =
+    let table = [10, 20, 30, 40, 50, 60, 70, 80]
+    let xs = [0, 1, 2, 3]
+    Test.equal (ref 180i64) (ref (silent_trap_fold (ref table) (ref xs)))
+    Test.equal (ref 5i64) (ref (silent_alloc_fold (ref xs)))
+    Test.equal (ref 22i64) (ref (acc_first (ref xs)))
+    Test.equal (ref 22i64) (ref (for_call (ref xs)))
+    Test.equal (ref 2i64) (ref (filter_len (ref xs)))
+    Test.equal (ref 4i64) (ref (chars_filter_len "a b c d "))
+    Test.equal (ref [1i64, 4i64]) (ref (map_filter (ref xs)))
+    Test.equal (ref [6i64, 12i64]) (ref (map_filter_map (ref xs)))
+    Test.equal (ref [11i64, 8i64, 9i64, 22i64]) (ref (three_maps (ref xs)))
+    Test.equal (ref 16i64) (ref (collect_lit_sum (ref xs)))
+    Test.equal (ref 48i64) (ref (collect_init_sum (ref xs)))
+    Test.equal (ref 22i64) (ref (init_local_sum 4))
+    Test.equal (ref [0i64, 0i64, 2i64, 6i64, 12i64]) (ref (map_scan (ref xs)))
+    let (evens, odds) = map_partition (ref xs)
+    Test.equal (ref [4i64, 10i64]) (ref evens)
+    Test.equal (ref [1i64, 7i64]) (ref odds)
+    let (ls, rs) = map_unzip (ref xs)
+    Test.equal (ref [0i64, 1i64, 2i64, 3i64]) (ref ls)
+    Test.equal (ref [0i64, 2i64, 4i64, 6i64]) (ref rs)
+
+    // Trapping producer + trapping consumer MUST keep producer's trap first (`100 / 0` before `table[99]`).
+    let bad = [99, 0]
+    match Domain.run (\() -> both_trap_order (ref table) (ref bad)) with
+    | Result.Ok _ -> assert false
+    | Result.Error failure -> assert (String.contains "division by zero" failure.message)
+
+    // Non-Copy string fusion: verify exact output on normal execution.
+    let total_len = string_map_foldr (ref xs)
+    let mapped = string_map_mapr (ref xs)
+    Test.equal (ref 96i64) (ref total_len)
+    Test.equal (ref 4i64) (ref mapped.length)
+    Test.equal (ref "long-heap-item-0-payload!") (ref mapped[0])
+    Test.equal (ref "long-heap-item-3-payload!") (ref mapped[3])
+
+    // Mid-loop trap in non-Copy fused builder: Domain.run catches the trap cleanly with no double-free.
+    match Domain.run (\() -> string_map_mapr_trap (ref xs)) with
+    | Result.Ok _ -> assert false
+    | Result.Error failure -> assert (String.contains "division by zero" failure.message)
+"#;
+    let counting_leak_source = r#"
+@inline(never)
+def string_map_foldr :: ref [i64] -> i64 = \xs ->
+    xs |> Array.map (\v -> $"long-heap-item-{v}-payload") |> Array.foldr (\acc s -> acc + s.length) 0
+
+@inline(never)
+def string_map_mapr :: ref [i64] -> [string] = \xs ->
+    xs |> Array.map (\v -> $"long-heap-item-{v}-payload") |> Array.mapr (\s -> $"{s}!")
+
+def run_string_fusion :: ref [i64] -> i64 = \xs ->
+    let total_len = string_map_foldr xs
+    let mapped = string_map_mapr xs
+    total_len + mapped.length
+
+test "PS08 non-Copy string fusion has zero leaks" =
+    let xs = [0, 1, 2, 3, 4, 5, 6, 7]
+    let before = Alloc.snapshot ()
+    let r = run_string_fusion (ref xs)
+    let used = Alloc.since before
+    Test.equal (ref 200i64) (ref r)
+    assert (used.allocs > 0 && used.allocs == used.frees)
+"#;
+    let native_ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in [
+        "silent_trap_fold",
+        "silent_alloc_fold",
+        "acc_first",
+        "for_call",
+        "filter_len",
+        "chars_filter_len",
+        "map_filter",
+        "map_filter_map",
+        "three_maps",
+        "collect_lit_sum",
+        "collect_init_sum",
+        "init_local_sum",
+        "map_scan",
+        "map_partition",
+        "map_unzip",
+        "string_map_foldr",
+        "string_map_mapr",
+        "string_map_mapr_trap",
+    ] {
+        let body = fn_body(&native_ir, name);
+        assert_eq!(
+            body.matches("@tz.alloc(").count(),
+            0,
+            "{name} must fuse with 0 @tz.alloc( intermediate calls:\n{body}"
+        );
+    }
+    for name in [
+        "filter_len",
+        "chars_filter_len",
+        "collect_lit_sum",
+        "collect_init_sum",
+    ] {
+        let body = fn_body(&native_ir, name);
+        assert!(
+            !body.contains("Vec.push_mut") && !body.contains("Vec.empty"),
+            "{name} must eliminate Vec builder completely:\n{body}"
+        );
+    }
+    // Trapping producer + trapping consumer MUST NOT fuse.
+    let both_trap_body = fn_body(&native_ir, "both_trap_order");
+    assert!(
+        both_trap_body.contains("@tz.alloc(") || both_trap_body.contains("@tz.fn.Array.map"),
+        "trapping producer + trapping consumer must NOT fuse:\n{both_trap_body}"
+    );
+    // On wasm32, silent-producer + trapping/allocating consumers MUST keep `WasmHeapFits` before loop.
+    let wasm_ir = emit_test_ir(source, true, llvm::Allocator::System, false);
+    for name in [
+        "silent_trap_fold",
+        "silent_alloc_fold",
+        "map_filter",
+        "map_scan",
+    ] {
+        let body = fn_body(&wasm_ir, name);
+        assert!(
+            body.contains("$wasm.__heap_fits"),
+            "wasm32 {name} must keep pre-loop WasmHeapFits:\n{body}"
+        );
+    }
+    run_native_modes(source);
+    run_all_modes(counting_leak_source);
 }
