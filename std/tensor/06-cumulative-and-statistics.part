@@ -816,7 +816,7 @@ def cov :: Float<'a> => ref View<'a> -> Tensor<'a> = \view -> cov_with true 1 vi
 /// Tensor.to_array (Tensor.cov_with false 1 (Tensor.view m))
 /// ```
 def cov_with :: Float<'a> => own bool -> own i64 -> ref View<'a> -> Tensor<'a> = \rowvar ddof view ->
-    if Math.is_infinite (65520 as 'a) then
+    if Math.is_infinite (65520il as 'a) then
         let rank = view.shape.length
         assert (rank == 1 || rank == 2)
         let n_vars = if rank == 1 then 1 elif rowvar then view.shape[0] else view.shape[1]
