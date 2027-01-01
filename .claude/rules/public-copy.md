@@ -1,14 +1,14 @@
 ---
-description: "Use when writing or updating Tsuzuri introduction pages, GitHub Pages (_pages/**), README overview sections, VS Code Marketplace descriptions, or public feature and benchmark showcases."
-paths: ["_pages/**", "README.md", "vsc/README.md"]
+description: "Use when writing or updating the Tsuzuri GitHub Pages introduction site (_pages/**)."
+paths: ["_pages/**"]
 ---
 # Public Copy and Showcase Guidelines
 
-GitHub Pages 紹介ページ（`_pages/`）、`README.md` の導入説明、VS Code Marketplace 向け紹介文など、利用者に向けて Tsuzuri の魅力と全体像を伝える文書・ページを作成・更新するときは次のルールに従う。
+GitHub Pages 紹介ページ（`_pages/`）を作成・更新するときは次のルールに従う。
 
 ## 1. 内部実装の解説ではなく「使ってみたい」と思える利用者体験を主軸にする
 
-- コンパイラ内部の最適化手法やバックエンド実装（LLVM・SSA・エイリアス解析・単相化の内部手順・`-O3` フラグなど）を前面に出さない。特に `_pages/` の紹介ページでは LLVM への言及を禁止する（`verify-compiler-release.mjs check-pages` で検査される）。
+- コンパイラ内部の最適化手法やバックエンド実装（LLVM・SSA・エイリアス解析・単相化の内部手順・`-O3` フラグなど）を前面に出さない。`_pages/` の紹介ページでは LLVM への言及を禁止する（`verify-compiler-release.mjs check-pages` で検査される）。
 - 「どうやって最適化しているか」ではなく、「Tsuzuri で書くとどれだけ明快に書け、どんなミスを実行前に防げ、どれほど速く快適に動くか」という利用者視点の価値を中心に構成する。
 
 ## 2. Tsuzuri の 3 つの特徴を漏れなく柱に据える
