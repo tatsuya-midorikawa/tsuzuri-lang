@@ -3,7 +3,7 @@
 この文書は、Tsuzuri の VS Code 拡張を OS／CPU 別の VSIX にまとめ、Visual Studio Marketplace に公開するための手順です。
 利用者向けの操作説明は [README.md](README.md)、開発環境と検証の詳細は [Development.md](Development.md) を参照してください。
 
-Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、言語機能カバレッジの差分確認・未対応機能の実装、ビルド日に基づくバージョン（`YYYY.MMDD.N`、例: `2026.1214.1`、同日リリース済みがある場合は `2026.1214.2` …）の自動採番、最新コンパイラをソースからビルド・同梱した 5 環境の CI 成果物検証、公開、Marketplace の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
+Copilot（VS Code）や Claude Code で同じ手順を実行するときは、リポジトリの [vscode-publish スキル](../.claude/skills/vscode-publish/SKILL.md) を使えます。`/vscode-publish` と依頼するだけで、言語機能カバレッジの差分確認・未対応機能の実装、ビルド日に基づくバージョン（`YYYY.MMDD.N`、例: `2026.1214.1`、同日リリース済みがある場合は `2026.1214.2` …）の自動採番、最新コンパイラをソースからビルド・同梱した 5 環境の CI 成果物（VSIX と CLI 配布物）の検証、Marketplace 公開および同一コンパイラの GitHub Releases 同時公開（タグ `v<YYYY.MM.DD+stable.N>`、11 アセット）、ならびに公開後の検証確認を進めます。準備だけの依頼（`/vscode-publish prepare-only`）では公開しません。
 
 確認日: 2026-12-14。認証や Marketplace の制約は変更されるため、公開前に[公式の公開ガイド](https://code.visualstudio.com/api/working-with-extensions/publishing-extension)も確認してください。
 
@@ -205,7 +205,7 @@ node ../scripts/toolchain/smoke.mjs ../target/dist/tsuzuri-2026.12.14+stable.1-d
 
 `archive.mjs` は `toolchain/` を検証して `tsuzuri-<version>-<host>.tar.gz`（Windows は `.zip`）と `.sha256` を書き、展開した中身をもう一度検証します。
 `--discover` の smoke は `TSUZURI_*` を設定せず、`PATH` にコンパイラだけを置いて、同梱ツールを自動で見つけることを試します。
-配る archive は CI のものだけを使います（開発機で作ると Homebrew の LLVM がその macOS を最小版として要求します）。CI からの自動公開は行わず、GitHub Releases への検証・公開にはリポジトリの [compiler-release スキル](../.claude/skills/compiler-release/SKILL.md)（タグ `v<YYYY.MM.DD+stable.N>`、5 環境の archive・`.sha256`・`SHA256SUMS` の計 11 アセット）を使用します。署名と公証はまだ行いません。
+配る archive は CI のものだけを使います（開発機で作ると Homebrew の LLVM がその macOS を最小版として要求します）。CI からの自動公開は行わず、GitHub Releases への検証・公開は `/vscode-publish` による VSIX 公開時の同時公開、または単体公開用の [compiler-release スキル](../.claude/skills/compiler-release/SKILL.md)（タグ `v<YYYY.MM.DD+stable.N>`、5 環境の archive・`.sha256`・`SHA256SUMS` の計 11 アセット）を使用します。署名と公証はまだ行いません。
 
 ## 6. CI で全プラットフォームを作成する
 

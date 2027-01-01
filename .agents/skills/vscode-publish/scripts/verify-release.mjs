@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCompilerVersion } from '../../../../scripts/toolchain/bundle.mjs';
+import { verifyReleaseBundleDir } from '../../compiler-release/scripts/verify-compiler-release.mjs';
 import { extractStdlibCompletions } from '../../../../vsc/scripts/toolchain.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -135,6 +136,26 @@ export function extractGitTagVersions(tagOutput) {
     const normalized = refPart.replace(/^refs\/tags\//, '');
     if (normalized.startsWith('vsc-v')) versions.push(normalized.slice('vsc-v'.length));
     else if (/^v\d+\./.test(normalized)) versions.push(normalized.slice(1));
+  }
+  return versions;
+}
+
+export function extractCompilerTagExtensionVersions(tagOutput) {
+  const versions = [];
+  for (const line of tagOutput.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const refPart = trimmed.includes('\t') ? trimmed.split('\t')[1] : trimmed;
+    if (refPart.endsWith('^{}')) continue;
+    const normalized = refPart.replace(/^refs\/tags\//, '');
+    if (!normalized.startsWith('v') || normalized.startsWith('vsc-v')) continue;
+    const candidate = normalized.slice(1);
+    if (!COMPILER_PATTERN.test(candidate)) continue;
+    try {
+      versions.push(extensionVersion(candidate));
+    } catch {
+      // Ignore tags whose numeric segments do not form a valid calendar date.
+    }
   }
   return versions;
 }
@@ -415,20 +436,77 @@ export function verifyMarketplace(version, metadata, latestMetadata) {
   return { publisher: 'tmidorikawa', name: 'tsuzuri', version, hosts, validated: true };
 }
 
+export async function verifyReleasePair(
+  version,
+  vsixRootDir,
+  cliDistDir,
+  { writeSha256Sums = false, executeHostBinary = false, scratchRoot } = {},
+) {
+  validateVersion(version);
+  const compiler = compilerVersion(version);
+  const vsixByHost = new Map();
+  for (const host of hosts) {
+    const file = path.join(path.resolve(vsixRootDir), host, `tsuzuri-${version}-${host}.vsix`);
+    vsixByHost.set(host, await verifyVsix(version, host, file));
+  }
+  const cliBundle = await verifyReleaseBundleDir(compiler, cliDistDir, {
+    writeSha256Sums,
+    executeHostBinary,
+    ...(scratchRoot ? { scratchRoot } : {}),
+  });
+  const cliByHost = new Map(cliBundle.archives.map(item => [item.host, item]));
+  const paired = [];
+  for (const host of hosts) {
+    const vsix = vsixByHost.get(host);
+    const cli = cliByHost.get(host);
+    assert.ok(cli, `Missing verified CLI archive for ${host}`);
+    assert.equal(
+      cli.compilerVersion,
+      vsix.compilerVersion,
+      `Compiler version mismatch between VSIX and CLI archive for ${host}`,
+    );
+    assert.equal(
+      cli.toolchainId,
+      vsix.toolchainId,
+      `Toolchain identity mismatch between VSIX (${vsix.toolchainId}) and CLI archive (${cli.toolchainId}) for ${host}`,
+    );
+    paired.push({
+      host,
+      toolchainId: vsix.toolchainId,
+      vsixFile: vsix.file,
+      vsixSha256: vsix.sha256,
+      cliFile: cli.file,
+      cliSha256: cli.sha256,
+    });
+  }
+  return {
+    publisher: 'tmidorikawa',
+    name: 'tsuzuri',
+    version,
+    compilerVersion: compiler,
+    tag: cliBundle.tag,
+    sha256SumsFile: cliBundle.sha256SumsFile,
+    hosts: paired,
+    cliAssetFiles: cliBundle.assetFiles,
+  };
+}
+
 async function collectReleasedVersions() {
   const found = new Set();
-  const localTags = execFileSync('git', ['--no-pager', 'tag', '-l', 'vsc-v*'], {
+  const localTags = execFileSync('git', ['--no-pager', 'tag', '-l', 'v*'], {
     cwd: repository,
     encoding: 'utf8',
     timeout: 30000,
   });
   for (const item of extractGitTagVersions(localTags)) found.add(item);
-  const remoteTags = execFileSync('git', ['ls-remote', '--tags', 'origin', 'refs/tags/vsc-v*'], {
+  for (const item of extractCompilerTagExtensionVersions(localTags)) found.add(item);
+  const remoteTags = execFileSync('git', ['ls-remote', '--tags', 'origin', 'refs/tags/v*'], {
     cwd: repository,
     encoding: 'utf8',
     timeout: 60000,
   });
   for (const item of extractGitTagVersions(remoteTags)) found.add(item);
+  for (const item of extractCompilerTagExtensionVersions(remoteTags)) found.add(item);
   const compiler = cargoVersion(await readFile(path.join(repository, 'Cargo.toml'), 'utf8'), 'Cargo.toml');
   if (COMPILER_PATTERN.test(compiler)) found.add(extensionVersion(compiler));
   const json = execFileSync(process.execPath, [require.resolve('@vscode/vsce/vsce'), 'show', 'tmidorikawa.tsuzuri', '--json'],
@@ -768,7 +846,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const [command, ...rest] = process.argv.slice(2);
     let result;
-    const usage = 'Usage: verify-release.mjs next-version [--date YYYY-MM-DD] | set-version VERSION | check-version [VERSION] | check-parity | vsix VERSION HOST FILE | marketplace VERSION';
+    const usage = 'Usage: verify-release.mjs next-version [--date YYYY-MM-DD] | set-version VERSION | check-version [VERSION] | check-parity | vsix VERSION HOST FILE | verify-pair [--write-sha256sums] [--execute-host] VERSION VSIX_DIR CLI_DIR | marketplace VERSION';
     if (command === 'next-version') {
       let dateArg;
       for (let i = 0; i < rest.length; i += 1) {
@@ -790,6 +868,18 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       const [version, host, file] = rest;
       validateVersion(version);
       result = await verifyVsix(version, host, file);
+    } else if (command === 'verify-pair') {
+      let writeSha256Sums = false;
+      let executeHostBinary = false;
+      const positional = [];
+      for (const arg of rest) {
+        if (arg === '--write-sha256sums') writeSha256Sums = true;
+        else if (arg === '--execute-host') executeHostBinary = true;
+        else positional.push(arg);
+      }
+      if (positional.length !== 3) throw new Error(usage);
+      const [version, vsixDir, cliDir] = positional;
+      result = await verifyReleasePair(version, vsixDir, cliDir, { writeSha256Sums, executeHostBinary });
     } else if (command === 'marketplace' && rest.length === 1) {
       const [version] = rest;
       validateVersion(version);

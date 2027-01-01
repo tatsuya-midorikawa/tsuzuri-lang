@@ -1,24 +1,25 @@
 ---
 name: vscode-publish
-description: "Publish or prepare a release of the Tsuzuri VS Code extension on Visual Studio Marketplace. Use for vsc の Publish・公開・リリース、ビルド日ベース（YYYY.MMDD.N）の自動バージョニング、5環境の VSIX 配布。Covers automatic build-date versioning, tagged CI artifacts, checksums, safe authentication, partial-upload recovery, and Marketplace Validated checks."
+description: "Publish or prepare a release of the Tsuzuri VS Code extension on Visual Studio Marketplace and the matching 5-host self-contained Tsuzuri compiler toolchain on GitHub Releases. Use for vsc の Publish・公開・リリース、ビルド日ベース（YYYY.MMDD.N）の自動バージョニング、5環境の VSIX と GitHub Releases コンパイラ配布の同時公開。Covers automatic build-date versioning, tagged CI artifacts, VSIX/CLI toolchain parity, checksums, safe authentication, partial-upload recovery, Marketplace Validated checks, and GitHub Releases verification."
 argument-hint: "[prepare-only] [version]"
 ---
 
-# Tsuzuri VS Code 拡張の Publish
+# Tsuzuri VS Code 拡張とコンパイラの Publish
 
-対象は `tmidorikawa.tsuzuri`。公開先は [Marketplace](https://marketplace.visualstudio.com/items?itemName=tmidorikawa.tsuzuri)、管理先は [Publisher tmidorikawa](https://marketplace.visualstudio.com/manage/publishers/tmidorikawa)。
+対象は Visual Studio Marketplace の `tmidorikawa.tsuzuri`（公開先: [Marketplace](https://marketplace.visualstudio.com/items?itemName=tmidorikawa.tsuzuri)、管理先: [Publisher tmidorikawa](https://marketplace.visualstudio.com/manage/publishers/tmidorikawa)）と、同一ビルドから生成される 5 環境向け自己完結コンパイラの [GitHub Releases](https://github.com/tatsuya-midorikawa/tsuzuri-lang/releases)（タグ `v<YYYY.MM.DD+stable.N>`）である。
 
 ## 実行範囲と禁止事項
 
-- **公開は利用者が明確に Publish・公開を依頼した場合だけ行う。** バージョン更新だけ、準備だけ、手順説明、スキル作成・変更の依頼では公開しない。認証済みであることは公開の許可ではない。
-- `prepare-only` では Marketplace への書き込み、release タグの push、PR のマージを行わない。CI までの準備を明示的に頼まれた場合は、branch を ref にした `workflow_dispatch`（または PR の `ci:vscode` ラベル）を使い、公開の許可まで release タグは作らない。
+- **Marketplace および GitHub Releases への公開は、利用者が明確に Publish・公開を依頼した場合だけ実行する。** バージョン更新だけ、準備だけ、手順説明、スキル作成・変更の依頼では公開しない。`vsce verify-pat` や `gh auth status` が認証済みであることは公開の許可ではない。
+- `prepare-only` では Marketplace・GitHub Releases への書き込み、release タグ（`vsc-v*`・`v*`）の push、PR のマージを行わない。CI までの準備を明示的に頼まれた場合は、branch を ref にした `workflow_dispatch`（または PR の `ci:vscode` ラベル）を使い、公開の許可まで release タグは作らない。
 - **ビルド日ベースの自動バージョニング（`YYYY.MMDD.N`）を行う。** `@vscode/vsce` は先頭ゼロなし 3 セグメント SemVer（`X.Y.Z`、prerelease 不可）を要求し、Visual Studio Marketplace サーバーは `0..2147483647` の数値セグメントのみを受理して `+stable.N` 等の SemVer ビルドメタデータを拒否する。そのため拡張機能のバージョンはビルド当日の日付に基づく `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、`N` は 1 始まり、例: 2026-12-14 は `2026.1214.1`、2027-01-05 は `2027.105.1`）を `/vscode-publish` 単体（バージョン引数なし）で自動採番する。同日の `YYYY.MMDD.1` が既にリリースまたはタグ付けされている場合は末尾をインクリメントし、`YYYY.MMDD.2`、`YYYY.MMDD.3` … とする。コンパイラも同じ日付と連番の `YYYY.MM.DD+stable.N` へ更新する（例: 拡張 `2026.1214.2` はコンパイラ `2026.12.14+stable.2`）。有効な `YYYY.MMDD.N` が明示指定された場合は検証したうえでそのバージョンを使う（旧来の `0.1.x` や `patch` 指定、`+stable.N` は拡張機能バージョンには使わない）。中断したリリースの再開時は既存のリリース branch・PR・タグ・Marketplace 状態を調べ、進行中の同一バージョンを再開してもう一度インクリメントしない。pre-release は別の明示的な依頼が必要。
 - 対応は `darwin-arm64`、`linux-arm64`、`linux-x64`、`win32-arm64`、`win32-x64` の 5 つだけ。Windows Arm64 のソースデバッグは未対応のまま。universal や Intel Mac の新パッケージを作らない。
 - 公開カタログの全バージョンが 5 対応 target のみで構成される状態を保つ。既存のバージョン・target の上書きや無断削除、拡張全体を削除して拡張 ID を永久ロックする `vsce unpublish`・管理画面の `More Actions > Remove`、`--skip-duplicate`、タグの付け替え、保護ルールの回避を使わない（廃止した target を含む特定旧バージョンの削除は、利用者の明示承認のもと管理画面の **More Actions > Reports > Manage > Delete this version** で行う）。
 - **常に最新のコンパイラをソースからビルドして同梱する。** 古いビルドや `target/vsc-prebuilt` 等の別コミットのバイナリを流用してリリースしない。`npm run toolchain:verify` と `npm run vsix` は同梱 `manifest.json` の `compiler` がワークスペース `Cargo.toml` の版（`tsuzuri YYYY.MM.DD+stable.N`）と一致することを強制し、`vsc-v*` タグ CI は `vsc-prebuilt` キャッシュを使わずに 5 環境すべてを PGO 付きでソースビルドする。
 - **スキルを更新するときは `.claude/skills/vscode-publish/`・`.agents/skills/vscode-publish/`・`.github/skills/vscode-publish/` の 3 箇所を常に同一内容に保つ。**
 - PAT・アクセストークンをチャット、コマンド引数、ファイル、Git、ログへ書かない。資格情報ストアの中身を表示しない。
-- この手順を実行しても CI は自動公開しない。公開操作は、検証済み VSIX を指定する `vsce publish --packagePath` の段階だけ。
+- この手順を実行しても CI は自動公開しない。公開操作は、検証済み VSIX を指定する `vsce publish --packagePath` および 11 個の検証済み CLI 配布物を指定する `gh release create --verify-tag` の段階だけ。
+- 公開済みの GitHub Release アセットの上書き（`gh release upload --clobber`）や、タグの削除・付け替えを行わない。
 
 ## 最初に読むもの
 
@@ -36,10 +37,10 @@ argument-hint: "[prepare-only] [version]"
 node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
 ```
 
-`next-version` はローカルおよび `origin` の `vsc-v*` タグ、Marketplace 公開カタログ（`vsce show --json`）、現行 `Cargo.toml` のコンパイラ版を読み取り専用で照会し、ビルド日に対応する未使用の `YYYY.MMDD.N`、`YYYY-MM-DD`、対応する `compilerVersion`（`YYYY.MM.DD+stable.N`）を JSON で返す。現行コンパイラの同日連番より小さい版は選ばない。
+`next-version` はローカルおよび `origin` の `vsc-v*`・`v*` タグ、Marketplace 公開カタログ（`vsce show --json`）、現行 `Cargo.toml` のコンパイラ版を読み取り専用で照会し、ビルド日に対応する未使用の `YYYY.MMDD.N`、`YYYY-MM-DD`、対応する `compilerVersion`（`YYYY.MM.DD+stable.N`）を JSON で返す。現行コンパイラの同日連番より小さい版は選ばない。
 
 4. リポジトリに固定された `vsc/node_modules/.bin/vsce` を使う。依存がなければ lockfile に従い `npm --prefix vsc ci` で復元する。グローバルの別バージョンは使わない。
-5. `vsc/node_modules/.bin/vsce show tmidorikawa.tsuzuri --json` で公開状態を確認する。**公開を実行する場合だけ**、`vsce verify-pat tmidorikawa`、または構成済み Entra ID の `vsce verify-pat tmidorikawa --azure-credential` で認証を確認する。認証がなければ、安全なログインを利用者に依頼する。PAT は `vsce login tmidorikawa` の非表示入力へ利用者が直接入力し、チャットでは受け取らない。準備・バージョン更新だけの依頼では、公開資格情報の入力を求めない。
+5. `vsc/node_modules/.bin/vsce show tmidorikawa.tsuzuri --json` と `gh release list --limit 20` で公開状態を確認する。**公開を実行する場合だけ**、`vsce verify-pat tmidorikawa`（または構成済み Entra ID の `vsce verify-pat tmidorikawa --azure-credential`）と `gh auth status` の両方で認証を確認する。認証がなければ、安全なログインを利用者に依頼する。PAT や GitHub トークンは `vsce login tmidorikawa` や `gh auth login` の非表示入力へ利用者が直接入力し、チャットでは受け取らない。準備・バージョン更新だけの依頼では、公開資格情報の入力を求めない。
 
 ## 2. 言語機能カバレッジの差分確認と実装（Publish 前必須）
 
@@ -105,28 +106,42 @@ git push --atomic --set-upstream origin "release/vscode-$VERSION" "refs/tags/vsc
 3. `gh run watch "$RUN_ID" --exit-status` で待つ。**5 job 全部が success** で、実際の `Installed VSIX integration` を通ったことを確認する。赤い job は公開を止め、ログを読む。
 4. GitHub API が一時的に使えない場合は、既知の run ID を使う GitHub MCP の読み取りも利用できる。タイムアウトした PR 作成などは、remote の状態を調べてから再試行する。重複 PR やタグの force push で解決しない。
 
-## 5. CI 成果物を取得・照合する
+## 5. CI 成果物を取得・照合する（VSIX と CLI 配布物の両方）
 
-取得する artifact 名は `tsuzuri-<HOST>` の 5 つ。`tsuzuri-cli-<HOST>` ではない。
+同一の `vsc-v<VERSION>` CI run から、VSIX 用の **`tsuzuri-<HOST>` 5 つ** と GitHub Releases 用の **`tsuzuri-cli-<HOST>` 5 つ** の計 10 artifact を取得する。
 
-1. run の artifact 一覧で、5 つの名前・期限・run ID・head SHA・`digest` を記録する。
+1. run の artifact 一覧で、10 個（`tsuzuri-<HOST>` 5 つ・`tsuzuri-cli-<HOST>` 5 つ）の名前・期限・run ID・head SHA・`digest` を記録する。
 2. ZIP は `target/scratch/` のリリース専用ディレクトリへ保存する。バイナリをチャットへ出力しない。`gh api .../actions/artifacts/<ID>/zip` の出力をファイルへ redirect する。slot ラッパーを使う場合も、ZIP だけがファイルへ入るようにする。
-3. **展開前に ZIP 全体の SHA-256 を GitHub の artifact digest と照合する。** 中身が期待する VSIX と `.sha256` の 2 ファイルだけで、危険な展開パスがないことを確かめる。環境の ZIP ツールで、既存ファイルを上書きせず `target/dist/vsc-<VERSION>/<HOST>/` へ展開する。
-4. 各 target について同梱の読み取り専用チェッカーを実行する。
+3. **展開前に全 10 個の ZIP 全体の SHA-256 を GitHub の artifact digest と照合する。** `tsuzuri-<HOST>` は期待する VSIX と `.sha256` の 2 ファイルだけで危険な展開パスがないことを確かめて `target/dist/vsc-<VERSION>/<HOST>/` へ展開する。`tsuzuri-cli-<HOST>` は `compiler-release` 同梱チェッカーで展開前に検証してから `target/dist/compiler-<COMPILER_VERSION>/` へ展開する（既存ファイルを上書きしない）。
 
 ```sh
-node .claude/skills/vscode-publish/scripts/verify-release.mjs vsix "$VERSION" "$HOST" "$VSIX"
+node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs artifact-zip \
+  "$CLI_ZIP_FILE" "$CLI_ARTIFACT_DIGEST" "$EXPECTED_CLI_ARCHIVE_NAME"
 ```
 
-チェッカーは `YYYY.MMDD.N` 形式、VSIX の SHA-256 と sidecar、publisher/name/version、XML の `TargetPlatform`、ツールチェーンの OS/CPU、必須ツール、CodeLLDB の有無、`extension/changelog.md` の `## <VERSION> - YYYY-MM-DD` 見出しを照合する。加えて、同梱 manifest の `compiler` が `tsuzuri YYYY.MM.DD+stable.N` で、拡張のビルド日・連番と一致することを検証し、`compilerVersion` を出力する。ツールチェーンの再検証は各ホストで実バイナリの `--version` と manifest を照合する。古い版や欠落は公開を止める。これは CI の実行試験や、GitHub の artifact digest の照合を代替しない。
+4. 5 環境の VSIX と 5 環境の CLI 配布物について、ペア整合チェッカーを実行する。
 
-5. 5 ファイルが同じバージョン・コミット・run に由来することを揃えてから公開へ進む。
+```sh
+node .claude/skills/vscode-publish/scripts/verify-release.mjs verify-pair \
+  --write-sha256sums --execute-host \
+  "${VERSION:?}" "target/dist/vsc-$VERSION" "target/dist/compiler-${COMPILER_VERSION:?}"
+```
 
-## 6. PR と Marketplace に反映する
+`verify-pair` は次をすべて検証し、一括照合用の `SHA256SUMS` を `target/dist/compiler-<COMPILER_VERSION>/SHA256SUMS` に生成する。
 
-1. 公開の許可と、5 環境の CI・成果物の検証を再確認する。PR の head が検証した SHA のままで、必要なレビュー・チェックを満たす場合だけ、通常の squash マージ（`gh pr merge <number> --squash`）で `main` にバージョンを反映する（PR タイトル・本文に `[skip ci]` がないことを確認し、マージ後に `gh run list --commit <merge_sha>` で `main` のワークフロー起動を確認する）。管理者 bypass は使わない。マージ後の tree が検証したタグと一致することを確認する。差分があれば止めて調べる。
-2. `vsce verify-pat` と公開済みのバージョン・target をもう一度確認し、公開直前にファイルの SHA-256 も再確認する。
-3. 以下のように **5 ファイルを明示** して公開する。`*.vsix`、公開時の `--target`、バージョンの再インクリメントは使わない。Entra ID を使う環境は、同じコマンドへ `--azure-credential` を付ける。
+- 各 VSIX について `YYYY.MMDD.N` 形式、SHA-256 と sidecar、publisher/name/version、XML の `TargetPlatform`、ツールチェーンの OS/CPU、必須ツール、CodeLLDB の有無、`extension/changelog.md` の `## <VERSION> - YYYY-MM-DD` 見出し、および同梱 manifest の `compiler` が `tsuzuri YYYY.MM.DD+stable.N` で拡張のビルド日・連番と一致すること。
+- 各 CLI アーカイブについて sidecar SHA-256、単一ルート展開、全収録ファイルの SHA-256 と `manifest.json` の `id` 再計算、必須ツールと実行権限、`codelldb.vsix` 非混入、事前ビルド済みランタイムオブジェクト、ライセンス一式、および実行ホスト一致時の `tsuzuri --version` / `tsuzuri toolchain info` 起動確認。
+- **5 環境すべてで、VSIX 同梱の `toolchainId` と CLI アーカイブの `toolchainId` が 64 桁ハッシュで一致すること。**
+
+古い版や欠落、ハッシュ不一致は公開を止める。これは CI の実行試験や、GitHub の artifact digest の照合を代替しない。
+
+5. 全 10 artifact（5 VSIX + 5 CLI アーカイブ）が同じバージョン・コミット・run に由来することを揃えてから公開へ進む。
+
+## 6. PR・Marketplace・GitHub Releases に反映する
+
+1. 公開の許可と、5 環境の CI・成果物の検証を再確認する。PR の head が検証した SHA のままで、必要なレビュー・チェックを満たす場合だけ、通常の squash マージ（`gh pr merge <number> --squash`）で `main` にバージョンを反映する（PR タイトル・本文に `[skip ci]` がないことを確認し、マージ後に `gh run list --commit <merge_sha>` で `main` のワークフロー起動を確認する）。管理者 bypass は使わない。マージ後の `MERGE_SHA`（`git rev-parse origin/main`）の tree が検証したタグ `vsc-v<VERSION>` と一致することを確認する（`git diff "vsc-v$VERSION" "$MERGE_SHA"` が空であること）。差分があれば止めて調べる。
+2. `vsce verify-pat`・`gh auth status`・公開済みのバージョンと target をもう一度確認し、公開直前にファイルの SHA-256 も再確認する。
+3. 以下のように **5 VSIX ファイルを明示** して Visual Studio Marketplace へ公開する。`*.vsix`、公開時の `--target`、バージョンの再インクリメントは使わない。Entra ID を使う環境は、同じコマンドへ `--azure-credential` を付ける。
 
 ```sh
 vsc/node_modules/.bin/vsce publish --packagePath \
@@ -139,20 +154,60 @@ vsc/node_modules/.bin/vsce publish --packagePath \
 
 途中で失敗しても一括で元には戻らない。成功済み・アップロード済みで検証待ちの target を調べ、同じ CI の未公開分だけを再開する。検証待ちに対する再アップロードはしない。
 
-## 7. Marketplace の検証完了まで確認する
+4. 続けて、同一 `RUN_ID` から検証した 5 環境の自己完結コンパイラ（計 11 アセット）を GitHub Releases へ公開する。
+   - `MERGE_SHA` に注釈付きタグ `v<COMPILER_VERSION>` を作成して `origin` へ push する（`vsc-v<VERSION>` と同一ツリーであるため、`.github/workflows/vscode.yml` の `decide` ジョブが重複する 5 環境ビルドを自動でスキップする）。
+   - `verify-compiler-release.mjs notes` でリリースノートを生成し、`--verify-tag` と **11 個のアセットパスをすべて明示** して `gh release create` を実行する。既に同一タグの公開済み Release がある場合は再作成・上書きせず、途中中断による Draft Release がある場合は不足アセットだけを `gh release upload` で追加してから `gh release edit --draft=false --latest` で公開状態へ切り替える。
 
-**`Published` の表示や公開カタログにバージョンが見えることだけでは完了ではない。** 5 target それぞれの `ExtensionVersionFlags.Validated`（ビットマスク `1`）が必要。
+```sh
+COMPILER_VERSION="${COMPILER_VERSION:?}"
+MERGE_SHA="${MERGE_SHA:?}"
+CLI_DIR="target/dist/compiler-$COMPILER_VERSION"
+NOTES_FILE="target/scratch/vsc-release-$VERSION/RELEASE_NOTES.md"
+
+git tag -a "v$COMPILER_VERSION" "$MERGE_SHA" -m "Tsuzuri compiler $COMPILER_VERSION"
+git push origin "refs/tags/v$COMPILER_VERSION"
+
+node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs notes \
+  "$COMPILER_VERSION" \
+  --dist "$CLI_DIR" \
+  --commit "$MERGE_SHA" \
+  --out "$NOTES_FILE"
+
+gh release create "v$COMPILER_VERSION" \
+  --verify-tag \
+  --title "Tsuzuri $COMPILER_VERSION" \
+  --notes-file "$NOTES_FILE" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-darwin-arm64.tar.gz" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-darwin-arm64.tar.gz.sha256" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-linux-arm64.tar.gz" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-linux-arm64.tar.gz.sha256" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-linux-x64.tar.gz" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-linux-x64.tar.gz.sha256" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-win32-arm64.zip" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-win32-arm64.zip.sha256" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-win32-x64.zip" \
+  "$CLI_DIR/tsuzuri-$COMPILER_VERSION-win32-x64.zip.sha256" \
+  "$CLI_DIR/SHA256SUMS"
+```
+
+## 7. Marketplace と GitHub Releases の公開完了を確認する
+
+**Marketplace の `Published` 表示や公開カタログにバージョンが見えることだけでは完了ではない。** 5 target それぞれの `ExtensionVersionFlags.Validated`（ビットマスク `1`）と、GitHub Releases の全 11 アセット検証の両方が必要である。
 
 ```sh
 node .claude/skills/vscode-publish/scripts/verify-release.mjs marketplace "$VERSION"
+node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs github-release \
+  "$COMPILER_VERSION" \
+  --dist "target/dist/compiler-$COMPILER_VERSION"
 ```
 
-- このコマンドは認証なしの公開カタログ（`vsce show --json` と公開 Gallery API の `IncludeLatestVersionOnly`）を照会し、指定バージョンの 5 target と Validated フラグに加えて、全公開バージョンの `targetPlatform` に 5 対応 target 以外（`darwin-x64` や universal など）が残っていないこと、`IncludeLatestVersionOnly` でも指定バージョンの 5 target だけが返ることを検査する。ログインやトークンの取得は行わない。1 つでも未検証または不整合なら失敗する。
-- 検証待ちなら、おおむね 1 分間隔で再確認する。非ゼロ終了の理由を読み、ネットワーク障害や validation エラーを検証待ちと混同しない。長く待つ場合は管理画面や認証済み公式 Gallery API の `validationResultMessage` も調べる。
+- `marketplace` は認証なしの公開カタログ（`vsce show --json` と公開 Gallery API の `IncludeLatestVersionOnly`）を照会し、指定バージョンの 5 target と Validated フラグに加えて、全公開バージョンの `targetPlatform` に 5 対応 target 以外（`darwin-x64` や universal など）が残っていないこと、`IncludeLatestVersionOnly` でも指定バージョンの 5 target だけが返ることを検査する。ログインやトークンの取得は行わない。1 つでも未検証または不整合なら失敗する。
+- `github-release` は `gh release view` の JSON を検査し、`tagName == "v" + COMPILER_VERSION`、`isDraft == false`、`isPrerelease == false`、全 11 アセットの `uploaded` 状態、およびローカル配布物とのファイルサイズ・SHA-256 `digest` の完全一致を検証する。
+- Marketplace が検証待ちなら、おおむね 1 分間隔で再確認する。非ゼロ終了の理由を読み、ネットワーク障害や validation エラーを検証待ちと混同しない。長く待つ場合は管理画面や認証済み公式 Gallery API の `validationResultMessage` も調べる。
 - アップロード受理後でも、公開カタログへの反映待ちで target が不足することがある。`target set mismatch` だけを根拠に再アップロードせず、公開ログと管理側のバージョン・target を照合する。余分な target や重複を正常な検証待ちとして扱わない。
 - 検証エラー・手動審査待ちで解決できなければ「アップロード済み・公開確認未完了」と正確に報告する。公開完了を装わず、同じバージョンを上書きしない。
-- 全 target が成功したら、拡張バージョン・同梱コンパイラ版・5 target・コミット/タグ・PR・CI run・各 VSIX の SHA-256・検証時刻を公開記録へ残す。検証済み VSIX/sidecar は保持し、scratch の中間 ZIP や補助出力だけを削除する。
-- 最終報告には公開バージョン、同梱コンパイラ版、Marketplace のリンク、5 環境すべての検証結果、version PR の状態を簡潔に示す。
+- Marketplace の全 5 target と GitHub Releases の全 11 アセットの検証が通過したら、拡張バージョン・同梱コンパイラ版・5 target・コミット/タグ（`vsc-v*`・`v*`）・PR・CI run・各 VSIX および CLI アーカイブの SHA-256・検証時刻を公開記録へ残す。検証済み VSIX/CLI アーカイブ/sidecar/`SHA256SUMS` は保持し、scratch の中間 ZIP や補助出力だけを削除する。
+- 最終報告には公開バージョン、同梱コンパイラ版、Marketplace と GitHub Releases のリンク、5 環境すべての検証結果、version PR の状態を簡潔に示す。
 
 ## スキルの保守
 
