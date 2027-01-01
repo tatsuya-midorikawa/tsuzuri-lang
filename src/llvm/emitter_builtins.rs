@@ -31,6 +31,9 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue {sequence_ty} {empty_sequence}, {} {none_step}, 1",
             self.ty(step_type)
         ));
+        let empty_sequence = self.value(format!(
+            "insertvalue {sequence_ty} {empty_sequence}, i64 0, 2"
+        ));
         let tag = self.tag_value(head_type, &head);
         let has_head = self.value(format!("icmp eq i32 {tag}, 1"));
         let ready = self.label();
@@ -89,11 +92,92 @@ impl FunctionEmitter<'_, '_> {
         self.value(format!("load {}, ptr {result_slot}", self.ty(&result_type)))
     }
 
+    pub(in crate::llvm) fn sequence_next_mut(&mut self, ty: &Type) -> String {
+        let Type::Function(parameters, _) = ty else {
+            unreachable!("builtin function type");
+        };
+        let Type::Reference(sequence_box, true) = &parameters[0] else {
+            unreachable!("Seq.__next_mut expects ref mut Seq");
+        };
+        let sequence = sequence_box.as_ref();
+        let Type::Record(id, arguments) = sequence else {
+            unreachable!("validated sequence representation");
+        };
+        let fields = self.module.types().record_fields(*id, arguments);
+        let head_type = &fields[0];
+        let step_type = &fields[1];
+        let next_result_type = Type::Tuple(vec![sequence.clone(), head_type.clone()]);
+        let callback_type = Type::function(vec![Type::Unit], next_result_type.clone());
+        let sequence_ty = self.ty(sequence);
+        let head_llvm = self.ty(head_type);
+        let step_llvm = self.ty(step_type);
+        let next_result_llvm = self.ty(&next_result_type);
+        let result_slot = self.slot(head_type);
+        let none_head = self.nullary_value(head_type, "None");
+        let none_step = self.nullary_value(step_type, "None");
+
+        let head_ptr = self.value(format!(
+            "getelementptr inbounds {sequence_ty}, ptr %arg0, i32 0, i32 0"
+        ));
+        let step_ptr = self.value(format!(
+            "getelementptr inbounds {sequence_ty}, ptr %arg0, i32 0, i32 1"
+        ));
+        let hint_ptr = self.value(format!(
+            "getelementptr inbounds {sequence_ty}, ptr %arg0, i32 0, i32 2"
+        ));
+        let head = self.value(format!("load {head_llvm}, ptr {head_ptr}"));
+        let tag = self.tag_value(head_type, &head);
+        let has_head = self.value(format!("icmp eq i32 {tag}, 1"));
+        let ready = self.label();
+        let deferred = self.label();
+        let invoke = self.label();
+        let empty = self.label();
+        let done = self.label();
+        self.branch(&has_head, &ready, &deferred);
+
+        self.begin(&ready);
+        self.instruction(format!("store {head_llvm} {none_head}, ptr {head_ptr}"));
+        let old_step = self.value(format!("load {step_llvm}, ptr {step_ptr}"));
+        self.instruction(format!("store {step_llvm} {none_step}, ptr {step_ptr}"));
+        self.instruction(format!("store i64 0, ptr {hint_ptr}"));
+        self.drop_value(step_type, &old_step);
+        self.instruction(format!("store {head_llvm} {head}, ptr {result_slot}"));
+        self.jump(&done);
+
+        self.begin(&deferred);
+        self.drop_value(head_type, &head);
+        let step = self.value(format!("load {step_llvm}, ptr {step_ptr}"));
+        let step_tag = self.tag_value(step_type, &step);
+        let has_step = self.value(format!("icmp eq i32 {step_tag}, 1"));
+        self.branch(&has_step, &invoke, &empty);
+
+        self.begin(&invoke);
+        self.instruction(format!("store {step_llvm} {none_step}, ptr {step_ptr}"));
+        self.instruction(format!("store i64 0, ptr {hint_ptr}"));
+        let callback = self.payload_value(step_type, &step, &callback_type);
+        let pair = self
+            .apply_value(&callback, &callback_type, Some((&Type::Unit, "0")), false)
+            .0;
+        let next_seq = self.value(format!("extractvalue {next_result_llvm} {pair}, 0"));
+        let item = self.value(format!("extractvalue {next_result_llvm} {pair}, 1"));
+        self.instruction(format!("store {sequence_ty} {next_seq}, ptr %arg0"));
+        self.instruction(format!("store {head_llvm} {item}, ptr {result_slot}"));
+        self.jump(&done);
+
+        self.begin(&empty);
+        self.instruction(format!("store {head_llvm} {none_head}, ptr {result_slot}"));
+        self.jump(&done);
+
+        self.begin(&done);
+        self.value(format!("load {head_llvm}, ptr {result_slot}"))
+    }
+
     pub(in crate::llvm) fn sequence_state(
         &mut self,
         instance: &BuiltinInstance,
         ty: &Type,
         extra_definitions: &mut String,
+        in_place: bool,
     ) -> String {
         let Type::Function(parameters, _) = ty else {
             unreachable!("builtin function type");
@@ -102,7 +186,7 @@ impl FunctionEmitter<'_, '_> {
         let state_ty = &instance.types[1];
         let item_ty = &instance.types[2];
         let step_ty = &parameters[0];
-        let sequence_ty = ty.after_arguments(3);
+        let sequence_ty = ty.after_arguments(4);
         let Type::Record(seq_id, seq_args) = &sequence_ty else {
             unreachable!("validated sequence representation");
         };
@@ -111,25 +195,28 @@ impl FunctionEmitter<'_, '_> {
         let step_field_ty = &seq_fields[1];
         let next_result_ty = Type::Tuple(vec![sequence_ty.clone(), head_ty.clone()]);
         let callback_ty = Type::function(vec![Type::Unit], next_result_ty.clone());
-        let Type::Function(_, maybe_pair_ty) = step_ty else {
-            unreachable!("Seq.__state step is a function");
-        };
-        let maybe_pair_ty = maybe_pair_ty.as_ref().clone();
+        let step_ret_ty = step_ty.after_arguments(2);
         let ref_env_ty = Type::Reference(Box::new(env_val_ty.clone()), false);
-        let step_arg_ty = Type::Tuple(vec![ref_env_ty, state_ty.clone()]);
-        let pair_ty = Type::Tuple(vec![state_ty.clone(), item_ty.clone()]);
+        let second_arg_ty = if in_place {
+            Type::Reference(Box::new(state_ty.clone()), true)
+        } else {
+            state_ty.clone()
+        };
+        let pair_ty = Type::Tuple(vec![item_ty.clone(), state_ty.clone()]);
 
         let env_val_llvm = self.ty(env_val_ty);
         let state_llvm = self.ty(state_ty);
         let item_llvm = self.ty(item_ty);
-        let step_arg_llvm = self.ty(&step_arg_ty);
+        let second_arg_llvm = self.ty(&second_arg_ty);
+        let step_ret_llvm = self.ty(&step_ret_ty);
         let pair_llvm = self.ty(&pair_ty);
         let sequence_llvm = self.ty(&sequence_ty);
         let next_result_llvm = self.ty(&next_result_ty);
-        // Box layout: { step closure, immutable env (borrowed per step), mutable state (moved per step) }.
-        let box_llvm = format!("{{ %tz.closure, {env_val_llvm}, {state_llvm} }}");
+        // Box layout: { step closure, immutable env, mutable state, remaining size hint }.
+        let box_llvm = format!("{{ %tz.closure, {env_val_llvm}, {state_llvm}, i64 }}");
+        let mode_tag = if in_place { "mut." } else { "" };
         let key = format!(
-            "{}.{}.{}",
+            "{mode_tag}{}.{}.{}",
             mangled_type(item_ty, self.module),
             mangled_type(env_val_ty, self.module),
             mangled_type(state_ty, self.module)
@@ -139,7 +226,7 @@ impl FunctionEmitter<'_, '_> {
         let clone_sym = format!("@tz.seq.clone.{key}");
         let drop_sym = format!("@tz.seq.drop.{key}");
 
-        // Clone helper: allocates a new box and clones step, immutable env, and remaining state.
+        // Clone helper: allocates a new box and clones step, immutable env, remaining state, and hint.
         let mut clone_em = FunctionEmitter::new(
             self.module,
             self.function,
@@ -180,6 +267,14 @@ impl FunctionEmitter<'_, '_> {
             "getelementptr inbounds {box_llvm}, ptr {allocation}, i32 0, i32 2"
         ));
         clone_em.instruction(format!("store {state_llvm} {c_state}, ptr {c_state_dst}"));
+        let c_hint_ptr = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 3"
+        ));
+        let c_hint = clone_em.value(format!("load i64, ptr {c_hint_ptr}"));
+        let c_hint_dst = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {allocation}, i32 0, i32 3"
+        ));
+        clone_em.instruction(format!("store i64 {c_hint}, ptr {c_hint_dst}"));
         clone_em.instruction(format!("ret ptr {allocation}"));
         extra_definitions.push_str(&clone_em.auxiliary(&format!("ptr {clone_sym}(ptr %env)")));
 
@@ -213,7 +308,7 @@ impl FunctionEmitter<'_, '_> {
         drop_em.instruction("ret void");
         extra_definitions.push_str(&drop_em.auxiliary(&format!("void {drop_sym}(ptr %env)")));
 
-        // Apply helper: borrows env in place, moves state into step, reuses %env on Some, frees on None.
+        // Apply helper: borrows env in place, updates state (in place or by move), reuses %env on Some, frees on None.
         let attributes = apply_attributes(self.globals);
         let section = macho_relocated_const_section(self.globals.wasm);
         let mut apply_em = FunctionEmitter::new(
@@ -237,17 +332,57 @@ impl FunctionEmitter<'_, '_> {
         let a_state_ptr = apply_em.value(format!(
             "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 2"
         ));
-        let a_state = apply_em.value(format!("load {state_llvm}, ptr {a_state_ptr}"));
-        let step_arg = apply_em.value(format!(
-            "insertvalue {step_arg_llvm} zeroinitializer, ptr {a_env_ptr}, 0"
+        let a_hint_ptr = apply_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 3"
         ));
-        let step_arg = apply_em.value(format!(
-            "insertvalue {step_arg_llvm} {step_arg}, {state_llvm} {a_state}, 1"
+        let second_arg = if in_place {
+            a_state_ptr.clone()
+        } else {
+            apply_em.value(format!("load {state_llvm}, ptr {a_state_ptr}"))
+        };
+        // Call 2-argument step closure directly via its whole-entry slot (field 3) when arity == 2.
+        let desc = apply_em.value(format!("extractvalue %tz.closure {a_step}, 0"));
+        let taken_slot = apply_em.value(format!(
+            "getelementptr inbounds %tz.closure.desc, ptr {desc}, i32 0, i32 4"
         ));
-        let maybe_pair = apply_em
-            .apply_value(&a_step, step_ty, Some((&step_arg_ty, &step_arg)), true)
+        let taken = apply_em.value(format!("load i32, ptr {taken_slot}"));
+        let is_whole = apply_em.value(format!("icmp eq i32 {taken}, 2"));
+        let call_direct = apply_em.label();
+        let call_curried = apply_em.label();
+        let call_done = apply_em.label();
+        apply_em.branch(&is_whole, &call_direct, &call_curried);
+
+        apply_em.begin(&call_direct);
+        let whole_slot = apply_em.value(format!(
+            "getelementptr inbounds %tz.closure.desc, ptr {desc}, i32 0, i32 3"
+        ));
+        let whole_fn = apply_em.value(format!("load ptr, ptr {whole_slot}"));
+        let step_env = apply_em.value(format!("extractvalue %tz.closure {a_step}, 1"));
+        let direct_out = apply_em.value(format!(
+            "call fastcc {step_ret_llvm} {whole_fn}(ptr {a_env_ptr}, {second_arg_llvm} {second_arg}, ptr {step_env}, i1 true)"
+        ));
+        let direct_end = apply_em.block.clone();
+        apply_em.jump(&call_done);
+
+        apply_em.begin(&call_curried);
+        let (partial, partial_ty) =
+            apply_em.apply_value(&a_step, step_ty, Some((&ref_env_ty, &a_env_ptr)), true);
+        let curried_out = apply_em
+            .apply_value(
+                &partial,
+                &partial_ty,
+                Some((&second_arg_ty, &second_arg)),
+                false,
+            )
             .0;
-        let tag = apply_em.tag_value(&maybe_pair_ty, &maybe_pair);
+        let curried_end = apply_em.block.clone();
+        apply_em.jump(&call_done);
+
+        apply_em.begin(&call_done);
+        let step_out = apply_em.value(format!(
+            "phi {step_ret_llvm} [ {direct_out}, %{direct_end} ], [ {curried_out}, %{curried_end} ]"
+        ));
+        let tag = apply_em.tag_value(&step_ret_ty, &step_out);
         let has_item = apply_em.value(format!("icmp eq i32 {tag}, 1"));
         let yield_lbl = apply_em.label();
         let done_lbl = apply_em.label();
@@ -255,12 +390,24 @@ impl FunctionEmitter<'_, '_> {
         apply_em.branch(&has_item, &yield_lbl, &done_lbl);
 
         apply_em.begin(&yield_lbl);
-        let pair = apply_em.payload_value(&maybe_pair_ty, &maybe_pair, &pair_ty);
-        let next_state = apply_em.value(format!("extractvalue {pair_llvm} {pair}, 0"));
-        let item = apply_em.value(format!("extractvalue {pair_llvm} {pair}, 1"));
-        apply_em.instruction(format!(
-            "store {state_llvm} {next_state}, ptr {a_state_ptr}"
+        let some_head = if in_place {
+            step_out.clone()
+        } else {
+            let pair = apply_em.payload_value(&step_ret_ty, &step_out, &pair_ty);
+            let item = apply_em.value(format!("extractvalue {pair_llvm} {pair}, 0"));
+            let next_state = apply_em.value(format!("extractvalue {pair_llvm} {pair}, 1"));
+            apply_em.instruction(format!(
+                "store {state_llvm} {next_state}, ptr {a_state_ptr}"
+            ));
+            apply_em.construct_value(head_ty, 1, Some((item, item_llvm)))
+        };
+        let cur_hint = apply_em.value(format!("load i64, ptr {a_hint_ptr}"));
+        let hint_pos = apply_em.value(format!("icmp sgt i64 {cur_hint}, 0"));
+        let dec_hint = apply_em.value(format!("sub i64 {cur_hint}, 1"));
+        let next_hint = apply_em.value(format!(
+            "select i1 {hint_pos}, i64 {dec_hint}, i64 {cur_hint}"
         ));
+        apply_em.instruction(format!("store i64 {next_hint}, ptr {a_hint_ptr}"));
         let none_head = apply_em.nullary_value(head_ty, "None");
         let same_closure = apply_em.value(format!(
             "insertvalue %tz.closure zeroinitializer, ptr {desc_sym}, 0"
@@ -281,7 +428,9 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue {sequence_llvm} {same_seq}, {} {some_step}, 1",
             apply_em.ty(step_field_ty)
         ));
-        let some_head = apply_em.construct_value(head_ty, 1, Some((item, item_llvm)));
+        let same_seq = apply_em.value(format!(
+            "insertvalue {sequence_llvm} {same_seq}, i64 {next_hint}, 2"
+        ));
         let y_res = apply_em.value(format!(
             "insertvalue {next_result_llvm} zeroinitializer, {sequence_llvm} {same_seq}, 0"
         ));
@@ -294,11 +443,15 @@ impl FunctionEmitter<'_, '_> {
         ));
         apply_em.jump(&exit_lbl);
 
-        // On None, %a_state was already consumed by step; drop %a_step and %a_env, then free %env.
+        // On None, drop step, env (and state when mutated in place), then free %env.
         apply_em.begin(&done_lbl);
         apply_em.drop_value(step_ty, &a_step);
         let a_env = apply_em.value(format!("load {env_val_llvm}, ptr {a_env_ptr}"));
         apply_em.drop_value(env_val_ty, &a_env);
+        if in_place {
+            let a_state = apply_em.value(format!("load {state_llvm}, ptr {a_state_ptr}"));
+            apply_em.drop_value(state_ty, &a_state);
+        }
         apply_em.instruction("call void @tz.free(ptr %env)");
         let e_none_head = apply_em.nullary_value(head_ty, "None");
         let e_none_step = apply_em.nullary_value(step_field_ty, "None");
@@ -310,6 +463,8 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue {sequence_llvm} {empty_seq}, {} {e_none_step}, 1",
             apply_em.ty(step_field_ty)
         ));
+        let empty_seq =
+            apply_em.value(format!("insertvalue {sequence_llvm} {empty_seq}, i64 0, 2"));
         let d_res = apply_em.value(format!(
             "insertvalue {next_result_llvm} zeroinitializer, {sequence_llvm} {empty_seq}, 0"
         ));
@@ -333,7 +488,7 @@ impl FunctionEmitter<'_, '_> {
             "{desc_sym} = internal unnamed_addr constant %tz.closure.desc {{ ptr {apply_sym}, ptr {clone_sym}, ptr {drop_sym}, ptr null, i32 0 }}{section}\n\n"
         ));
 
-        // Allocate state box once and wrap it in `Seq { head: None, step: Some { desc, env } }`.
+        // Allocate state box once and wrap it in `Seq { head: None, step: Some { desc, env }, hint }`.
         let env = self.value(format!(
             "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({box_llvm}, ptr null, i32 1) to i64))"
         ));
@@ -349,6 +504,10 @@ impl FunctionEmitter<'_, '_> {
             "getelementptr inbounds {box_llvm}, ptr {env}, i32 0, i32 2"
         ));
         self.instruction(format!("store {state_llvm} %arg2, ptr {state_ptr}"));
+        let hint_ptr = self.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {env}, i32 0, i32 3"
+        ));
+        self.instruction(format!("store i64 %arg3, ptr {hint_ptr}"));
         let closure = self.value(format!(
             "insertvalue %tz.closure zeroinitializer, ptr {desc_sym}, 0"
         ));
@@ -360,10 +519,11 @@ impl FunctionEmitter<'_, '_> {
             "insertvalue {sequence_llvm} zeroinitializer, {} {none_head}, 0",
             self.ty(head_ty)
         ));
-        self.value(format!(
+        let seq = self.value(format!(
             "insertvalue {sequence_llvm} {seq}, {} {some_step}, 1",
             self.ty(step_field_ty)
-        ))
+        ));
+        self.value(format!("insertvalue {sequence_llvm} {seq}, i64 %arg3, 2"))
     }
 
     pub(in crate::llvm) fn integer_builtin(

@@ -493,9 +493,12 @@ impl Builtin {
         Self::ListAppend,
         Self::ListConcat,
         Self::ListZipScan,
+        Self::ListStepCursor,
         Self::VecEmpty,
         Self::SeqNext,
+        Self::SeqNextMut,
         Self::SeqState,
+        Self::SeqStateMut,
         Self::SimdSplat,
         Self::SimdOfLanes2,
         Self::SimdOfLanes4,
@@ -1129,9 +1132,12 @@ impl Builtin {
             Self::ListAppend => "List.__append",
             Self::ListConcat => "List.__concat",
             Self::ListZipScan => "List.__zip_scan",
+            Self::ListStepCursor => "List.__step_cursor",
             Self::VecEmpty => "Vec.empty",
             Self::SeqNext => "Seq.next",
+            Self::SeqNextMut => "Seq.__next_mut",
             Self::SeqState => "Seq.__state",
+            Self::SeqStateMut => "Seq.__state_mut",
             Self::SimdSplat => "Simd.splat",
             Self::SimdOfLanes2 => "Simd.of_lanes2",
             Self::SimdOfLanes4 => "Simd.of_lanes4",
@@ -2253,6 +2259,23 @@ impl Builtin {
                     Vec::new(),
                 )
             }
+            Self::SeqNextMut => {
+                let sequence = BuiltinType::Std {
+                    module: "Seq",
+                    name: "Seq",
+                    args: vec![a()],
+                };
+                let option = BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                };
+                (
+                    vec![Reference(Box::new(sequence), true)],
+                    option,
+                    Vec::new(),
+                )
+            }
             Self::SeqState => {
                 let env = BuiltinType::Var("e");
                 let state = BuiltinType::Var("b");
@@ -2261,17 +2284,46 @@ impl Builtin {
                     name: "Seq",
                     args: vec![a()],
                 };
-                let step_arg = BuiltinType::Tuple(vec![
-                    Reference(Box::new(env.clone()), false),
-                    state.clone(),
-                ]);
                 let next = BuiltinType::Std {
                     module: "Maybe",
                     name: "Maybe",
-                    args: vec![BuiltinType::Tuple(vec![state.clone(), a()])],
+                    args: vec![BuiltinType::Tuple(vec![a(), state.clone()])],
                 };
-                let step = BuiltinType::Function(vec![step_arg], Box::new(next));
-                (vec![step, env, state], sequence, Vec::new())
+                let step = BuiltinType::Function(
+                    vec![Reference(Box::new(env.clone()), false), state.clone()],
+                    Box::new(next),
+                );
+                (
+                    vec![step, env, state, Concrete(Type::I64)],
+                    sequence,
+                    Vec::new(),
+                )
+            }
+            Self::SeqStateMut => {
+                let env = BuiltinType::Var("e");
+                let state = BuiltinType::Var("b");
+                let sequence = BuiltinType::Std {
+                    module: "Seq",
+                    name: "Seq",
+                    args: vec![a()],
+                };
+                let next = BuiltinType::Std {
+                    module: "Maybe",
+                    name: "Maybe",
+                    args: vec![a()],
+                };
+                let step = BuiltinType::Function(
+                    vec![
+                        Reference(Box::new(env.clone()), false),
+                        Reference(Box::new(state.clone()), true),
+                    ],
+                    Box::new(next),
+                );
+                (
+                    vec![step, env, state, Concrete(Type::I64)],
+                    sequence,
+                    Vec::new(),
+                )
             }
             vec_builtin_pat!() | Self::WasmHeapFits => {
                 let vector = || BuiltinType::Vec(Box::new(a()));
@@ -2431,7 +2483,8 @@ impl Builtin {
             | Self::ListSkipCopy
             | Self::ListAppend
             | Self::ListConcat
-            | Self::ListZipScan => {
+            | Self::ListZipScan
+            | Self::ListStepCursor => {
                 let list = || BuiltinType::List(Box::new(a()));
                 let array = || Array(Box::new(a()));
                 let borrowed = || Reference(Box::new(a()), false);
@@ -2513,6 +2566,23 @@ impl Builtin {
                         (vec![BuiltinType::Vec(Box::new(a()))], list(), Vec::new())
                     }
                     Self::ListRevScan => (vec![read_list()], read_list(), Vec::new()),
+                    Self::ListStepCursor => {
+                        let cursor = BuiltinType::Tuple(vec![
+                            Concrete(Type::I64),
+                            Concrete(Type::I64),
+                            Concrete(Type::I64),
+                        ]);
+                        let option_ref = BuiltinType::Std {
+                            module: "Maybe",
+                            name: "Maybe",
+                            args: vec![borrowed()],
+                        };
+                        (
+                            vec![Reference(Box::new(cursor), true), read_list()],
+                            option_ref,
+                            Vec::new(),
+                        )
+                    }
                     Self::ListSkipCopy => (vec![Concrete(Type::I64), read_list()], list(), copy),
                     Self::ListAppend => (vec![read_list(), read_list()], list(), copy),
                     Self::ListConcat => (

@@ -1186,7 +1186,10 @@ fn uses_seq_state(module: &CheckedModule) -> bool {
         if matches!(
             &expr.kind,
             E::Function(crate::check::FunctionRef::Builtin(instance))
-                if instance.builtin == crate::check::Builtin::SeqState
+                if matches!(
+                    instance.builtin,
+                    crate::check::Builtin::SeqState | crate::check::Builtin::SeqStateMut
+                )
         ) {
             return true;
         }
@@ -1276,7 +1279,9 @@ pub(in crate::ownership) fn store_candidates(
     let callback_builtin = |builtin: crate::check::Builtin| {
         matches!(
             builtin,
-            crate::check::Builtin::OwnedCall | crate::check::Builtin::SeqNext
+            crate::check::Builtin::OwnedCall
+                | crate::check::Builtin::SeqNext
+                | crate::check::Builtin::SeqNextMut
         ) || builtin
             .scheme()
             .parameters

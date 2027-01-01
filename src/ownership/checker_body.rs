@@ -8599,7 +8599,10 @@ impl<'a, 'run> Checker<'a, 'run> {
         // narrows the rule by the step function's type, `may_be_sink` and `may_own_sink`). In a
         // body whose parameter is the sequence, what it stores where the parameter reaches is a
         // store fact of the body (`store_external`), which a caller applies to its argument.
-        if builtin == crate::check::Builtin::SeqNext {
+        if matches!(
+            builtin,
+            crate::check::Builtin::SeqNext | crate::check::Builtin::SeqNextMut
+        ) {
             let sequence = Arg::of(Some(&arguments[0]), value(self, 0));
             self.apply_opaque(Some(&sequence), &[], span, false, None);
             return;
@@ -12341,7 +12344,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                     // C23: `Vec.__pop_mut` (and its direct wrapper `Vec.pop_mut`) moves an owned
                     // element out of the vector without dropping anything, returning only the loans
                     // stored in the vector's contents rather than borrowing the vector.
-                    None if index == 0 && self.is_vec_pop_mut(callee) => {
+                    None if index == 0
+                        && (self.is_vec_pop_mut(callee)
+                            || self.builtin_called(callee)
+                                == Some(crate::check::Builtin::SeqNextMut)) =>
+                    {
                         let popped = self.pop_contents_value(&value);
                         non_direct_added = true;
                         current.non_direct_share = true;

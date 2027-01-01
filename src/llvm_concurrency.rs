@@ -1190,14 +1190,14 @@ impl<'a> GraphBuilder<'a> {
                     }
                 }
             }
-            if builtin == Builtin::SeqNext {
+            if matches!(builtin, Builtin::SeqNext | Builtin::SeqNextMut) {
                 for param in &parameters.types {
                     let mut seq_keys = BTreeSet::new();
                     self.collect_seq_callable_keys(param, &mut seq_keys);
                     self.indirect_calls[node].extend(seq_keys);
                 }
             }
-            if builtin == Builtin::SeqState {
+            if matches!(builtin, Builtin::SeqState | Builtin::SeqStateMut) {
                 self.escape_sequence_state(builtin_ty);
             }
         }
@@ -1214,7 +1214,7 @@ impl<'a> GraphBuilder<'a> {
         let Some(step_ty) = parameters.types.first() else {
             return;
         };
-        let sequence_ty = builtin_ty.after_arguments(3);
+        let sequence_ty = builtin_ty.after_arguments(4);
         let Type::Record(seq_id, seq_args) = &sequence_ty else {
             return;
         };
@@ -1475,7 +1475,7 @@ impl<'a> GraphBuilder<'a> {
                             self.visit_expr(caller, arg, local_known, escaping_result);
                         }
                     }
-                    Builtin::SeqState => {
+                    Builtin::SeqState | Builtin::SeqStateMut => {
                         self.escape_sequence_state(&unwrapped.ty);
                         for &arg in args {
                             self.visit_expr(caller, arg, local_known, true);
@@ -1486,7 +1486,7 @@ impl<'a> GraphBuilder<'a> {
                             self.visit_expr(caller, arg, local_known, true);
                         }
                     }
-                    Builtin::SeqNext => {
+                    Builtin::SeqNext | Builtin::SeqNextMut => {
                         for &arg in args {
                             let mut seq_keys = BTreeSet::new();
                             self.collect_seq_callable_keys(&arg.ty, &mut seq_keys);

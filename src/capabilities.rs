@@ -545,10 +545,13 @@ pub fn primitive(name: &str, file: &str) -> Option<Capability> {
 }
 
 /// The private builtins that touch only the CPU and memory (appendix A.2 and the ones added since).
-pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 131] = [
+pub const PRIVATE_WITHOUT_CAPABILITY: [&str; 134] = [
     "Net.__classify",
-    // PR71 Phase 4: state-machine Seq box holds only caller-supplied closures, env, and state in memory.
+    // PR71 Phase 4 / PS20: state-machine Seq boxes and list chunk cursors touch only memory.
     "Seq.__state",
+    "Seq.__state_mut",
+    "Seq.__next_mut",
+    "List.__step_cursor",
     "Vec.__push_within",
     // M12: the drop of a surface releases what `Gpu.surface` (capability `gpu`) made, and nothing else.
     "Gpu.__surface_release",

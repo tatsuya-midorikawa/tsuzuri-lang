@@ -2447,6 +2447,120 @@ impl FunctionEmitter<'_, '_> {
             ),
             Builtin::ListOfVecMove => self.list_of_vec_move(element, "%arg0"),
             Builtin::ListRevScan | Builtin::ListZipScan => "%arg0".to_owned(),
+            Builtin::ListStepCursor => {
+                let option_ty = signature.after_arguments(2);
+                let option_llvm = self.ty(&option_ty);
+                let result_slot = self.slot(&option_ty);
+                let cursor_llvm = "{ i64, i64, i64 }";
+                let chunk_ptr_field = self.value(format!(
+                    "getelementptr inbounds {cursor_llvm}, ptr %arg0, i32 0, i32 0"
+                ));
+                let slot_field = self.value(format!(
+                    "getelementptr inbounds {cursor_llvm}, ptr %arg0, i32 0, i32 1"
+                ));
+                let end_field = self.value(format!(
+                    "getelementptr inbounds {cursor_llvm}, ptr %arg0, i32 0, i32 2"
+                ));
+                let cur_slot = self.value(format!("load i64, ptr {slot_field}"));
+                let cur_end = self.value(format!("load i64, ptr {end_field}"));
+                let has_in_chunk = self.value(format!("icmp slt i64 {cur_slot}, {cur_end}"));
+                let fast_hit = self.label();
+                let advance_chunk = self.label();
+                let check_head = self.label();
+                let head_case = self.label();
+                let head_non_empty = self.label();
+                let next_chunk_case = self.label();
+                let next_chunk_valid = self.label();
+                let done_none = self.label();
+                let finish = self.label();
+                self.branch(&has_in_chunk, &fast_hit, &advance_chunk);
+
+                // Fast path: advance within the current contiguous chunk.
+                self.begin(&fast_hit);
+                let cur_chunk_int = self.value(format!("load i64, ptr {chunk_ptr_field}"));
+                let cur_chunk = self.value(format!("inttoptr i64 {cur_chunk_int} to ptr"));
+                let elem_ptr = self.list_slot(element, &cur_chunk, &cur_slot);
+                let next_slot = self.value(format!("add i64 {cur_slot}, 1"));
+                self.instruction(format!("store i64 {next_slot}, ptr {slot_field}"));
+                let some_fast =
+                    self.construct_value(&option_ty, 1, Some((elem_ptr, "ptr".to_owned())));
+                self.instruction(format!(
+                    "store {option_llvm} {some_fast}, ptr {result_slot}"
+                ));
+                self.jump(&finish);
+
+                // Cold path: start at head chunk (0), move to chunk->next, or finish (-1).
+                self.begin(&advance_chunk);
+                let chunk_state = self.value(format!("load i64, ptr {chunk_ptr_field}"));
+                let is_done = self.value(format!("icmp eq i64 {chunk_state}, -1"));
+                self.branch(&is_done, &done_none, &check_head);
+
+                self.begin(&check_head);
+                let is_head = self.value(format!("icmp eq i64 {chunk_state}, 0"));
+                self.branch(&is_head, &head_case, &next_chunk_case);
+
+                self.begin(&head_case);
+                let list = self.value("load %tz.list, ptr %arg1");
+                let head_ptr = self.value(format!("extractvalue %tz.list {list}, 0"));
+                let length = self.value(format!("extractvalue %tz.list {list}, 1"));
+                let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                self.branch(&empty, &done_none, &head_non_empty);
+
+                self.begin(&head_non_empty);
+                let h_rest_ptr =
+                    self.value(format!("getelementptr inbounds i8, ptr {head_ptr}, i64 8"));
+                let h_rest = self.value(format!("load i64, ptr {h_rest_ptr}"));
+                let h_cap_ptr =
+                    self.value(format!("getelementptr inbounds i8, ptr {head_ptr}, i64 16"));
+                let h_cap = self.value(format!("load i64, ptr {h_cap_ptr}"));
+                let live = self.value(format!("sub i64 {length}, {h_rest}"));
+                let first = self.value(format!("sub i64 {h_cap}, {live}"));
+                let head_int = self.value(format!("ptrtoint ptr {head_ptr} to i64"));
+                let first_next = self.value(format!("add i64 {first}, 1"));
+                self.instruction(format!("store i64 {head_int}, ptr {chunk_ptr_field}"));
+                self.instruction(format!("store i64 {first_next}, ptr {slot_field}"));
+                self.instruction(format!("store i64 {h_cap}, ptr {end_field}"));
+                let h_elem = self.list_slot(element, &head_ptr, &first);
+                let some_head =
+                    self.construct_value(&option_ty, 1, Some((h_elem, "ptr".to_owned())));
+                self.instruction(format!(
+                    "store {option_llvm} {some_head}, ptr {result_slot}"
+                ));
+                self.jump(&finish);
+
+                self.begin(&next_chunk_case);
+                let prev_chunk = self.value(format!("inttoptr i64 {chunk_state} to ptr"));
+                let next_ptr = self.value(format!("load ptr, ptr {prev_chunk}"));
+                let next_null = self.value(format!("icmp eq ptr {next_ptr}, null"));
+                self.branch(&next_null, &done_none, &next_chunk_valid);
+
+                self.begin(&next_chunk_valid);
+                let n_cap_ptr =
+                    self.value(format!("getelementptr inbounds i8, ptr {next_ptr}, i64 16"));
+                let n_cap = self.value(format!("load i64, ptr {n_cap_ptr}"));
+                let next_int = self.value(format!("ptrtoint ptr {next_ptr} to i64"));
+                self.instruction(format!("store i64 {next_int}, ptr {chunk_ptr_field}"));
+                self.instruction(format!("store i64 1, ptr {slot_field}"));
+                self.instruction(format!("store i64 {n_cap}, ptr {end_field}"));
+                let n_elem = self.list_slot(element, &next_ptr, "0");
+                let some_next =
+                    self.construct_value(&option_ty, 1, Some((n_elem, "ptr".to_owned())));
+                self.instruction(format!(
+                    "store {option_llvm} {some_next}, ptr {result_slot}"
+                ));
+                self.jump(&finish);
+
+                self.begin(&done_none);
+                self.instruction(format!("store i64 -1, ptr {chunk_ptr_field}"));
+                self.instruction(format!("store i64 0, ptr {slot_field}"));
+                self.instruction(format!("store i64 0, ptr {end_field}"));
+                let none_val = self.nullary_value(&option_ty, "None");
+                self.instruction(format!("store {option_llvm} {none_val}, ptr {result_slot}"));
+                self.jump(&finish);
+
+                self.begin(&finish);
+                self.value(format!("load {option_llvm}, ptr {result_slot}"))
+            }
             Builtin::ListSkipCopy => {
                 let list = self.value("load %tz.list, ptr %arg1");
                 let head = self.value(format!("extractvalue %tz.list {list}, 0"));

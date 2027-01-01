@@ -691,6 +691,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && self.options.effort != Effort::Size
                 && !retry_state.budget_exhausted
             {
+                retried = self.run_seq_devirt_fixpoint(retried, &mut retry_state);
                 retried = self.optimize_state_machine_loops(retried, &mut retry_state);
             }
             if retry_state.changed {
@@ -701,6 +702,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         if !self.options.coverage && self.options.effort != Effort::Size && !state.budget_exhausted
         {
+            body = self.run_seq_devirt_fixpoint(body, &mut state);
             body = self.optimize_state_machine_loops(body, &mut state);
         }
         if state.changed {
@@ -2094,7 +2096,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     saved_pure_agg.push((local.id, existed));
                 }
             }
-            if is_known_record_expr(&rewritten_init, &state.env_records) {
+            if is_known_record_expr(&rewritten_init, &state.env_records, self.module) {
                 let existed = !state.env_records.insert(local.id);
                 saved_records.push((local.id, existed));
             }
@@ -5128,12 +5130,26 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             return state.can_add_nodes(self.func_nodes(func_id));
         }
 
+        // PS20 (FP-G01): std Seq producers (`Array.to_seq`, `List.to_seq`, `Seq.take`,
+        // `Seq.of_iter`) construct a `Seq` via `Seq.__state` / `Seq.__state_mut`; inlining them
+        // exposes non-escaping pipelines to `devirtualize_seq_pipelines`.
+        let trigger_seq_producer = !self.options.coverage
+            && self.options.effort != Effort::Size
+            && func.origin.module == ModuleOrigin::Std
+            && matches!(func.signature.result, Type::Record(..))
+            && expr_constructs_seq_state(&func.body, self.module)
+            && self.can_inline_function(func_id, 64);
+        if trigger_seq_producer {
+            return state.can_add_nodes(self.func_nodes(func_id));
+        }
+
         let has_known_record_arg =
             func.parameters[known.bound.len()..]
                 .iter()
                 .zip(args)
                 .any(|(p, a)| {
-                    is_record_or_mut_ref(&p.ty) && is_known_record_expr(a, &state.env_records)
+                    is_record_or_mut_ref(&p.ty)
+                        && is_known_record_expr(a, &state.env_records, self.module)
                 });
         let trigger_record_state_loop = !self.options.coverage
             && self.options.effort != Effort::Size
@@ -5620,8 +5636,8 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 return None;
             }
             let mut arg = arg;
-            let record_arg =
-                is_record_or_mut_ref(&param.ty) && is_known_record_expr(&arg, &state.env_records);
+            let record_arg = is_record_or_mut_ref(&param.ty)
+                && is_known_record_expr(&arg, &state.env_records, self.module);
             if !param.mutable && is_record_or_tuple_or_ref(&param.ty) {
                 let types = self.types();
                 while let TypedExprKind::Block {
@@ -6845,9 +6861,16 @@ fn is_record_or_mut_ref(ty: &Type) -> bool {
     }
 }
 
-fn is_known_record_expr(expr: &TypedExpr, env_records: &BTreeSet<usize>) -> bool {
+fn is_known_record_expr(
+    expr: &TypedExpr,
+    env_records: &BTreeSet<usize>,
+    module: &CheckedModule,
+) -> bool {
     let mut cur = unwrap_empty_block(expr);
     loop {
+        if seq_state_call_kind(cur, module).is_some() {
+            return true;
+        }
         match &cur.kind {
             TypedExprKind::Record(_) => return true,
             TypedExprKind::Local(id) => return env_records.contains(id),
@@ -6858,6 +6881,14 @@ fn is_known_record_expr(expr: &TypedExpr, env_records: &BTreeSet<usize>) -> bool
             _ => return false,
         }
     }
+}
+
+fn expr_constructs_seq_state(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    let mut tail = unwrap_empty_block(expr);
+    while let TypedExprKind::Block { result, .. } = &tail.kind {
+        tail = unwrap_empty_block(result);
+    }
+    seq_state_call_kind(tail, module).is_some()
 }
 
 fn expr_constructs_plain_record(expr: &TypedExpr) -> bool {
@@ -10873,6 +10904,1283 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         changed
     }
+
+    /// PS20 (FP-G01): statically devirtualizes non-escaping `Seq.__state` / `Seq.__state_mut`
+    /// pipelines into stack-allocated state variables with direct step calls, eliminating heap
+    /// Runs `devirtualize_seq_pipelines` and `rewrite` in a bounded fixpoint loop so multi-stage
+    /// `Seq` pipelines (4+ stages) collapse within a single simplification round without adding
+    /// passes to functions that contain no `Seq` pipelines.
+    fn run_seq_devirt_fixpoint(&mut self, mut body: TypedExpr, state: &mut FnState) -> TypedExpr {
+        const MAX_SEQ_DEVIRT_PASSES: usize = 8;
+        for _ in 0..MAX_SEQ_DEVIRT_PASSES {
+            let prev_changed = state.changed;
+            state.changed = false;
+            body = self.devirtualize_seq_pipelines(body, state);
+            if !state.changed {
+                state.changed = prev_changed;
+                break;
+            }
+            state.changed = true;
+            if state.budget_exhausted {
+                break;
+            }
+            let remaining = state.max_added_nodes.saturating_sub(state.added_nodes);
+            let mut sub = FnState::new(state.mutated.clone(), remaining, true);
+            body = self.rewrite(body, &mut sub);
+            state.added_nodes = state.added_nodes.saturating_add(sub.added_nodes);
+            state.budget_exhausted |= sub.budget_exhausted;
+        }
+        body
+    }
+
+    /// Rewrites non-escaping `Seq.__state_mut` / `Seq.__state` (Copy state) pipelines into stack
+    /// variables with direct step calls, eliminating heap boxes and indirect closure dispatch.
+    fn devirtualize_seq_pipelines(
+        &mut self,
+        mut expr: TypedExpr,
+        state: &mut FnState,
+    ) -> TypedExpr {
+        self.devirtualize_seq_in_place(&mut expr, state);
+        expr
+    }
+
+    fn devirtualize_seq_in_place(&mut self, expr: &mut TypedExpr, state: &mut FnState) {
+        if let TypedExprKind::Block { bindings, result } = &mut expr.kind {
+            let taken = std::mem::take(bindings);
+            let mut flat: Vec<(Local, TypedExpr)> = Vec::with_capacity(taken.len());
+            for (local, mut init) in taken {
+                self.devirtualize_seq_in_place(&mut init, state);
+                self.push_flattened_seq_binding(&mut flat, local, init, state);
+            }
+            self.devirtualize_seq_in_place(result, state);
+            // Flatten a tail `Block` result into the enclosing `Block` when `flat` contains
+            // `Seq` producers or the tail block produces a `Seq`. Evaluation order and LIFO drop
+            // order are identical for `{ a; { b; r } }` and `{ a; b; r }`.
+            if flat
+                .iter()
+                .any(|(_, e)| seq_state_call_kind(e, self.module).is_some())
+                || (matches!(result.kind, TypedExprKind::Block { .. })
+                    && block_tail_is_seq_state(result, self.module))
+            {
+                while let TypedExprKind::Block { .. } = &result.kind {
+                    let r_span = result.span;
+                    let TypedExprKind::Block {
+                        bindings: tail_bindings,
+                        result: tail_result,
+                    } = std::mem::replace(
+                        result.as_mut(),
+                        TypedExpr {
+                            kind: TypedExprKind::Unit,
+                            ty: Type::Unit,
+                            span: r_span,
+                        },
+                    )
+                    .kind
+                    else {
+                        unreachable!();
+                    };
+                    for (local, init) in tail_bindings {
+                        self.push_flattened_seq_binding(&mut flat, local, init, state);
+                    }
+                    **result = *tail_result;
+                    state.changed = true;
+                }
+            }
+            self.sink_seq_producers_into_consumer_blocks(&mut flat, result, state);
+            self.merge_seq_aliases(&mut flat, result, state);
+            self.scalar_replace_plain_records(&mut flat, result, state);
+            self.devirtualize_seq_bindings(&mut flat, result, state);
+            *bindings = flat;
+            return;
+        }
+        visit_expr_children_mut(expr, &mut |child| {
+            self.devirtualize_seq_in_place(child, state);
+        });
+    }
+
+    /// Sinks `Seq` producer bindings (and their pure hint/setup bindings) into a following
+    /// consumer statement `Block` (such as a `for v in seq do ...` loop) when the `Seq` is only
+    /// used inside that block and intervening bindings are pure. This preserves the exact drop
+    /// point (end of the consumer block) while making the producer and loop siblings.
+    fn sink_seq_producers_into_consumer_blocks(
+        &mut self,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+        result: &TypedExpr,
+        state: &mut FnState,
+    ) {
+        let mut j = 0;
+        while j < bindings.len() {
+            if !matches!(bindings[j].1.kind, TypedExprKind::Block { .. }) {
+                j += 1;
+                continue;
+            }
+            let mut sunk_any = false;
+            let mut k = j;
+            while k > 0 {
+                k -= 1;
+                let (ref cand_local, ref cand_init) = bindings[k];
+                if cand_local.mutable {
+                    continue;
+                }
+                let is_sinkable = seq_state_call_kind(cand_init, self.module).is_some()
+                    || is_pure_seq_setup_expr(cand_init, state);
+                if !is_sinkable {
+                    continue;
+                }
+                let cand_id = cand_local.id;
+                let used_in_target = expr_mentions_local(&bindings[j].1, cand_id);
+                if !used_in_target {
+                    continue;
+                }
+                let used_elsewhere = bindings[k + 1..j]
+                    .iter()
+                    .any(|(_, e)| expr_mentions_local(e, cand_id))
+                    || bindings[j + 1..]
+                        .iter()
+                        .any(|(_, e)| expr_mentions_local(e, cand_id))
+                    || expr_mentions_local(result, cand_id);
+                if used_elsewhere {
+                    continue;
+                }
+                // Every intervening binding between `k` and `j` must be pure and drop-free so
+                // moving `k` past it cannot reorder effects or drops.
+                let types = self.module.types();
+                let intervening_safe = bindings[k + 1..j].iter().all(|(l, e)| {
+                    !l.ty.drop_runs_code(&types) && self.is_pure_binding_init(e, state)
+                });
+                if !intervening_safe {
+                    continue;
+                }
+                let item = bindings.remove(k);
+                j -= 1;
+                let TypedExprKind::Block {
+                    bindings: inner_bs, ..
+                } = &mut bindings[j].1.kind
+                else {
+                    unreachable!();
+                };
+                inner_bs.insert(0, item);
+                state.changed = true;
+                sunk_any = true;
+            }
+            if sunk_any {
+                self.devirtualize_seq_in_place(&mut bindings[j].1, state);
+            }
+            j += 1;
+        }
+    }
+
+    fn push_flattened_seq_binding(
+        &self,
+        out: &mut Vec<(Local, TypedExpr)>,
+        local: Local,
+        init: TypedExpr,
+        state: &mut FnState,
+    ) {
+        let types = self.types();
+        if let TypedExprKind::Block { bindings, result } = init.kind {
+            let is_seq_tail = seq_state_call_kind(&result, self.module).is_some()
+                || matches!(result.kind, TypedExprKind::Record(_));
+            if is_seq_tail && !bindings.is_empty() {
+                let safe = bindings.iter().enumerate().all(|(idx, (b_local, b_init))| {
+                    if !b_local.ty.needs_drop(&types) {
+                        return true;
+                    }
+                    let used_later = bindings[idx + 1..]
+                        .iter()
+                        .any(|(_, e)| expr_mentions_local(e, b_local.id))
+                        || expr_mentions_local(&result, b_local.id);
+                    used_later
+                        && !b_local.mutable
+                        && (seq_state_call_kind(b_init, self.module).is_some()
+                            || matches!(
+                                b_init.kind,
+                                TypedExprKind::Closure(..)
+                                    | TypedExprKind::Function(_)
+                                    | TypedExprKind::Record(_)
+                            ))
+                });
+                if safe {
+                    state.changed = true;
+                    for (b_local, b_init) in bindings {
+                        self.push_flattened_seq_binding(out, b_local, b_init, state);
+                    }
+                    out.push((local, *result));
+                    return;
+                }
+            }
+            out.push((
+                local,
+                TypedExpr {
+                    kind: TypedExprKind::Block { bindings, result },
+                    ty: init.ty,
+                    span: init.span,
+                },
+            ));
+            return;
+        }
+        out.push((local, init));
+    }
+
+    /// Merges single-move `Seq` aliases (`let s = Seq.__state[_mut](...); ... s.hint ...; let mut cur = s`)
+    /// so `s` is used directly by the consuming loop without losing `.hint` reads.
+    fn merge_seq_aliases(
+        &mut self,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+        result: &mut TypedExpr,
+        state: &mut FnState,
+    ) {
+        let mut i = 0;
+        while i < bindings.len() {
+            if seq_state_call_kind(&bindings[i].1, self.module).is_none() {
+                i += 1;
+                continue;
+            }
+            let s_id = bindings[i].0.id;
+            let mut move_pos: Option<usize> = None;
+            let mut ok = true;
+            let mut has_hint_read = false;
+            for (j, (_, init)) in bindings.iter().enumerate().skip(i + 1) {
+                if matches!(init.kind, TypedExprKind::Local(id) if id == s_id) {
+                    if move_pos.is_some() {
+                        ok = false;
+                        break;
+                    }
+                    move_pos = Some(j);
+                } else if move_pos.is_none() {
+                    if expr_mentions_local(init, s_id) {
+                        if !only_field_reads_of_local(init, s_id, 2) {
+                            ok = false;
+                            break;
+                        }
+                        has_hint_read = true;
+                    }
+                } else if expr_mentions_local(init, s_id) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && expr_mentions_local(result, s_id) {
+                ok = false;
+            }
+            let Some(j) = move_pos.filter(|_| ok) else {
+                i += 1;
+                continue;
+            };
+            let dst_local = bindings[j].0.clone();
+            let dst_id = dst_local.id;
+            if dst_local.mutable {
+                bindings[i].0.mutable = true;
+                state.mutated.insert(s_id);
+            }
+            if has_hint_read {
+                let TypedExprKind::Call(_, args) =
+                    &mut unwrap_empty_block_mut(&mut bindings[i].1).kind
+                else {
+                    unreachable!();
+                };
+                if !is_pure_seq_setup_expr(&args[3], state) {
+                    i += 1;
+                    continue;
+                }
+                let hint_span = args[3].span;
+                let hint_id = self.fresh_local_id();
+                let hint_local = Local {
+                    id: hint_id,
+                    name: format!("$seq_hint_{hint_id}"),
+                    ty: Type::I64,
+                    mutable: false,
+                    span: hint_span,
+                    provenance: Provenance::Generated,
+                };
+                let hint_ref = TypedExpr {
+                    kind: TypedExprKind::Local(hint_id),
+                    ty: Type::I64,
+                    span: hint_span,
+                };
+                let orig_hint = std::mem::replace(&mut args[3], hint_ref);
+                for (_, init) in &mut bindings[i + 1..j] {
+                    replace_local_field_with_local(init, s_id, 2, hint_id);
+                }
+                bindings.insert(i, (hint_local, orig_hint));
+                let s_new_pos = i + 1;
+                let j_new = j + 1;
+                bindings.remove(j_new);
+                for (_, init) in &mut bindings[j_new..] {
+                    rename_local_in_expr(init, dst_id, s_id);
+                }
+                rename_local_in_expr(result, dst_id, s_id);
+                state.changed = true;
+                i = s_new_pos;
+                continue;
+            }
+            bindings.remove(j);
+            for (_, init) in &mut bindings[j..] {
+                rename_local_in_expr(init, dst_id, s_id);
+            }
+            rename_local_in_expr(result, dst_id, s_id);
+            state.changed = true;
+        }
+    }
+
+    /// Scalar-replaces non-escaping plain records (such as `Seq.TakeState`) whose fields are only
+    /// accessed individually, exposing nested `Seq` fields for devirtualization.
+    fn scalar_replace_plain_records(
+        &mut self,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+        result: &mut TypedExpr,
+        state: &mut FnState,
+    ) {
+        let mut seq_locals: BTreeSet<usize> = BTreeSet::new();
+        let mut i = 0;
+        while i < bindings.len() {
+            if seq_state_call_kind(&bindings[i].1, self.module).is_some() {
+                seq_locals.insert(bindings[i].0.id);
+                i += 1;
+                continue;
+            }
+            let rec_id = bindings[i].0.id;
+            let rec_mut = bindings[i].0.mutable;
+            let rec_ty = bindings[i].0.ty.clone();
+            let eligible = {
+                let types = self.module.types();
+                !rec_ty.has_user_drop(&types)
+                    && matches!(
+                        &bindings[i].1.kind,
+                        TypedExprKind::Record(fields)
+                            if !fields.is_empty()
+                                && fields.len() <= 4
+                                && fields.iter().filter(|(_, e)| e.ty.needs_drop(&types)).count() <= 1
+                                && fields.iter().any(|(_, e)| {
+                                    matches!(e.kind, TypedExprKind::Local(id) if seq_locals.contains(&id))
+                                        || seq_state_call_kind(e, self.module).is_some()
+                                })
+                    )
+                    && bindings[i + 1..]
+                        .iter()
+                        .all(|(_, e)| only_any_field_access_of_local(e, rec_id))
+                    && only_any_field_access_of_local(result, rec_id)
+            };
+            if !eligible {
+                i += 1;
+                continue;
+            }
+            let (_, init) = bindings.remove(i);
+            let TypedExprKind::Record(fields) = init.kind else {
+                unreachable!();
+            };
+            let mut field_locals: BTreeMap<usize, usize> = BTreeMap::new();
+            let mut inserted = Vec::with_capacity(fields.len());
+            for (field_idx, field_expr) in fields {
+                let fid = self.fresh_local_id();
+                field_locals.insert(field_idx, fid);
+                if rec_mut {
+                    state.mutated.insert(fid);
+                }
+                let flocal = Local {
+                    id: fid,
+                    name: format!("$srf_{fid}"),
+                    ty: field_expr.ty.clone(),
+                    mutable: rec_mut,
+                    span: field_expr.span,
+                    provenance: Provenance::Generated,
+                };
+                inserted.push((flocal, field_expr));
+            }
+            for (_, e) in &mut bindings[i..] {
+                replace_record_fields_with_locals(e, rec_id, &field_locals);
+            }
+            replace_record_fields_with_locals(result, rec_id, &field_locals);
+            let count = inserted.len();
+            for (offset, item) in inserted.into_iter().enumerate() {
+                bindings.insert(i + offset, item);
+            }
+            state.changed = true;
+            i += count;
+        }
+    }
+
+    /// Rewrites non-escaping `Seq.__state_mut` / `Seq.__state` (Copy state) locals into stack
+    /// variables with direct step calls.
+    fn devirtualize_seq_bindings(
+        &mut self,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+        result: &mut TypedExpr,
+        state: &mut FnState,
+    ) {
+        let mut i = 0;
+        while i < bindings.len() {
+            let Some(in_place) = seq_state_call_kind(&bindings[i].1, self.module) else {
+                i += 1;
+                continue;
+            };
+            let s_id = bindings[i].0.id;
+            let state_is_copy = {
+                let types = self.module.types();
+                match &unwrap_empty_block(&bindings[i].1).kind {
+                    TypedExprKind::Call(_, args) if args.len() == 4 => args[2].ty.is_copy(&types),
+                    _ => false,
+                }
+            };
+            if !in_place && !state_is_copy {
+                i += 1;
+                continue;
+            }
+            let mut usage = SeqUsage::default();
+            for (_, init) in &bindings[i + 1..] {
+                check_seq_uses(init, s_id, self.module, &mut usage);
+            }
+            check_seq_uses(result, s_id, self.module, &mut usage);
+            if usage.escaped || usage.step_calls == 0 || usage.hint_after_step {
+                i += 1;
+                continue;
+            }
+            let (_, mut init) = bindings.remove(i);
+            let span = init.span;
+            while let TypedExprKind::Block {
+                bindings: inner_bs,
+                result: inner_res,
+            } = init.kind
+            {
+                if inner_bs.is_empty() {
+                    init = *inner_res;
+                } else {
+                    init = TypedExpr {
+                        kind: TypedExprKind::Block {
+                            bindings: inner_bs,
+                            result: inner_res,
+                        },
+                        ty: init.ty,
+                        span: init.span,
+                    };
+                    break;
+                }
+            }
+            let TypedExprKind::Call(_, mut args) = init.kind else {
+                unreachable!();
+            };
+            let hint_expr = args.pop().unwrap();
+            let st_expr = args.pop().unwrap();
+            let env_expr = args.pop().unwrap();
+            let step_expr = args.pop().unwrap();
+
+            let step_id = self.fresh_local_id();
+            let env_id = self.fresh_local_id();
+            let st_id = self.fresh_local_id();
+            let hint_id = self.fresh_local_id();
+
+            let step_ty = step_expr.ty.clone();
+            let env_ty = env_expr.ty.clone();
+            let st_ty = st_expr.ty.clone();
+
+            let step_local = Local {
+                id: step_id,
+                name: format!("$seq_step_{step_id}"),
+                ty: step_ty.clone(),
+                mutable: false,
+                span: step_expr.span,
+                provenance: Provenance::Generated,
+            };
+            let env_local = Local {
+                id: env_id,
+                name: format!("$seq_env_{env_id}"),
+                ty: env_ty.clone(),
+                mutable: false,
+                span: env_expr.span,
+                provenance: Provenance::Generated,
+            };
+            let st_local = Local {
+                id: st_id,
+                name: format!("$seq_st_{st_id}"),
+                ty: st_ty.clone(),
+                mutable: true,
+                span: st_expr.span,
+                provenance: Provenance::Generated,
+            };
+            let hint_local = Local {
+                id: hint_id,
+                name: format!("$seq_hint_{hint_id}"),
+                ty: Type::I64,
+                mutable: false,
+                span: hint_expr.span,
+                provenance: Provenance::Generated,
+            };
+
+            let spec = SeqDevirtSpec {
+                s_id,
+                in_place,
+                step_id,
+                step_ty,
+                env_id,
+                env_ty,
+                st_id,
+                st_ty,
+                hint_id,
+                span,
+            };
+            for (_, e) in &mut bindings[i..] {
+                self.rewrite_devirt_seq_expr(e, &spec);
+            }
+            self.rewrite_devirt_seq_expr(result, &spec);
+
+            bindings.insert(i, (step_local, step_expr));
+            bindings.insert(i + 1, (env_local, env_expr));
+            bindings.insert(i + 2, (st_local, st_expr));
+            bindings.insert(i + 3, (hint_local, hint_expr));
+            state.mutated.insert(st_id);
+            state.changed = true;
+            i += 4;
+        }
+    }
+
+    fn build_devirt_step_expr(&mut self, spec: &SeqDevirtSpec, maybe_item_ty: &Type) -> TypedExpr {
+        let span = spec.span;
+        let step_ref = TypedExpr {
+            kind: TypedExprKind::Local(spec.step_id),
+            ty: spec.step_ty.clone(),
+            span,
+        };
+        let env_ref = TypedExpr {
+            kind: TypedExprKind::Borrow(
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(spec.env_id),
+                    ty: spec.env_ty.clone(),
+                    span,
+                }),
+                false,
+            ),
+            ty: Type::Reference(Box::new(spec.env_ty.clone()), false),
+            span,
+        };
+        if spec.in_place {
+            let st_mut = TypedExpr {
+                kind: TypedExprKind::Borrow(
+                    Box::new(TypedExpr {
+                        kind: TypedExprKind::Local(spec.st_id),
+                        ty: spec.st_ty.clone(),
+                        span,
+                    }),
+                    true,
+                ),
+                ty: Type::Reference(Box::new(spec.st_ty.clone()), true),
+                span,
+            };
+            return TypedExpr {
+                kind: TypedExprKind::Call(Box::new(step_ref), vec![env_ref, st_mut]),
+                ty: maybe_item_ty.clone(),
+                span,
+            };
+        }
+        // Copy-state `Seq.__state`: call `step (&env) state -> Maybe<(item, next_state)>`, update
+        // `st_id = next_state` on `Some`, and return `Maybe<item>`.
+        let st_val = TypedExpr {
+            kind: TypedExprKind::Local(spec.st_id),
+            ty: spec.st_ty.clone(),
+            span,
+        };
+        let step_ret_ty = spec.step_ty.after_arguments(2);
+        let call_expr = TypedExpr {
+            kind: TypedExprKind::Call(Box::new(step_ref), vec![env_ref, st_val]),
+            ty: step_ret_ty.clone(),
+            span,
+        };
+        let Type::Union(maybe_union_id, maybe_args) = maybe_item_ty else {
+            unreachable!("Seq step returns Maybe");
+        };
+        let item_ty = maybe_args[0].clone();
+        let pair_ty = Type::Tuple(vec![item_ty.clone(), spec.st_ty.clone()]);
+        let m_id = self.fresh_local_id();
+        let m_local = Local {
+            id: m_id,
+            name: format!("$seq_step_res_{m_id}"),
+            ty: step_ret_ty.clone(),
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        };
+        let m_expr = TypedExpr {
+            kind: TypedExprKind::Local(m_id),
+            ty: step_ret_ty.clone(),
+            span,
+        };
+        let pair_id = self.fresh_local_id();
+        let pair_local = Local {
+            id: pair_id,
+            name: format!("$seq_pair_{pair_id}"),
+            ty: pair_ty.clone(),
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        };
+        let pair_expr = TypedExpr {
+            kind: TypedExprKind::Local(pair_id),
+            ty: pair_ty.clone(),
+            span,
+        };
+        let assign_id = self.fresh_local_id();
+        let assign_local = Local {
+            id: assign_id,
+            name: format!("$seq_upd_{assign_id}"),
+            ty: Type::Unit,
+            mutable: false,
+            span,
+            provenance: Provenance::Generated,
+        };
+        let update_st = TypedExpr {
+            kind: TypedExprKind::Assign(
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Local(spec.st_id),
+                    ty: spec.st_ty.clone(),
+                    span,
+                }),
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Field(Box::new(pair_expr.clone()), 1),
+                    ty: spec.st_ty.clone(),
+                    span,
+                }),
+            ),
+            ty: Type::Unit,
+            span,
+        };
+        let some_item = TypedExpr {
+            kind: TypedExprKind::Construct {
+                union_id: *maybe_union_id,
+                case_id: 1,
+                payload: Some(Box::new(TypedExpr {
+                    kind: TypedExprKind::Field(Box::new(pair_expr), 0),
+                    ty: item_ty,
+                    span,
+                })),
+            },
+            ty: maybe_item_ty.clone(),
+            span,
+        };
+        let make_tag_test = |target: TypedExpr, tag: u128| TypedExpr {
+            kind: TypedExprKind::Binary(
+                BinaryOp::Equal,
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::UnionTag(Box::new(target)),
+                    ty: Type::I32,
+                    span,
+                }),
+                Box::new(TypedExpr {
+                    kind: TypedExprKind::Int(tag),
+                    ty: Type::I32,
+                    span,
+                }),
+            ),
+            ty: Type::Bool,
+            span,
+        };
+        let some_arm = TypedMatchArm {
+            alternatives: vec![crate::check::PatternAlternative {
+                steps: vec![PatternStep::Test(make_tag_test(m_expr.clone(), 1))],
+                bindings: vec![(
+                    pair_local,
+                    TypedExpr {
+                        kind: TypedExprKind::UnionPayload {
+                            value: Box::new(m_expr.clone()),
+                            case_id: 1,
+                        },
+                        ty: pair_ty,
+                        span,
+                    },
+                )],
+                consumes_subject: false,
+            }],
+            guard: None,
+            body: TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(assign_local, update_st)],
+                    result: Box::new(some_item),
+                },
+                ty: maybe_item_ty.clone(),
+                span,
+            },
+            borrowed: BTreeSet::new(),
+        };
+        let none_arm = TypedMatchArm {
+            alternatives: vec![crate::check::PatternAlternative {
+                steps: vec![PatternStep::Test(make_tag_test(m_expr, 0))],
+                bindings: Vec::new(),
+                consumes_subject: false,
+            }],
+            guard: None,
+            body: TypedExpr {
+                kind: TypedExprKind::Construct {
+                    union_id: *maybe_union_id,
+                    case_id: 0,
+                    payload: None,
+                },
+                ty: maybe_item_ty.clone(),
+                span,
+            },
+            borrowed: BTreeSet::new(),
+        };
+        TypedExpr {
+            kind: TypedExprKind::Match(Box::new(TypedMatch {
+                local: m_local,
+                value: Box::new(call_expr),
+                arms: vec![some_arm, none_arm],
+                from_let: false,
+            })),
+            ty: maybe_item_ty.clone(),
+            span,
+        }
+    }
+
+    fn rewrite_devirt_seq_expr(&mut self, expr: &mut TypedExpr, spec: &SeqDevirtSpec) {
+        if let TypedExprKind::Field(base, 2) = &expr.kind
+            && matches!(base.kind, TypedExprKind::Local(id) if id == spec.s_id)
+        {
+            expr.kind = TypedExprKind::Local(spec.hint_id);
+            return;
+        }
+        if is_seq_next_mut_call(expr, spec.s_id, self.module) {
+            let maybe_ty = expr.ty.clone();
+            *expr = self.build_devirt_step_expr(spec, &maybe_ty);
+            return;
+        }
+        if let TypedExprKind::Match(m) = &mut expr.kind
+            && let Some(next_ids) = match_seq_next_shape(m, spec.s_id, self.module)
+        {
+            let Type::Tuple(tuple_elems) = &m.local.ty else {
+                unreachable!();
+            };
+            let maybe_ty = tuple_elems[1].clone();
+            let m_id = m.local.id;
+            m.local.ty = maybe_ty.clone();
+            *m.value = self.build_devirt_step_expr(spec, &maybe_ty);
+            for (arm, next_id) in m.arms.iter_mut().zip(next_ids) {
+                arm.borrowed.remove(&next_id);
+                for alt in &mut arm.alternatives {
+                    alt.bindings.retain(|(b, _)| b.id != next_id);
+                    for step in &mut alt.steps {
+                        replace_tuple_elem1_with_local(step.expression_mut(), m_id, &maybe_ty);
+                    }
+                    for (_, b_expr) in &mut alt.bindings {
+                        replace_tuple_elem1_with_local(b_expr, m_id, &maybe_ty);
+                    }
+                }
+                strip_seq_advance_assign(&mut arm.body, spec.s_id, next_id);
+                if let Some(guard) = &mut arm.guard {
+                    self.rewrite_devirt_seq_expr(guard, spec);
+                }
+                self.rewrite_devirt_seq_expr(&mut arm.body, spec);
+            }
+            return;
+        }
+        visit_expr_children_mut(expr, &mut |child| {
+            self.rewrite_devirt_seq_expr(child, spec);
+        });
+    }
+}
+
+struct SeqDevirtSpec {
+    s_id: usize,
+    in_place: bool,
+    step_id: usize,
+    step_ty: Type,
+    env_id: usize,
+    env_ty: Type,
+    st_id: usize,
+    st_ty: Type,
+    hint_id: usize,
+    span: Span,
+}
+
+#[derive(Default)]
+struct SeqUsage {
+    step_calls: usize,
+    hint_after_step: bool,
+    escaped: bool,
+}
+
+fn unwrap_empty_block_mut(mut expr: &mut TypedExpr) -> &mut TypedExpr {
+    loop {
+        let is_empty_block = matches!(
+            &expr.kind,
+            TypedExprKind::Block { bindings, .. } if bindings.is_empty()
+        );
+        if !is_empty_block {
+            return expr;
+        }
+        let TypedExprKind::Block { result, .. } = &mut expr.kind else {
+            unreachable!();
+        };
+        expr = result;
+    }
+}
+
+fn block_tail_is_seq_state(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    let mut cur = unwrap_empty_block(expr);
+    while let TypedExprKind::Block { result, .. } = &cur.kind {
+        cur = unwrap_empty_block(result);
+    }
+    seq_state_call_kind(cur, module).is_some()
+}
+
+fn is_pure_seq_setup_expr(expr: &TypedExpr, state: &FnState) -> bool {
+    match &expr.kind {
+        TypedExprKind::Int(_)
+        | TypedExprKind::Float(_)
+        | TypedExprKind::Bool(_)
+        | TypedExprKind::Unit
+        | TypedExprKind::Function(_) => true,
+        TypedExprKind::Local(id) => !state.mutated.contains(id),
+        TypedExprKind::Closure(_, caps) => caps.iter().all(|c| is_pure_seq_setup_expr(c, state)),
+        TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Field(inner, _)
+        | TypedExprKind::Length(inner)
+        | TypedExprKind::Cast(inner) => is_pure_seq_setup_expr(inner, state),
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            is_pure_seq_setup_expr(condition, state)
+                && is_pure_seq_setup_expr(then_branch, state)
+                && is_pure_seq_setup_expr(else_branch, state)
+        }
+        TypedExprKind::Binary(
+            BinaryOp::Equal
+            | BinaryOp::NotEqual
+            | BinaryOp::Less
+            | BinaryOp::LessEqual
+            | BinaryOp::Greater
+            | BinaryOp::GreaterEqual
+            | BinaryOp::And
+            | BinaryOp::Or,
+            lhs,
+            rhs,
+        ) => is_pure_seq_setup_expr(lhs, state) && is_pure_seq_setup_expr(rhs, state),
+        TypedExprKind::Unary(UnaryOp::Not, inner) => is_pure_seq_setup_expr(inner, state),
+        _ => false,
+    }
+}
+
+fn seq_state_call_kind(expr: &TypedExpr, module: &CheckedModule) -> Option<bool> {
+    let (builtin, _, args) = match_builtin_call(expr, module)?;
+    if args.len() != 4 {
+        return None;
+    }
+    match builtin {
+        Builtin::SeqState => Some(false),
+        Builtin::SeqStateMut => Some(true),
+        _ => None,
+    }
+}
+
+fn is_seq_next_mut_call(expr: &TypedExpr, s_id: usize, module: &CheckedModule) -> bool {
+    let Some((Builtin::SeqNextMut, _, args)) = match_builtin_call(expr, module) else {
+        return false;
+    };
+    args.len() == 1
+        && (matches!(&args[0].kind, TypedExprKind::Local(id) if *id == s_id)
+            || matches!(
+                &args[0].kind,
+                TypedExprKind::Borrow(inner, true)
+                    | TypedExprKind::BorrowOperand(inner)
+                    | TypedExprKind::ReferenceOperand(inner)
+                    if matches!(inner.kind, TypedExprKind::Local(id) if id == s_id)
+            ))
+}
+
+/// Checks if `m` is `match Seq.next s with | (next, Some ..) -> { let _ = (s = next); ... } | (next, None) -> { let _ = (s = next); ... }`.
+fn match_seq_next_shape(m: &TypedMatch, s_id: usize, module: &CheckedModule) -> Option<Vec<usize>> {
+    let (Builtin::SeqNext, _, args) = match_builtin_call(&m.value, module)? else {
+        return None;
+    };
+    if args.len() != 1 || !matches!(args[0].kind, TypedExprKind::Local(id) if id == s_id) {
+        return None;
+    }
+    if m.arms.len() != 2 {
+        return None;
+    }
+    let m_id = m.local.id;
+    let mut next_ids = Vec::with_capacity(2);
+    for arm in &m.arms {
+        if arm.guard.is_some() || arm.alternatives.len() != 1 {
+            return None;
+        }
+        let alt = &arm.alternatives[0];
+        let mut found_next: Option<usize> = None;
+        for (binding, b_expr) in &alt.bindings {
+            if let TypedExprKind::Field(base, 0) = &b_expr.kind
+                && matches!(base.kind, TypedExprKind::Local(id) if id == m_id)
+            {
+                if found_next.is_some() {
+                    return None;
+                }
+                found_next = Some(binding.id);
+            }
+        }
+        let next_id = found_next?;
+        if !body_starts_with_seq_advance(&arm.body, s_id, next_id) {
+            return None;
+        }
+        next_ids.push(next_id);
+    }
+    Some(next_ids)
+}
+
+fn body_starts_with_seq_advance(body: &TypedExpr, s_id: usize, next_id: usize) -> bool {
+    let TypedExprKind::Block { bindings, result } = &body.kind else {
+        return false;
+    };
+    let Some((_, first_init)) = bindings.first() else {
+        return false;
+    };
+    let is_assign = matches!(
+        &first_init.kind,
+        TypedExprKind::Assign(place, value)
+            if matches!(place.kind, TypedExprKind::Local(id) if id == s_id)
+                && matches!(value.kind, TypedExprKind::Local(id) if id == next_id)
+    );
+    if !is_assign {
+        return false;
+    }
+    let rest_uses_next = bindings[1..]
+        .iter()
+        .any(|(_, e)| expr_mentions_local(e, next_id))
+        || expr_mentions_local(result, next_id);
+    !rest_uses_next
+}
+
+fn strip_seq_advance_assign(body: &mut TypedExpr, s_id: usize, next_id: usize) {
+    if let TypedExprKind::Block { bindings, .. } = &mut body.kind
+        && let Some((_, first_init)) = bindings.first()
+        && matches!(
+            &first_init.kind,
+            TypedExprKind::Assign(place, value)
+                if matches!(place.kind, TypedExprKind::Local(id) if id == s_id)
+                    && matches!(value.kind, TypedExprKind::Local(id) if id == next_id)
+        )
+    {
+        bindings.remove(0);
+    }
+}
+
+fn replace_tuple_elem1_with_local(expr: &mut TypedExpr, m_id: usize, maybe_ty: &Type) {
+    if let TypedExprKind::Field(base, 1) = &expr.kind
+        && matches!(base.kind, TypedExprKind::Local(id) if id == m_id)
+    {
+        expr.kind = TypedExprKind::Local(m_id);
+        expr.ty = maybe_ty.clone();
+        return;
+    }
+    visit_expr_children_mut(expr, &mut |child| {
+        replace_tuple_elem1_with_local(child, m_id, maybe_ty);
+    });
+}
+
+fn check_seq_uses(expr: &TypedExpr, s_id: usize, module: &CheckedModule, usage: &mut SeqUsage) {
+    if usage.escaped {
+        return;
+    }
+    if let TypedExprKind::Field(base, 2) = &expr.kind
+        && matches!(base.kind, TypedExprKind::Local(id) if id == s_id)
+    {
+        if usage.step_calls > 0 {
+            usage.hint_after_step = true;
+        }
+        return;
+    }
+    if is_seq_next_mut_call(expr, s_id, module) {
+        usage.step_calls += 1;
+        return;
+    }
+    if let TypedExprKind::Match(m) = &expr.kind
+        && let Some(next_ids) = match_seq_next_shape(m, s_id, module)
+    {
+        usage.step_calls += 1;
+        for (arm, next_id) in m.arms.iter().zip(next_ids) {
+            if let TypedExprKind::Block { bindings, result } = &arm.body.kind {
+                let start = usize::from(bindings.first().is_some_and(|(_, e)| {
+                    matches!(
+                        &e.kind,
+                        TypedExprKind::Assign(p, v)
+                            if matches!(p.kind, TypedExprKind::Local(id) if id == s_id)
+                                && matches!(v.kind, TypedExprKind::Local(id) if id == next_id)
+                    )
+                }));
+                for (_, init) in &bindings[start..] {
+                    check_seq_uses(init, s_id, module, usage);
+                }
+                check_seq_uses(result, s_id, module, usage);
+            }
+        }
+        return;
+    }
+    if matches!(expr.kind, TypedExprKind::Local(id) if id == s_id) {
+        usage.escaped = true;
+        return;
+    }
+    if let TypedExprKind::Lambda(lam) = &expr.kind
+        && lam.captures.iter().any(|c| c.id == s_id)
+    {
+        usage.escaped = true;
+        return;
+    }
+    if let TypedExprKind::While { condition, body } = &expr.kind {
+        let before = usage.step_calls;
+        check_seq_uses(condition, s_id, module, usage);
+        check_seq_uses(body, s_id, module, usage);
+        if usage.step_calls > before && expr_reads_local_field(body, s_id, 2) {
+            usage.hint_after_step = true;
+        }
+        return;
+    }
+    for child in expr.children() {
+        check_seq_uses(child, s_id, module, usage);
+    }
+}
+
+fn expr_reads_local_field(expr: &TypedExpr, target: usize, field_idx: usize) -> bool {
+    if let TypedExprKind::Field(base, idx) = &expr.kind
+        && *idx == field_idx
+        && matches!(base.kind, TypedExprKind::Local(id) if id == target)
+    {
+        return true;
+    }
+    expr.children()
+        .into_iter()
+        .any(|c| expr_reads_local_field(c, target, field_idx))
+}
+
+fn only_field_reads_of_local(expr: &TypedExpr, target: usize, field_idx: usize) -> bool {
+    if let TypedExprKind::Field(base, idx) = &expr.kind
+        && *idx == field_idx
+        && matches!(base.kind, TypedExprKind::Local(id) if id == target)
+    {
+        return true;
+    }
+    if matches!(expr.kind, TypedExprKind::Local(id) if id == target) {
+        return false;
+    }
+    if let TypedExprKind::Lambda(lam) = &expr.kind
+        && lam.captures.iter().any(|c| c.id == target)
+    {
+        return false;
+    }
+    expr.children()
+        .into_iter()
+        .all(|c| only_field_reads_of_local(c, target, field_idx))
+}
+
+fn only_any_field_access_of_local(expr: &TypedExpr, target: usize) -> bool {
+    if let TypedExprKind::Field(base, _) = &expr.kind
+        && matches!(base.kind, TypedExprKind::Local(id) if id == target)
+    {
+        return true;
+    }
+    if matches!(expr.kind, TypedExprKind::Local(id) if id == target) {
+        return false;
+    }
+    if let TypedExprKind::Lambda(lam) = &expr.kind
+        && lam.captures.iter().any(|c| c.id == target)
+    {
+        return false;
+    }
+    expr.children()
+        .into_iter()
+        .all(|c| only_any_field_access_of_local(c, target))
+}
+
+fn replace_local_field_with_local(
+    expr: &mut TypedExpr,
+    target: usize,
+    field_idx: usize,
+    replacement: usize,
+) {
+    if let TypedExprKind::Field(base, idx) = &expr.kind
+        && *idx == field_idx
+        && matches!(base.kind, TypedExprKind::Local(id) if id == target)
+    {
+        expr.kind = TypedExprKind::Local(replacement);
+        return;
+    }
+    visit_expr_children_mut(expr, &mut |child| {
+        replace_local_field_with_local(child, target, field_idx, replacement);
+    });
+}
+
+fn replace_record_fields_with_locals(
+    expr: &mut TypedExpr,
+    target: usize,
+    field_locals: &BTreeMap<usize, usize>,
+) {
+    if let TypedExprKind::Field(base, idx) = &expr.kind
+        && matches!(base.kind, TypedExprKind::Local(id) if id == target)
+        && let Some(&replacement) = field_locals.get(idx)
+    {
+        expr.kind = TypedExprKind::Local(replacement);
+        return;
+    }
+    visit_expr_children_mut(expr, &mut |child| {
+        replace_record_fields_with_locals(child, target, field_locals);
+    });
+}
+
+fn rename_local_in_expr(expr: &mut TypedExpr, from: usize, to: usize) {
+    if let TypedExprKind::Local(id) = &mut expr.kind
+        && *id == from
+    {
+        *id = to;
+        return;
+    }
+    if let TypedExprKind::Lambda(lam) = &mut expr.kind {
+        for cap in &mut lam.captures {
+            if cap.id == from {
+                cap.id = to;
+            }
+        }
+    }
+    visit_expr_children_mut(expr, &mut |child| {
+        rename_local_in_expr(child, from, to);
+    });
+}
+
+fn visit_expr_children_mut(expr: &mut TypedExpr, f: &mut impl FnMut(&mut TypedExpr)) {
+    match &mut expr.kind {
+        TypedExprKind::Block { bindings, result } => {
+            for (_, init) in bindings {
+                f(init);
+            }
+            f(result);
+        }
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            f(condition);
+            f(then_branch);
+            f(else_branch);
+        }
+        TypedExprKind::While { condition, body } => {
+            f(condition);
+            f(body);
+        }
+        TypedExprKind::ForRange(fr) => {
+            f(&mut fr.start);
+            f(&mut fr.step);
+            f(&mut fr.finish);
+            f(&mut fr.body);
+        }
+        TypedExprKind::ForEach(fe) => {
+            f(&mut fe.source);
+            f(&mut fe.body);
+        }
+        TypedExprKind::Match(m) => {
+            f(&mut m.value);
+            for arm in &mut m.arms {
+                for alt in &mut arm.alternatives {
+                    for step in &mut alt.steps {
+                        f(step.expression_mut());
+                    }
+                    for (_, b_expr) in &mut alt.bindings {
+                        f(b_expr);
+                    }
+                }
+                if let Some(guard) = &mut arm.guard {
+                    f(guard);
+                }
+                f(&mut arm.body);
+            }
+        }
+        TypedExprKind::Call(callee, args) => {
+            f(callee);
+            for arg in args {
+                f(arg);
+            }
+        }
+        TypedExprKind::HostCall(_, args)
+        | TypedExprKind::Closure(_, args)
+        | TypedExprKind::Parallel(_, args)
+        | TypedExprKind::StructuralCompare(_, args)
+        | TypedExprKind::StructuralHash(args)
+        | TypedExprKind::StructuralDisplay(args)
+        | TypedExprKind::Tuple(args)
+        | TypedExprKind::Array(args)
+        | TypedExprKind::List(args) => {
+            for arg in args {
+                f(arg);
+            }
+        }
+        TypedExprKind::Assign(place, value)
+        | TypedExprKind::Binary(_, place, value)
+        | TypedExprKind::Index(place, value)
+        | TypedExprKind::NewArray(place, value)
+        | TypedExprKind::NewList(place, value) => {
+            f(place);
+            f(value);
+        }
+        TypedExprKind::Unary(_, inner)
+        | TypedExprKind::Borrow(inner, _)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Field(inner, _)
+        | TypedExprKind::Cast(inner)
+        | TypedExprKind::Length(inner)
+        | TypedExprKind::StringLength(inner)
+        | TypedExprKind::SaturatingIndex(inner)
+        | TypedExprKind::FromEnd { offset: inner, .. }
+        | TypedExprKind::Return(inner)
+        | TypedExprKind::RoutineGo(inner)
+        | TypedExprKind::ListTail(inner, _)
+        | TypedExprKind::NewLiteral(inner)
+        | TypedExprKind::UnionTag(inner)
+        | TypedExprKind::UnionPayload { value: inner, .. }
+        | TypedExprKind::Checked(inner) => f(inner),
+        TypedExprKind::Slice { value, start, end } => {
+            f(value);
+            if let Some(start) = start {
+                f(start);
+            }
+            if let Some(end) = end {
+                f(end);
+            }
+        }
+        TypedExprKind::Record(fields) => {
+            for (_, item) in fields {
+                f(item);
+            }
+        }
+        TypedExprKind::RecordUpdate { base, fields } => {
+            f(base);
+            for (_, item) in fields {
+                f(item);
+            }
+        }
+        TypedExprKind::Construct {
+            payload: Some(payload),
+            ..
+        } => f(payload),
+        TypedExprKind::Interpolated(interp) => {
+            for hole in &mut interp.holes {
+                f(&mut hole.operand);
+            }
+        }
+        TypedExprKind::Try(tried) => {
+            f(&mut tried.body);
+            f(&mut tried.handler);
+            if let Some(finally) = &mut tried.finally {
+                f(finally);
+            }
+        }
+        TypedExprKind::SelectWait(sw) => {
+            for child in sw.children_mut() {
+                f(child);
+            }
+        }
+        TypedExprKind::Lambda(lam) => f(&mut lam.body),
+        _ => {}
+    }
 }
 
 #[cfg(test)]
@@ -11794,6 +13102,62 @@ def flat_map_fold :: ref [i64] -> i64 = \xs ->
             "PS10 failures:\n{}",
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn ps20_seq_pipeline_devirtualizes_completely() {
+        let source = r#"
+def array_seq_fold :: ref [i64] -> i64 = \xs ->
+    Array.to_seq xs
+        |> Seq.filter (\x -> deref x % 2 == 0)
+        |> Seq.map (\x -> x * 3 + 1)
+        |> Seq.take 50
+        |> Seq.fold (\acc x -> acc + x) 0
+
+def unfold_seq_for :: i64 -> i64 = \n ->
+    let seq =
+        Seq.unfold (\i -> if i < n then Maybe.Some (i, i + 1) else Maybe.None) 0
+            |> Seq.map (\x -> x * 2)
+            |> Seq.filter (\x -> deref x % 4 == 0)
+    let mut total = 0
+    for v in seq do total = total + v
+    total
+
+def list_take_to_array :: ref [|i64|] -> [i64] = \xs ->
+    List.to_seq xs |> Seq.take 3 |> Seq.to_array
+
+let xs = [1, 2, 3, 4]
+let ls = [|10, 20, 30, 40|]
+let a = array_seq_fold xs
+let b = unfold_seq_for 10
+let c = list_take_to_array ls
+a + b + c.length
+"#;
+        let (_, simplified) = simplify_source(source, Options::default());
+        let sim = simplified.as_ref();
+        let is_seq_builtin = |expr: &TypedExpr| {
+            match_builtin_call(expr, sim).is_some_and(|(builtin, _, _)| {
+                matches!(
+                    builtin,
+                    Builtin::SeqState
+                        | Builtin::SeqStateMut
+                        | Builtin::SeqNext
+                        | Builtin::SeqNextMut
+                )
+            })
+        };
+        for name in ["array_seq_fold", "unfold_seq_for", "list_take_to_array"] {
+            let func = sim
+                .functions
+                .iter()
+                .find(|f| f.name == name || f.name.ends_with(&format!(".{name}")))
+                .unwrap_or_else(|| panic!("missing function {name}"));
+            assert!(
+                !has_expr(&func.body, &is_seq_builtin),
+                "{name} still contains Seq builtin calls after devirtualization:\n{:#?}",
+                func.body
+            );
+        }
     }
 
     fn has_expr(expr: &TypedExpr, pred: &impl Fn(&TypedExpr) -> bool) -> bool {
