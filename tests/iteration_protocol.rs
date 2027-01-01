@@ -2874,3 +2874,206 @@ test "r64 overflow in skip step traps even at -O3" =
         }
     }
 }
+
+#[test]
+fn ps20_seq_devirtualization_lazy_list_to_seq_and_capacity_hint() {
+    let semantic_source = r#"
+@inline(never)
+def make_dynamic_seq :: ref [i64] -> Seq<i64> = \xs ->
+    Array.to_seq xs |> Seq.map (\x -> x * 2 + 1)
+
+@inline(never)
+def make_dynamic_filtered_seq :: i64 -> Seq<string> = \n ->
+    Seq.unfold (\i -> if i < n then Maybe.Some ($"val-{i}-payload", i + 1) else Maybe.None) 0
+        |> Seq.map (\s -> s + "!")
+        |> Seq.filter (\s -> s.length > 5)
+
+@inline(never)
+def make_dynamic_list_take :: ref [|i64|] -> i64 -> Seq<i64> = \xs k ->
+    List.to_seq xs |> Seq.take k
+
+def build_big_list :: i64 -> [|i64|] = \n ->
+    let mut xs: [|i64|] = [||]
+    let mut i = n
+    while i > 0 do
+        i = i - 1
+        xs = List.cons i xs
+    xs
+
+test "List.to_seq and List.to_seqr traverse multi-chunk lists lazily in O(k) without full scan" =
+    let big = build_big_list 100000
+    let s1 = Alloc.snapshot ()
+    let head3 = List.to_seq big |> Seq.take 3 |> Seq.to_array
+    let u1 = Alloc.since s1
+    Test.equal (ref [0il, 1, 2]) (ref head3)
+    // Even at -O0 (boxes + 3-element output), never allocates an O(N) 800KB vector.
+    Test.is_true (u1.bytes < 1024 && u1.reallocs == 0)
+
+    let s2 = Alloc.snapshot ()
+    let ref_sum = List.to_seqr big |> Seq.take 5 |> Seq.fold (\acc r -> acc + deref r) 0il
+    let u2 = Alloc.since s2
+    Test.equal (ref 10il) (ref ref_sum)
+    Test.is_true (u2.bytes < 1024)
+
+    // Full multi-chunk traversal matches direct `for` loop across all chunk boundaries.
+    let medium = build_big_list 10000
+    let mut expected = 0il
+    for x in medium do expected = expected + x
+    let actual_val = List.to_seq medium |> Seq.fold (\acc x -> acc + x) 0il
+    let actual_ref = List.to_seqr medium |> Seq.fold (\acc r -> acc + deref r) 0il
+    Test.equal (ref expected) (ref actual_val)
+    Test.equal (ref expected) (ref actual_ref)
+
+    // Empty and single-element lists.
+    let empty: [|i64|] = [||]
+    let empty_arr = List.to_seq empty |> Seq.to_array
+    Test.equal (ref 0il) (ref empty_arr.length)
+    let single = [|42il|]
+    let single_arr = List.to_seq single |> Seq.to_array
+    Test.equal (ref [42il]) (ref single_arr)
+
+test "dynamic escaping Seq pipelines reserve capacity and clean up on early break" =
+    let xs = Array.init 512 (\i -> i)
+    let s1 = Alloc.snapshot ()
+    let mapped = Seq.to_array (make_dynamic_seq xs)
+    let u1 = Alloc.since s1
+    Test.equal (ref 512il) (ref mapped.length)
+    Test.equal (ref 1il) (ref mapped[0])
+    Test.equal (ref 1023il) (ref mapped[511])
+    Test.equal (ref 0il) (ref u1.reallocs)
+
+    let big = build_big_list 10000
+    let s2 = Alloc.snapshot ()
+    let taken = Seq.to_array (make_dynamic_list_take big 16)
+    let u2 = Alloc.since s2
+    Test.equal (ref 16il) (ref taken.length)
+    Test.equal (ref 0il) (ref taken[0])
+    Test.equal (ref 15il) (ref taken[15])
+    Test.equal (ref 0il) (ref u2.reallocs)
+    Test.is_true (u2.bytes < 1024)
+
+    // Dynamic Seq early break frees every remaining box and string cleanly.
+    let s3 = Alloc.snapshot ()
+    let count =
+        let mut seen = 0il
+        for word in make_dynamic_filtered_seq 40 do
+            Test.is_true (word.length > 5)
+            seen = seen + 1
+            if seen == 3 then break
+        seen
+    let u3 = Alloc.since s3
+    Test.equal (ref 3il) (ref count)
+    Test.equal (ref u3.allocs) (ref u3.frees)
+
+    // Non-Copy state in Seq.unfold still works cleanly without leaks.
+    let s4 = Alloc.snapshot ()
+    let unfolded_len =
+        let seq = Seq.unfold (\st ->
+            if st.length >= 4 then Maybe.None
+            else Maybe.Some (st.length, st + "a")) ""
+        Seq.fold (\acc x -> acc + x) 0il seq
+    let u4 = Alloc.since s4
+    Test.equal (ref 6il) (ref unfolded_len)
+    Test.equal (ref u4.allocs) (ref u4.frees)
+"#;
+    run_native_and_wasm(semantic_source, 2);
+
+    // At -O3, non-escaping Seq pipelines devirtualize to zero heap allocations for fold/for/any/find
+    // and zero reallocations (1 output allocation) for to_array.
+    let o3_source = r#"
+def build_big_list :: i64 -> [|i64|] = \n ->
+    let mut xs: [|i64|] = [||]
+    let mut i = n
+    while i > 0 do
+        i = i - 1
+        xs = List.cons i xs
+    xs
+
+test "non-escaping Seq pipelines allocate zero times for fold, for, any, and find at -O3" =
+    let xs = Array.init 1024 (\i -> i)
+    let s1 = Alloc.snapshot ()
+    let folded =
+        Array.to_seq xs
+            |> Seq.filter (\x -> deref x % 2 == 0)
+            |> Seq.map (\x -> x * 3 + 1)
+            |> Seq.take 100
+            |> Seq.fold (\acc x -> acc + x) 0il
+    let u1 = Alloc.since s1
+    // First 100 even numbers are 0, 2, ..., 198; sum(3*2k + 1, k=0..99) = 6*4950 + 100 = 29800.
+    Test.equal (ref 29800il) (ref folded)
+    Test.equal (ref 0il) (ref u1.allocs)
+
+    let s2 = Alloc.snapshot ()
+    let mut loop_sum = 0il
+    let seq =
+        Seq.unfold (\i -> if i < 200 then Maybe.Some (i, i + 1) else Maybe.None) 0il
+            |> Seq.map (\x -> x * 2)
+            |> Seq.filter (\x -> deref x % 4 == 0)
+    for v in seq do loop_sum = loop_sum + v
+    let u2 = Alloc.since s2
+    Test.equal (ref 19800il) (ref loop_sum)
+    Test.equal (ref 0il) (ref u2.allocs)
+
+    let s3 = Alloc.snapshot ()
+    let hit = Array.to_seq xs |> Seq.map (\x -> x * 2) |> Seq.any (\x -> deref x == 200)
+    let found = Array.to_seq xs |> Seq.map (\x -> x * 2) |> Seq.find (\x -> deref x > 100) |> Maybe.or (-1il)
+    let u3 = Alloc.since s3
+    Test.is_true hit
+    Test.equal (ref 102il) (ref found)
+    Test.equal (ref 0il) (ref u3.allocs)
+
+test "List.to_seq |> Seq.take 3 |> Seq.to_array allocates only the 3-element output at -O3" =
+    let big = build_big_list 100000
+    let s0 = Alloc.snapshot ()
+    let out = List.to_seq big |> Seq.take 3 |> Seq.to_array
+    let u0 = Alloc.since s0
+    Test.equal (ref [0il, 1, 2]) (ref out)
+    Test.is_true (u0.allocs <= 1 && u0.reallocs == 0 && u0.bytes <= 24)
+"#;
+    let o3_mod = tsuzuri::analyze_with_edition(o3_source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [
+        tsuzuri::driver::Target::Native,
+        tsuzuri::driver::Target::Wasm32,
+    ] {
+        let report = tsuzuri::driver::run_tests(
+            &o3_mod,
+            &tsuzuri::driver::TestOptions {
+                target,
+                optimization: 3,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O3: {}: {}", e.code, e.message));
+        assert_eq!(report.results.len(), 2, "{target:?} -O3");
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O3 '{}': {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+
+    // Internal PS20 primitives remain private (`E1022`) outside std.
+    for (src, label) in [
+        (
+            "let mut c = (0il, 0il, 0il)\nList.__step_cursor c [|1il|]",
+            "List.__step_cursor",
+        ),
+        (
+            "Seq.__state_mut (\\_e _s -> Maybe.None) () 0il (-1il)",
+            "Seq.__state_mut",
+        ),
+        (
+            "let mut s = Seq.once 1il\nSeq.__next_mut s",
+            "Seq.__next_mut",
+        ),
+    ] {
+        let err = tsuzuri::analyze_with_edition(src, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(&format!("{label} must be private to std"));
+        assert_eq!(err.code, "E1022", "{label}: {}", err.message);
+    }
+}

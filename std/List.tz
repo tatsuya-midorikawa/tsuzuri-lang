@@ -611,9 +611,6 @@ def fold_back :: Copy<'a> => own ('a -> 'state -> 'state) -> own 'state -> ref [
     for value in List.__rev_scan values do state = folder value state
     state
 
-/// References to the elements of `values`, in order.
-private def references :: ref [|'a|] -> Vec<ref 'a> = \values -> List.foldr (\collected value -> Vec.push_owned value collected) (Vec.empty()) values
-
 /// Like `fold_back`, but `folder` borrows each element, so the elements need not be `Copy`.
 ///
 /// @complexity O(n)
@@ -1609,8 +1606,9 @@ def of_seq :: own Seq<'a> -> [|'a|] = \source ->
     of_vec items
 
 /// Like `to_seq`, but yields references, so the elements need not be `Copy`.
+/// Walks list chunks lazily on demand without copying or scanning the full list up front.
 ///
-/// @complexity O(n)
+/// @complexity O(1)
 /// @see List.to_seq
 ///
 /// ```tsuzuri run=5
@@ -1620,16 +1618,12 @@ def of_seq :: own Seq<'a> -> [|'a|] = \source ->
 /// total
 /// ```
 def to_seqr :: ref [|'a|] -> Seq<ref 'a> = \values ->
-    Seq.unfold (\state ->
-        match state with
-        | (elements, index) ->
-            if index < Vec.len elements then Maybe.Some (elements[index], (elements, index + 1))
-            else Maybe.None) (references values, 0)
+    Seq.__state_mut (\list_ref cur -> List.__step_cursor cur (deref list_ref)) values (0, 0, 0) values.length
 
 /// A sequence of the elements of `values`, in order.
-/// Collects a reference to every element first; each step of the returned `Seq` then takes O(1).
+/// Walks list chunks lazily on demand in O(1) startup time without traversing the full list up front.
 ///
-/// @complexity O(n)
+/// @complexity O(1)
 /// @see List.to_seqr
 ///
 /// ```tsuzuri run=[2,%204,%206]
@@ -1637,11 +1631,10 @@ def to_seqr :: ref [|'a|] -> Seq<ref 'a> = \values ->
 /// Seq.to_array (Seq.map (\x -> x * 2) (List.to_seq values))
 /// ```
 def to_seq :: Copy<'a> => ref [|'a|] -> Seq<'a> = \values ->
-    Seq.unfold (\state ->
-        match state with
-        | (elements, index) ->
-            if index < Vec.len elements then Maybe.Some (deref elements[index], (elements, index + 1))
-            else Maybe.None) (references values, 0)
+    Seq.__state_mut (\list_ref cur ->
+        match List.__step_cursor cur (deref list_ref) with
+        | Maybe.Some item -> Maybe.Some (deref item)
+        | Maybe.None -> Maybe.None) values (0, 0, 0) values.length
 
 // ---- Duplicates and groups ----
 

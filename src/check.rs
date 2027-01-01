@@ -2505,9 +2505,15 @@ pub enum Builtin {
     /// (PS13) marks a `for` loop source for 2-cursor lockstep chunk-slice traversal with zero
     /// intermediate allocations. Private to stdlib modules.
     ListZipScan,
+    /// `List.__step_cursor :: ref mut (i64 * i64 * i64) -> ref [|'a|] -> Maybe<ref 'a>` (PS20)
+    /// advances a `(chunk_addr, slot, end)` cursor lazily across list chunks in O(1) per element.
+    /// Private to stdlib modules.
+    ListStepCursor,
     VecEmpty,
     SeqNext,
+    SeqNextMut,
     SeqState,
+    SeqStateMut,
     SimdSplat,
     SimdOfLanes2,
     SimdOfLanes4,

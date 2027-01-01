@@ -3217,12 +3217,17 @@ impl Checker<'_> {
                 span,
             ));
         }
-        if builtin == Builtin::SeqState
-            && !(self.module == "Seq" && self.names.origin(self.module) == ModuleOrigin::Std)
+        if matches!(
+            builtin,
+            Builtin::SeqState | Builtin::SeqStateMut | Builtin::SeqNextMut
+        ) && self.names.origin(self.module) != ModuleOrigin::Std
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "Seq.__state is private to the standard library; use Seq.unfold or Seq.defer instead",
+                format!(
+                    "{} is private to the standard library; use Seq.unfold or Seq.defer instead",
+                    builtin.name()
+                ),
                 span,
             ));
         }
@@ -3271,6 +3276,7 @@ impl Checker<'_> {
                 | Builtin::ListAppend
                 | Builtin::ListConcat
                 | Builtin::ListZipScan
+                | Builtin::ListStepCursor
         ) && self.names.origin(self.module) != ModuleOrigin::Std
         {
             return Err(Diagnostic::of(
@@ -3402,11 +3408,18 @@ impl Checker<'_> {
             .map(|ty| self.builtin_type(builtin, ty, &bindings, span))
             .collect::<Result<_, _>>()?;
         let result = self.builtin_type(builtin, &scheme.result, &bindings, span)?;
-        if builtin == Builtin::SeqNext || builtin == Builtin::SeqState {
-            let (sequence_ty, item_ty) = if builtin == Builtin::SeqNext {
-                (&parameters[0], &types[0])
-            } else {
-                (&result, &types[2])
+        if matches!(
+            builtin,
+            Builtin::SeqNext | Builtin::SeqNextMut | Builtin::SeqState | Builtin::SeqStateMut
+        ) {
+            let (sequence_ty, item_ty) = match builtin {
+                Builtin::SeqNext => (&parameters[0], &types[0]),
+                Builtin::SeqNextMut => match &parameters[0] {
+                    Type::Reference(inner, true) => (inner.as_ref(), &types[0]),
+                    _ => unreachable!("Seq.__next_mut takes ref mut Seq<'a>"),
+                },
+                Builtin::SeqState | Builtin::SeqStateMut => (&result, &types[2]),
+                _ => unreachable!(),
             };
             let Type::Record(id, arguments) = sequence_ty else {
                 return Err(Diagnostic::of(
@@ -3421,7 +3434,7 @@ impl Checker<'_> {
                 let maybe_item =
                     self.names
                         .std_type("Maybe", "Maybe", vec![item_ty.clone()].into(), span)?;
-                Type::Tuple(vec![result.clone(), maybe_item])
+                Type::Tuple(vec![sequence_ty.clone(), maybe_item])
             };
             let Type::Tuple(results) = &next_result else {
                 unreachable!("Seq.next scheme is a tuple");
@@ -3430,11 +3443,12 @@ impl Checker<'_> {
             let step = self
                 .names
                 .std_type("Maybe", "Maybe", vec![callback].into(), span)?;
-            if self.types.record_fields(*id, arguments) != vec![results[1].clone(), step] {
+            if self.types.record_fields(*id, arguments) != vec![results[1].clone(), step, Type::I64]
+            {
                 return Err(Diagnostic::of(
                     DiagnosticKind::StdRepresentationMismatch,
                     format!(
-                        "{} requires the standard head and step representation",
+                        "{} requires the standard head, step, and hint representation",
                         builtin.name()
                     ),
                     span,
@@ -5106,7 +5120,7 @@ fn captures(
         }
         match &expression.kind {
             TypedExprKind::Function(FunctionRef::Builtin(instance))
-                if instance.builtin == Builtin::SeqState =>
+                if matches!(instance.builtin, Builtin::SeqState | Builtin::SeqStateMut) =>
             {
                 result.push(("Capture", instance.types[0].clone(), expression.span));
                 result.push(("Capture", instance.types[1].clone(), expression.span));

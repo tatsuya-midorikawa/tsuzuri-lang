@@ -1,6 +1,12 @@
 record Seq<'a> {
     head: Maybe<'a>,
-    step: Maybe<unit -> (Seq<'a> * Maybe<'a>)>
+    step: Maybe<unit -> (Seq<'a> * Maybe<'a>)>,
+    hint: i64
+}
+
+private record TakeState<'a> {
+    remaining: i64,
+    current: Seq<'a>
 }
 
 /// A sequence without elements.
@@ -9,14 +15,14 @@ record Seq<'a> {
 /// let values: [i64] = Seq.to_array (Seq.empty())
 /// values
 /// ```
-def empty :: Seq<'a> = Seq { head: Maybe.None, step: Maybe.None }
+def empty :: Seq<'a> = Seq { head: Maybe.None, step: Maybe.None, hint: 0 }
 
 /// A sequence of the one element `value`.
 ///
 /// ```tsuzuri run=["only"]
 /// Seq.to_array (Seq.once "only")
 /// ```
-def once :: own 'a -> Seq<'a> = \value -> Seq { head: Maybe.Some value, step: Maybe.None }
+def once :: own 'a -> Seq<'a> = \value -> Seq { head: Maybe.Some value, step: Maybe.None, hint: 1 }
 
 /// A sequence that calls `step` when it is first read; `step` returns the rest of the sequence and the next element,
 /// or `None` at the end.
@@ -24,7 +30,7 @@ def once :: own 'a -> Seq<'a> = \value -> Seq { head: Maybe.Some value, step: Ma
 /// ```tsuzuri run=[1,%202]
 /// Seq.to_array (Seq.defer (\() -> (Seq.once 2, Maybe.Some 1)))
 /// ```
-def defer :: own (unit -> (Seq<'a> * Maybe<'a>)) -> Seq<'a> = \step -> Seq { head: Maybe.None, step: Maybe.Some step }
+def defer :: own (unit -> (Seq<'a> * Maybe<'a>)) -> Seq<'a> = \step -> Seq { head: Maybe.None, step: Maybe.Some step, hint: -1 }
 
 /// The sequence that `generator` makes from `state`: each call returns the next element and the next state, or `None`
 /// at the end.
@@ -33,12 +39,7 @@ def defer :: own (unit -> (Seq<'a> * Maybe<'a>)) -> Seq<'a> = \step -> Seq { hea
 /// Seq.to_array (Seq.unfold (\n -> if n <= 16 then Maybe.Some (n, n * 2) else Maybe.None) 1)
 /// ```
 def unfold :: Capture<'state> => own ('state -> Maybe<('a * 'state)>) -> own 'state -> Seq<'a> = \generator state ->
-    Seq.__state (\pair ->
-        match pair with
-        | (gen, cur) ->
-            match (deref gen) cur with
-            | Maybe.Some (value, remaining) -> Maybe.Some (remaining, value)
-            | Maybe.None -> Maybe.None) generator state
+    Seq.__state (\gen cur -> (deref gen) cur) generator state (-1)
 
 /// Applies `transform` to each element of `sequence` when the element is read.
 ///
@@ -47,12 +48,11 @@ def unfold :: Capture<'state> => own ('state -> Maybe<('a * 'state)>) -> own 'st
 /// Array.to_seq numbers |> Seq.map (\n -> n * 10) |> Seq.to_array
 /// ```
 def map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transform sequence ->
-    Seq.__state (\pair ->
-        match pair with
-        | (transform, current) ->
-            match Seq.next current with
-            | (remaining, Maybe.Some value) -> Maybe.Some (remaining, (deref transform) value)
-            | (_, Maybe.None) -> Maybe.None) transform sequence
+    let size_hint = sequence.hint
+    Seq.__state_mut (\transform current ->
+        match Seq.__next_mut current with
+        | Maybe.Some value -> Maybe.Some ((deref transform) value)
+        | Maybe.None -> Maybe.None) transform sequence size_hint
 
 /// Keeps the elements of `sequence` that `predicate` accepts; the predicate borrows each element.
 ///
@@ -61,25 +61,16 @@ def map :: Capture<'a> => own ('a -> 'b) -> own Seq<'a> -> Seq<'b> = \transform 
 /// Array.to_seq numbers |> Seq.filter (\n -> (deref n) % 2 == 0) |> Seq.to_array
 /// ```
 def filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \predicate sequence ->
-    Seq.__state (\pair ->
-        match pair with
-        | (predicate, sequence) ->
-            let mut current = sequence
-            let mut selected: Maybe<'a> = Maybe.None
-            let mut finished = false
-            while !finished do
-                match Seq.next current with
-                | (remaining, value) ->
-                    current = remaining
-                    match value with
-                    | Maybe.Some item ->
-                        if (deref predicate) (ref item) then
-                            selected = Maybe.Some item
-                            finished = true
-                    | Maybe.None -> finished = true
-            match selected with
-            | Maybe.Some item -> Maybe.Some (current, item)
-            | Maybe.None -> Maybe.None) predicate sequence
+    Seq.__state_mut (\predicate current ->
+        let mut selected: Maybe<'a> = Maybe.None
+        while true do
+            match Seq.__next_mut current with
+            | Maybe.Some item ->
+                if (deref predicate) (ref item) then
+                    selected = Maybe.Some item
+                    break
+            | Maybe.None -> break
+        selected) predicate sequence (-1)
 
 /// Yields at most the first `count` elements of `sequence` (empty when `count <= 0`).
 ///
@@ -87,16 +78,19 @@ def filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \p
 /// Seq.unfold (\n -> Maybe.Some (n, n + 1)) 0 |> Seq.take 3 |> Seq.to_array
 /// ```
 def take :: Capture<'a> => own i64 -> own Seq<'a> -> Seq<'a> = \count sequence ->
-    if count <= 0 then Seq.empty()
-    else
-        Seq.__state (\pair ->
-            match pair with
-            | (_env, (remaining, current)) ->
-                if remaining <= 0 then Maybe.None
-                else
-                    match Seq.next current with
-                    | (rest, Maybe.Some value) -> Maybe.Some ((remaining - 1, rest), value)
-                    | (_, Maybe.None) -> Maybe.None) () (count, sequence)
+    let clamped = if count > 0 then count else 0
+    let h = sequence.hint
+    let next_hint =
+        if clamped == 0 then 0
+        elif h >= 0 then
+            if clamped < h then clamped else h
+        elif clamped <= 1024 then clamped
+        else -1
+    Seq.__state_mut (\_env st ->
+        if st.remaining <= 0 then Maybe.None
+        else
+            st.remaining -= 1
+            Seq.__next_mut (ref mut st.current)) () (TakeState { remaining: clamped, current: sequence }) next_hint
 
 /// A lazy sequence that yields the elements of `iterator` as it is read.
 ///
@@ -104,13 +98,7 @@ def take :: Capture<'a> => own i64 -> own Seq<'a> -> Seq<'a> = \count sequence -
 /// Seq.of_iter (Iter.range 0 3) |> Seq.to_array
 /// ```
 def of_iter :: (Iterator<'it, 'a>, Capture<'it>) => own 'it -> Seq<'a> = \iterator ->
-    Seq.__state (\pair ->
-        match pair with
-        | (_env, it) ->
-            let mut current = it
-            match Iterator.next current with
-            | Maybe.Some value -> Maybe.Some (current, value)
-            | Maybe.None -> Maybe.None) () iterator
+    Seq.__state_mut (\_env it -> Iterator.next it) () iterator (-1)
 
 /// Folds every element of `sequence` left-to-right from `state` using `folder`.
 ///
@@ -118,8 +106,12 @@ def of_iter :: (Iterator<'it, 'a>, Capture<'it>) => own 'it -> Seq<'a> = \iterat
 /// Seq.unfold (\n -> if n < 5 then Maybe.Some (n, n + 1) else Maybe.None) 1 |> Seq.fold (\acc x -> acc + x) 0
 /// ```
 def fold :: own ('acc -> 'a -> 'acc) -> own 'acc -> own Seq<'a> -> 'acc = \folder state sequence ->
+    let mut cur = sequence
     let mut acc = state
-    for value in sequence do acc = folder acc value
+    while true do
+        match Seq.__next_mut cur with
+        | Maybe.Some value -> acc = folder acc value
+        | Maybe.None -> break
     acc
 
 /// Calls `action` on each element of `sequence` in order.
@@ -129,7 +121,11 @@ def fold :: own ('acc -> 'a -> 'acc) -> own 'acc -> own Seq<'a> -> 'acc = \folde
 /// "ok"
 /// ```
 def each :: own ('a -> unit) -> own Seq<'a> -> unit = \action sequence ->
-    for value in sequence do action value
+    let mut cur = sequence
+    while true do
+        match Seq.__next_mut cur with
+        | Maybe.Some value -> action value
+        | Maybe.None -> break
 
 /// True as soon as an element of `sequence` satisfies `predicate`, short-circuiting the rest.
 ///
@@ -139,11 +135,15 @@ def each :: own ('a -> unit) -> own Seq<'a> -> unit = \action sequence ->
 /// $"{hit} {miss}"
 /// ```
 def any :: own (ref 'a -> bool) -> own Seq<'a> -> bool = \predicate sequence ->
+    let mut cur = sequence
     let mut matched = false
-    for value in sequence do
-        if predicate (ref value) then
-            matched = true
-            break
+    while true do
+        match Seq.__next_mut cur with
+        | Maybe.Some value ->
+            if predicate (ref value) then
+                matched = true
+                break
+        | Maybe.None -> break
     matched
 
 /// Returns the first element of `sequence` satisfying `predicate`, or `None`.
@@ -152,11 +152,15 @@ def any :: own (ref 'a -> bool) -> own Seq<'a> -> bool = \predicate sequence ->
 /// Seq.unfold (\n -> Maybe.Some (n, n + 1)) 1 |> Seq.find (\x -> deref x > 5) |> Maybe.or (-1)
 /// ```
 def find :: own (ref 'a -> bool) -> own Seq<'a> -> Maybe<'a> = \predicate sequence ->
+    let mut cur = sequence
     let mut found: Maybe<'a> = Maybe.None
-    for value in sequence do
-        if predicate (ref value) then
-            found = Maybe.Some value
-            break
+    while true do
+        match Seq.__next_mut cur with
+        | Maybe.Some value ->
+            if predicate (ref value) then
+                found = Maybe.Some value
+                break
+        | Maybe.None -> break
     found
 
 /// Reads every element of `sequence` into an array, in order.
@@ -165,6 +169,11 @@ def find :: own (ref 'a -> bool) -> own Seq<'a> -> Maybe<'a> = \predicate sequen
 /// Seq.to_array (Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 0)
 /// ```
 def to_array :: own Seq<'a> -> ['a] = \sequence ->
-    let mut values = Vec.empty()
-    for value in sequence do values = Vec.push_owned value values
+    let cap = sequence.hint
+    let mut cur = sequence
+    let mut values = if cap > 0 then Vec.with_cap cap else Vec.empty()
+    while true do
+        match Seq.__next_mut cur with
+        | Maybe.Some value -> Vec.push_mut value values
+        | Maybe.None -> break
     Vec.to_array values

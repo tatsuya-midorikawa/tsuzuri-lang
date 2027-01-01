@@ -553,6 +553,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecAsSlice
         | ListRevScan
         | ListZipScan
+        | ListStepCursor
         | VecPushUnchecked
         // PR71 D4: `Vec.__push_within` checks `len < cap` as an internal invariant (matching
         // `Vec.push_mut`'s `trap: false`) and never allocates.
@@ -694,7 +695,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B2: the index is checked before the bounds guard, which never fails.
         VecClear | VecGet => facts(None, false, false, false, false, false, Some("dead_guard")),
         // B3
-        FixedArrayInit | ListFoldRef | SeqNext | OwnedCall => {
+        FixedArrayInit | ListFoldRef | SeqNext | SeqNextMut | OwnedCall => {
             facts(None, false, false, false, true, false, None)
         }
         // B4
@@ -1258,8 +1259,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         GpuSurfaceRelease => facts(Some(Effect::Gpu), false, false, false, false, false, None),
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
-        // PR71 Phase 4: `Seq.__state` allocates one state box for the sequence; `Seq.next` invokes `step`.
+        // PR71 Phase 4 / PS20: `Seq.__state` and `Seq.__state_mut` allocate one state box.
         | SeqState
+        | SeqStateMut
         | DomainMessage => facts(None, true, false, false, false, false, None),
         // B38: the growing `Vec` operations, which check their index or length (C16: the range that
         // `extend_from_within` copies; D31: `ByteWriter` vec formatters).
