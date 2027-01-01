@@ -135,10 +135,12 @@ const FSHARP_FUNCTIONS: [&str; 117] = [
 const BUILTINS: [&str; 7] = ["cons", "foldr", "map", "mapr", "rev", "tail", "to_array"];
 
 /// The `r` forms, which borrow each element: they are the Tsuzuri spelling of what other modules call `_ref`.
-const BORROWING_FORMS: [&str; 14] = [
+const BORROWING_FORMS: [&str; 16] = [
     "containsr",
+    "countr",
     "existsr",
     "findr",
+    "fold_mapr",
     "foldr",
     "foldr_back",
     "forallr",

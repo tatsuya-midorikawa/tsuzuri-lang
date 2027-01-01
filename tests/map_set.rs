@@ -1003,3 +1003,108 @@ test "Map.union singleton NaN with empty traps" =
         }
     }
 }
+
+#[test]
+fn c29_map_and_set_exists_forall_count_short_circuit_and_zero_alloc() {
+    let source = r#"
+test "Map.exists, forall, and count work on empty, single-layer, and multi-chunk maps with zero allocs" =
+    let empty_map: Map<i64, string> = Map.empty()
+    let mut big_map: Map<i64, i64> = Map.empty()
+    for k in 1il ..= 1200il do big_map = Map.insert k (k * 2il) big_map
+    Test.is_true (Map.chunk_count big_map > 1il)
+
+    let visits_exists = Atomic.create 0il
+    let visits_forall = Atomic.create 0il
+    let visits_exists_ref = ref visits_exists
+    let visits_forall_ref = ref visits_forall
+
+    let s0 = Alloc.snapshot ()
+    let e_empty = Map.exists (\_k _v -> true) empty_map
+    let a_empty = Map.forall (\_k _v -> false) empty_map
+    let c_empty = Map.count (\_k _v -> true) empty_map
+    let has_hit = Map.exists (\k v ->
+        ignore (Atomic.fetch_add visits_exists_ref 1il)
+        deref k == 5il && deref v == 10il) big_map
+    let has_miss = Map.exists (\k _v -> deref k > 2000il) big_map
+    let all_ok = Map.forall (\k v -> deref v == deref k * 2il) big_map
+    let all_fail = Map.forall (\k _v ->
+        ignore (Atomic.fetch_add visits_forall_ref 1il)
+        deref k < 7il) big_map
+    let even_keys = Map.count (\k _v -> deref k % 2il == 0il) big_map
+    let u0 = Alloc.since s0
+
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.is_true (!e_empty)
+    Test.is_true a_empty
+    Test.equal (ref 0il) (ref c_empty)
+    Test.is_true has_hit
+    Test.is_true (!has_miss)
+    Test.equal (ref 5il) (ref (Atomic.load visits_exists))
+    Test.is_true all_ok
+    Test.is_true (!all_fail)
+    Test.equal (ref 7il) (ref (Atomic.load visits_forall))
+    Test.equal (ref 600il) (ref even_keys)
+
+test "Set.exists, forall, and count work on empty, single-layer, and multi-chunk sets with zero allocs" =
+    let empty_set: Set<string> = Set.empty()
+    let mut big_set: Set<i64> = Set.empty()
+    for k in 1il ..= 1200il do big_set = Set.insert k big_set
+    Test.is_true (Set.chunk_count big_set > 1il)
+
+    let visits_exists = Atomic.create 0il
+    let visits_forall = Atomic.create 0il
+    let visits_exists_ref = ref visits_exists
+    let visits_forall_ref = ref visits_forall
+
+    let s0 = Alloc.snapshot ()
+    let e_empty = Set.exists (\_k -> true) empty_set
+    let a_empty = Set.forall (\_k -> false) empty_set
+    let c_empty = Set.count (\_k -> true) empty_set
+    let has_hit = Set.exists (\k ->
+        ignore (Atomic.fetch_add visits_exists_ref 1il)
+        deref k == 600il) big_set
+    let has_miss = Set.exists (\k -> deref k > 2000il) big_set
+    let all_ok = Set.forall (\k -> deref k >= 1il && deref k <= 1200il) big_set
+    let all_fail = Set.forall (\k ->
+        ignore (Atomic.fetch_add visits_forall_ref 1il)
+        deref k < 4il) big_set
+    let mult3 = Set.count (\k -> deref k % 3il == 0il) big_set
+    let u0 = Alloc.since s0
+
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.is_true (!e_empty)
+    Test.is_true a_empty
+    Test.equal (ref 0il) (ref c_empty)
+    Test.is_true has_hit
+    Test.is_true (!has_miss)
+    Test.equal (ref 600il) (ref (Atomic.load visits_exists))
+    Test.is_true all_ok
+    Test.is_true (!all_fail)
+    Test.equal (ref 4il) (ref (Atomic.load visits_forall))
+    Test.equal (ref 400il) (ref mult3)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

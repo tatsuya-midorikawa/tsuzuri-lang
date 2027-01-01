@@ -444,6 +444,7 @@ pub fn sealed_record(name: &str) -> bool {
                 | "Set.Iter"
                 | "PriorityQueue.Iter"
                 | "Vec.Iter"
+                | "Vec.IntoIter"
                 | "SmallVec.Iter"
                 | "Arena.Iter"
         )

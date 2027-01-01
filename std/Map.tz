@@ -945,6 +945,62 @@ def try_fold :: own ('state -> ref 'key -> ref 'value -> Result<'state, 'error>)
             | Result.Error error -> return Result.Error error
     Result.Ok state
 
+/// Whether `predicate` is true for at least one entry, visited in ascending key order; stops at the first match.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Map.forall
+///
+/// ```tsuzuri run=true
+/// let map = Map.of_array [("a", 1), ("b", 2), ("c", 3)]
+/// Map.exists (\_key value -> deref value > 2) map
+/// ```
+def exists :: own (ref 'key -> ref 'value -> bool) -> ref Map<'key, 'value> -> bool = \predicate map ->
+    for entry in Vec.as_slice map.head do
+        if predicate (ref entry.key) (ref entry.value) then return true
+    for chunk in Vec.as_slice map.rest do
+        for entry in Vec.as_slice chunk do
+            if predicate (ref entry.key) (ref entry.value) then return true
+    false
+
+/// Whether `predicate` is true for every entry, visited in ascending key order; true when the map is empty, and stops
+/// at the first false result.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Map.exists
+///
+/// ```tsuzuri run=true
+/// let map = Map.of_array [("a", 1), ("b", 2)]
+/// Map.forall (\_key value -> deref value > 0) map
+/// ```
+def forall :: own (ref 'key -> ref 'value -> bool) -> ref Map<'key, 'value> -> bool = \predicate map ->
+    for entry in Vec.as_slice map.head do
+        if !(predicate (ref entry.key) (ref entry.value)) then return false
+    for chunk in Vec.as_slice map.rest do
+        for entry in Vec.as_slice chunk do
+            if !(predicate (ref entry.key) (ref entry.value)) then return false
+    true
+
+/// The number of entries for which `predicate` is true, visited in ascending key order.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Map.exists
+///
+/// ```tsuzuri run=2
+/// let map = Map.of_array [("a", 1), ("b", 2), ("c", 4)]
+/// Map.count (\_key value -> deref value % 2 == 0) map
+/// ```
+def count :: own (ref 'key -> ref 'value -> bool) -> ref Map<'key, 'value> -> i64 = \predicate map ->
+    let mut found = 0
+    for entry in Vec.as_slice map.head do
+        if predicate (ref entry.key) (ref entry.value) then found = found + 1
+    for chunk in Vec.as_slice map.rest do
+        for entry in Vec.as_slice chunk do
+            if predicate (ref entry.key) (ref entry.value) then found = found + 1
+    found
+
 record Iter<'key, 'value> { r } {
     map: ref { r } Map<'key, 'value>,
     chunk: i64,

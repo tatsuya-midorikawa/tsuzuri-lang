@@ -17,7 +17,7 @@ const BUILTINS: [&str; 17] = [
 /// separate function has its own row; the second name of a row is the form that borrows (`r`) or reads another source.
 /// The span helpers of `List<T>` in `CollectionExtensions` and `CollectionsMarshal` (C14) have rows of their own, and so
 /// has `extend_from_within` (C16), the `AddRange` of a `GetRange` of the same list without the temporary list.
-const MEMBERS: [(&str, &[&str]); 63] = [
+const MEMBERS: [(&str, &[&str]); 64] = [
     ("List<T>()", &["empty"]),
     ("List<T>(Int32)", &["with_cap"]),
     (
@@ -121,13 +121,17 @@ const MEMBERS: [(&str, &[&str]); 63] = [
             "resize",
         ],
     ),
+    (
+        "(not in .NET) into_iter, fold",
+        &["into_iter", "fold", "foldr"],
+    ),
 ];
 
 /// The member of `List<T>` that `Vec` has no function for: a shared borrow `ref values` is the read-only view.
 const NOT_PROVIDED: [&str; 1] = ["AsReadOnly"];
 
 /// The `r` forms, which borrow each element or the item to look for.
-const BORROWING_FORMS: [&str; 16] = [
+const BORROWING_FORMS: [&str; 17] = [
     "allr",
     "bsearch_withr",
     "bsearchr",
@@ -139,6 +143,7 @@ const BORROWING_FORMS: [&str; 16] = [
     "find_last_indexr",
     "find_lastr",
     "findr",
+    "foldr",
     "index_ofr",
     "last_index_ofr",
     "remove_allr",
