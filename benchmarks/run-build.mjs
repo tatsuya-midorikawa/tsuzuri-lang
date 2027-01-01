@@ -245,8 +245,12 @@ function processUsage(pid) {
 // directory for its socket that is short enough for a socket path).
 function startServer(compiler, project, env) {
   const directory = mkdtempSync(join(tmpdir(), "tzb-"));
-  // `measureProcess` runs the clients with LC_ALL=C, which a server compares with its own environment.
-  const serverEnv = { ...env, LC_ALL: "C", TSUZURI_SERVER_DIR: join(directory, "s") };
+  // `measureProcess` runs the clients with LC_ALL=C (and macOS SIP strips DYLD_* across `/usr/bin/time`),
+  // which a server compares with its own environment (`src/server.rs` compares the entire `DYLD_` prefix).
+  const cleanEnv = process.platform === "darwin"
+    ? Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("DYLD_")))
+    : env;
+  const serverEnv = { ...cleanEnv, LC_ALL: "C", TSUZURI_SERVER_DIR: join(directory, "s") };
   const log = join(directory, "server.log");
   const descriptor = openSync(log, "w");
   const child = spawn(compiler, ["serve", project, "--idle-timeout", "3600"], { cwd: project, env: serverEnv, stdio: ["ignore", "ignore", descriptor] });
@@ -270,32 +274,42 @@ function startServer(compiler, project, env) {
 function measureServerPair(context, fields, { compiler, project, env, modules, kind, quick, work }) {
   const output = join(work, `app-${kind}-server`);
   const args = kind === "check" ? ["check", project] : ["build", project, "-O0", "--cpu", "generic", "-o", output];
-  const arms = [
-    { variant: `${kind}-edit-body-no-server`, served: false, args: [...args, "--no-server"], measured: { wall_ms: [], user_ms: [], sys_ms: [], peak_rss_bytes: [], stdout: [], stderr: [] } },
-    { variant: `${kind}-edit-body-server`, served: true, args, measured: { wall_ms: [], user_ms: [], sys_ms: [], peak_rss_bytes: [], stdout: [], stderr: [] } },
-  ];
   rmSync(env.TSUZURI_CACHE_DIR, { recursive: true, force: true });
   const server = startServer(compiler, project, env);
+  // Isolate `--no-server` disk cache and KG so alternating `server` runs do not invalidate PB56's
+  // disk-persisted root snapshot (`rc-*.tzrc` vs `prev_kg_source_hash`).
+  const noServerEnv = {
+    ...server.env,
+    TSUZURI_CACHE_DIR: join(work, `cache-${kind}-no-server`),
+    TSUZURI_KG_DIR: join(work, `kg-${kind}-no-server`),
+  };
+  rmSync(noServerEnv.TSUZURI_CACHE_DIR, { recursive: true, force: true });
+  rmSync(noServerEnv.TSUZURI_KG_DIR, { recursive: true, force: true });
+  const arms = [
+    { variant: `${kind}-edit-body-no-server`, served: false, args: [...args, "--no-server"], armEnv: noServerEnv, measured: { wall_ms: [], user_ms: [], sys_ms: [], peak_rss_bytes: [], stdout: [], stderr: [] } },
+    { variant: `${kind}-edit-body-server`, served: true, args, armEnv: server.env, measured: { wall_ms: [], user_ms: [], sys_ms: [], peak_rss_bytes: [], stdout: [], stderr: [] } },
+  ];
   const runs = quick ? 1 : 9, warmups = quick ? 0 : 1;
   const serverCpu = [];
   let salt = 2;
   try {
     // The caches (the runtime objects, the parsed sources) are warm, and so is the server.
-    execute(compiler, [...args, "--no-server"], { cwd: project, env: server.env });
+    execute(compiler, arms[0].args, { cwd: project, env: arms[0].armEnv });
+    execute(compiler, arms[1].args, { cwd: project, env: arms[1].armEnv });
     for (let sample = -warmups; sample < runs; sample++) {
       for (const arm of (sample % 2 === 0 ? arms : [...arms].reverse())) {
         editModule(project, modules, "tsuzuri", "build-edit-body", salt++);
         const served = arm.served;
         const before = served ? server.status() : null;
         const cpuBefore = served ? processUsage(server.pid) : null;
-        const result = measureProcess(compiler, arm.args, { cwd: project, env: server.env, runs: 1, warmups: 0 });
+        const result = measureProcess(compiler, arm.args, { cwd: project, env: arm.armEnv, runs: 1, warmups: 0 });
         if (served) {
           const cpuAfter = processUsage(server.pid);
           assert.equal(server.status().served, before.served + 1, `${arm.variant}: the server did not run the request`);
           if (sample >= 0) serverCpu.push(cpuAfter.user_ms + cpuAfter.sys_ms - cpuBefore.user_ms - cpuBefore.sys_ms);
         }
         if (kind === "build") {
-          verifyOutput({ output, program: compiler, args: arm.args }, server.env, project, modules, { index: Math.floor(modules / 2), salt: salt - 1 });
+          verifyOutput({ output, program: compiler, args: arm.args }, arm.armEnv, project, modules, { index: Math.floor(modules / 2), salt: salt - 1 });
         }
         if (sample < 0) continue;
         for (const field of Object.keys(arm.measured)) arm.measured[field].push(...result[field]);

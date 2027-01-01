@@ -10932,13 +10932,13 @@ fn check_modules_collect(
     let unused_priv_warnings = if let Some(ref dr) = disk_run {
         let mut check_sources = dr.changed_sources.clone();
         for src in 0..disk_user_count {
-            let has_unelided = dr
+            let has_elided = dr
                 .snap
                 .decl_owner_source
                 .iter()
                 .enumerate()
-                .any(|(id, &owner)| owner == src && !dr.elided_user_decls[id]);
-            if has_unelided {
+                .any(|(id, &owner)| owner == src && dr.elided_user_decls[id]);
+            if !has_elided {
                 check_sources.insert(src);
             }
         }
