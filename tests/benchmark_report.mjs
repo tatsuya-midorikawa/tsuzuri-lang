@@ -596,6 +596,15 @@ try {
     assert.ok(summary.indexOf("Tsuzuri execute") < summary.indexOf("C execute"));
     assert.doesNotMatch(summary, /<table|style=|data-fastest|data-tsuzuri-performance/);
     assert.match(renderRecords([record({ metric: "wall_time", samples: Array(9).fill(1.25) })]), /1\.250/);
+    assert.match(renderRecords([record({ metric: "wall_time", samples: Array(9).fill(0.000408) })]), /0\.000408/);
+    assert.match(renderRecords([record({ metric: "wall_time", samples: Array(9).fill(0.0000005) })]), /5\.000e-7/);
+    const negDelta = renderComparison([{
+      suite: "s", workload: "w", size: 1, language: "tsuzuri", variant: "default", target: "native", opt: "O3",
+      metric: "wall_time", phase: null, unit: "ms", dirty: false, quick: false,
+      before: { median: 0.0000005 }, after: { median: 0.0000005 }, ratio: 1, spread: -0.0000005, verdict: "差なし",
+    }]);
+    assert.match(negDelta, /5\.000e-7/);
+    assert.match(negDelta, /-5\.000e-7/);
   });
   test("summary markers, publication guards and idempotence", () => {
     const document = "# Test\n<!-- generated:perf-metrics -->\n<!-- /generated:perf-metrics -->\nlast\n";

@@ -246,13 +246,10 @@ function processUsage(pid) {
 function startServer(compiler, project, env) {
   const directory = mkdtempSync(join(tmpdir(), "tzb-"));
   // `measureProcess` runs the clients with LC_ALL=C (and macOS SIP strips DYLD_* across `/usr/bin/time`),
-  // which a server compares with its own environment.
-  const {
-    DYLD_LIBRARY_PATH: _dl,
-    DYLD_FALLBACK_LIBRARY_PATH: _dfl,
-    DYLD_INSERT_LIBRARIES: _dil,
-    ...cleanEnv
-  } = env;
+  // which a server compares with its own environment (`src/server.rs` compares the entire `DYLD_` prefix).
+  const cleanEnv = process.platform === "darwin"
+    ? Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("DYLD_")))
+    : env;
   const serverEnv = { ...cleanEnv, LC_ALL: "C", TSUZURI_SERVER_DIR: join(directory, "s") };
   const log = join(directory, "server.log");
   const descriptor = openSync(log, "w");

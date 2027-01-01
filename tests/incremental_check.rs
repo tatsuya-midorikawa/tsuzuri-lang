@@ -701,14 +701,30 @@ def main :: own unit -> i32 = \\() ->
             .any(|p| p == "disk-root-incremental"),
         "expected disk-root-incremental hit, got: {pe1}"
     );
+    write_files(
+        &part_proj,
+        &[(
+            "Main.tz",
+            "def total :: i64 -> i64 = \\x -> Dep.run x + 3\ndef main :: own unit -> i32 = \\() -> (total 5) as i32\n",
+        )],
+    );
     let (pc2, _, pe2) = run_check(
         &part_proj,
         Some(&part_cache),
         &["--no-kg", "--deny-warnings"],
-        false,
+        true,
     );
     assert_eq!(pc2, 0, "partial-elide --no-kg check failed: {pe2}");
-    assert!(pe2.is_empty(), "expected clean --no-kg stderr, got: {pe2}");
+    assert!(
+        phase_names(&pe2)
+            .iter()
+            .any(|p| p == "disk-root-incremental"),
+        "expected disk-root-incremental hit on --no-kg, got: {pe2}"
+    );
+    assert!(
+        !pe2.contains("W1002"),
+        "unexpected W1002 in --no-kg stderr: {pe2}"
+    );
 
     let zero_fn_proj = dir.path().join("zero_fn_w1002_proj");
     let zero_fn_cache = dir.path().join("zero_fn_w1002_cache");
@@ -739,9 +755,15 @@ def main :: own unit -> i32 = \\() ->
         &zero_fn_proj,
         Some(&zero_fn_cache),
         &["--deny-warnings"],
-        false,
+        true,
     );
     assert_ne!(zc1, 0, "expected --deny-warnings failure for Lonely");
+    assert!(
+        phase_names(&ze1)
+            .iter()
+            .any(|p| p == "disk-root-incremental"),
+        "expected disk-root-incremental hit for zero-fn module, got: {ze1}"
+    );
     assert!(
         ze1.contains("Lonely"),
         "expected incremental W1002 for Lonely: {ze1}"

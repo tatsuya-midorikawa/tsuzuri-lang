@@ -776,10 +776,13 @@ async function buildExpectedPagesArtifacts(inputVersion, root = repository) {
     benchDate: spec.benchmarks.measuredDate,
     kgCallersTokens: String(spec.aiCost.callersKgTokens),
     kgCallersWinTokens: spec.aiCost.callersGrepWinTokens.toLocaleString('en-US'),
+    kgCallersWinCalls: String(spec.aiCost.callersGrepWinCalls),
     kgCallersFullTokens: spec.aiCost.callersGrepFullTokens.toLocaleString('en-US'),
+    kgCallersFullCalls: String(spec.aiCost.callersGrepFullCalls),
     kgCallersRatio: spec.aiCost.callersReductionRatio,
     kgImpactTokens: String(spec.aiCost.impactKgTokens),
     kgImpactWinTokens: spec.aiCost.impactGrepWinTokens.toLocaleString('en-US'),
+    kgImpactWinCalls: String(spec.aiCost.impactGrepWinCalls),
     kgImpactRatio: spec.aiCost.impactReductionRatio,
     kgDefTokens: String(spec.aiCost.definitionKgTokens),
     kgBriefTokens: String(spec.aiCost.briefL0Tokens),
@@ -878,6 +881,26 @@ async function buildExpectedPagesArtifacts(inputVersion, root = repository) {
     '_pages/index.html #quickstart-code',
     1,
   );
+  const initialDijkstra = (spec.benchmarks.algorithms?.dijkstra ?? []).filter(
+    entry => entry.key === 'tsuzuri' || entry.key === 'tsuzuri_fp',
+  );
+  if (initialDijkstra.length > 0) {
+    const tbodyRows = initialDijkstra.map(entry => [
+      '                <tr class="bench-row-tz">',
+      `                  <td class="bench-tz">${escapeHtmlText(entry.label)}</td>`,
+      `                  <td class="speed-bar-cell"><span class="bench-tz">${escapeHtmlText(entry.timeDisplay)} ms</span></td>`,
+      `                  <td class="bench-num">${escapeHtmlText(entry.rssDisplay)} MiB</td>`,
+      `                  <td class="bench-num">${escapeHtmlText(String(entry.coreSloc))}</td>`,
+      '                </tr>',
+    ].join('\n')).join('\n');
+    html = replaceField(
+      html,
+      /(<tbody id="algo-tbody">\n)[\s\S]*?(\n              <\/tbody>)/g,
+      `$1${tbodyRows}$2`,
+      '_pages/index.html #algo-tbody',
+      1,
+    );
+  }
 
   const specText = `${PAGES_SPEC_HEADER}${JSON.stringify(spec, null, 2)};\n`;
   return { spec, specText, html, i18n, templateVars, currentSpecText: existingSpecText, currentHtml };

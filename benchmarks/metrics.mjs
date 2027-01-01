@@ -679,6 +679,13 @@ export function compareRuns(baseline, current) {
   });
 }
 
+function formatMilliseconds(number) {
+  if (number === 0) return "0.000";
+  if (Math.abs(number) >= 0.001) return number.toFixed(3);
+  const fixed = number.toFixed(6);
+  return Number(fixed) === 0 ? number.toExponential(3) : fixed;
+}
+
 const markdown = (value) => String(value).replaceAll("|", "\\|").replace(/[\r\n]/g, " ");
 export function renderComparison(rows) {
   const headings = ["種目", "言語", "variant", "target", "opt", "指標", "before 中央値", "after 中央値", "after/before", "広がり", "判定"];
@@ -686,7 +693,7 @@ export function renderComparison(rows) {
   if (rows.some((row) => row.dirty)) lines.push("注意: 未コミットの変更を含む run です。", "");
   if (rows.some((row) => row.quick)) lines.push("注意: quick の値は性能の証拠ではありません。", "");
   lines.push(`| ${headings.join(" | ")} |`, `| ${headings.map(() => "---").join(" | ")} |`);
-  const value = (number, unit) => number === null || number === undefined ? "-" : unit === "ms" ? number.toFixed(3) : String(number);
+  const value = (number, unit) => number === null || number === undefined ? "-" : unit === "ms" ? formatMilliseconds(number) : String(number);
   for (const row of rows) {
     lines.push(`| ${[`${row.suite}/${row.workload}${row.size === null ? "" : ` (${row.size})`}`, row.language, row.variant,
       row.target, row.opt, `${row.metric}${row.phase ? ` [${row.phase}]` : ""} (${row.unit})`,
@@ -725,7 +732,7 @@ export function summarizeRecords(records) {
         String(record.size ?? "-"), ...columns.map(() => "-"),
       ]);
       const column = columns.findIndex(([language, variant]) => record.language === language && record.variant === variant);
-      rows.get(id)[column + 2] = record.unit === "ms" ? record.median.toFixed(3) : String(record.median);
+      rows.get(id)[column + 2] = record.unit === "ms" ? formatMilliseconds(record.median) : String(record.median);
     }
     const { metric, unit, target, opt, cpu_mode } = group[0];
     tables.push({ caption: `${metric} (${unit}) / ${target} / ${opt} / ${cpu_mode} / 中央値`,

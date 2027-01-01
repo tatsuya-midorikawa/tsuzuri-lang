@@ -105,32 +105,32 @@
 | `std_option_length` | 200,000 | 0.296 | 0.296 | **0.296** | 0.345 | 0.468 | 0.436 | 10.298 | C++ | `1.000` |
 
 #### 構造的差異および変化点に関する補足
-- **相対性能 `0.99` 以上が 35/38 種目（`0.96` 以上は 37/38 種目、対 Go は 37/38 種目で高速）**: `PW36`〜`PW40` 後の Apple M3 再計測では、`control/integer128_mix`（0.399 ms、相対性能 `1.000`）、`control/array_index_sum`（0.103 ms、全 7 言語最速）、`computations/array_for`・`array_bind`（0.00041 ms、全 7 言語最速）、`cpp/utf16_compare`（0.0025 ms、JavaScript 0.0068 ms を含め全 7 言語最速）が大きく改善し、相対性能 `0.96` 未満は `control/for_mix`（1.382 ms vs C/C++/Rust 0.987 ms、相対性能 `0.714`）の 1 種目のみとなりました。
+- **相対性能 `0.99` 以上が 35/38 種目（`0.96` 以上は 37/38 種目、対 Go は 37/38 種目で高速）**: 今回の Apple M3 実測中央値では、`control/integer128_mix`（0.399 ms、相対性能 `1.000`）、`control/array_index_sum`（0.103 ms、7 言語中最小中央値）、`computations/array_for`・`array_bind`（0.00041 ms、C を除く 6 言語中最小中央値）、`cpp/utf16_compare`（0.0025 ms、JavaScript 0.0068 ms を含む 6 言語中最小中央値）となっており、相対性能 `0.96` 未満は `control/for_mix`（1.382 ms vs C/C++/Rust 0.987 ms、相対性能 `0.714`）の 1 種目のみです（前回スナップショットの Apple M1 Max とは計測機が異なるため、機種間の改善幅比較は行いません）。
 - **`list_sum`**: Tsuzuri の組み込み連結リスト `[|T|]` はチャンク連続配列構造を採用しており、1 要素ずつヒープノードを確保する Go（0.0699 ms）の約 25.5 倍、C / C++ / Rust（0.1137〜0.1145 ms）の約 41.5 倍高速です（連続メモリ同士の比較は `array_sum` を参照）。
-- **文字列・フォーマット・数値**: 16B インライン SSO（PM16）・8 桁 SWAR 整数パース（PR44）・リテラル連結畳み込み（PR39）・コンパクト文字列 SIMD 走査により、`utf16_scan`（0.0048 ms）・`utf16_compare`（0.0025 ms）・`utf16_validate`（0.0240 ms）・`utf8_roundtrip`（0.0503 ms）・`format_parse`（0.1054 ms）・`mandelbrot`（9.619 ms）のすべてで全 7 言語最速です。
+- **文字列・フォーマット・数値（`cpp` 比較 6 言語）**: 16B インライン SSO（PM16）・8 桁 SWAR 整数パース（PR44）・リテラル連結畳み込み（PR39）・コンパクト文字列 SIMD 走査により、`utf16_scan`（0.0048 ms）・`utf16_compare`（0.0025 ms）・`utf16_validate`（0.0240 ms）・`utf8_roundtrip`（0.0503 ms）・`format_parse`（0.1054 ms）・`mandelbrot`（9.619 ms）のすべてで比較 6 言語最速です。
 
 ---
 
 ## 4. 実アプリケーション・ベンチマーク（`apps` 11 ワークロード × 6 言語）
 
-全 6 言語（Tsuzuri・C11・C++20・Rust 1.100.1・Go 1.27.5・Zig 0.16.0 `ReleaseSafe`）を `2027-01-01` の同一実行（`target/perf/v2027-01-01-apps`、`dirty: false`、15 サンプル中央値、単位: **ms**）で全 11 種目まとめて計測した結果です。全 11 種目で Native `-O0` / `-O3` および WebAssembly `-O0` / `-O3` の各 275 ケース検証を通過し、全件 `live: 0` を確認しました。
+全 6 言語（Tsuzuri・C11・C++20・Rust 1.100.1・Go 1.27.5・Zig 0.16.0 `ReleaseSafe`）を `2027-01-01` の同一実行（`target/perf/v2027-01-01-apps`、`dirty: false`、単一試行 15 サンプル中央値、単位: **ms**）で全 11 種目まとめて計測した結果です。全 11 種目で Native `-O0` / `-O3` および WebAssembly `-O0` / `-O3` の各 275 ケース検証を通過し、全件 `live: 0` を確認しました。単一試行のため、速度・RSS の順位や倍率は記載せず実測中央値のみを示します（[記録の規約 4](../_docs/benchmarks.md#記録の規約)）。
 
-- **11 種目幾何平均（`filter_pipeline` 含む、全 6 言語）**: ウォールタイム **Tsuzuri 2.35 ms**（C++ 4.93 ms・Rust 5.14 ms・C 5.63 ms・Go 6.07 ms・Zig 9.91 ms）、ピーク RSS **Tsuzuri 2.85 MiB**（C++ 5.94 MiB・C 6.07 MiB・Zig 6.94 MiB・Rust 6.98 MiB・Go 11.89 MiB）。
-- **従来の 10 種目幾何平均（`filter_pipeline` 除く、全 6 言語）**: ウォールタイム **Tsuzuri 2.93 ms**（C++ 5.81 ms・Rust 6.24 ms・Go 6.76 ms・C 6.82 ms・Zig 10.50 ms）、ピーク RSS **Tsuzuri 3.02 MiB**（C++ 5.24 MiB・C 5.42 MiB・Zig 6.27 MiB・Rust 6.32 MiB・Go 10.83 MiB）。
+- **11 種目幾何平均（`filter_pipeline` 含む、全 6 言語）**: ウォールタイム Tsuzuri 2.35 ms（C++ 4.93 ms・Rust 5.14 ms・C 5.63 ms・Go 6.07 ms・Zig 9.91 ms）、ピーク RSS Tsuzuri 2.85 MiB（C++ 5.94 MiB・C 6.07 MiB・Zig 6.94 MiB・Rust 6.98 MiB・Go 11.89 MiB）。
+- **従来の 10 種目幾何平均（`filter_pipeline` 除く、全 6 言語）**: ウォールタイム Tsuzuri 2.93 ms（C++ 5.81 ms・Rust 6.24 ms・Go 6.76 ms・C 6.82 ms・Zig 10.50 ms）、ピーク RSS Tsuzuri 3.02 MiB（C++ 5.24 MiB・C 5.42 MiB・Zig 6.27 MiB・Rust 6.32 MiB・Go 10.83 MiB）。
 
 | ワークロード | 入力サイズ | Tsuzuri | C | C++ | Rust | Go | Zig 0.16 | ピーク RSS（Tz / Go） | 特性メモ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `tokenize` | 200,000 | **1.50** | 7.92 | 3.05 | 7.51 | 7.29 | 10.57 | **4.86** / 13.61 MiB | コンパクト文字列 + 16B SSO + `PM30`/`PM31`（3 allocs）で全言語最速・最小 RSS |
-| `format_join` | 100,000 | **1.29** | 12.40 | 4.64 | 5.93 | 6.82 | 15.35 | **3.59** / 12.92 MiB | 1 alloc / 2.10 MB（`PM30`/`PM31`/`PR98`）で全言語最速・最小 RSS |
-| `csv_aggregate` | 100,000 | **1.67** | 20.09 | 7.07 | 12.13 | 12.48 | 21.77 | **2.44** / 13.34 MiB | 4 allocs / 1.72 MB（`PM30`/`PM31`/`PM34`/`PR98`）で全言語最速・最小 RSS |
-| `map_count` | 200,000 | **2.58** | 3.78 | 3.90 | 2.96 | 9.87 | 6.50 | 1.69 / 4.13 MiB | 単層表現（$\le 1,024$ 要素、16 allocs）で全言語最速 |
-| `record_sort` | 200,000 | **2.62** | 3.26 | 3.31 | 4.49 | 5.10 | 6.89 | **7.80** / 13.89 MiB | 2 allocs（`PM33`・`PR37`）で全言語最速・最小 RSS |
-| `tree_transform` | 256 | **7.03** | 11.17 | 17.54 | 12.69 | 7.35 | 11.53 | **1.77** / 10.25 MiB | FBIP セル再利用（PM21）＋`PW36`〜`PW40` 最適化で Go を含む全 6 言語最速・最小 RSS（Go 比 RSS 1/5.8） |
-| `binary_trees` | 2,000 | **12.15** | 21.96 | 37.40 | 26.71 | 14.73 | 22.51 | 1.73 / 10.47 MiB | Go を含む全 6 言語最速（C/Zig/Rust/C++ 比 1.81〜3.08× 高速、Go 比 RSS 1/6.1） |
-| `closure_pipeline` | 1,000,000 | **1.10** | 2.01 | 2.83 | 2.02 | 2.64 | 6.84 | **1.64** / 20.25 MiB | エフェクト証明 `map->fold` 融合（PR43・`PW37`）で全言語最速・最小 RSS（4 allocs / 64 B） |
-| `filter_pipeline` | 1,000,000 | **0.25** | 0.82 | 0.94 | 0.74 | 2.06 | 5.58 | **1.64** / 30.30 MiB | 3 段融合（`PR52`・`PR71`、**0 allocs**）※下記構造注記 |
-| `graph_bfs` | 100,000 | 3.13 | **2.97** | 3.00 | 3.03 | 3.44 | 6.69 | **13.13** / 18.03 MiB | C / C++ / Rust と同等水準、`PM34` 早期解放で最小 RSS |
-| `spectral_norm` | 500 | 7.35 | 6.12 | 6.12 | **6.04** | 6.52 | 8.67 | 1.69 / 4.22 MiB | 厳密 IEEE 754 昇順加算、RSS は Go の約 1/2.5 |
+| `tokenize` | 200,000 | 1.50 | 7.92 | 3.05 | 7.51 | 7.29 | 10.57 | 4.86 / 13.61 MiB | コンパクト文字列 + 16B SSO + `PM30`/`PM31`（3 allocs / 4.30 MB） |
+| `format_join` | 100,000 | 1.29 | 12.40 | 4.64 | 5.93 | 6.82 | 15.35 | 3.59 / 12.92 MiB | 1 alloc / 2.10 MB（`PM30`/`PM31`/`PR98`） |
+| `csv_aggregate` | 100,000 | 1.67 | 20.09 | 7.07 | 12.13 | 12.48 | 21.77 | 2.44 / 13.34 MiB | 4 allocs / 1.72 MB（`PM30`/`PM31`/`PM34`/`PR98`） |
+| `map_count` | 200,000 | 2.58 | 3.78 | 3.90 | 2.96 | 9.87 | 6.50 | 1.69 / 4.13 MiB | 単層表現（$\le 1,024$ 要素、16 allocs / 36.8 KB） |
+| `record_sort` | 200,000 | 2.62 | 3.26 | 3.31 | 4.49 | 5.10 | 6.89 | 7.80 / 13.89 MiB | 2 allocs / 6.40 MB（`PM33`・`PR37`） |
+| `tree_transform` | 256 | 7.03 | 11.17 | 17.54 | 12.69 | 7.35 | 11.53 | 1.77 / 10.25 MiB | 再帰共用体 FBIP セル再利用（PM21、9.53 MB） |
+| `binary_trees` | 2,000 | 12.15 | 21.96 | 37.40 | 26.71 | 14.73 | 22.51 | 1.73 / 10.47 MiB | 完全二分木構築・走査（16.29 MB） |
+| `closure_pipeline` | 1,000,000 | 1.10 | 2.01 | 2.83 | 2.02 | 2.64 | 6.84 | 1.64 / 20.25 MiB | エフェクト証明 `map->fold` 融合（PR43・`PW37`、4 allocs / 64 B） |
+| `filter_pipeline` | 1,000,000 | 0.25 | 0.82 | 0.94 | 0.74 | 2.06 | 5.58 | 1.64 / 30.30 MiB | 3 段融合（`PR52`・`PR71`、0 allocs）※下記構造注記 |
+| `graph_bfs` | 100,000 | 3.13 | 2.97 | 3.00 | 3.03 | 3.44 | 6.69 | 13.13 / 18.03 MiB | CSR グラフ構築 + BFS（`PM34` 早期解放） |
+| `spectral_norm` | 500 | 7.35 | 6.12 | 6.12 | 6.04 | 6.52 | 8.67 | 1.69 / 4.22 MiB | 厳密 IEEE 754 昇順加算 |
 
 > ※ **`filter_pipeline` の構造的差異（PR52 D3）**: 各言語の参照実装（C・C++・Rust・Go・Zig）は正格な段ごとに中間配列を実体化しており、Tsuzuri は正格な `Array.map |> Array.filter |> Array.fold` をコンパイラ融合によって中間配列ゼロ（0 allocs）で実行します。Rust のイテレータ連鎖や C++ の `std::views` など、中間配列を作らない慣用的な書き方は各言語にも存在します。
 
@@ -378,7 +378,7 @@
 | **混合基数 `Fft`** | バッチ `[64, 65536]` / `[200, 10007]` | 45.28 ms / 67.32 ms | **12.28 ms / 15.09 ms** | **3.69 倍 / 4.46 倍高速**（2 次元 `2048×2048`: **22.50 ms**, 3.70×） |
 | **`Linalg` `f32` 並列** | `512 × 512` / `1024 × 1024` `f32` 行列積 | 7.15 ms（`CpuReference` 512） | **2.30 ms / 18.02 ms**（CPU 並列） | 4×8 SIMD マイクロカーネル（PR41） |
 | **`Gpu.matmul_relaxed`（512²）** | `512 × 512` `f32` 行列積（Vulkan・PR51） | 7.15 ms（`CpuReference`） | **0.71 ms**（warm）/ **0.78 ms**（roundtrip） | 64×64 レジスタブロックタイル（MoltenVK 1.4.2、CPU 並列 2.30 ms 比 **3.26 倍高速**） |
-| **`Gpu.matmul_relaxed`（1024²）** | `1024 × 1024` `f32` 行列積（Vulkan / `Gpu.Auto`・PR51） | 18.02 ms（CPU 並列 `Linalg`） | **2.96 ms**（warm）/ **3.43 ms**（roundtrip）/ **`Gpu.Auto` 3.32 ms（Vulkan）** | CPU 並列比 **6.09 倍高速**（`2048²` warm **17.50 ms**・roundtrip **19.05 ms**） |
+| **`Gpu.matmul_relaxed`（1024²）** | `1024 × 1024` `f32` 行列積（Vulkan / `Gpu.Auto`・PR51） | 18.02 ms（CPU 並列 `Linalg`） | **2.96 ms**（warm）/ **3.43 ms**（roundtrip）/ **`Gpu.Auto` 3.32 ms（Vulkan）** | CPU 並列比 **6.09 倍高速（Vulkan warm）** / **`Gpu.Auto` 5.43 倍高速**（`2048²` warm **17.50 ms**・roundtrip **19.05 ms**） |
 | **`Gpu`（Vulkan）** | 1,048,576 要素 `f32` `reduce_relaxed` / `map2_relaxed` | 0.14 ms / 0.23 ms（`CpuReference`） | 1.44 ms / 1.87 ms（Vulkan） | 1M 要素の軽量 1-lane 演算は転送費により CPU 参照が高速（`v2027-01-01-core/gpu-ops.jsonl`） |
 
 ---
@@ -412,18 +412,24 @@ export TSUZURI_ZIG="$PWD/target/toolchain/zig/zig"
 export TSUZURI_PYTHON=/opt/homebrew/bin/python3.14
 export TSUZURI_OBJDUMP=/opt/homebrew/opt/llvm/bin/llvm-objdump
 
-# 1. 多言語横断マイクロベンチマーク (38種目 × 3試行) & 実アプリ比較 (11種目) & アルゴリズム 5観点比較 (benchmarks/algorithm/* × 3試行)
+# 1. 多言語横断マイクロベンチマーク (38種目 × 3試行) & 実アプリ比較 (11種目) & アルゴリズム 5観点比較 (benchmarks/algorithm/* × 言語順序ローテーション独立 3試行)
 node benchmarks/run-managed.mjs target/release/tsuzuri --no-report --scale 0.1 --artifacts target/perf/latest-managed-1 --metrics target/perf/latest-core
 node benchmarks/run-managed.mjs target/release/tsuzuri --no-report --scale 0.1 --artifacts target/perf/latest-managed-2
 node benchmarks/run-managed.mjs target/release/tsuzuri --no-report --scale 0.1 --artifacts target/perf/latest-managed-3
 node benchmarks/report.mjs target/perf/latest-managed-1/result.json target/perf/latest-managed-2/result.json target/perf/latest-managed-3/result.json
 node benchmarks/run-apps.mjs target/release/tsuzuri --metrics target/perf/latest-apps
-node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm/result.json --markdown target/perf/latest-algorithm/report.md --metrics target/perf/latest-algorithm
+node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --languages tsuzuri,tsuzuri_fp,c,cpp,rust,go,zig,csharp,javascript,python --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm/result.json --markdown target/perf/latest-algorithm/report.md --metrics target/perf/latest-algorithm
+node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --languages rust,zig,c,cpp,tsuzuri,tsuzuri_fp,go,csharp,javascript,python --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm-t2/result.json --markdown target/perf/latest-algorithm-t2/report.md --metrics target/perf/latest-algorithm-t2
+node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --languages c,cpp,zig,rust,go,csharp,javascript,python,tsuzuri_fp,tsuzuri --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm-t3/result.json --markdown target/perf/latest-algorithm-t3/report.md --metrics target/perf/latest-algorithm-t3
+# 上記 3 試行の result.json (latest-algorithm{,-t2,-t3}/result.json) から各実装の試行中央値 3 件の中央値と最小〜最大を集計し、
+# 記録の規約 4 に従い 3 試行の幅が重ならない厳密 1 位のみ太字にする。
 
-# 2. フロントエンド・パッケージ縮小解析・ビルド・LSP・サイズ
+# 2. フロントエンド・パッケージ縮小解析・ビルド (20 / 200 / 1,000 モジュール)・LSP・サイズ
 node benchmarks/run-frontend.mjs target/release/tsuzuri --out target/perf/latest-compiler
 node benchmarks/run-packages.mjs target/release/tsuzuri --out target/perf/latest-packages
 node benchmarks/run-build.mjs target/release/tsuzuri --out target/perf/latest-build --sizes 20 --languages tsuzuri,c,cpp,rust,rust-workspace,go,zig
+node benchmarks/run-build.mjs target/release/tsuzuri --out target/perf/latest-build-200 --sizes 200 --languages tsuzuri,c,cpp,rust,rust-workspace,go,zig
+node benchmarks/run-build.mjs target/release/tsuzuri --out target/perf/latest-build-1000 --sizes 1000 --languages tsuzuri
 node benchmarks/lsp/workloads.mjs target/perf/latest-lsp-workloads --force
 node benchmarks/run-lsp.mjs target/release/tsuzuri --out target/perf/latest-lsp --workloads target/perf/latest-lsp-workloads --samples 9
 node benchmarks/metrics.mjs process target/release/tsuzuri --out target/perf/latest-core
