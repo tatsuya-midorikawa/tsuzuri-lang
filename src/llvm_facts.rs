@@ -593,24 +593,47 @@ fn parameter_facts(
                 }
                 return format!(" noalias noundef nonnull align {align} dereferenceable({size})");
             }
-            // PM41 (FP-E04): an owned recursive-union value parameter that is neither a closure
-            // capture nor borrowed by a borrow-conversion worker uniquely owns its heap node (or
-            // is null for a nullary case, so `nonnull` is never added here).
-            if matches!(ty, Type::Union(..))
+            // PM41 (FP-E04) / PS24 (FP-E20): an owned recursive-union value parameter that is
+            // neither a closure capture nor borrowed by a borrow-conversion worker uniquely owns
+            // its heap node. When the union has no nullary cases the pointer is also `nonnull` and
+            // dereferenceable for the node's exact size and alignment.
+            if let Type::Union(id, _) = ty
                 && types.recursive(ty)
                 && !is_capture
                 && !ty.carries_loans(&types)
                 && (!is_specialized || function.body.consuming_use(parameter.id, &types).is_some())
             {
+                let has_nullary = module.unions[*id]
+                    .cases
+                    .iter()
+                    .any(|(_, payload)| payload.is_none());
+                if !has_nullary
+                    && let Some((size, align)) =
+                        recursive::node_exact_size_align(ty, module, layout::ptr32_target())
+                {
+                    let min_align = align.min(if layout::ptr32_target() { 4 } else { 8 });
+                    return format!(
+                        " noalias noundef nonnull align {min_align} dereferenceable({size})"
+                    );
+                }
                 return " noalias noundef".into();
             }
             let Type::Reference(target, mutable) = ty else {
+                // PS24 (FP-M03): value aggregates with zero padding and no non-recursive unions
+                // (closures, arrays/slices/strings/vecs on 64-bit, padding-free records/tuples)
+                // carry `noundef` on their parameter values.
+                if layout::noundef_aggregate(ty, module) {
+                    return " noundef".into();
+                }
                 return String::new();
             };
             if is_capture && *mutable {
                 return String::new();
             }
             if ty.is_descriptor_ref() {
+                if layout::noundef_aggregate(ty, module) {
+                    return " noundef".into();
+                }
                 return String::new();
             }
             let (size, align) = layout_bound(target, module, true);
@@ -669,6 +692,19 @@ impl FunctionEmitter<'_, '_> {
     /// aggregate parameter cannot carry `range(...)`, so the fact is an `llvm.assume`, which
     /// code generation drops at every level.
     pub(super) fn assume_length(&mut self, word: &str) {
+        // PS24 (FP-E21): skip constant non-negative literals and deduplicate repeated `llvm.assume`
+        // emissions for the same SSA length value within the entry block or current basic block.
+        if word.parse::<i64>().is_ok_and(|value| value >= 0) {
+            return;
+        }
+        if self.assumed_nonneg_entry.contains(word)
+            || !self.assumed_nonneg_block.insert(word.to_owned())
+        {
+            return;
+        }
+        if self.block == "entry" {
+            self.assumed_nonneg_entry.insert(word.to_owned());
+        }
         let nonnegative = self.value(format!("icmp sge i64 {word}, 0"));
         self.intrinsics
             .insert("declare void @llvm.assume(i1)".into());
@@ -902,9 +938,22 @@ fn memory_free_call(rhs: &str) -> bool {
         "llvm.ceil.",
         "llvm.trunc.",
         "llvm.roundeven.",
+        "llvm.minnum.",
+        "llvm.maxnum.",
+        "llvm.minimum.",
+        "llvm.maximum.",
+        "llvm.smin.",
+        "llvm.smax.",
+        "llvm.umin.",
+        "llvm.umax.",
+        "llvm.abs.",
         "llvm.ctpop.",
+        "llvm.ctlz.",
+        "llvm.cttz.",
         "llvm.bswap.",
         "llvm.bitreverse.",
+        "llvm.fshl.",
+        "llvm.fshr.",
         "llvm.sadd.with.overflow.",
         "llvm.uadd.with.overflow.",
         "llvm.ssub.with.overflow.",
@@ -2010,15 +2059,28 @@ fn memory_effects(
                     read |= !storing;
                     write |= storing;
                 }
+                // PS24 (FP-M04): read-only loads directly from a borrowed record/field/frozen
+                // argument pointer only read argument memory.
+                Some(
+                    Origin::Record(_)
+                    | Origin::Field(_, _)
+                    | Origin::Inside(_)
+                    | Origin::Frozen(_)
+                    | Origin::VecParamData(_)
+                    | Origin::VecFieldData(_, _)
+                    | Origin::VecNestedData(_),
+                ) if !storing => {
+                    read = true;
+                }
                 _ => return String::new(),
             }
         }
     }
     match (read, write) {
-        (false, false) => " memory(none)",
-        (true, false) => " memory(argmem: read)",
-        (false, true) => " memory(argmem: write)",
-        (true, true) => " memory(argmem: readwrite)",
+        (false, false) => " memory(none) nosync nofree willreturn",
+        (true, false) => " memory(argmem: read) nosync nofree willreturn",
+        (false, true) => " memory(argmem: write) nosync nofree willreturn",
+        (true, true) => " memory(argmem: readwrite) nosync nofree willreturn",
     }
     .into()
 }
@@ -2028,10 +2090,11 @@ fn defined_result(
     module: &CheckedModule,
     instructions: &[(Option<&str>, &str)],
 ) -> bool {
-    scalar(&function.signature.result, module)
+    let defined_ty = |ty: &Type| scalar(ty, module) || layout::noundef_aggregate(ty, module);
+    defined_ty(&function.signature.result)
         && function.parameters.iter().all(|parameter| {
-            scalar(&parameter.ty, module)
-                || matches!(&parameter.ty, Type::Reference(target, _) if scalar(target, module))
+            defined_ty(&parameter.ty)
+                || matches!(&parameter.ty, Type::Reference(target, _) if defined_ty(target))
         })
         && instructions.iter().all(|&(_, rhs)| {
             (access(rhs).is_some() || nonmemory_instruction(rhs) || memory_free_call(rhs))
@@ -3117,7 +3180,7 @@ mod tests {
                 true,
                 vec!["  %sum = add i64 %p0, 1, !dbg !0", "  ret i64 %sum"],
                 "noundef ",
-                " memory(none)",
+                " memory(none) nosync nofree willreturn",
             ),
             (
                 true,

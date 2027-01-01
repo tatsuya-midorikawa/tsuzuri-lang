@@ -1345,3 +1345,55 @@ fn checked_lcm_128_translates_without_overflow_intrinsic() {
         }
     }
 }
+
+/// PS24 (FP-M11): `llvm.assume` facts in the entry block or same block fold redundant bounds and
+/// tag checks in `--backend fast` so the dead trap branch produces no code.
+#[test]
+fn ps24_assumed_bounds_and_tag_checks_fold_away_in_fast_backend() {
+    let base = "\
+declare void @llvm.assume(i1)
+declare void @llvm.trap()
+define i64 @check_bounds(i64 %i, i64 %len) {
+entry:
+  %nonneg_i = icmp sge i64 %i, 0
+  call void @llvm.assume(i1 %nonneg_i)
+  %nonneg_len = icmp sge i64 %len, 0
+  call void @llvm.assume(i1 %nonneg_len)
+  %in_range = icmp slt i64 %i, %len
+  call void @llvm.assume(i1 %in_range)
+  %ok = icmp ult i64 %i, %len
+  br i1 %ok, label %good, label %trap
+trap:
+  call void @llvm.trap()
+  unreachable
+good:
+  ret i64 %i
+}
+";
+    let direct = "\
+define i64 @check_bounds(i64 %i, i64 %len) {
+entry:
+  ret i64 %i
+}
+";
+    let direct_br = "\
+define i64 @check_bounds(i64 %i, i64 %len) {
+entry:
+  br label %good
+good:
+  ret i64 %i
+}
+";
+    let with_assume = backend::compile(base, &options(1)).unwrap();
+    let without_check = backend::compile(direct, &options(1)).unwrap();
+    assert_eq!(
+        with_assume, without_check,
+        "assumed signed range must fold redundant unsigned bounds check + trap block to identical machine code"
+    );
+    let wasm_assume = backend::compile_wasm(base, 1, false).unwrap();
+    let wasm_direct = backend::compile_wasm(direct_br, 1, false).unwrap();
+    assert_eq!(
+        wasm_assume, wasm_direct,
+        "assumed signed range must fold redundant unsigned bounds check on wasm fast-backend too"
+    );
+}

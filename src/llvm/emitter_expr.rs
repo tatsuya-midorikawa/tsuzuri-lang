@@ -134,6 +134,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             unowned_ssa: BTreeSet::new(),
             unowned_slots: BTreeSet::new(),
             moved_slots: BTreeSet::new(),
+            assumed_nonneg_entry: BTreeSet::new(),
+            assumed_nonneg_block: BTreeSet::new(),
             drop_plan: drop_plan::DropPlan::default(),
             written_moves: BTreeMap::new(),
             match_arm_dead: std::cell::OnceCell::new(),
@@ -1085,6 +1087,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.lines.push(format!("{block}:"));
         self.block = block.to_owned();
         self.moved_slots.clear();
+        self.assumed_nonneg_block.clear();
     }
 
     /// Counts one entry into the coverage region of `kind` at `span`, if the plan has it.
@@ -5554,6 +5557,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let Type::Array(element) = &expression.ty else {
                     unreachable!()
                 };
+                // PS24 (FP-D16 / FP-D21): a compile-time zero-length `NewArray` (`new [T](0, f)`
+                // or inlined `Array.init 0 f`) needs no heap block even when escaping.
+                if matches!(length.kind, TypedExprKind::Int(0)) {
+                    let direct = self.prepare_known_call(initializer, 1);
+                    if let Some(call) = &direct {
+                        self.finish_borrowed_call(call);
+                    } else {
+                        let callee = self.expression(initializer);
+                        self.drop_value(&initializer.ty, &callee);
+                    }
+                    return "zeroinitializer".into();
+                }
                 if self.globals.coverage.is_none()
                     && let Some(array) =
                         self.try_emit_inplace_new_array(expression, element, length, initializer)
@@ -5561,9 +5576,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return array;
                 }
                 let length = self.expression(length);
+                let zero_empty_array = self.function.module == "Array";
                 if self.globals.coverage.is_none()
                     && let Some(fill) = self.constant_array_fill(element, initializer)
                 {
+                    if zero_empty_array {
+                        let is_zero = self.value(format!("icmp eq i64 {length}, 0"));
+                        let entry = self.block.clone();
+                        let non_empty = self.label();
+                        let done = self.label();
+                        self.branch(&is_zero, &done, &non_empty);
+                        self.begin(&non_empty);
+                        let built = self.allocate_filled_array(element, &length, fill);
+                        let built_block = self.block.clone();
+                        self.jump(&done);
+                        self.begin(&done);
+                        return self.value(format!(
+                            "phi %tz.array [ zeroinitializer, %{entry} ], [ {built}, %{built_block} ]"
+                        ));
+                    }
                     return self.allocate_filled_array(element, &length, fill);
                 }
                 if self.globals.coverage.is_none()
@@ -5574,26 +5605,46 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 let direct = self.prepare_known_call(initializer, 1);
                 let callee = direct.is_none().then(|| self.expression(initializer));
-                let (array, data) = self.allocate_array(element, &length);
-                self.array_loop(&length, |emitter, index| {
-                    let value = if let Some(call) = &direct {
-                        emitter.emit_borrowed_call(call, &[index.to_owned()])
-                    } else {
-                        emitter
-                            .apply_value(
-                                callee.as_ref().unwrap(),
-                                &initializer.ty,
-                                Some((&Type::I64, index)),
-                                true,
-                            )
-                            .0
-                    };
-                    let pointer = emitter.element_pointer(element, &data, index);
-                    emitter.instruction(format!(
-                        "store {} {value}, ptr {pointer}",
-                        emitter.ty(element)
-                    ));
-                });
+                let emit_init_loop = |emitter: &mut Self| {
+                    let (array, data) = emitter.allocate_array(element, &length);
+                    emitter.array_loop(&length, |emitter, index| {
+                        let value = if let Some(call) = &direct {
+                            emitter.emit_borrowed_call(call, &[index.to_owned()])
+                        } else {
+                            emitter
+                                .apply_value(
+                                    callee.as_ref().unwrap(),
+                                    &initializer.ty,
+                                    Some((&Type::I64, index)),
+                                    true,
+                                )
+                                .0
+                        };
+                        let pointer = emitter.element_pointer(element, &data, index);
+                        emitter.instruction(format!(
+                            "store {} {value}, ptr {pointer}",
+                            emitter.ty(element)
+                        ));
+                    });
+                    array
+                };
+                let array = if zero_empty_array {
+                    let is_zero = self.value(format!("icmp eq i64 {length}, 0"));
+                    let entry = self.block.clone();
+                    let non_empty = self.label();
+                    let done = self.label();
+                    self.branch(&is_zero, &done, &non_empty);
+                    self.begin(&non_empty);
+                    let built = emit_init_loop(self);
+                    let built_block = self.block.clone();
+                    self.jump(&done);
+                    self.begin(&done);
+                    self.value(format!(
+                        "phi %tz.array [ zeroinitializer, %{entry} ], [ {built}, %{built_block} ]"
+                    ))
+                } else {
+                    emit_init_loop(self)
+                };
                 if let Some(call) = &direct {
                     self.finish_borrowed_call(call);
                 } else {
@@ -6864,13 +6915,25 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.begin(&done);
                 self.value(format!("load {}, ptr {slot}", self.ty(ty)))
             }
-            // PR12: a plain element (a slice's `deref`, `Array.copy`, `Array.sub`) moves with `llvm.memcpy`.
+            // PR12 / PS24 (FP-D21): a plain element (a slice's `deref`, `Array.copy`, `Array.sub`)
+            // moves with `llvm.memcpy`; an empty array clones with zero heap allocation.
             Type::Array(element) => {
                 let data = self.value(format!("extractvalue %tz.array {value}, 0"));
                 let length = self.value(format!("extractvalue %tz.array {value}, 1"));
-                let (result, target) = self.allocate_array(element, &length);
+                let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                let entry = self.block.clone();
+                let copy = self.label();
+                let done = self.label();
+                self.branch(&empty, &done, &copy);
+                self.begin(&copy);
+                let (copied, target) = self.allocate_array(element, &length);
                 self.clone_slots(element, &target, &data, &length);
-                result
+                let copied_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                self.value(format!(
+                    "phi %tz.array [ zeroinitializer, %{entry} ], [ {copied}, %{copied_block} ]"
+                ))
             }
             // A16: a Copy fixed-length array is an SSA value copy; owned elements clone in a loop.
             Type::FixedArray(element, _) if element.needs_drop(&self.module.types()) => {

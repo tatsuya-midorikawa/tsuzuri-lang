@@ -1001,3 +1001,80 @@ export def stored :: i64 -> i64 = \n ->
     let err = analyze(stored).expect_err("stored must be E1013");
     assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
 }
+
+/// PS24 (FP-E22): derived `Eq` (`==`) and runtime `Clone` on depth-100,000 skewed recursive unions
+/// (both left-skewed and right-skewed binary trees, plus left/right chains) complete without stack
+/// overflow.
+#[test]
+fn ps24_deep_skewed_recursive_union_eq_and_clone_do_not_overflow_stack() {
+    use tsuzuri::driver::{self, Target, TestOptions};
+    let source = r#"
+union Tree = Leaf | Node of Tree * i64 * Tree deriving (Eq, Ord)
+union ChainL = EndL | LinkL of ChainL * i64 deriving (Eq)
+
+def build_right :: i64 -> Tree = \n ->
+    let mut t = Leaf
+    let mut i = 0
+    while i < n do
+        t = Node (Leaf, i, t)
+        i = i + 1
+    t
+
+def build_left :: i64 -> Tree = \n ->
+    let mut t = Leaf
+    let mut i = 0
+    while i < n do
+        t = Node (t, i, Leaf)
+        i = i + 1
+    t
+
+def build_chain_l :: i64 -> ChainL = \n ->
+    let mut c = EndL
+    let mut i = 0
+    while i < n do
+        c = LinkL (c, i)
+        i = i + 1
+    c
+
+test "depth 100000 skewed Tree and ChainL Eq and Clone" =
+    let depth = 100000i64
+    let r1 = build_right depth
+    let r2 = build_right depth
+    assert (r1 == r2)
+    let r_diff = Node (Leaf, -1, build_right (depth - 1))
+    assert (r2 != r_diff)
+    let r_clone = \k -> if r1 == r2 then k else 0
+    let r_clone2 = r_clone
+    assert (r_clone 1 + r_clone2 2 == 3)
+    let l1 = build_left depth
+    let l2 = build_left depth
+    assert (l1 == l2)
+    let l_diff = Node (build_left (depth - 1), -1, Leaf)
+    assert (l2 != l_diff)
+    let l_clone = \k -> if l1 == l2 then k else 0
+    let l_clone2 = l_clone
+    assert (l_clone 4 + l_clone2 5 == 9)
+    let c1 = build_chain_l depth
+    let c2 = build_chain_l depth
+    assert (c1 == c2)
+"#;
+    let module = analyze(source).unwrap();
+    for optimization in [0, 3] {
+        let report = driver::run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+}

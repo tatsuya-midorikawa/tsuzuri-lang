@@ -1108,9 +1108,12 @@ impl FunctionEmitter<'_, '_> {
                     let grow = self.label();
                     let append = self.label();
                     self.branch(&room, &append, &grow);
+                    let weights = self.globals.trap_branch_weights();
+                    let branch = self.lines.last_mut().expect("vec growth branch");
+                    let _ = write!(branch, ", !prof !{weights}");
                     self.begin(&grow);
                     let grown = self.value(format!(
-                        "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size})"
+                        "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size}) cold"
                     ));
                     let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
                     let next_capacity =
@@ -1137,9 +1140,12 @@ impl FunctionEmitter<'_, '_> {
                     let grow = self.label();
                     let append = self.label();
                     self.branch(&room, &append, &grow);
+                    let weights = self.globals.trap_branch_weights();
+                    let branch = self.lines.last_mut().expect("vec growth branch");
+                    let _ = write!(branch, ", !prof !{weights}");
                     self.begin(&grow);
                     let grown = self.value(format!(
-                        "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size})"
+                        "call {{ ptr, i64 }} @tz.vec.grow_one(ptr {data}, i64 {capacity}, i64 {elem_size}) cold"
                     ));
                     let moved = self.value(format!("extractvalue {{ ptr, i64 }} {grown}, 0"));
                     let next_capacity =
@@ -1179,7 +1185,8 @@ impl FunctionEmitter<'_, '_> {
                 let shrink = self.label();
                 let done = self.label();
                 self.branch(&is_empty, &empty, &nonempty);
-                // S1: empty Vec has null ptr (or reserved buffer); empty %tz.array holds a 1B non-null block.
+                // PS24 (FP-D16 / FP-D21): empty Vec frees any reserved buffer and becomes
+                // `{ ptr null, i64 0 }` with zero heap allocation.
                 self.begin(&empty);
                 let has_buf = self.value(format!("icmp ne i64 {capacity}, 0"));
                 self.branch(&has_buf, &free_empty, &make_empty);
@@ -1187,10 +1194,7 @@ impl FunctionEmitter<'_, '_> {
                 self.instruction(format!("call void @tz.free(ptr {data})"));
                 self.jump(&make_empty);
                 self.begin(&make_empty);
-                let empty_ptr = self.value("call ptr @tz.alloc(i64 1)");
-                let empty_arr = self.value(format!(
-                    "insertvalue %tz.array zeroinitializer, ptr {empty_ptr}, 0"
-                ));
+                let empty_arr = "zeroinitializer";
                 let empty_block = self.block.clone();
                 self.jump(&done);
                 // Exact-fit transfers `{ ptr, len }` with zero allocation/copy; excess capacity shrinks cleanly.
@@ -2173,8 +2177,14 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// `llvm.memset` of `bytes` (an `i64` that fits the target's pointer width, as the size of memory that exists
-    /// does) bytes from `target` to `byte`, an `i8`.
+    /// does) bytes from `target` to `byte`, an `i8`. Guards `bytes != 0` so null empty-array pointers never
+    /// reach `llvm.memset` (PS24 / FP-D21).
     pub(super) fn memset_bytes(&mut self, target: &str, byte: &str, bytes: &str) {
+        let some = self.value(format!("icmp ne i64 {bytes}, 0"));
+        let fill = self.label();
+        let done = self.label();
+        self.branch(&some, &fill, &done);
+        self.begin(&fill);
         let (width, bytes) = if self.globals.wasm && !self.globals.memory64 {
             ("i32", self.value(format!("trunc i64 {bytes} to i32")))
         } else {
@@ -2186,6 +2196,8 @@ impl FunctionEmitter<'_, '_> {
         self.instruction(format!(
             "call void @llvm.memset.p0.{width}(ptr {target}, i8 {byte}, {width} {bytes}, i1 false)"
         ));
+        self.jump(&done);
+        self.begin(&done);
     }
 
     /// The bulk paths of the std `Array.blit`, `fill` and `copy_within` (C13). Both ranges are checked first
@@ -2371,6 +2383,12 @@ impl FunctionEmitter<'_, '_> {
                     emitter.instruction(format!("store i64 {after}, ptr {total}"));
                 });
                 let length = self.value(format!("load i64, ptr {total}"));
+                let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                let entry = self.block.clone();
+                let copy = self.label();
+                let done = self.label();
+                self.branch(&empty, &done, &copy);
+                self.begin(&copy);
                 let (result, output) = self.allocate_array(element, &length);
                 let offset = self.spill(&Type::I64, "0");
                 self.array_loop(&count, |emitter, index| {
@@ -2388,9 +2406,15 @@ impl FunctionEmitter<'_, '_> {
                     let next = emitter.value(format!("add i64 {start}, {length}"));
                     emitter.instruction(format!("store i64 {next}, ptr {offset}"));
                 });
-                result
+                let copied_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                self.value(format!(
+                    "phi %tz.array [ zeroinitializer, %{entry} ], [ {result}, %{copied_block} ]"
+                ))
             }
-            // PR12: the std `Array.append` asserts first that the total length is an `i64`.
+            // PR12 / PS24 (FP-D21): the std `Array.append` asserts first that the total length is
+            // an `i64`; appending two empty arrays returns `{ null, 0 }` with zero heap allocation.
             Builtin::ArrayAppend => {
                 let (left, right) = ("%arg0", "%arg1");
                 let left_data = self.value(format!("extractvalue %tz.array {left}, 0"));
@@ -2398,11 +2422,22 @@ impl FunctionEmitter<'_, '_> {
                 let right_data = self.value(format!("extractvalue %tz.array {right}, 0"));
                 let right_length = self.value(format!("extractvalue %tz.array {right}, 1"));
                 let length = self.value(format!("add i64 {left_length}, {right_length}"));
+                let empty = self.value(format!("icmp eq i64 {length}, 0"));
+                let entry = self.block.clone();
+                let copy = self.label();
+                let done = self.label();
+                self.branch(&empty, &done, &copy);
+                self.begin(&copy);
                 let (result, output) = self.allocate_array(element, &length);
                 self.clone_slots(element, &output, &left_data, &left_length);
                 let target = self.element_pointer(element, &output, &left_length);
                 self.clone_slots(element, &target, &right_data, &right_length);
-                result
+                let copied_block = self.block.clone();
+                self.jump(&done);
+                self.begin(&done);
+                self.value(format!(
+                    "phi %tz.array [ zeroinitializer, %{entry} ], [ {result}, %{copied_block} ]"
+                ))
             }
             Builtin::ArrayToList => {
                 let data = self.value("extractvalue %tz.array %arg0, 0");

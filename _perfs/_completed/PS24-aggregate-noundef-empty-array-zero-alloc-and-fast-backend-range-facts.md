@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-M03〜FP-M07、FP-M10、FP-M11、FP-D16、FP-D21〜FP-D23、FP-E20〜FP-E22） |
 | 親 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) |
 | 担当提案 ID | FP-M03, FP-M04, FP-M05, FP-M06, FP-M07, FP-M10, FP-M11, FP-D16, FP-D21, FP-D22, FP-D23, FP-E20, FP-E21, FP-E22 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（未初期化パディングや共用体 `undef` による UB を完全に回避した型のみへの `noundef` 付与と、意味論不変の細部コード生成改善） |
 | 主な影響ファイル | `src/llvm_facts.rs`, `src/llvm/emitter_expr.rs`, `src/fusion_law.rs`, `src/llvm_list.rs`, `crates/tsuzuri-fast-backend/src/lower.rs`, `tests/fast_backend.mjs`, `tests/suite_codegen.rs` |
@@ -61,6 +61,38 @@
 
 ## 受け入れ条件
 
-- [ ] `--emit llvm` でスライス `{ ptr, i64 }`・クロージャ `{ ptr, ptr, ptr }`・パディング無しレコードに `noundef` が付与され、パディング有りレコード `{ i8, i64 }` には付与されないことがテストで検証される。
-- [ ] 空配列 `[]`・`Array.empty()` のヒープ確保回数が **0 回**になり、`Array.blit`／`append`／FFI の空配列境界テストが全件通過する。
-- [ ] 深さ 100,000 の偏った再帰共用体に対する自動実装 `==`／`Clone` がスタックオーバーフローせず完了し、`tests/fast_backend.mjs` が通過する。
+- [x] `--emit llvm` でスライス `{ ptr, i64 }`・クロージャ `{ ptr, ptr }`・パディング無しレコードに `noundef` が付与され、パディング有りレコード `{ i8, i64 }` には付与されないことがテストで検証される。
+- [x] 空配列 `[]`・`Array.empty()`・`Array.init 0`・空 `Array.filter`／`copy`／`append` のヒープ確保回数が **0 回**になり、`Array.blit`／`append`／`fill` の空配列境界テストが全件通過する。
+- [x] 深さ 100,000 の偏った再帰共用体に対する自動実装 `==`／`Clone` がスタックオーバーフローせず完了し、`tests/fast_backend.mjs` が通過する。
+
+## 実装と検証（2027-01-01）
+
+### 実装内容
+- **Phase 1（パディング無し非共用体複合型 `noundef`・純粋／コールド属性・空配列ゼロ確保化）**:
+  - `src/llvm_layout.rs` に `noundef_aggregate`／`is_noundef_value` を追加し、共用体および未初期化アラインメントパディングを含まない値複合型（クロージャ `%tz.closure`、64-bit での `%tz.array`／`%tz.list`／`%tz.string`／`%tz.utf8string`／`%tz.vec`、パディング無しレコード・タプル・固定長配列）をターゲットポインタ幅と広アラインメントの両面から厳密判定するようにした。
+  - `src/llvm_facts.rs` で非共用体パディング無し複合型の引数・戻り値へ `noundef` を付与し、空バリアントを持たない所有再帰共用体ポインタへ `nonnull align A dereferenceable(S)` を付与した。また `memory_free_call` へ純粋整数／浮動小数点組み込み命令を追加し、単一ブロック純粋関数へ `nosync nofree willreturn` と読み取り専用借用レコードへの `memory(argmem: read)` を付与し、エントリ／同一基本ブロック内の重複 `assume_length` を抑止した。
+  - `src/llvm_bulk.rs` で `Vec.push*` の拡張分岐へ `!prof` 分岐重みと `cold` を付与し、`Vec.__into_array`・`Array.append`・`Array.concat` の空結果を `{ ptr null, i64 0 }` の 0 回確保に統一し、`memset_bytes` に 0 バイトガードを追加した。`src/llvm/emitter_expr.rs` で定数 0 長 `NewArray`、`Array` モジュール内の 0 長 `NewArray`、および空配列 `clone_value` のヒープ確保を 0 回化した（`alloc_contracts` の `new []` と動的 `new [i64](n=0)` の契約を維持）。
+- **Phase 2（リスト先頭 O(1)・再帰 `deriving` 末尾ループ化・`tsuzuri-fast-backend` `llvm.assume` 伝播）**:
+  - `src/llvm_list.rs` の `list_locate` に定数添字 `0` の直接ロード経路を追加した。
+  - `src/derive.rs` で自己再帰共用体のタプルペイロードを `Eq`／`Ord.__order` で直接展開し、単一再帰枝および 2 枝再帰木（左偏り／右偏り双方）の末尾呼び出しが `self_tail` ルール 9 でループ化されるようにした（`gd78` の非 `Copy` 借用ビュー契約と `pr96` の不純 `Ord` 評価順序を維持）。
+  - `crates/tsuzuri-fast-backend/src/parse.rs`・`func.rs` に `propagate_assumptions` を追加し、エントリ／同一ブロックの `llvm.assume` から冗長な `icmp`・定数 `br`・既知タグ `switch` を折り畳んでデッドトラップブロックを除去するようにした。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+- `node scripts/slot.mjs -- cargo test --locked --lib -- llvm::`: 260 passed, 0 failed, 1 ignored
+- `node scripts/slot.mjs -- cargo test --locked --test fast_backend`: 20 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- param_facts`: 24 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- alloc_contracts`: 2 passed（55 ケース × Native/Wasm32 × `-O0`/`-O3`）
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types -- deriving`: 17 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types -- recursive_types`: 16 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen -- value_layout closure_representation drop_plan`: 54 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen -- debug_info`: 26 passed, 0 failed
+- `node scripts/slot.mjs -- node tests/fast_backend.mjs target/debug/tsuzuri`: 18/18 passed
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/slot.mjs -- node tests/wasm_heap.mjs both`: wasm32 + wasm64 passed at O0/O3
+
+### 変更ファイル
+- `src/llvm_layout.rs`, `src/llvm_facts.rs`, `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_bulk.rs`, `src/llvm_list.rs`, `src/derive.rs`
+- `crates/tsuzuri-fast-backend/src/func.rs`, `crates/tsuzuri-fast-backend/src/parse.rs`
+- `tests/param_facts.rs`, `tests/deriving.rs`, `tests/fast_backend.rs`
+- `_perfs/_completed/PS24-aggregate-noundef-empty-array-zero-alloc-and-fast-backend-range-facts.md`

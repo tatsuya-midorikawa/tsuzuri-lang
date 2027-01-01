@@ -1753,6 +1753,123 @@ impl Build<'_> {
             depth: 2,
         }
     }
+
+    /// PS24 (FP-E22): destructures a union case whose payload is an N-tuple directly into
+    /// `Case (prefix0, prefix1, ...)` so derived `Eq` / `Ord` call themselves directly in tail
+    /// position rather than bouncing through the tuple instance.
+    fn pattern_tuple(
+        &self,
+        union: &UnionDecl,
+        index: usize,
+        prefix: &str,
+        arity: usize,
+    ) -> Pattern {
+        let case = &union.cases[index];
+        let bindings = (0..arity)
+            .map(|i| Pattern {
+                kind: PatternKind::Binding(self.ident(format!("{prefix}{i}"))),
+                span: self.span,
+                depth: 1,
+            })
+            .collect();
+        Pattern {
+            kind: PatternKind::Apply(
+                self.ident(key_path(&format!(
+                    "{}.{}.{}",
+                    self.module, union.name.text, case.name.text
+                ))),
+                vec![Pattern {
+                    kind: PatternKind::Tuple(bindings),
+                    span: self.span,
+                    depth: 2,
+                }],
+            ),
+            span: self.span,
+            depth: 3,
+        }
+    }
+
+    /// Builds a direct field-by-field `Eq.eq` body for a self-recursive union case with a tuple
+    /// payload so recursive branches land in direct self-tail position (`self_tail` Rule 9).
+    fn recursive_tuple_eq(
+        &self,
+        union: &UnionDecl,
+        elements: &[TypeExpr],
+    ) -> Result<Expr, Diagnostic> {
+        let mut non_self = Vec::new();
+        let mut self_fields = Vec::new();
+        for (i, elem) in elements.iter().enumerate() {
+            if is_self_union_type(elem, union) {
+                self_fields.push(i);
+            } else {
+                non_self.push(i);
+            }
+        }
+        let eq_field = |i: usize| -> Result<Expr, Diagnostic> {
+            self.call(
+                "Eq",
+                "eq",
+                vec![
+                    self.name(&format!("$derived_payload_l{i}"))?,
+                    self.name(&format!("$derived_payload_r{i}"))?,
+                ],
+            )
+        };
+        let nullary_cases: Vec<usize> = union
+            .cases
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, c)| c.payload.is_none().then_some(idx))
+            .collect();
+        // When a case has two self-recursive children (e.g. binary tree `Node (left, v, right)`)
+        // and the union has nullary leaf cases, fast-path both right-nullary (tail-calling left)
+        // and general (tail-calling right) so both left-skewed and right-skewed deep trees run in
+        // O(1) stack.
+        let mut body =
+            if self_fields.len() == 2 && !nullary_cases.is_empty() && nullary_cases.len() <= 4 {
+                let (s0, s1) = (self_fields[0], self_fields[1]);
+                let mut arms = Vec::with_capacity(nullary_cases.len() + 1);
+                for &nullary_idx in &nullary_cases {
+                    let mut right_arms =
+                        vec![self.arm(self.pattern(union, nullary_idx, None), eq_field(s0)?)];
+                    if union.cases.len() > 1 {
+                        right_arms.push(self.arm(
+                            Pattern {
+                                kind: PatternKind::Wildcard,
+                                span: self.span,
+                                depth: 1,
+                            },
+                            self.boolean(false)?,
+                        ));
+                    }
+                    arms.push(self.arm(
+                        self.pattern(union, nullary_idx, None),
+                        self.matched(&format!("$derived_payload_r{s1}"), right_arms)?,
+                    ));
+                }
+                arms.push(self.arm(
+                    Pattern {
+                        kind: PatternKind::Wildcard,
+                        span: self.span,
+                        depth: 1,
+                    },
+                    self.binary(BinaryOp::And, eq_field(s0)?, eq_field(s1)?)?,
+                ));
+                self.matched(&format!("$derived_payload_l{s1}"), arms)?
+            } else {
+                let mut iter = self_fields.iter().rev();
+                let last = *iter.next().expect("self-recursive tuple has a self field");
+                let mut acc = eq_field(last)?;
+                for &i in iter {
+                    acc = self.binary(BinaryOp::And, eq_field(i)?, acc)?;
+                }
+                acc
+            };
+        for &i in non_self.iter().rev() {
+            body = self.binary(BinaryOp::And, eq_field(i)?, body)?;
+        }
+        Ok(body)
+    }
     pub(super) fn matched(&self, name: &str, arms: Vec<MatchArm>) -> Result<Expr, Diagnostic> {
         self.make(ExprKind::Match {
             value: Box::new(self.name(name)?),
@@ -2092,25 +2209,47 @@ impl Build<'_> {
                 }
                 let mut arms = Vec::new();
                 for (index, case) in union.cases.iter().enumerate() {
-                    let compared = if case.payload.is_some() {
-                        self.call(
-                            class.name(),
-                            method,
-                            vec![
-                                self.name("$derived_payload_left")?,
-                                self.name("$derived_payload_right")?,
-                            ],
-                        )?
+                    let rec_tuple = (class == DeriveClass::Eq)
+                        .then_some(case.payload.as_ref())
+                        .flatten()
+                        .and_then(|payload| {
+                            let TypeExprKind::Tuple(elements) = &payload.kind else {
+                                return None;
+                            };
+                            ((2..=16).contains(&elements.len())
+                                && elements.iter().any(|e| is_self_union_type(e, union)))
+                            .then_some(elements.as_slice())
+                        });
+                    let (left_pat, right_pat, compared) = if let Some(elements) = rec_tuple {
+                        let compared = self.recursive_tuple_eq(union, elements)?;
+                        (
+                            self.pattern_tuple(union, index, "$derived_payload_l", elements.len()),
+                            self.pattern_tuple(union, index, "$derived_payload_r", elements.len()),
+                            compared,
+                        )
                     } else {
-                        self.boolean(matches!(
-                            operator,
-                            BinaryOp::Equal | BinaryOp::LessEqual | BinaryOp::GreaterEqual
-                        ))?
+                        let compared = if case.payload.is_some() {
+                            self.call(
+                                class.name(),
+                                method,
+                                vec![
+                                    self.name("$derived_payload_left")?,
+                                    self.name("$derived_payload_right")?,
+                                ],
+                            )?
+                        } else {
+                            self.boolean(matches!(
+                                operator,
+                                BinaryOp::Equal | BinaryOp::LessEqual | BinaryOp::GreaterEqual
+                            ))?
+                        };
+                        (
+                            self.pattern(union, index, Some("$derived_payload_left")),
+                            self.pattern(union, index, Some("$derived_payload_right")),
+                            compared,
+                        )
                     };
-                    let mut right = vec![self.arm(
-                        self.pattern(union, index, Some("$derived_payload_right")),
-                        compared,
-                    )];
+                    let mut right = vec![self.arm(right_pat, compared)];
                     if union.cases.len() > 1 {
                         right.push(self.arm(
                             Pattern {
@@ -2121,10 +2260,7 @@ impl Build<'_> {
                             self.boolean(false)?,
                         ));
                     }
-                    arms.push(self.arm(
-                        self.pattern(union, index, Some("$derived_payload_left")),
-                        self.matched("$right", right)?,
-                    ));
+                    arms.push(self.arm(left_pat, self.matched("$right", right)?));
                 }
                 let mut body = self.matched("$left", arms)?;
                 if class == DeriveClass::Ord {
@@ -2164,23 +2300,67 @@ impl Build<'_> {
             self.nodes.set(0);
             let mut arms = Vec::new();
             for (index, case) in union.cases.iter().enumerate() {
-                let compared = if case.payload.is_some() {
-                    self.call(
+                let rec_tuple = case.payload.as_ref().and_then(|payload| {
+                    let TypeExprKind::Tuple(elements) = &payload.kind else {
+                        return None;
+                    };
+                    ((2..=16).contains(&elements.len())
+                        && elements.iter().any(|e| is_self_union_type(e, union)))
+                    .then_some(elements.as_slice())
+                });
+                let (left_pat, right_pat, compared) = if let Some(elements) = rec_tuple {
+                    let last = elements.len() - 1;
+                    let mut acc = self.call(
                         "Ord",
                         "__order",
                         vec![
                             self.name("$op")?,
-                            self.name("$derived_payload_left")?,
-                            self.name("$derived_payload_right")?,
+                            self.name(&format!("$derived_payload_l{last}"))?,
+                            self.name(&format!("$derived_payload_r{last}"))?,
                         ],
-                    )?
+                    )?;
+                    for i in (0..last).rev() {
+                        let cmp = self.call(
+                            "Ord",
+                            "__order",
+                            vec![
+                                self.name("$op")?,
+                                self.name(&format!("$derived_payload_l{i}"))?,
+                                self.name(&format!("$derived_payload_r{i}"))?,
+                            ],
+                        )?;
+                        let var = format!("$ord{i}");
+                        let cond =
+                            self.binary(BinaryOp::Equal, self.name(&var)?, self.i64_lit(0)?)?;
+                        let step = self.conditional(cond, acc, self.name(&var)?)?;
+                        acc = self.block(vec![self.bind(var, cmp)], step)?;
+                    }
+                    (
+                        self.pattern_tuple(union, index, "$derived_payload_l", elements.len()),
+                        self.pattern_tuple(union, index, "$derived_payload_r", elements.len()),
+                        acc,
+                    )
                 } else {
-                    self.i64_lit(0)?
+                    let compared = if case.payload.is_some() {
+                        self.call(
+                            "Ord",
+                            "__order",
+                            vec![
+                                self.name("$op")?,
+                                self.name("$derived_payload_left")?,
+                                self.name("$derived_payload_right")?,
+                            ],
+                        )?
+                    } else {
+                        self.i64_lit(0)?
+                    };
+                    (
+                        self.pattern(union, index, Some("$derived_payload_left")),
+                        self.pattern(union, index, Some("$derived_payload_right")),
+                        compared,
+                    )
                 };
-                let mut right = vec![self.arm(
-                    self.pattern(union, index, Some("$derived_payload_right")),
-                    compared,
-                )];
+                let mut right = vec![self.arm(right_pat, compared)];
                 if union.cases.len() > 1 {
                     right.push(self.arm(
                         Pattern {
@@ -2191,10 +2371,7 @@ impl Build<'_> {
                         self.i64_lit(0)?,
                     ));
                 }
-                arms.push(self.arm(
-                    self.pattern(union, index, Some("$derived_payload_left")),
-                    self.matched("$right", right)?,
-                ));
+                arms.push(self.arm(left_pat, self.matched("$right", right)?));
             }
             let same_tag = self.matched("$left", arms)?;
             let want_less = self.binary(BinaryOp::Less, self.name("$op")?, self.i64_lit(2)?)?;
@@ -2240,6 +2417,18 @@ impl Build<'_> {
             defs.push(self.definition("__order", &["$op", "$left", "$right"], order_body));
         }
         Ok(defs)
+    }
+}
+
+fn is_self_union_type(ty: &TypeExpr, union: &UnionDecl) -> bool {
+    match &ty.kind {
+        TypeExprKind::Named(name) => union.parameters.is_empty() && name == &union.name.text,
+        TypeExprKind::Apply(head, args) => head.text == union.name.text
+            && args.len() == union.parameters.len()
+            && args.iter().zip(&union.parameters).all(
+                |(arg, param)| matches!(&arg.kind, TypeExprKind::Variable(v) if v == &param.text),
+            ),
+        _ => false,
     }
 }
 
