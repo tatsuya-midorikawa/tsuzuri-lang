@@ -127,22 +127,22 @@ export function complexityTable(module, entries) {
 
 // ---- placements, plan, check, write ---------------------------------------------
 export const PLACEMENTS = [
-    { name: 'diagnostic-kinds', file: 'docs/language.md', requires: 'explain' },
-    { name: 'benchmark-summary', file: 'docs/benchmarks.md' },
-    { name: 'perf-metrics', file: 'docs/benchmarks.md' },
-    { name: 'complexity:Array', file: 'docs/language.md' },
-    { name: 'complexity:Vec', file: 'docs/language.md' },
-    { name: 'complexity:Map', file: 'docs/language.md' },
-    { name: 'complexity:Set', file: 'docs/language.md' },
-    { name: 'complexity:HashMap', file: 'docs/language.md' },
-    { name: 'complexity:HashSet', file: 'docs/language.md' },
-    { name: 'complexity:List', file: 'docs/language.md' },
-    { name: 'complexity:String', file: 'docs/language.md' },
+    { name: 'diagnostic-kinds', file: '_docs/language.md', requires: 'explain' },
+    { name: 'benchmark-summary', file: '_docs/benchmarks.md' },
+    { name: 'perf-metrics', file: '_docs/benchmarks.md' },
+    { name: 'complexity:Array', file: '_docs/language.md' },
+    { name: 'complexity:Vec', file: '_docs/language.md' },
+    { name: 'complexity:Map', file: '_docs/language.md' },
+    { name: 'complexity:Set', file: '_docs/language.md' },
+    { name: 'complexity:HashMap', file: '_docs/language.md' },
+    { name: 'complexity:HashSet', file: '_docs/language.md' },
+    { name: 'complexity:List', file: '_docs/language.md' },
+    { name: 'complexity:String', file: '_docs/language.md' },
 ];
 
 export const CHAPTER_SETS = [
-    { target: 'docs/language.md', dir: 'docs/language', ext: '.md' },
-    { target: 'docs/architecture.md', dir: 'docs/architecture', ext: '.md' },
+    { target: '_docs/language.md', dir: '_docs/language', ext: '.md' },
+    { target: '_docs/architecture.md', dir: '_docs/architecture', ext: '.md' },
 ];
 
 export function assembleChapters(base, { check = false } = {}) {
@@ -189,8 +189,8 @@ const readJson = (base, file) => JSON.parse(readFileSync(resolve(base, file), 'u
 
 function generator(name) {
     if (name === 'diagnostic-kinds') return (context) => diagnosticKindsTable(context.catalog());
-    if (name === 'benchmark-summary') return (context) => renderSummaryBlock(validateSummary(readJson(context.root, 'docs/benchmarks-data/summary.json')));
-    if (name === 'perf-metrics') return (context) => renderMetricsBlock(validateMetrics(readJson(context.root, 'docs/benchmarks-data/metrics.json')));
+    if (name === 'benchmark-summary') return (context) => renderSummaryBlock(validateSummary(readJson(context.root, '_docs/benchmarks-data/summary.json')));
+    if (name === 'perf-metrics') return (context) => renderMetricsBlock(validateMetrics(readJson(context.root, '_docs/benchmarks-data/metrics.json')));
     const module = /^complexity:(.+)$/.exec(name)?.[1];
     if (module) {
         return (context) => {

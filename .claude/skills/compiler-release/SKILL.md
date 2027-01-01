@@ -23,7 +23,7 @@ argument-hint: "[prepare-only] [version]"
 
 ## 最初に読むもの
 
-[作業規約](../../../AGENTS.md)、[CI とツールチェーン配布の規約](../../../.github/instructions/ci.instructions.md)、[安定性と互換性の方針](../../../docs/stability.md)、[CLI 配布物の構成](../../../vsc/Publishing.md)、[Tsuzuri IDE ワークフロー](../../../.github/workflows/vscode.yml) を確認する。手順やワークフロー定義が変更されていた場合は、過去の run ID や古い成果物を流用せず、現在の契約と照合する。
+[作業規約](../../../AGENTS.md)、[CI とツールチェーン配布の規約](../../../.github/instructions/ci.instructions.md)、[安定性と互換性の方針](../../../_docs/stability.md)、[CLI 配布物の構成](../../../vsc/Publishing.md)、[Tsuzuri IDE ワークフロー](../../../.github/workflows/vscode.yml) を確認する。手順やワークフロー定義が変更されていた場合は、過去の run ID や古い成果物を流用せず、現在の契約と照合する。
 
 以下のコマンドはすべてリポジトリのルートから実行する。`COMPILER_VERSION`、`TAG`、`SOURCE_SHA`、`RUN_ID`、`HOST` などは、そのリリースについて検証した値へ置換する。シェルの変数はツール呼び出しをまたいで保持されないため、呼び出しごとに設定するかリテラルを使用する。重いローカル処理は `node scripts/slot.mjs --` で実行する。
 
@@ -49,10 +49,10 @@ node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs next-ve
 対象版への更新コミットがまだ `origin/main` に存在しない場合は、以下の手順でバージョン更新 PR を作成して検証する。
 
 1. `git fetch origin main` を実行し、`origin/main` から専用ブランチ `release/compiler-<COMPILER_VERSION>` を作成する。`main` へ直接コミット・push しない。
-2. 前回のリリースタグからの差分（`git log <PREV_TAG>..HEAD -- src/ crates/ std/ docs/language/ benchmarks/algorithm/`）を確認する。GitHub Pages 紹介ページ（`_pages/`）の既存の見出しや本文全体は書き換えず、手動編集は次の 2 ケースのピンポイント修正に限定する（バージョン・ベンチマーク数値・標準ライブラリ数・AI コスト値は次項の `set-version` / `sync-pages` で自動反映される）。
+2. 前回のリリースタグからの差分（`git log <PREV_TAG>..HEAD -- src/ crates/ std/ _docs/language/ benchmarks/algorithm/`）を確認する。GitHub Pages 紹介ページ（`_pages/`）の既存の見出しや本文全体は書き換えず、手動編集は次の 2 ケースのピンポイント修正に限定する（バージョン・ベンチマーク数値・標準ライブラリ数・AI コスト値は次項の `set-version` / `sync-pages` で自動反映される）。
    - 構文・標準ライブラリ API・公式コーディングルールが大幅に変更され、掲載中のサンプルコードが現行仕様に合わなくなった場合: 該当サンプルコード（およびそのコード行を直接説明している箇所のみ）を更新し、`./target/debug/tsuzuri check` と `./target/debug/tsuzuri fmt --check` で検証する。
    - `benchmarks/algorithm/` に新しいアルゴリズムベンチマークスイートが追加された場合: `PAGES_ALGORITHM_SUITES` および `_pages/` のアルゴリズム比較タブ・抜粋コード・1 行概要に該当スイートのみを追加する（外部ライブラリは追加しない）。
-3. 同梱チェッカーでワークスペース 4 クレートの `Cargo.toml`・`Cargo.lock`、`vsc/package.json`・`vsc/package-lock.json`・`vsc/CHANGELOG.md`、現行版を記載するドキュメント（`README.md`・`docs/language/01-overview-and-declarations.md`・`docs/language.md`・`docs/stability.md`）、KG ゴールデンマニフェスト（`tests/golden/kg/shop/manifest.json`）、および GitHub Pages 紹介ページ（`_pages/spec-data.js`・`_pages/index.html` のバージョン・ダウンロード URL・ライブ言語仕様メトリクス・アルゴリズムベンチマーク比較値 `benchmarks/results.md`・Knowledge Graph AI コスト計測値 `docs/ai-cost.md`・5 言語翻訳整合）を一括同期して検証する。
+3. 同梱チェッカーでワークスペース 4 クレートの `Cargo.toml`・`Cargo.lock`、`vsc/package.json`・`vsc/package-lock.json`・`vsc/CHANGELOG.md`、現行版を記載するドキュメント（`README.md`・`_docs/language/01-overview-and-declarations.md`・`_docs/language.md`・`_docs/stability.md`）、KG ゴールデンマニフェスト（`tests/golden/kg/shop/manifest.json`）、および GitHub Pages 紹介ページ（`_pages/spec-data.js`・`_pages/index.html` のバージョン・ダウンロード URL・ライブ言語仕様メトリクス・アルゴリズムベンチマーク比較値 `benchmarks/results.md`・Knowledge Graph AI コスト計測値 `_docs/ai-cost.md`・5 言語翻訳整合）を一括同期して検証する。
 
 ```sh
 node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs set-version "${COMPILER_VERSION:?}"

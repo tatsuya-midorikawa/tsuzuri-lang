@@ -160,8 +160,8 @@ macOS の libc の `realloc` は、大きい領域を 2 倍以上へ伸ばすと
 
 ## ドキュメント
 
-- [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「allocator の選択（F13）」に、Mach-O のターゲットの `@tz.realloc` が 1 MiB 以上の領域を「確保・複写・解放」で再確保することと、その理由を書く。
-- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の `Vec` の容量の規則の段落（585 行）は、容量の規則が変わらないので、変更は要らない。大きい `Vec` を伸ばすときに一時的に元と先の両方の領域が要ること（今の `realloc` が領域を移すときと同じ）を 1 文で足すかを、D5 で決める。
+- [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の「allocator の選択（F13）」に、Mach-O のターゲットの `@tz.realloc` が 1 MiB 以上の領域を「確保・複写・解放」で再確保することと、その理由を書く。
+- [docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md) の `Vec` の容量の規則の段落（585 行）は、容量の規則が変わらないので、変更は要らない。大きい `Vec` を伸ばすときに一時的に元と先の両方の領域が要ること（今の `realloc` が領域を移すときと同じ）を 1 文で足すかを、D5 で決める。
 - `Tsuzuri-Reference` は、利用者から見える振る舞いが変わらないので、更新は要らない。PR の説明にそう書く。
 
 ## 受け入れ条件

@@ -50,7 +50,7 @@
 
 - `CheckedModule` の単相化は言語レベルの型 `Type` ごとに別の `$mono.<N>` を生成する。例えば `Maybe<ref A>` と `Maybe<ref B>`（どちらも niche 表現 `{ ptr }`）、`[ref A]` と `[ref B]`（どちらも要素幅 8 byte の `%tz.array`）、捕獲なしラムダ `\x -> x + 1` の複数箇所での出現、ハンドル型 `H1`・`H2`（どちらも `ptr`）に対するコレクション操作などは、生成される LLVM IR 本文が完全に一致する。
 - PB07（`src/llvm_split.rs`）は `-O0` 分割時のみこれらを統合しているが、既定の `build`（`-O3`、単一モジュール）では統合されない。
-- G17 Phase 3 の計測（[benchmarks.md](../../docs/benchmarks.md#規模の上限phase-3)）では、256 モジュール × 256 ジェネリック関数（65,536 特殊化）で `--emit llvm` だけでも 4.56 s・RSS 1.38 GiB に達しており、これを `-O3` にかけると重複特殊化の数だけ LLVM の最適化コストが比例増大する。
+- G17 Phase 3 の計測（[benchmarks.md](../../_docs/benchmarks.md#規模の上限phase-3)）では、256 モジュール × 256 ジェネリック関数（65,536 特殊化）で `--emit llvm` だけでも 4.56 s・RSS 1.38 GiB に達しており、これを `-O3` にかけると重複特殊化の数だけ LLVM の最適化コストが比例増大する。
 
 ## 変えてはいけない意味
 
@@ -166,7 +166,7 @@
 
 ### 計測
 
-機械は Windows 11 x64（AMD Ryzen AI 7 PRO 350、16 論理コア）、LLVM/Clang 22.1.8、release ビルド、基準は `main` の `8e7debc0`。表と条件は [docs/benchmarks.md](../../docs/benchmarks.md#pb15-同一生成関数の統合)。
+機械は Windows 11 x64（AMD Ryzen AI 7 PRO 350、16 論理コア）、LLVM/Clang 22.1.8、release ビルド、基準は `main` の `8e7debc0`。表と条件は [docs/benchmarks.md](../../_docs/benchmarks.md#pb15-同一生成関数の統合)。
 
 - 手順 1（削減量）: `examples/` 9 プロジェクトで関数 1,046 → 1,044、`benchmarks/` 21 で 6,520 → 6,105（−6.4%）、`tests/fixtures/` 171 で 101,329 → 90,623（−10.6%、IR −3.1%）、PX03 合成 200 で 11,980 → 10,781（−10.0%）、合成 1,000 で 56,201 → 51,690（−8.0%）、特殊化 64 × 64 で 20,875 → 589（IR 13.8 → 2.8 MB）。
 - 手順 3（時間）: 特殊化 64 × 64 は Clang 0.34 倍・全体 0.49 倍、大きい具体化 8 × 16 は Clang 0.50 倍・全体 0.60 倍。PX03 合成 200・1,000 は中央値で Clang 0.98 倍・0.82 倍だが、最小〜最大の幅が前後で重なり、速くなったとは読めない。

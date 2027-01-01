@@ -133,7 +133,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/03-frontend-and-types.md](../../docs/architecture/03-frontend-and-types.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の値レイアウト・ニッチ最適化節を更新する。
+- [docs/architecture/03-frontend-and-types.md](../../_docs/architecture/03-frontend-and-types.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の値レイアウト・ニッチ最適化節を更新する。
 - ユーザー可視の言語契約変更はないため `docs/language.md`・`Tsuzuri-Reference` は不要（必要ならメモリレイアウト注記のみ確認）。
 
 ## 受け入れ条件

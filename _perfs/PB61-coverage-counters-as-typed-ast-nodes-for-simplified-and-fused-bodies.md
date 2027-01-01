@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の受け入れ条件 3 のうち未達の部分と、PB57 の決定事項 D2） |
 | 承認 | 要承認（型付き AST の内部表現の変更。G18 は「カバレッジのために `TypedExpr` の形を変える必要がある」ことを停止条件にしていた） |
-| 主な影響ファイル | `src/coverage.rs`, `src/check.rs`, `src/llvm_simplify.rs`, `src/fusion_law.rs`, `src/llvm_accumulate.rs`, `src/llvm/emitter_expr.rs`, `src/inlined.rs`, `src/llvm.rs`, `tests/coverage.rs`, `docs/language/01-overview-and-declarations.md` |
+| 主な影響ファイル | `src/coverage.rs`, `src/check.rs`, `src/llvm_simplify.rs`, `src/fusion_law.rs`, `src/llvm_accumulate.rs`, `src/llvm/emitter_expr.rs`, `src/inlined.rs`, `src/llvm.rs`, `tests/coverage.rs`, `_docs/language/01-overview-and-declarations.md` |
 
 ## 実装者向け早見
 

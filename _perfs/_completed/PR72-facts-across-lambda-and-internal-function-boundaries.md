@@ -195,7 +195,7 @@
 ### コード生成単位と依存パッケージ
 
 - 入口の事実は、関数を出力するときの IR のテキストにだけ影響します（省かれる検査、付くフラグ）。unit に分けた後で、事実を使って IR を変えることはしません。unit の鍵は IR のテキストを含むので、事実が変わった関数の unit は鍵が変わり、古い object を取り違えません。鍵の入力は足しません。
-- 規則: **呼び出し側に依存する事実は、その関数を定義する unit のテキストに現れる形でだけ使う**。この規則を [docs/architecture/02-build-cache-and-platform.md](../../docs/architecture/02-build-cache-and-platform.md) の「コード生成単位の object cache（PB07）」に書きます。
+- 規則: **呼び出し側に依存する事実は、その関数を定義する unit のテキストに現れる形でだけ使う**。この規則を [docs/architecture/02-build-cache-and-platform.md](../../_docs/architecture/02-build-cache-and-platform.md) の「コード生成単位の object cache（PB07）」に書きます。
 - 呼び出し側の編集で共通部分が変わると、呼び出し先の unit もコンパイルし直しになります。その増え方を S3 で測ります。
 - 標準ライブラリの関数には入口の事実を付けないので、標準ライブラリの unit のテキストは、利用者のプログラムによって変わりません。
 - 依存パッケージの関数は、利用者の関数と同じに扱います。未到達の関数は出力されないので、サイトにも呼び出し先にもなりません。到達する関数の集合が project で違えば、依存パッケージの関数の入口の事実も違い、その unit は共有されません。C20 の検査（同じ関数を使う 2 つの project）は、今と同じく通ります。
@@ -262,9 +262,9 @@
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の「配列・連結リストとレコード」: 範囲内と証明できる添字の一覧に、`when` ガード、捕捉した値の事実、閉じた関数の実引数の事実を足す。入口の事実が `@no_trap` の検査に使われないことも書く。「効果の表明」に、`when` ガードが `if` と同じに扱われることを書く。
-- [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「LLVM」: 入口の事実、サイト、閉じた関数の条件、処理の順序、上限、audit モードの検査を書く。
-- [docs/architecture/02-build-cache-and-platform.md](../../docs/architecture/02-build-cache-and-platform.md) の「コード生成単位の object cache（PB07）」: 「コード生成単位と依存パッケージ」の規則を書く。
+- [docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md) の「配列・連結リストとレコード」: 範囲内と証明できる添字の一覧に、`when` ガード、捕捉した値の事実、閉じた関数の実引数の事実を足す。入口の事実が `@no_trap` の検査に使われないことも書く。「効果の表明」に、`when` ガードが `if` と同じに扱われることを書く。
+- [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の「LLVM」: 入口の事実、サイト、閉じた関数の条件、処理の順序、上限、audit モードの検査を書く。
+- [docs/architecture/02-build-cache-and-platform.md](../../_docs/architecture/02-build-cache-and-platform.md) の「コード生成単位の object cache（PB07）」: 「コード生成単位と依存パッケージ」の規則を書く。
 - `Tsuzuri-Reference` の、添字の証明を説明するページ（`loops.md`・`lambdas.md`・`contracts-and-attributes.md`。`境界検査` で検索して確かめる）を同期する。
 
 ## 受け入れ条件

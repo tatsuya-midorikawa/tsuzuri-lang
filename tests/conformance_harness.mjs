@@ -430,18 +430,18 @@ test('spec_reads_tables_and_unescapes_pipes', () => {
     assert.equal(num.rule, 'An `i8` addition MUST wrap, and `a | b` MUST be a bitwise or.');
     assert.equal(num.line, 5);
     const dir = mutate(null);
-    rmSync(join(dir, 'spec/rules'), { recursive: true });
+    rmSync(join(dir, '_specs/rules'), { recursive: true });
     const result = checkSpec(['--root', dir]);
     assert.equal(result.status, 2);
-    assert.equal(result.stderr, 'check-spec: spec/rules/ not found\n');
+    assert.equal(result.stderr, 'check-spec: _specs/rules/ not found\n');
 });
 
 test('spec_id_checks', () => {
-    assert.deepEqual(names(specErrors(mutate('spec/rules/OWN.md', 'OWN-001 |', 'OWN-1 |'))).filter(name => name.startsWith('rule_')), ['rule_id']);
-    assert.deepEqual(names(specErrors(mutate('spec/rules/OWN.md', 'OWN-001 |', 'NUM-001 |'))).filter(name => name.startsWith('rule_')).sort(), ['rule_duplicate', 'rule_id']);
-    assert.deepEqual(names(specErrors(mutate('spec/rules/OWN.md', 'OWN-002 |', 'OWN-001 |'))).filter(name => name.startsWith('rule_')), ['rule_duplicate']);
+    assert.deepEqual(names(specErrors(mutate('_specs/rules/OWN.md', 'OWN-001 |', 'OWN-1 |'))).filter(name => name.startsWith('rule_')), ['rule_id']);
+    assert.deepEqual(names(specErrors(mutate('_specs/rules/OWN.md', 'OWN-001 |', 'NUM-001 |'))).filter(name => name.startsWith('rule_')).sort(), ['rule_duplicate', 'rule_id']);
+    assert.deepEqual(names(specErrors(mutate('_specs/rules/OWN.md', 'OWN-002 |', 'OWN-001 |'))).filter(name => name.startsWith('rule_')), ['rule_duplicate']);
     const dir = mutate(null);
-    const path = join(dir, 'spec/rules/OWN.md');
+    const path = join(dir, '_specs/rules/OWN.md');
     const lines = readFileSync(path, 'utf8').split('\n');
     [lines[4], lines[5]] = [lines[5], lines[4]];
     writeFileSync(path, lines.join('\n'));
@@ -450,7 +450,7 @@ test('spec_id_checks', () => {
 
 test('spec_sentence_checks', () => {
     const sentence = 'A moved `string` MUST NOT be used again (E1012).';
-    const check = replacement => names(specErrors(mutate('spec/rules/OWN.md', sentence, replacement)));
+    const check = replacement => names(specErrors(mutate('_specs/rules/OWN.md', sentence, replacement)));
     assert.deepEqual(check(sentence.slice(0, -1)), ['rule_sentence']);
     assert.deepEqual(check(sentence.replace('MUST NOT', 'SHOULD NOT')), ['rule_sentence']);
     assert.deepEqual(check(`A ${'x'.repeat(228)} MUST hold.`), ['rule_sentence']);
@@ -458,26 +458,26 @@ test('spec_sentence_checks', () => {
 });
 
 test('spec_doc_link_checks', () => {
-    const link = '[page.md § Moves](../../docs/page.md#moves)';
-    const check = replacement => names(specErrors(mutate('spec/rules/OWN.md', link, replacement)));
-    for (const bad of ['-', `${link} ${link}`, '[x](../../docs/missing.md)', '[x](../../docs/page.md#nope)', '[x](../../src/lib.rs)']) {
+    const link = '[page.md § Moves](../../_docs/page.md#moves)';
+    const check = replacement => names(specErrors(mutate('_specs/rules/OWN.md', link, replacement)));
+    for (const bad of ['-', `${link} ${link}`, '[x](../../_docs/missing.md)', '[x](../../_docs/page.md#nope)', '[x](../../src/lib.rs)']) {
         assert.deepEqual(check(bad), ['doc_link'], bad);
     }
-    assert.deepEqual(check('[page.md](../../docs/page.md)'), []);
+    assert.deepEqual(check('[page.md](../../_docs/page.md)'), []);
     assert.deepEqual(names(specErrors(good)), []);
 });
 
 test('spec_tests_cell_and_write', () => {
     const cell = 'NUM-001-i8-wraps, OWN-001-use-after-move';
-    const dir = mutate('spec/rules/OWN.md', cell, '-');
+    const dir = mutate('_specs/rules/OWN.md', cell, '-');
     const errors = specErrors(dir);
     assert.deepEqual(names(errors), ['tests_cell']);
     assert.match(errors[0].message, new RegExp(cell));
     assert.equal(checkSpec(['--root', dir, '--write']).status, 0);
-    const original = readFileSync(join(good, 'spec/rules/OWN.md'), 'utf8');
-    assert.equal(readFileSync(join(dir, 'spec/rules/OWN.md'), 'utf8'), original);
+    const original = readFileSync(join(good, '_specs/rules/OWN.md'), 'utf8');
+    assert.equal(readFileSync(join(dir, '_specs/rules/OWN.md'), 'utf8'), original);
     assert.equal(checkSpec(['--root', dir, '--write']).status, 0);
-    assert.equal(readFileSync(join(dir, 'spec/rules/OWN.md'), 'utf8'), original);
+    assert.equal(readFileSync(join(dir, '_specs/rules/OWN.md'), 'utf8'), original);
 });
 
 test('spec_untested_and_unknown_rule', () => {
@@ -493,7 +493,7 @@ test('spec_untested_and_unknown_rule', () => {
 test('spec_retired_rules', () => {
     let dir = mutate('tests/conformance/OWN/OWN-001-use-after-move.tz', '// rule: OWN-001\n', '// rule: OWN-001\n// rule: OWN-002\n');
     assert.deepEqual(names(specErrors(dir)).sort(), ['rule_retired_tested', 'test_rule', 'tests_cell']);
-    dir = mutate('spec/rules/OWN.md', '| NUM-001-i8-wraps, OWN-001-use-after-move | active |', '| NUM-001-i8-wraps, OWN-001-use-after-move | retired |');
+    dir = mutate('_specs/rules/OWN.md', '| NUM-001-i8-wraps, OWN-001-use-after-move | active |', '| NUM-001-i8-wraps, OWN-001-use-after-move | retired |');
     const found = names(specErrors(dir)).filter(name => name !== 'marker_rule');
     assert.deepEqual(found.sort(), ['rule_retired_tested', 'test_rule', 'test_rule']);
 });
@@ -507,12 +507,12 @@ test('spec_test_name_and_primary_rule', () => {
 });
 
 test('spec_markers', () => {
-    let dir = mutate('docs/page.md', '<!-- rule: OWN-001 -->', '<!-- rule: OWN-777 -->');
+    let dir = mutate('_docs/page.md', '<!-- rule: OWN-001 -->', '<!-- rule: OWN-777 -->');
     assert.deepEqual(names(specErrors(dir)), ['marker_rule']);
-    dir = mutate('docs/page.md', '<!-- rule: NUM-001 -->', '');
+    dir = mutate('_docs/page.md', '<!-- rule: NUM-001 -->', '');
     assert.deepEqual(names(specErrors(dir)), []);
     assert.deepEqual(names(specErrors(dir, ['--require-markers'])), ['marker_missing']);
-    dir = mutate('spec/rules/OWN.md', '| NUM-001-i8-wraps, OWN-001-use-after-move | active |', '| NUM-001-i8-wraps, OWN-001-use-after-move | retired |');
+    dir = mutate('_specs/rules/OWN.md', '| NUM-001-i8-wraps, OWN-001-use-after-move | active |', '| NUM-001-i8-wraps, OWN-001-use-after-move | retired |');
     assert.deepEqual(names(specErrors(dir)).sort(), ['marker_rule', 'rule_retired_tested', 'test_rule', 'test_rule']);
 });
 
@@ -535,7 +535,7 @@ test('spec_coverage_formats', () => {
     assert.equal(lines[5], 'OWN         1        1       1      1       1');
     assert.equal(lines[17], 'Total       2        1       2      3       2');
     const markdown = checkSpec(['--root', good, '--coverage-markdown']).stdout;
-    const page = readFileSync(join(good, 'spec/README.md'), 'utf8');
+    const page = readFileSync(join(good, '_specs/README.md'), 'utf8');
     assert.equal(markdown, page.slice(page.indexOf('| Area |'), page.indexOf('<!-- /generated')));
     const json = JSON.parse(checkSpec(['--root', good, '--coverage', '--json']).stdout);
     assert.equal(json.schema, 'tz-spec-coverage/1');
@@ -545,21 +545,21 @@ test('spec_coverage_formats', () => {
 });
 
 test('spec_link_command', () => {
-    assert.equal(checkSpec(['--root', good, '--link', 'docs/page.md', 'Moves']).stdout, '[page.md § Moves](../../docs/page.md#moves)\n');
-    assert.equal(checkSpec(['--root', good, '--link', 'docs/page.md']).stdout, '[page.md](../../docs/page.md)\n');
-    assert.equal(checkSpec(['--root', good, '--link', 'docs/page.md', 'Nope']).status, 1);
-    assert.equal(checkSpec(['--root', good, '--link', 'docs/none.md']).status, 1);
+    assert.equal(checkSpec(['--root', good, '--link', '_docs/page.md', 'Moves']).stdout, '[page.md § Moves](../../_docs/page.md#moves)\n');
+    assert.equal(checkSpec(['--root', good, '--link', '_docs/page.md']).stdout, '[page.md](../../_docs/page.md)\n');
+    assert.equal(checkSpec(['--root', good, '--link', '_docs/page.md', 'Nope']).status, 1);
+    assert.equal(checkSpec(['--root', good, '--link', '_docs/none.md']).status, 1);
 });
 
 test('spec_generated_block', () => {
-    const dir = mutate('spec/README.md', '| NUM | 1 | 0 | 1 | 2 | 1 |', '| NUM | 9 | 0 | 1 | 2 | 1 |');
+    const dir = mutate('_specs/README.md', '| NUM | 1 | 0 | 1 | 2 | 1 |', '| NUM | 9 | 0 | 1 | 2 | 1 |');
     assert.deepEqual(names(specErrors(dir, [], true)), ['coverage_block']);
     assert.equal(checkSpec(['--root', dir, '--write']).status, 0);
     assert.equal(
-        readFileSync(join(dir, 'spec/README.md'), 'utf8'),
-        readFileSync(join(good, 'spec/README.md'), 'utf8'),
+        readFileSync(join(dir, '_specs/README.md'), 'utf8'),
+        readFileSync(join(good, '_specs/README.md'), 'utf8'),
     );
-    const without = mutate('spec/README.md', null, null);
+    const without = mutate('_specs/README.md', null, null);
     assert.deepEqual(names(specErrors(without, [], true)), []);
 });
 
@@ -580,14 +580,14 @@ test('slug_matches_check_docs', () => {
     };
     const checkDocs = readFileSync(join(root, 'scripts/check-docs.mjs'), 'utf8');
     assert.ok(checkDocs.includes(".replace(/[^\\p{L}\\p{M}\\p{N}\\s_-]/gu, '').replace(/ /g, '-')"));
-    for (const page of ['docs/language.md', 'docs/stability.md', 'README.md']) {
+    for (const page of ['_docs/language.md', '_docs/stability.md', 'README.md']) {
         const source = readFileSync(join(root, page), 'utf8');
         assert.deepEqual([...headingsOf(source)].sort(), [...reference(source)].sort(), page);
     }
 });
 
 test('spec_strip_markers', () => {
-    const result = checkSpec(['--root', good, '--strip-markers', 'docs/page.md']);
+    const result = checkSpec(['--root', good, '--strip-markers', '_docs/page.md']);
     assert.equal(result.status, 0);
     assert.ok(!result.stdout.includes('<!-- rule: OWN-001 -->'));
     assert.ok(result.stdout.includes('- Integer addition wraps.\n'));

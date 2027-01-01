@@ -115,7 +115,7 @@
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md)（および標準ライブラリ関連章）と `Tsuzuri-Reference` の `Vec`・`Bytes`・`ByteWriter`・`Iter` ページを更新し、`node scripts/gen-docs.mjs` で生成表を同期する。
+- [docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md)（および標準ライブラリ関連章）と `Tsuzuri-Reference` の `Vec`・`Bytes`・`ByteWriter`・`Iter` ページを更新し、`node scripts/gen-docs.mjs` で生成表を同期する。
 
 ## 受け入れ条件
 

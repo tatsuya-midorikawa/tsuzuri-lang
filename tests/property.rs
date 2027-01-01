@@ -26,7 +26,7 @@ const SIMPLEST: [(&str, &str); 20] = [
     ("range below 500", "500"),
     ("negative range above -30", "-30"),
     ("bool is false", "true"),
-    // `Display` writes a whole f64 without a fraction (docs/language.md).
+    // `Display` writes a whole f64 without a fraction (_docs/language.md).
     ("f64 below 2", "2"),
     ("char before c", "c"),
     ("unicode char before brace", "{"),

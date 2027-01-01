@@ -1,4 +1,4 @@
-// PR09 の計測（docs/benchmarks.md「長さの非負の事実（PR09）」）。
+// PR09 の計測（_docs/benchmarks.md「長さの非負の事実（PR09）」）。
 // 使い方: tsuzuri build benchmarks/length_facts --emit header -o m.h
 //         tsuzuri build benchmarks/length_facts --emit object -O3 -o m.o
 //         clang -O2 -I. benchmarks/length_facts/bench.c m.o -o bench && ./bench [limit]

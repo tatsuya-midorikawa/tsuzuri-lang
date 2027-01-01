@@ -40,9 +40,9 @@ const cargoPackages = ['tsuzuri', 'tsuzuri-diagnostics', 'tsuzuri-fast-backend',
 const versionFiles = ['vsc/package.json', 'vsc/package-lock.json', ...cargoFiles, 'Cargo.lock'];
 const documentFiles = [
   'README.md',
-  'docs/language/01-overview-and-declarations.md',
-  'docs/language.md',
-  'docs/stability.md',
+  '_docs/language/01-overview-and-declarations.md',
+  '_docs/language.md',
+  '_docs/stability.md',
   'tests/golden/kg/shop/manifest.json',
 ];
 
@@ -248,14 +248,14 @@ function updateDocuments(texts, compiler) {
   for (const [pattern, replacement] of readme) {
     texts['README.md'] = replaceField(texts['README.md'], pattern, replacement, 'README compiler version', 1);
   }
-  for (const file of ['docs/language/01-overview-and-declarations.md', 'docs/language.md']) {
+  for (const file of ['_docs/language/01-overview-and-declarations.md', '_docs/language.md']) {
     texts[file] = replaceField(texts[file], /^(# Tsuzuri )[^\s]+( 言語仕様)/gm, `$1${compiler}$2`, file, 1);
   }
-  texts['docs/stability.md'] = replaceField(
-    texts['docs/stability.md'],
+  texts['_docs/stability.md'] = replaceField(
+    texts['_docs/stability.md'],
     /(現行バージョンは Tsuzuri )[^\s）)]+/g,
     `$1${compiler}`,
-    'docs/stability.md compiler version',
+    '_docs/stability.md compiler version',
     1,
   );
   texts['tests/golden/kg/shop/manifest.json'] = replaceField(
@@ -278,14 +278,14 @@ function checkDocumentVersions(texts, compiler) {
     assert.ok(match, `Missing ${label} in README.md`);
     assert.equal(match[1], compiler, `${label} mismatch in README.md`);
   }
-  for (const file of ['docs/language/01-overview-and-declarations.md', 'docs/language.md']) {
+  for (const file of ['_docs/language/01-overview-and-declarations.md', '_docs/language.md']) {
     const match = /^# Tsuzuri ([^\s]+) 言語仕様/m.exec(texts[file]);
     assert.ok(match, `Missing specification title version in ${file}`);
     assert.equal(match[1], compiler, `${file} compiler version mismatch`);
   }
-  const stabilityMatch = /現行バージョンは Tsuzuri ([^\s）)]+)/.exec(texts['docs/stability.md']);
-  assert.ok(stabilityMatch, 'Missing current version in docs/stability.md');
-  assert.equal(stabilityMatch[1], compiler, 'docs/stability.md compiler version mismatch');
+  const stabilityMatch = /現行バージョンは Tsuzuri ([^\s）)]+)/.exec(texts['_docs/stability.md']);
+  assert.ok(stabilityMatch, 'Missing current version in _docs/stability.md');
+  assert.equal(stabilityMatch[1], compiler, '_docs/stability.md compiler version mismatch');
   const kgManifest = JSON.parse(texts['tests/golden/kg/shop/manifest.json']);
   assertCompilerVersion(`tsuzuri ${compiler}`, kgManifest.compiler);
 }
@@ -633,7 +633,7 @@ function parseAlgorithmOverviewTable(markdown, suiteId) {
 }
 
 async function collectLiveBenchmarks(root, fallbackBenchmarks) {
-  const summaryPath = path.join(root, 'docs/benchmarks-data/summary.json');
+  const summaryPath = path.join(root, '_docs/benchmarks-data/summary.json');
   const resultsPath = path.join(root, 'benchmarks/results.md');
   if (!(await fileExists(summaryPath)) || !(await fileExists(resultsPath))) {
     assert.ok(fallbackBenchmarks && typeof fallbackBenchmarks === 'object', 'Missing fallback benchmarks in _pages/spec-data.js');
@@ -660,7 +660,7 @@ async function collectLiveBenchmarks(root, fallbackBenchmarks) {
 }
 
 async function collectLiveAiCost(root, fallbackAiCost) {
-  const aiCostPath = path.join(root, 'docs/ai-cost.md');
+  const aiCostPath = path.join(root, '_docs/ai-cost.md');
   if (!(await fileExists(aiCostPath))) {
     assert.ok(fallbackAiCost && typeof fallbackAiCost === 'object', 'Missing fallback aiCost metrics in _pages/spec-data.js');
     return fallbackAiCost;
@@ -670,14 +670,14 @@ async function collectLiveAiCost(root, fallbackAiCost) {
     const escapedStrategy = strategy.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`^\\|\\s*${taskType}\\s*\\|\\s*${escapedStrategy}\\s*\\|\\s*\\d+\\s*\\|\\s*\\d+\\s*\\|\\s*(\\d+)\\s*\\|\\s*(\\d+)\\s*\\|`, 'm');
     const match = re.exec(md);
-    assert.ok(match, `Missing '${taskType} | ${strategy}' row in docs/ai-cost.md`);
+    assert.ok(match, `Missing '${taskType} | ${strategy}' row in _docs/ai-cost.md`);
     return { calls: Number(match[1]), tokens: Number(match[2]) };
   };
   const findArtifactTokens = name => {
     const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`^\\|\\s*${escapedName}\\s*\\|\\s*\\d+\\s*\\|\\s*(\\d+)\\s*\\|`, 'm');
     const match = re.exec(md);
-    assert.ok(match, `Missing '${name}' artifact row in docs/ai-cost.md`);
+    assert.ok(match, `Missing '${name}' artifact row in _docs/ai-cost.md`);
     return Number(match[1]);
   };
 

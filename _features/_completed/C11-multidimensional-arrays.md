@@ -11,7 +11,7 @@
 | 起票 | 2026-09-29（第2期・比較劣位の改善）。旧計画の基準は `f8dc655` |
 | 実装の基準 | `96d7cbf`、2026-10-10 |
 | 承認 | 全フェーズと必要な判断への包括承認（旧 D1 の std 名 `Matrix`、旧 D9 の Phase 2 を含む）。モジュールの予約名は 46 個から 49 個になった |
-| 利用者向け仕様 | [Matrix](../../_tsuzuri/language-reference/built-in-types-and-modules/matrix.md)、[MatrixView](../../_tsuzuri/language-reference/built-in-types-and-modules/matrix-view.md)、[Tensor](../../_tsuzuri/language-reference/built-in-types-and-modules/tensor.md)、[言語仕様](../../docs/language.md#matrix)、[性能測定](../../docs/benchmarks.md#行列積c11) |
+| 利用者向け仕様 | [Matrix](../../_tsuzuri/language-reference/built-in-types-and-modules/matrix.md)、[MatrixView](../../_tsuzuri/language-reference/built-in-types-and-modules/matrix-view.md)、[Tensor](../../_tsuzuri/language-reference/built-in-types-and-modules/tensor.md)、[言語仕様](../../_docs/language.md#matrix)、[性能測定](../../_docs/benchmarks.md#行列積c11) |
 
 ## 目的と実装範囲
 
@@ -106,7 +106,7 @@
 
 ### 文書と計測
 
-測定は Apple M1 Max（10 コア）、macOS 27.0.0、Apple clang 21.0.0、Node v20.19.6。`node benchmarks/run-matrix.mjs target/release/tsuzuri` の 3 回分（生データは ignored の `target/perf/C11-phase2/`）。条件・表・生成コードの確認は [性能測定](../../docs/benchmarks.md#行列積c11)。
+測定は Apple M1 Max（10 コア）、macOS 27.0.0、Apple clang 21.0.0、Node v20.19.6。`node benchmarks/run-matrix.mjs target/release/tsuzuri` の 3 回分（生データは ignored の `target/perf/C11-phase2/`）。条件・表・生成コードの確認は [性能測定](../../_docs/benchmarks.md#行列積c11)。
 
 ## 既知の限界
 

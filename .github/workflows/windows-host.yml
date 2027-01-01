@@ -20,7 +20,7 @@ name: Windows MSVC of one host
 # A step that fails does not hide the ones after it, except that W5-W8 and the numeric casts run the tsuzuri.exe of W4, so a failed W4
 # skips them. tests/numeric_casts.mjs, a reference record of G10 that passed on the first run, stays as a step.
 # The MSVC toolset and the Windows SDK are selected and checked by .github/actions/windows-msvc, so the documents that
-# name them (README.md, docs/architecture.md, compiler/platforms.md, compiler/usage.md) describe every run:
+# name them (README.md, _docs/architecture.md, compiler/platforms.md, compiler/usage.md) describe every run:
 # an image refresh that drops either of them fails the job instead of changing what the gate checks.
 # tests/stack.mjs (PM09, guaranteed tail calls) is not a step of this gate: its native half runs a mutual recursion of ten million
 # calls, which no Windows run has checked, so targets.yml runs it on the three Linux and macOS hosts and platforms.md claims it for no

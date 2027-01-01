@@ -129,7 +129,7 @@ macOS 上でのデバッグ情報付きビルド（`-g`）から毎回の全量 
 
 ### 計測（参考値。負荷のある共有機）
 
-Apple M1 Max、`cargo build --release` のコンパイラ、合成プロジェクトの `build -O0 -g --no-kg`、project ごとに空の cache、`TSUZURI_TIME_PASSES=1`（ms）。load は 1 分の load average。記録は `target/perf/PB23-before/release.json`・`target/perf/PB23-after/interleaved.json`（追跡外）、表と条件は [docs/benchmarks.md](../../docs/benchmarks.md#macos-の--g-ビルドの-debug-mappb232026-12-03)。
+Apple M1 Max、`cargo build --release` のコンパイラ、合成プロジェクトの `build -O0 -g --no-kg`、project ごとに空の cache、`TSUZURI_TIME_PASSES=1`（ms）。load は 1 分の load average。記録は `target/perf/PB23-before/release.json`・`target/perf/PB23-after/interleaved.json`（追跡外）、表と条件は [docs/benchmarks.md](../../_docs/benchmarks.md#macos-の--g-ビルドの-debug-mappb232026-12-03)。
 
 手順 1（変更前のコンパイラ。初回と、1 モジュールの本体の編集後の 5 回の中央値）:
 

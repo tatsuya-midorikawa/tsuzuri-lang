@@ -178,8 +178,8 @@ def rec build :: own i64 -> own [|i64|] -> [|i64|] = \n acc ->
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の `168` 行目を書き換える: 対象がその `match` の後に使われないとき、tail は残りのリストを複製せずに引き継ぐ（O(1)、確保なし）。対象を後で使うときは、今と同じ複製になる。`467` 行目の `tail` の説明の隣に、パターンでも同じ費用になることを書く。Phase 2 で、`162`・`164` 行目に、所有リストを消費する腕の規則を足す。
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「連結リスト」の節（`455` 行目の suffix の説明）と「所有権」の節に、引き継ぎの条件と出力を書く。
+- [docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md) の `168` 行目を書き換える: 対象がその `match` の後に使われないとき、tail は残りのリストを複製せずに引き継ぐ（O(1)、確保なし）。対象を後で使うときは、今と同じ複製になる。`467` 行目の `tail` の説明の隣に、パターンでも同じ費用になることを書く。Phase 2 で、`162`・`164` 行目に、所有リストを消費する腕の規則を足す。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「連結リスト」の節（`455` 行目の suffix の説明）と「所有権」の節に、引き継ぎの条件と出力を書く。
 - `Tsuzuri-Reference`: `docs/expressions/pattern-matching.md`（`191`・`208` 行目の tail の説明）、`docs/stdlib/collections/list.md`（`42` 行目）、`docs/ownership/ownership-and-move.md`（`W1006` の節）を同じ内容に直す。
 - `docs/language.md`・`docs/architecture.md` は Wave の締めくくりで再合成する。
 

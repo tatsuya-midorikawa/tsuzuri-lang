@@ -11,7 +11,7 @@
 | 起票 | 2026-09-29（第2期・比較劣位の改善）。旧計画の基準は `f8dc655` |
 | 実装の基準 | `053bced8`、2026-10-11 |
 | 承認 | 2026-10-11 に、全フェーズと `要承認` の判断への包括承認（旧 D1〜D10 の既定案と、利用者が求めた Phase 2 の着手を含む）。コンパイラが読む新しい CLI option・環境変数、診断、std 名、予約語はない |
-| 利用者向け仕様 | [`f16` の計算の経路](../../_tsuzuri/language-reference/types-and-type-inference/basic-types.md#f16-の計算の経路)、[演算子と式](../../_tsuzuri/language-reference/values-and-functions/op-and-expressions.md)、[戦略](../../_tsuzuri/language-reference/languages/strategy.md)、[オプション](../../_tsuzuri/language-reference/compiler/option.md)、[WebAssembly](../../_tsuzuri/language-reference/compiler/webassembly.md)、[ネイティブ連携](../../_tsuzuri/language-reference/compiler/native-interop.md)、[言語仕様](../../docs/language.md#f16-の計算経路)、[性能測定](../../docs/benchmarks.md#f16-のハードウェア経路d10) |
+| 利用者向け仕様 | [`f16` の計算の経路](../../_tsuzuri/language-reference/types-and-type-inference/basic-types.md#f16-の計算の経路)、[演算子と式](../../_tsuzuri/language-reference/values-and-functions/op-and-expressions.md)、[戦略](../../_tsuzuri/language-reference/languages/strategy.md)、[オプション](../../_tsuzuri/language-reference/compiler/option.md)、[WebAssembly](../../_tsuzuri/language-reference/compiler/webassembly.md)、[ネイティブ連携](../../_tsuzuri/language-reference/compiler/native-interop.md)、[言語仕様](../../_docs/language.md#f16-の計算経路)、[性能測定](../../_docs/benchmarks.md#f16-のハードウェア経路d10) |
 
 ## 目的と実装範囲
 

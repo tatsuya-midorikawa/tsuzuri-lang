@@ -31,7 +31,7 @@ on:
       - build.rs
       - .config/**
       - scripts/toolchain/**
-      - spec/**
+      - _specs/**
       - scripts/conformance.mjs
       - scripts/conformance/**
       - scripts/check-spec.mjs

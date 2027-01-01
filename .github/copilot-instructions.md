@@ -1,7 +1,7 @@
 # Tsuzuri: instructions for code changes and pull request reviews
 
 Tsuzuri is a compiled language (compiler in Rust, LLVM back end, native and WebAssembly targets, a VS Code
-extension in `vsc/`). `AGENTS.md` holds the development policy, `docs/language.md` and `docs/architecture.md` are
+extension in `vsc/`). `AGENTS.md` holds the development policy, `_docs/language.md` and `_docs/architecture.md` are
 the contracts, and `.github/instructions/ci.instructions.md` holds the CI and toolchain lessons. Read those instead
 of guessing; this file only states what decides a review.
 
@@ -14,7 +14,7 @@ of guessing; this file only states what decides a review.
 - Output is deterministic: generated IR, generated documentation blocks, `repo-kb` indexes, diagnostics order.
 - A change is minimal and complete: one ticket or fix per pull request (or a batch-train pull request carrying one
   self-contained commit per ticket with matching CI scope, merged via `--rebase` or `--merge` so per-ticket history
-  stays bisectable), the root cause fixed with the smallest clear diff, a regression test for it, and `docs/language.md`
+  stays bisectable), the root cause fixed with the smallest clear diff, a regression test for it, and `_docs/language.md`
   updated when user-visible behaviour changes.
 - A pull request that finishes a ticket moves it to `_completed/` with state `done` and ticks its acceptance boxes
   in the same pull request, before CI has run: CI is started once, after the review is settled.
@@ -24,7 +24,7 @@ of guessing; this file only states what decides a review.
 Report every finding of these kinds in the first review, each with the concrete input or scenario that fails and
 what goes wrong, one comment per root cause:
 
-1. Logic errors, and behaviour that contradicts `docs/language.md`, `docs/architecture.md` or the ticket of the
+1. Logic errors, and behaviour that contradicts `_docs/language.md`, `_docs/architecture.md` or the ticket of the
    pull request.
 2. Memory safety and soundness: use after free, a borrow that outlives its owner, data races, resource leaks,
    missed cancellation or cleanup on an error path.
@@ -34,7 +34,7 @@ what goes wrong, one comment per root cause:
 5. Security: untrusted input reaching a shell, a path or an unchecked index; secrets in logs or caches.
 6. Tests: a changed behaviour or an optimized path without a boundary or reference test, and tests that depend on
    timing, ordering, the network or the machine.
-7. A user-visible change without the matching update of `docs/language.md`.
+7. A user-visible change without the matching update of `_docs/language.md`.
 
 When unsure whether something is a real defect of one of these kinds, report it and say what you could not verify.
 

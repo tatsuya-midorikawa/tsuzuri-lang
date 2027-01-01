@@ -807,7 +807,7 @@ macOS で `--target {x86_64,aarch64}-unknown-linux-gnu --emit object` にした�
 
 ### 測定
 
-条件、生データ、before／after の全部は [docs/benchmarks.md](../../docs/benchmarks.md#スタックとフレームの大きさ) にある。Apple M1 Max、macOS 27.0.1、Apple clang 21.0.0、rustc 1.98.1、Node.js 20.19.6。load average は 6〜154（nextest の最中の最大値を含む。ほかの作業と共有）で、フレームの大きさと完走の可否は load に依らない。
+条件、生データ、before／after の全部は [docs/benchmarks.md](../../_docs/benchmarks.md#スタックとフレームの大きさ) にある。Apple M1 Max、macOS 27.0.1、Apple clang 21.0.0、rustc 1.98.1、Node.js 20.19.6。load average は 6〜154（nextest の最中の最大値を含む。ほかの作業と共有）で、フレームの大きさと完走の可否は load に依らない。
 
 - M1（フレームの大きさ。prologepilog の remark）: `-O3` で、展開されない再帰関数 1 つが 1,264 → 736 bytes（−42%）。108 プロジェクトの `-O3` の合計は 5,853,936 → 5,853,472（−464、大きくなったプロジェクトなし、小さくなったもの 2）。`-O0` は 12,574,096 → 12,573,776（−320。いずれも末尾呼び出しの関数で、寿命の印の効果ではない。`bl` が `b` になり、`x29`・`x30` の退避の 16 bytes が要らなくなるため。arm64 のアセンブリで確かめた）。`-O0` のフレームは印で縮まない（チケットの予測どおり）。
   `-O3` で大きくなった関数は、`control` の 2 つ（`tz_tail_texts` 0 → 112、`tz_tail_lists` 32 → 64）。小さくなった関数もある（`TailCalls.ping_list` 64 → 0、`Frames.spread` 1,264 → 736）。原因は追補で調べた（下の「独立レビューの指摘と対応」の 4）。

@@ -9,7 +9,7 @@
 //                                       [--corpora control,matrix,...] [--keep dir]
 //
 // The runs are deterministic and need no quiet machine; timings of kernels whose assembly differs
-// are measured separately (docs/benchmarks.md).
+// are measured separately (_docs/benchmarks.md).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

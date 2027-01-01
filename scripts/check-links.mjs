@@ -1,5 +1,5 @@
 // Relative links into a document (G35): every `[text](path#fragment)` of the tracked Markdown files
-// (outside code fences) that points into `--into` (default `docs/benchmarks.md`) must name an existing
+// (outside code fences) that points into `--into` (default `_docs/benchmarks.md`) must name an existing
 // file and a heading or `<a id="...">` anchor of it. `--list-headings PATH` prints the heading slugs of a
 // document, one per line.
 //
@@ -83,12 +83,12 @@ export function main(argv) {
         for (const heading of headings(readFileSync(resolve(listed), 'utf8'))) console.log(heading);
         return 0;
     }
-    if (into.length === 0) into.push('docs/benchmarks.md');
+    if (into.length === 0) into.push('_docs/benchmarks.md');
     // Tracked and untracked files of the work tree; a file deleted without `git rm` is still in the index.
     // `-z` keeps a non-ASCII path as it is (without it, git quotes and escapes the name).
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '*.md'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
         .split('\0')
-        .filter((file) => Boolean(file) && !/^docs\/(?:language|architecture)\//.test(file) && existsSync(resolve(root, file)));
+        .filter((file) => Boolean(file) && !/^_docs\/(?:language|architecture)\//.test(file) && existsSync(resolve(root, file)));
     const { links, withFragment, distinct, broken } = checkLinks({ root, files, into });
     console.log(`check-links: ${links} links into ${into.join(', ')} (${withFragment} with a fragment, ${distinct} distinct), ${broken.length} broken`);
     for (const message of broken) console.error(message);

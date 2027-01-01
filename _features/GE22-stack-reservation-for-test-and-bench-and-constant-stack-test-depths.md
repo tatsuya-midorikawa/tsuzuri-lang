@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PM36 の実装報告の起票候補 1・2 と、PM36 の決定事項 D7・D8。PM36 が統合時に対応した 2 件は対象から除いた） |
 | 承認 | Phase 1 は不要（テストのビルドオプションの追加）。Phase 2 は要承認（`tsuzuri test`・`tsuzuri bench` の実行ファイルの既定のスタックサイズと、受け付けるオプションが変わる） |
-| 主な影響ファイル | `src/test_runner.rs`, `src/driver.rs`, `src/main.rs`, `tests/local_recursion.rs`, `tests/computations.mjs`, `tests/drop_plan.rs`, `tests/tail_recursion.rs`, `tests/test_runner.rs`, `docs/language/06-numerics-recursion-abi.md` |
+| 主な影響ファイル | `src/test_runner.rs`, `src/driver.rs`, `src/main.rs`, `tests/local_recursion.rs`, `tests/computations.mjs`, `tests/drop_plan.rs`, `tests/tail_recursion.rs`, `tests/test_runner.rs`, `_docs/language/06-numerics-recursion-abi.md` |
 
 ## 実装者向け早見
 
@@ -32,7 +32,7 @@
 
 - 再現: 深さ 1,000,000 の非末尾再帰を呼ぶ `test "..." =` を書くと、`tsuzuri test` ではスタックオーバーフローになる。同じ関数を `main` から呼んで `tsuzuri run` で実行すると完了する。
 - PM36 の決定事項 D7: 「`tsuzuri test`・`tsuzuri bench` が作る実行ファイルは `src/test_runner.rs` が別にリンクし、`stack.c` も持たないので、メインスレッドの予約は従来どおり OS の既定である（`tzroutine` の既定は 8 MiB になる）。`[stack]` と 2 つのオプションも `test` には適用されない。」
-- 仕様書（`docs/language/06-numerics-recursion-abi.md`）は、この動作を「`tsuzuri test` と `tsuzuri bench` が作る実行ファイルのメインスレッドには、この予約は適用されず、OS の既定のスタックが使われます」と記載している。
+- 仕様書（`_docs/language/06-numerics-recursion-abi.md`）は、この動作を「`tsuzuri test` と `tsuzuri bench` が作る実行ファイルのメインスレッドには、この予約は適用されず、OS の既定のスタックが使われます」と記載している。
 - `--stack-size`・`--tzroutine-stack-size` は `build` と `run` のネイティブの実行ファイルにだけ指定でき、ほかのコマンドでは `E2000` になる（PM36 の決定事項 D2）。
 - PM36 が実測したフレームのサイズ（決定事項 D1）: `depth`（`n * 3 + n` の形の非末尾再帰）が 32 B（`-O0`・`-O3`）、`map_rec` が 48 B（`-O3`）と 128 B（`-O0`）、`sum_rec` が 96 B（`-O0`）である。128 B のフレームは、深さ 1,000,000 で 122 MiB を使う。
 - 止まらない再帰は、予約を使い切ってから報告される。既定の 256 MiB では実測 0.06 秒、最大 RSS 270 MB である（決定事項 D1）。`run_tests_linked`（`src/test_runner.rs`）のテスト 1 件のタイムアウトは 30 秒である。
@@ -90,4 +90,4 @@
 - [ ] Phase 2: `Tsuzuri.toml` の `[stack]` の `main = "8MiB"` を持つプロジェクトで、同じテストが `tsuzuri test` で `trap: stack overflow` を報告する。
 - [ ] Phase 2: 止まらない再帰を呼ぶテストが、`tsuzuri test` で `trap: stack overflow` を報告して失敗し、ほかのテストの結果が出力される。
 - [ ] Phase 2: `tests/tail_recursion.rs` の `ps02_suffix_views_and_wrapped_self_calls_run_1m_rounds_in_constant_stack` など、`tsuzuri test` の形で定数スタックを確かめるテストが、8 MiB のスタックで実行される。
-- [ ] `docs/language/06-numerics-recursion-abi.md` の `tsuzuri test`・`tsuzuri bench` の記述が実装と一致し、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する。
+- [ ] `_docs/language/06-numerics-recursion-abi.md` の `tsuzuri test`・`tsuzuri bench` の記述が実装と一致し、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する。

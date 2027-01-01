@@ -16,7 +16,7 @@ function makeHealthyFixture() {
   mkdirSync(path.join(root, 'crates', 'sub', 'src'), { recursive: true });
   mkdirSync(path.join(root, 'std', 'tensor'), { recursive: true });
   mkdirSync(path.join(root, 'tests'), { recursive: true });
-  mkdirSync(path.join(root, 'docs', 'language'), { recursive: true });
+  mkdirSync(path.join(root, '_docs', 'language'), { recursive: true });
   mkdirSync(path.join(root, '_perfs', '_completed'), { recursive: true });
   mkdirSync(path.join(root, '_features', '_completed'), { recursive: true });
 
@@ -38,9 +38,9 @@ function makeHealthyFixture() {
   // Assembled Tensor.tz exceeds tzLinesTrigger, but should be ignored because std/tensor/*.part exists.
   writeFileSync(path.join(root, 'std', 'Tensor.tz'), 'def x :: i64 = 1\n'.repeat(THRESHOLDS.tzLinesTrigger + 100));
   const chapterText = '# Intro\n\nBody.\n';
-  writeFileSync(path.join(root, 'docs', 'language', '01-intro.md'), chapterText);
+  writeFileSync(path.join(root, '_docs', 'language', '01-intro.md'), chapterText);
   // Matching concatenated chapter output (parity holds) even though assembled file is present.
-  writeFileSync(path.join(root, 'docs', 'language.md'), chapterText);
+  writeFileSync(path.join(root, '_docs', 'language.md'), chapterText);
   writeFileSync(path.join(root, 'tests', 'suite_core.rs'), 'mod sample;\n');
   writeFileSync(path.join(root, 'tests', 'sample.rs'), '#[test]\nfn works() {}\n');
   writeFileSync(path.join(root, '_perfs', 'PB10-open.md'), '# PB10: Open perf ticket\n');
@@ -106,8 +106,8 @@ test('threshold triggers and preventive violations are deterministically detecte
       path.join(root, 'src', 'pure_rules.rs'),
       '/// Still mentions effects::builtin_facts in comments.\npub fn impure() -> &\'static str { "builtin_facts(x)" }\n',
     );
-    // Introduce chapter parity drift in docs/language.md.
-    writeFileSync(path.join(root, 'docs', 'language.md'), '# Stale assembled doc\n');
+    // Introduce chapter parity drift in _docs/language.md.
+    writeFileSync(path.join(root, '_docs', 'language.md'), '# Stale assembled doc\n');
 
     const report = auditRepository(root, { skipScripts: true });
     const triggerIds = report.triggers.map(t => t.id).sort();
@@ -170,7 +170,7 @@ test('missing compiler reports incomplete check without hiding chapter drift, an
         process.env.TMPDIR = customTmp;
         writeFileSync(
           path.join(root, 'scripts', 'gen-docs.mjs'),
-          'export function assembleChapters() { return []; }\nexport function parseStdPage() { return []; }\nexport function checkBlocks(ctx) { ctx.std(); return { checked: 1, stale: ["stale docs/language.md"], skipped: [] }; }\n',
+          'export function assembleChapters() { return []; }\nexport function parseStdPage() { return []; }\nexport function checkBlocks(ctx) { ctx.std(); return { checked: 1, stale: ["stale _docs/language.md"], skipped: [] }; }\n',
         );
         const staleReport = auditRepository(root, { compilerBin: fakeCompiler });
         assert.ok(staleReport.violations.some(v => v.id === 'split_assembly_drift' && v.file === 'scripts/gen-docs.mjs'));

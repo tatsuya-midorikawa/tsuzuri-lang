@@ -95,7 +95,7 @@ Apple M1 Max（10 コア）、macOS 27.2、Apple Clang 21。`cargo build --relea
 - 初回のビルドは、unit をすべてコンパイルするので、どの経路もほぼ同じだった（② の 200 モジュールは変更後が 1.09 倍で、unit の Clang のジョブの固定費による）。
 - **測定していないもの**: 静かな機械での値、x86-64 の Mac、`--backend fast`、LLDB と CodeLLDB がブレークポイントで止まるまでの時間（debug map では LLDB が必要な object を読む時間が起動後に移る）、トラップした `run -g` の時間（`dsymutil` はトラップの後に実行される）、`examples/` の小さいプログラム（10 モジュールの予備の測定では、1 回のビルドが 0.5〜1 秒で差を読めなかった）。
 
-記録と表は [docs/benchmarks.md](../../docs/benchmarks.md#pb26-の---debug-map-の適用範囲の拡張2026-12-05) にもある。
+記録と表は [docs/benchmarks.md](../../_docs/benchmarks.md#pb26-の---debug-map-の適用範囲の拡張2026-12-05) にもある。
 
 ### 検証
 

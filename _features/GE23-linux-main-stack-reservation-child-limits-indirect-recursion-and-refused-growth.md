@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PM36 の実装報告の起票候補 3〜5、PM36 の決定事項 D4、PM36 の統合時のレビューで残った指摘 2 件と修正時の起票候補） |
 | 承認 | Phase 1 は不要（テストの追加と計測）。Phase 2・3 は要承認（子プロセスへ渡すリミットの変更は `Process` の動作を変える。拡張の拒否への対策は、PM36 が不採用にした方法（起動時の再 exec、別スレッドでの実行）の再検討を含む） |
-| 主な影響ファイル | `src/runtime/stack.c`, `src/runtime/os.c`, `src/driver.rs`, `src/llvm_abi.rs`, `tests/stack_overflow.mjs`, `tests/windows.mjs`, `tests/platforms.mjs`, `.github/workflows/targets-host.yml`, `tests/os.mjs`, `docs/language/06-numerics-recursion-abi.md` |
+| 主な影響ファイル | `src/runtime/stack.c`, `src/runtime/os.c`, `src/driver.rs`, `src/llvm_abi.rs`, `tests/stack_overflow.mjs`, `tests/windows.mjs`, `tests/platforms.mjs`, `.github/workflows/targets-host.yml`, `tests/os.mjs`, `_docs/language/06-numerics-recursion-abi.md` |
 
 ## 実装者向け早見
 
@@ -47,7 +47,7 @@
 ### 間接呼び出しだけで再帰するプログラム
 
 - 再現: クロージャ経由だけで再帰する深さ 1,000,000 のプログラムを Linux で実行する。`stack.c` がリンクされないため、予約は OS の既定（8 MiB）のままである。macOS と Windows では 256 MiB が予約される。
-- PM36 の決定事項 D4 は、この性質を「スタック枯渇の報告機構を持たないプログラム（直接の呼び出しで再帰せず、大きいローカルの値も `tzroutine` も持たない）では、リミットを変更しない」と記録している。`--stack-size` と `[stack]` を明示した場合も、同じ条件でリミットは変更されない。仕様書（`docs/language/06-numerics-recursion-abi.md` の Linux の項目）にも記載があるが、`--stack-size` を指定したときの診断はない。
+- PM36 の決定事項 D4 は、この性質を「スタック枯渇の報告機構を持たないプログラム（直接の呼び出しで再帰せず、大きいローカルの値も `tzroutine` も持たない）では、リミットを変更しない」と記録している。`--stack-size` と `[stack]` を明示した場合も、同じ条件でリミットは変更されない。仕様書（`_docs/language/06-numerics-recursion-abi.md` の Linux の項目）にも記載があるが、`--stack-size` を指定したときの診断はない。
 - PM36 の統合時のレビューでの確認: `record Knot { f: Knot -> i64 -> i64 }` の値を作り、`k.f k (n - 1)` で深さ 1,000,000 まで再帰するプログラムを `--stack-size 512MiB` でビルドすると、実行ファイルに `sigaltstack` の参照がなく（`stack.c` がリンクされていない）、macOS では完了する。Linux で 8 MiB のままになることは、コードを読んで判断したもので、実行していない（未確認）。
 - このプログラムがスタックを使い切ったときに `trap: stack overflow` が報告されるかどうかは、実装報告に記載がない。
 
@@ -120,5 +120,5 @@
 - [ ] クロージャ経由だけで再帰する深さ 1,000,000 のプログラムが、Linux の x86-64 と arm64 で、macOS と同じ結果（完了）になる。
 - [ ] 直接の再帰を持たないプログラムを `--stack-size 64MiB` でビルドすると、Linux でソフトリミットが 64 MiB まで引き上げられる（引き上げない場合は、ビルド時に診断を出力する）。
 - [ ] 止まらない間接再帰のプログラムの終了のしかた（`trap: stack overflow` の報告の有無）を、macOS と Linux で確認し、仕様書に記載する。
-- [ ] 拡張の拒否への対策を採用した場合: `vm.mmap_rnd_bits` が 18 の Linux arm64 で、深さ 1,000,000 のプログラムを 10,000 回実行して、拡張の拒否が 0 回である。採用しない場合: 実測の確率を `docs/language/06-numerics-recursion-abi.md` に記載する。
+- [ ] 拡張の拒否への対策を採用した場合: `vm.mmap_rnd_bits` が 18 の Linux arm64 で、深さ 1,000,000 のプログラムを 10,000 回実行して、拡張の拒否が 0 回である。採用しない場合: 実測の確率を `_docs/language/06-numerics-recursion-abi.md` に記載する。
 - [ ] `tests/stack_overflow.mjs` が `linux-x64`・`linux-arm64`・macOS で通過し、`hello` と非再帰のプログラムの最大 RSS が増えない（PM36 の受け入れ条件 1 と同じ計測）。

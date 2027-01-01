@@ -920,7 +920,7 @@ native（生成した C host、`tracked_alloc` で各 case の後 `live == 0`）
 
 ### 測定と既定の判断
 
-数値と条件は [docs/benchmarks.md](../../docs/benchmarks.md#pm03-コンパクト文字列) の PM03 の region にある（Apple M1 Max、load average 11〜65 の共有機。時間は参考値で、確保量と命令数は決定的）。
+数値と条件は [docs/benchmarks.md](../../_docs/benchmarks.md#pm03-コンパクト文字列) の PM03 の region にある（Apple M1 Max、load average 11〜65 の共有機。時間は参考値で、確保量と命令数は決定的）。
 
 - M1（確保 bytes。calls は同じ）: cpp の 5 種目が −30〜−50%、apps の `tokenize` −24%・`format_join` −39%・`csv_aggregate` −26%。
 - M2（最大 RSS）: `ascii_words` −28%、`latin1_csv` −30%（`-O3`）。`cjk_lines` は `-O3` で +17% だが、確保の列・生存 byte の最大値が baseline と同じで、同じ baseline の実行ファイルも 24 回に 2 回 44.3 MB になる

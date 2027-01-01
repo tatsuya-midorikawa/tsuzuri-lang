@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02・PS03 の実装報告の起票候補 1・5 と、PS02 の決定事項 D2、PS03 の決定事項 D8） |
 | 承認 | 知識グラフの `recursion` に新しい値を追加する場合は要承認（出力の形式が変わる）。既存の値 `self_tail` に含める場合と、複写の診断の変更は不要 |
-| 主な影響ファイル | `src/self_tail.rs`, `src/kg_capture.rs`, `src/copies.rs`, `src/effects.rs`, `tests/kg.rs`, `tests/copy_cost.rs`, `tests/tail_recursion.rs`, `docs/language/06-numerics-recursion-abi.md`, `docs/language/07-diagnostics.md`, `docs/architecture/05-llvm-wasm-and-abi.md` |
+| 主な影響ファイル | `src/self_tail.rs`, `src/kg_capture.rs`, `src/copies.rs`, `src/effects.rs`, `tests/kg.rs`, `tests/copy_cost.rs`, `tests/tail_recursion.rs`, `_docs/language/06-numerics-recursion-abi.md`, `_docs/language/07-diagnostics.md`, `_docs/architecture/05-llvm-wasm-and-abi.md` |
 
 ## 実装者向け早見
 
@@ -86,4 +86,4 @@
 - [ ] `def rec walk :: own [i64] -> own i64 -> i64` の `[v, ..rest] -> walk rest (acc + v)` について、`--warn implicit-copy` の `W1006` と `@no_copy`・`@no_alloc` の `E1031` が、決めた条件を満たす場合に報告されない。
 - [ ] 上の条件で受理された関数の IR に、native と `wasm32` の `-O0`・`-O3` で `rest` の複写の確保（`@tz.alloc`）がないことを、テストが検査する。借用ワーカーへ特殊化される呼び出し元を持つ関数は、引き続き `W1006`・`E1031` が報告される。
 - [ ] 別の関数へ `rest` を渡す位置と、ローカル変数へ束縛する `let ys = deref rest` の診断は、変更前と同じである。同じ仮引数へ渡す明示の `walk (deref rest) (acc + v)` は、暗黙の複写と同じ判定になる（PS03 の決定事項 D1 は、この位置の暗黙の複写と `deref` の両方を省く）。
-- [ ] `docs/language/06-numerics-recursion-abi.md`・`docs/language/07-diagnostics.md`・`docs/architecture/05-llvm-wasm-and-abi.md` に、分類と診断の規則を記載する。`node scripts/gen-docs.mjs --check` が通過する。
+- [ ] `_docs/language/06-numerics-recursion-abi.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/05-llvm-wasm-and-abi.md` に、分類と診断の規則を記載する。`node scripts/gen-docs.mjs --check` が通過する。

@@ -129,8 +129,8 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「捕捉（キャプチャ）」（`i1 borrow` の説明、172〜174 行）に、最後の使用の呼び出しが消費になる条件を書く。
-- [docs/language/01-overview-and-declarations.md](../../docs/language/01-overview-and-declarations.md) の「匿名関数と捕捉」の費用の注意（1076 行）に、最後の使用の呼び出しでは複製が起きないことを足す。規則（1071〜1072 行）は変えない。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「捕捉（キャプチャ）」（`i1 borrow` の説明、172〜174 行）に、最後の使用の呼び出しが消費になる条件を書く。
+- [docs/language/01-overview-and-declarations.md](../../_docs/language/01-overview-and-declarations.md) の「匿名関数と捕捉」の費用の注意（1076 行）に、最後の使用の呼び出しでは複製が起きないことを足す。規則（1071〜1072 行）は変えない。
 - `Tsuzuri-Reference` の、関数値の複製の費用を説明しているページを同じ内容にする（`grep -rn "ディープコピー" docs/` で探す）。
 
 ## 受け入れ条件

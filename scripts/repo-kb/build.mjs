@@ -102,7 +102,7 @@ export function collect(root, prepared) {
         if (existing) existing.weak = m[2] === '-.->';
         else ticket.deps.push({ id: m[1], weak: m[2] === '-.->' });
     }
-    const modules = ['docs/architecture.md', '_features/GUIDE.md'].flatMap(path => texts.has(path) ? parseModuleTables(path, texts.get(path), ctx) : [])
+    const modules = ['_docs/architecture.md', '_features/GUIDE.md'].flatMap(path => texts.has(path) ? parseModuleTables(path, texts.get(path), ctx) : [])
         .sort((a, b) => cmp(a.source, b.source) || a.table - b.table || a.row - b.row);
     const kindRegistries = new Set([KIND_REGISTRY, 'crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs']);
     const kinds = [...kindRegistries].flatMap(p => texts.has(p) ? kindRegistry(texts.get(p)) : []);
@@ -117,7 +117,7 @@ export function collect(root, prepared) {
     // later tables of single topics are not. A row may start with rule markers (G33) and name a range of codes.
     const meanings = new Map();
     let generated = false;
-    const diagDoc = texts.get('docs/language.md') ?? texts.get('_tsuzuri/language-reference/compiler/diagnostics.md') ?? '';
+    const diagDoc = texts.get('_docs/language.md') ?? texts.get('_tsuzuri/language-reference/compiler/diagnostics.md') ?? '';
     for (const line of diagDoc.split('\n')) {
         if (/^<!-- generated:[^ ]+ -->$/.test(line.trim())) generated = true;
         else if (/^<!-- \/generated:[^ ]+ -->$/.test(line.trim())) generated = false;

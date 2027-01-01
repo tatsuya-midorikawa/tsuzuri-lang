@@ -127,7 +127,7 @@
 
 ### 計測と検証結果（Windows 11 x64 / AMD Ryzen AI 7 PRO 350 / rustc 1.98.1）
 
-- 11 サンプル交互計測の詳細は [docs/benchmarks.md](../../docs/benchmarks.md#コンパイラバイナリ自身の-pgo-最適化pb25) を参照。
+- 11 サンプル交互計測の詳細は [docs/benchmarks.md](../../_docs/benchmarks.md#コンパイラバイナリ自身の-pgo-最適化pb25) を参照。
   - `synthetic-200 check`: 494.3 → 449.2 ms（−9.1%）、`synthetic-1000 check`: 2,325.2 → 2,125.5 ms（−8.6%）。
   - `synthetic-200 emit-llvm -O0`: 995.7 → 909.9 ms（−8.6%）、`synthetic-1000 emit-llvm -O0`: 6,220.5 → 5,649.2 ms（−9.2%）。
   - LSP `big refresh-auto`: 208.5 → 185.6 ms（−11.0%）、LSP `syn200 refresh-auto`: 233.1 → 206.6 ms（−11.4%）。

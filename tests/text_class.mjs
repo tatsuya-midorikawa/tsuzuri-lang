@@ -61,7 +61,7 @@ assert.doesNotMatch(directIr, /\$instance\.\d+\.length/, 'the direct program cal
 console.log(`text class: ${bodies.length} instance methods, each one call; no indirect call`);
 
 // An instance may take a method's arguments in stages (tests/fixtures/text_class_stages): its first stage runs before
-// the later arguments are evaluated, as for a function (docs/language.md, "関数の宣言と適用"); an implementation that
+// the later arguments are evaluated, as for a function (_docs/language.md, "関数の宣言と適用"); an implementation that
 // names every argument evaluates them all before its body. Debug.trace writes each step to standard error.
 for (const level of ['-O0', '-O3']) {
   const result = spawnSync(compiler, ['run', resolve('tests/fixtures/text_class_stages'), level], { encoding: 'utf8', timeout: 180000 });

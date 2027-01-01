@@ -12,7 +12,7 @@
 | 実装の基準 | `053bced8`、2026-10-11 |
 | 承認 | 全フェーズと `要承認` の判断への包括承認（旧 D8 の CI workflow `targets.yml` を含む）。G10 は Windows の実行の確認だけが未了で `blocked` のまま、旧 D9 のとおり待たずに、Windows の triple を tier 2 にした |
 | 改善する劣位 | C/C++ 比: 対応プラットフォームの幅 |
-| 利用者向け仕様 | [対応プラットフォームとクロスコンパイル](../../_tsuzuri/language-reference/compiler/platforms.md)、[コンパイラ オプション](../../_tsuzuri/language-reference/compiler/option.md)、[コンパイラの使い方](../../_tsuzuri/language-reference/compiler/usage.md)、[言語仕様](../../docs/language.md#ネイティブのターゲットとクロスコンパイル)、[コンパイラ構成](../../docs/architecture.md) |
+| 利用者向け仕様 | [対応プラットフォームとクロスコンパイル](../../_tsuzuri/language-reference/compiler/platforms.md)、[コンパイラ オプション](../../_tsuzuri/language-reference/compiler/option.md)、[コンパイラの使い方](../../_tsuzuri/language-reference/compiler/usage.md)、[言語仕様](../../_docs/language.md#ネイティブのターゲットとクロスコンパイル)、[コンパイラ構成](../../_docs/architecture.md) |
 
 ## 目的と実装範囲
 

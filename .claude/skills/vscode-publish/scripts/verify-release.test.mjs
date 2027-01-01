@@ -269,9 +269,9 @@ async function versionFixture(directory) {
     'vsc/package.json': `${JSON.stringify({ name: 'tsuzuri', version: '2026.1218.1', publisher: 'tmidorikawa' }, null, 2)}\n`,
     'vsc/package-lock.json': `${JSON.stringify({ name: 'tsuzuri', version: '2026.1218.1', packages: { '': { name: 'tsuzuri', version: '2026.1218.1' }, 'node_modules/other': { version: '1.2.3' } } }, null, 2)}\n`.replaceAll('\n', '\r\n'),
     'README.md': '現在は **2026.12.14+stable.1 — 単一仕様**\nTsuzuri 2026.12.14+stable.1 REPL; enter :quit\n`tsuzuri 2026.12.14+stable.1` の形式\nHistory 2026.12.10\n',
-    'docs/language/01-overview-and-declarations.md': '# Tsuzuri 2026.12.14+stable.1 言語仕様\n',
-    'docs/language.md': '# Tsuzuri 2026.12.14+stable.1 言語仕様\n',
-    'docs/stability.md': '現行バージョンは Tsuzuri 2026.12.14+stable.1）\n例 2026.12.10\n',
+    '_docs/language/01-overview-and-declarations.md': '# Tsuzuri 2026.12.14+stable.1 言語仕様\n',
+    '_docs/language.md': '# Tsuzuri 2026.12.14+stable.1 言語仕様\n',
+    '_docs/stability.md': '現行バージョンは Tsuzuri 2026.12.14+stable.1）\n例 2026.12.10\n',
     'tests/golden/kg/shop/manifest.json': '{"compiler": "tsuzuri 2026.12.14+stable.1", "schema": "tz-kg/1"}\n',
     'vsc/CHANGELOG.md': '# Changelog\n\n## Unreleased\n\n- A change.\n\n## 2026.1218.1 - 2026-12-18\n\n- Historical.\n',
   };
@@ -300,10 +300,10 @@ test('set-version synchronizes compiler, extension, documents and tests without 
     assert.doesNotMatch(await read('vsc/package-lock.json'), /(?<!\r)\n/);
     assert.equal((await read('README.md')).split(expected.compilerVersion).length - 1, 3);
     assert.match(await read('README.md'), /History 2026\.12\.10/);
-    assert.match(await read('docs/language/01-overview-and-declarations.md'), /^# Tsuzuri 2026\.12\.19\+stable\.1 言語仕様/);
-    assert.equal(await read('docs/language.md'), await read('docs/language/01-overview-and-declarations.md'));
-    assert.match(await read('docs/stability.md'), /現行バージョンは Tsuzuri 2026\.12\.19\+stable\.1/);
-    assert.match(await read('docs/stability.md'), /例 2026\.12\.10/);
+    assert.match(await read('_docs/language/01-overview-and-declarations.md'), /^# Tsuzuri 2026\.12\.19\+stable\.1 言語仕様/);
+    assert.equal(await read('_docs/language.md'), await read('_docs/language/01-overview-and-declarations.md'));
+    assert.match(await read('_docs/stability.md'), /現行バージョンは Tsuzuri 2026\.12\.19\+stable\.1/);
+    assert.match(await read('_docs/stability.md'), /例 2026\.12\.10/);
     assert.match(await read('tests/golden/kg/shop/manifest.json'), /"compiler": "tsuzuri 2026\.12\.19\+stable\.1"/);
     assert.match(await read('vsc/CHANGELOG.md'), /## 2026\.1219\.1 - 2026-12-19\n\n- Bundled compiler: `2026\.12\.19\+stable\.1`\.\n\n- A change\./);
     assert.match(await read('vsc/CHANGELOG.md'), /## 2026\.1218\.1 - 2026-12-18\n\n- Historical\./);

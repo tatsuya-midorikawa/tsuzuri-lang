@@ -7,7 +7,7 @@
 - **目的**: C／C++／Go／Rust／Zig に対する劣後を 4 軸で解消する候補施策を、採否判断の材料として整理する。施策ごとに、メリット、素朴な実装のリスク、回避策、残存懸念、既存チケットとの関係、承認の要否を示す。
   - 初版は「4 軸すべてで最大 100 倍」「他言語完全凌駕」を掲げていた。検証の結果、どちらも本計画では到達できないため、目的から外した（§0.3）。
 - **インタラクティブ版**: [./perf-100x-improvement-plan.html](./perf-100x-improvement-plan.html)。施策の採否に応じて到達範囲を試算でき、軸と区分で絞り込める。選択状態は URL で共有できる。
-- **関連文書**: [../AGENTS.md](../AGENTS.md)・[../docs/language.md](../docs/language.md)・[../docs/architecture.md](../docs/architecture.md)・[../docs/stability.md](../docs/stability.md)・[../_perfs/README.md](../_perfs/README.md)
+- **関連文書**: [../AGENTS.md](../AGENTS.md)・[../docs/language.md](../_docs/language.md)・[../docs/architecture.md](../_docs/architecture.md)・[../docs/stability.md](../_docs/stability.md)・[../_perfs/README.md](../_perfs/README.md)
 - **表記**:
   - サイズの KiB は 1,024 B 単位。results.md の「KB」も実際は KiB（`run.mjs` の `toKib`）である。本文で概数に使う「KB」は 1,000 B 単位とし、正確な値はバイト数で示す。
   - 数値には次の根拠を付す。

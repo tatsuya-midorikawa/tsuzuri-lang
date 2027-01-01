@@ -38,7 +38,7 @@ Field の連鎖は Copy の根の単一使用を証明した場合だけ移動�
 `realloc` 経路へ入り、静的／スタック領域は既存の連結・frame 移送を使います。
 A17 は 29 件の last-use・16 件の copy-cost・3 件の解析テスト、120 件の
 native/WASM `-O0`・`-O3` feature、300 プログラム／600 実行の差分テストで検証しました。
-確保要求と bytes の対照は [測定記録](../../docs/benchmarks.md) の「文字列と局所環境」を参照してください。
+確保要求と bytes の対照は [測定記録](../../_docs/benchmarks.md) の「文字列と局所環境」を参照してください。
 
 以下の計画時の `string_append_chain` は、PM06 と統合すると定数畳み込み・長さだけの計算で
 連結自体を省けるため、append の検査には使いません。現行の `string_append_owned`・

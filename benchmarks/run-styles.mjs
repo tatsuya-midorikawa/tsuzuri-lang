@@ -3,7 +3,7 @@
 // functional formulation, recording retired instructions minus the setup, peak RSS, and (at -O3 with free_probe.c)
 // non-null free calls per repetition. --profiles repeats the instruction counts under more build conditions, --time
 // adds the wall time of each kernel of the -O3 and -O0 builds, and --merge combines the summaries of independent
-// trials into ranges (docs/benchmarks.md, rule 4). --check-simd (PX10) searches the loops of the fused kernels for
+// trials into ranges (_docs/benchmarks.md, rule 4). --check-simd (PX10) searches the loops of the fused kernels for
 // packed instructions. Non-completing formulations (such as stack overflow traps) are recorded as results rather than
 // runner failures; a failing reference or a mismatched checksum fails the run. A host that cannot count instructions
 // (Windows, Linux without perf) records null for them and measures the rest. No speed threshold.
@@ -686,7 +686,7 @@ export function runStyles(options, { system = platform() } = {}) {
 }
 
 // One measurement of a formulation over the trials: its range, and how it compares with the reference by rule 4 of
-// docs/benchmarks.md (the ratio is stated only when the two ranges do not overlap).
+// _docs/benchmarks.md (the ratio is stated only when the two ranges do not overlap).
 function mergeMeasurement(trials, referenceTrials, isReference) {
   const failed = [...new Set(trials.filter((trial) => trial.status !== undefined).map((trial) => trial.status))];
   if (failed.length > 0) return { verdict: "完走しない", status: failed };

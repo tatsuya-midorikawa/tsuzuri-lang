@@ -33,7 +33,7 @@ export function listFiles(root) {
 export function inputFiles(files) {
     return files.filter(p => /^(?:_features|_perfs)\/.*\.md$/.test(p)
         || /^(?:src|crates\/[^/]+\/src)\/.*\.rs$/.test(p) || /^tests\/[^/]+\.(?:rs|mjs)$/.test(p)
-        || /^_tsuzuri\/language-reference\/.*\.md$/.test(p) || /^docs\/[^/]+\.md$/.test(p)
+        || /^_tsuzuri\/language-reference\/.*\.md$/.test(p) || /^_docs\/[^/]+\.md$/.test(p)
         || p === 'README.md' || /^scripts\/repo-kb(?:\/[^/]+)?\.mjs$/.test(p));
 }
 export function inputHash(files, texts) {

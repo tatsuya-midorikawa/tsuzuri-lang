@@ -158,8 +158,8 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「所有権」「メモリ領域（スタックとヒープ）」「利用者定義の解放（B07）」と、[docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「LLVM」に、解放計画、静的ローカルと動的ローカル、ゼロ書き込みを省く条件を書く。
-- [docs/language/01-overview-and-declarations.md](../../docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の説明（113 行付近）の隣に、`TSUZURI_DROP_PLAN` を足す。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「所有権」「メモリ領域（スタックとヒープ）」「利用者定義の解放（B07）」と、[docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の「LLVM」に、解放計画、静的ローカルと動的ローカル、ゼロ書き込みを省く条件を書く。
+- [docs/language/01-overview-and-declarations.md](../../_docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の説明（113 行付近）の隣に、`TSUZURI_DROP_PLAN` を足す。
 - `Tsuzuri-Reference` の `docs/compiler/options.md` の環境変数の表に `TSUZURI_DROP_PLAN` を足す。
 - Wave の締めくくりで `docs/language.md`・`docs/architecture.md` を再合成する。
 

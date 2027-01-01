@@ -142,7 +142,7 @@ assert.deepEqual(classifyRun({ status: 134, stderr: "trap: stack overflow\n" }),
 });
 assert.deepEqual(classifyRun({ timedOut: true }), { completed: false, reason: "timeout" });
 
-// --merge applies rule 4 of docs/benchmarks.md: a ratio is stated only when the range of the three trials does not
+// --merge applies rule 4 of _docs/benchmarks.md: a ratio is stated only when the range of the three trials does not
 // overlap the range of the reference. Each row below is [variant, instructions per visit, ns per visit] of one trial.
 const syntheticTrial = (rows) => ({
   schema: 1, mode: "benchmark", samples: 9, compiler_sha256: "0".repeat(64), compiler_version: "tsuzuri test", toolchain: [],

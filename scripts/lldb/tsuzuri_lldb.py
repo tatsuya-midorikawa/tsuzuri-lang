@@ -3,7 +3,7 @@
 Load them with `command script import <path>/tsuzuri_lldb.py`. They show strings, arrays,
 slices, `Vec`, lists, unions (including `Maybe` and `Result`), `Map`, `Set`, characters, `unit`,
 and function values as Tsuzuri values. They read the DWARF shapes that the compiler emits (the
-"Debug information" section of `docs/architecture.md`): types carry their Tsuzuri names, and a
+"Debug information" section of `_docs/architecture.md`): types carry their Tsuzuri names, and a
 union stores `$tag` and `$payload`, or `$niche` and `$payload` when it has no tag, names that no
 Tsuzuri identifier can take. Only LLDB's own `lldb` module is used. A value that cannot be read,
 such as an uninitialized local, gets a summary in angle brackets, and an element at an address

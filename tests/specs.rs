@@ -1,4 +1,4 @@
-//! The language changes of `_specs/`: literals, operators, `@checked`,
+//! The language changes of D-34 (`_features/GUIDE.md`): literals, operators, `@checked`,
 //! `try ... with ... finally`, IO direct style, and callback-first std functions.
 //! Runtime results on native and WASM at -O0/-O3 are in `tests/features.mjs`
 //! (suite `exceptions`).

@@ -570,7 +570,7 @@ fn kind_table() -> String {
 #[test]
 fn the_docs_list_every_kind() {
     let page =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/language.md")).unwrap();
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/_docs/language.md")).unwrap();
     let (start, end) = (
         "<!-- generated:diagnostic-kinds -->\n",
         "<!-- /generated:diagnostic-kinds -->",
@@ -580,7 +580,7 @@ fn the_docs_list_every_kind() {
     let expected = kind_table();
     assert!(
         page[begin..finish] == expected,
-        "replace the block between the markers of docs/language.md with:\n{expected}"
+        "replace the block between the markers of _docs/language.md with:\n{expected}"
     );
 }
 

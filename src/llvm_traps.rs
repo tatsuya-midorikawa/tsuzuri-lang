@@ -1331,17 +1331,18 @@ mod tests {
     }
 
     /// GC91: keep the documented `TrapKind` numbering, formula multiplier, and stable source-block limit
-    /// in `docs/language/02-io-trap-debug-test.md` and `docs/architecture/02-build-cache-and-platform.md`
+    /// in `_docs/language/02-io-trap-debug-test.md` and `_docs/architecture/02-build-cache-and-platform.md`
     /// synchronized with `TrapKind::ALL` and `STABLE_SOURCES`.
     #[test]
     fn trap_kind_docs_match_trap_kind_all() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let lang_doc = std::fs::read_to_string(root.join("docs/language/02-io-trap-debug-test.md"))
-            .expect("read docs/language/02-io-trap-debug-test.md");
+        let lang_doc =
+            std::fs::read_to_string(root.join("_docs/language/02-io-trap-debug-test.md"))
+                .expect("read _docs/language/02-io-trap-debug-test.md");
         let line = lang_doc
             .lines()
             .find(|line| line.starts_with("`TrapKind` の番号（"))
-            .expect("find TrapKind numbering line in docs/language/02-io-trap-debug-test.md");
+            .expect("find TrapKind numbering line in _docs/language/02-io-trap-debug-test.md");
 
         let expected_formula = format!("`1 + n × {} + kind`", TrapKind::ALL.len());
         assert!(
@@ -1376,8 +1377,8 @@ mod tests {
         assert_eq!(parsed, expected);
 
         let arch_doc =
-            std::fs::read_to_string(root.join("docs/architecture/02-build-cache-and-platform.md"))
-                .expect("read docs/architecture/02-build-cache-and-platform.md");
+            std::fs::read_to_string(root.join("_docs/architecture/02-build-cache-and-platform.md"))
+                .expect("read _docs/architecture/02-build-cache-and-platform.md");
         let stable_line = arch_doc
             .lines()
             .find(|line| line.contains("`TrapNumbering::Stable`"))

@@ -4,7 +4,7 @@ import { cp, readText, slug } from './text.mjs';
 
 export function indexDocs(ctx) {
     return ctx.files.filter(p => /^_tsuzuri\/language-reference\/.*\.md$/.test(p)
-        || /^docs\/[^/]+\.md$/.test(p) || p === 'README.md').map(path => {
+        || /^_docs\/[^/]+\.md$/.test(p) || p === 'README.md').map(path => {
         const text = ctx.texts?.get(path) ?? readText(join(ctx.root, path));
         const md = parseMarkdown(text);
         const seen = new Map();

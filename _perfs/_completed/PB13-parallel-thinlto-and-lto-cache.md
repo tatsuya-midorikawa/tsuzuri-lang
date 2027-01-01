@@ -50,9 +50,9 @@
 
 ## 現状と計測
 
-- [benchmarks.md](../../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後)（Apple M1 Max、9 標本中央値）において、合成 200 モジュールの native `-O3` は **7,392.7 ms**（うちフロントエンド＋IR 生成は約 610 ms、Clang が約 6.7 s）、1,000 モジュールの native `-O3` は **72,748.9 ms**（うちフロントエンド＋IR 生成は約 2.94 s、Clang が約 69.8 s）である。
+- [benchmarks.md](../../_docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後)（Apple M1 Max、9 標本中央値）において、合成 200 モジュールの native `-O3` は **7,392.7 ms**（うちフロントエンド＋IR 生成は約 610 ms、Clang が約 6.7 s）、1,000 モジュールの native `-O3` は **72,748.9 ms**（うちフロントエンド＋IR 生成は約 2.94 s、Clang が約 69.8 s）である。
 - 単一の `module.ll` を `clang -O3` に渡しているため、10 コアマシンでも `clang -cc1` は 1 スレッドでしか走らず、残り 9 コアが遊んでいる。
-- PR08（[benchmarks.md](../../docs/benchmarks.md#pr08-言語間-lto-と-bitcode-出力)）で、`lto::probe_target_attributes` と `stamp_target_attributes` を施した `-flto=thin` bitcode は境界越しの小関数を 100% インライン化し、`c-only` の単一翻訳単位と同一の実行速度・`__text` サイズになることが確認されている。
+- PR08（[benchmarks.md](../../_docs/benchmarks.md#pr08-言語間-lto-と-bitcode-出力)）で、`lto::probe_target_attributes` と `stamp_target_attributes` を施した `-flto=thin` bitcode は境界越しの小関数を 100% インライン化し、`c-only` の単一翻訳単位と同一の実行速度・`__text` サイズになることが確認されている。
 
 ## 変えてはいけない意味
 

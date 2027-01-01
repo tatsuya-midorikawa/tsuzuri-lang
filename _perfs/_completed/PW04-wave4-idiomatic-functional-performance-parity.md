@@ -139,7 +139,7 @@
 ## ドキュメント
 
 - 各子チケットが変更する章ソース（`docs/architecture/*.md`・`docs/language/*.md`）を締めくくりコミットで `docs/architecture.md`・`docs/language.md` へ再合成する（`node scripts/gen-docs.mjs`）。
-- 再計測結果を [benchmarks/algorithm/README.md](../../benchmarks/algorithm/README.md)・[benchmarks/results.md](../../benchmarks/results.md)・[benchmarks/results.html](../../benchmarks/results.html)・[docs/benchmarks.md](../../docs/benchmarks.md) に反映する（`.github/instructions/benchmarks.instructions.md` と `PX06` 記録規約に準拠）。
+- 再計測結果を [benchmarks/algorithm/README.md](../../benchmarks/algorithm/README.md)・[benchmarks/results.md](../../benchmarks/results.md)・[benchmarks/results.html](../../benchmarks/results.html)・[docs/benchmarks.md](../../_docs/benchmarks.md) に反映する（`.github/instructions/benchmarks.instructions.md` と `PX06` 記録規約に準拠）。
 - [_perfs/README.md](../README.md) の表と Wave 4 実測要約を更新する。
 - companion リポジトリ `Tsuzuri-Reference` の更新対象ページ（`PR58`/`PR59`/`PR60` で追加された公開 API）を同期する。
 

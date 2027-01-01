@@ -380,13 +380,13 @@ export function checkConstStringFunctions(specText, referenceText, referencePage
     const specNames = extractConstStringFunctions(specText);
     const refNames = extractConstStringFunctions(referenceText);
     const messages = [];
-    if (specNames === null) messages.push('docs/language/01-overview-and-declarations.md lacks the const def String/Utf8String function list');
+    if (specNames === null) messages.push('_docs/language/01-overview-and-declarations.md lacks the const def String/Utf8String function list');
     if (refNames === null) messages.push(`${referencePage} lacks the const def String/Utf8String function list`);
     if (specNames === null || refNames === null) return messages;
     const allowed = new Set(specNames);
     for (const name of refNames) {
         if (!allowed.has(name)) {
-            messages.push(`${referencePage}: const def String/Utf8String list includes '${name}' which is not in docs/language/01-overview-and-declarations.md`);
+            messages.push(`${referencePage}: const def String/Utf8String list includes '${name}' which is not in _docs/language/01-overview-and-declarations.md`);
         }
     }
     return messages;
@@ -437,7 +437,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
         }
         if (name === 'codes') {
             const emitted = emittedCodes(context);
-            const pages = { 'docs/language.md': read('docs/language.md') };
+            const pages = { '_docs/language.md': read('_docs/language.md') };
             if (refDocs && existsSync(join(refDocs, 'compiler/diagnostics.md'))) {
                 pages['tsuzuri-docs/docs/compiler/diagnostics.md'] = readFileSync(join(refDocs, 'compiler/diagnostics.md'), 'utf8');
             }
@@ -446,7 +446,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
         }
         if (name === 'version') {
             const version = /^version = "(\d+\.\d+\.\d+(?:\+stable\.[1-9]\d*)?)"/m.exec(read('Cargo.toml'))[1];
-            const files = ['README.md', ...readdirSync(resolve(context.root, 'docs')).filter((file) => file.endsWith('.md') && file !== 'benchmarks.md' && file !== 'ai-cost.md').map((file) => `docs/${file}`)];
+            const files = ['README.md', ...readdirSync(resolve(context.root, '_docs')).filter((file) => file.endsWith('.md') && file !== 'benchmarks.md' && file !== 'ai-cost.md').map((file) => `_docs/${file}`)];
             const mentions = files.flatMap((file) => versionMentions(read(file)).map((found) => ({ file, version: found })));
             if (refDocs && existsSync(refDocs)) {
                 for (const file of walk(refDocs, '.md')) {
@@ -478,7 +478,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
         if (existsSync(bindingsPage)) {
             messages.push(
                 ...checkConstStringFunctions(
-                    read('docs/language/01-overview-and-declarations.md'),
+                    read('_docs/language/01-overview-and-declarations.md'),
                     readFileSync(bindingsPage, 'utf8'),
                     'docs/expressions/bindings-and-values.md',
                 ),

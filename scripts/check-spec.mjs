@@ -1,4 +1,4 @@
-// Checks the rule tables of `spec/rules/`, the conformance tests that name the rules, and the rule
+// Checks the rule tables of `_specs/rules/`, the conformance tests that name the rules, and the rule
 // markers of the documents (G33 §7). No compiler is needed.
 //
 // usage: node scripts/check-spec.mjs [--root DIR] [--write] [--json] [--coverage | --coverage-markdown]
@@ -26,7 +26,7 @@ import {
 } from './conformance/spec.mjs';
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const COVERAGE_PAGE = 'spec/README.md';
+const COVERAGE_PAGE = '_specs/README.md';
 const BLOCK_START = '<!-- generated:spec-coverage -->';
 const BLOCK_END = '<!-- /generated:spec-coverage -->';
 
@@ -279,7 +279,7 @@ export function main(argv) {
         return;
     }
     let result = checkAll(root, { requireMarkers: options['require-markers'] });
-    if (result.missing) return usage('spec/rules/ not found');
+    if (result.missing) return usage('_specs/rules/ not found');
     if (options.write && (result.rewrites.size || result.block !== null)) {
         write(root, result);
         result = checkAll(root, { requireMarkers: options['require-markers'] });

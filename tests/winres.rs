@@ -217,7 +217,7 @@ fn invalid_inputs() {
 #[test]
 fn gc07_manifest_example_in_language_spec_matches_fixture() {
     let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("docs/language/06-numerics-recursion-abi.md");
+        .join("_docs/language/06-numerics-recursion-abi.md");
     let spec = std::fs::read_to_string(&spec_path)
         .unwrap()
         .replace("\r\n", "\n");

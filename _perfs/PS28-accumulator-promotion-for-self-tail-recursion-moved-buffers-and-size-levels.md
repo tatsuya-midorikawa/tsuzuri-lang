@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS01 の実装報告の起票候補 6〜9、PS01 の「範囲外として残したもの」、PS01 の決定事項 D9 の修正の後に残った 2 つの形） |
 | 承認 | 不要（PS01 の決定事項 D5 で承認済みの「ループ実行中だけバッファ容量が最大 2 倍になる」変更を、同じ規則で別の形へ適用する。`-O0` の扱いは PB60 の承認の対象で、このチケットでは変えない） |
-| 主な影響ファイル | `src/llvm_accumulate.rs`, `src/self_tail.rs`, `src/llvm.rs`, `src/llvm_quadratic.rs`, `tests/fusion_law.rs`, `tests/diagnostics.rs`, `tests/size.mjs`, `tests/tail_recursion.rs`, `tests/allocator.mjs`, `tests/fixtures/compact_strings/Main.tz`, `docs/architecture/04-ownership-and-lowering.md`, `docs/language/05-control-and-expressions.md` |
+| 主な影響ファイル | `src/llvm_accumulate.rs`, `src/self_tail.rs`, `src/llvm.rs`, `src/llvm_quadratic.rs`, `tests/fusion_law.rs`, `tests/diagnostics.rs`, `tests/size.mjs`, `tests/tail_recursion.rs`, `tests/allocator.mjs`, `tests/fixtures/compact_strings/Main.tz`, `_docs/architecture/04-ownership-and-lowering.md`, `_docs/language/05-control-and-expressions.md` |
 
 ## 実装者向け早見
 

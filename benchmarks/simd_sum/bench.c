@@ -1,4 +1,4 @@
-// PR22 (docs/benchmarks.md, "整数ベクトルの水平和（PR22）"): the time of one pass of each kernel of Main.tz over a buffer
+// PR22 (_docs/benchmarks.md, "整数ベクトルの水平和（PR22）"): the time of one pass of each kernel of Main.tz over a buffer
 // of random bytes (256 KiB by default), checked against a reference in C.
 // Usage: tsuzuri build benchmarks/simd_sum --emit object -O3 -o m.o
 //        clang -O2 benchmarks/simd_sum/bench.c m.o -o bench && ./bench [bytes] [passes] [samples]

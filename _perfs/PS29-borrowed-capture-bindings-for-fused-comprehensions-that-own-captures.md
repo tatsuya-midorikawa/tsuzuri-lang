@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 1・2・7 と、PS04 の決定事項 10、PS04 の「統合時の修正」の 3。PS04 より前からある既存の問題） |
 | 承認 | 不要（確保回数を減らす内部の変更で、`Drop` の実行順と解放の時点を変えない。変わる形が見つかった場合は、その形を対象外にする） |
-| 主な影響ファイル | `src/fusion_law.rs`, `src/llvm_escape.rs`, `src/optimization_report.rs`, `tests/fusion_law.rs`, `tests/specialization_report.rs`, `tests/primitives.mjs`, `tests/fixtures/storage/Storage.tz`, `docs/architecture/04-ownership-and-lowering.md`, `docs/language/07-diagnostics.md` |
+| 主な影響ファイル | `src/fusion_law.rs`, `src/llvm_escape.rs`, `src/optimization_report.rs`, `tests/fusion_law.rs`, `tests/specialization_report.rs`, `tests/primitives.mjs`, `tests/fixtures/storage/Storage.tz`, `_docs/architecture/04-ownership-and-lowering.md`, `_docs/language/07-diagnostics.md` |
 
 ## 実装者向け早見
 
@@ -97,8 +97,8 @@
 - 条件を削除できた形から `owns_capture` の判定を削除し、`ps04_keeps_the_array_of_a_comprehension_that_owns_a_capture` の期待値（確保の呼び出しの数）を更新する。
 
 ### Phase 3: `--report fusion` の理由
-- `owns_capture` の条件が残る形がある場合は、`FusionCheck` に専用のバリアントと文面を追加し、`docs/language/07-diagnostics.md` の `CODE` の表を更新する。条件をすべて削除できた場合は、バリアントを追加しない。
-- `docs/architecture/04-ownership-and-lowering.md` の PS04 の段落（デストラクタを持つ値をキャプチャする `P` の条件）を実装に合わせ、`node scripts/gen-docs.mjs` で再生成する。
+- `owns_capture` の条件が残る形がある場合は、`FusionCheck` に専用のバリアントと文面を追加し、`_docs/language/07-diagnostics.md` の `CODE` の表を更新する。条件をすべて削除できた場合は、バリアントを追加しない。
+- `_docs/architecture/04-ownership-and-lowering.md` の PS04 の段落（デストラクタを持つ値をキャプチャする `P` の条件）を実装に合わせ、`node scripts/gen-docs.mjs` で再生成する。
 
 ## テスト計画
 

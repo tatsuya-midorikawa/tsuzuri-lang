@@ -1,4 +1,4 @@
-// PR10 の計測（docs/benchmarks.md「assert・マスク・配列フィールドの境界検査除去（PR10）」）。
+// PR10 の計測（_docs/benchmarks.md「assert・マスク・配列フィールドの境界検査除去（PR10）」）。
 // compress と decode を noinline にして、状態をポインターの先から読む単独の関数として測る
 // （tz_run へ inline すると、状態の欄がレジスターに載り、LLVM が自分で検査を消す）。
 // 使い方: tsuzuri build benchmarks/table_lookup --emit header -o m.h

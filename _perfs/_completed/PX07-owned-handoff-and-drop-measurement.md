@@ -340,7 +340,7 @@ def main :: unit -> i32 = \() ->
 
 ## ドキュメント
 
-- [docs/benchmarks.md](../../docs/benchmarks.md) の「性能指標の記録」に、`instructions` の指標と `benchmarks/run-handoff.mjs` の使い方を足す。「現状と計測」の表を、計測条件（記録の規約 1・2）つきで載せる。
+- [docs/benchmarks.md](../../_docs/benchmarks.md) の「性能指標の記録」に、`instructions` の指標と `benchmarks/run-handoff.mjs` の使い方を足す。「現状と計測」の表を、計測条件（記録の規約 1・2）つきで載せる。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 
 ## 受け入れ条件
@@ -385,7 +385,7 @@ def main :: unit -> i32 = \() ->
 - **停止条件の確認**:
   - S1: 負荷平均 67〜150 のとき、同じ実行ファイル・同じ引数の 5 回の `instructions retired` の差は、`fp` で 0.10%、`imp` で 0.18% だった。
   - S2: `free_probe` を読み込ませても、`benchmarks/handoff` の出力は変わらなかった（`fp`・`imp`、`MODE 0`・`1`）。
-- **起票時のコンパイラ（SHA-256 `abe82e4a…`）での再現**（9 標本の中央値、生データ `target/perf/PX07-ticket-compiler`。全部の値と計測条件は [docs/benchmarks.md](../../docs/benchmarks.md) にある）:
+- **起票時のコンパイラ（SHA-256 `abe82e4a…`）での再現**（9 標本の中央値、生データ `target/perf/PX07-ticket-compiler`。全部の値と計測条件は [docs/benchmarks.md](../../_docs/benchmarks.md) にある）:
   - `handoff` の呼び出し 1 回あたりの命令数は、`fp` が 305.6（既定）・303.9（`--lto full`）、`imp` が 37.4・37.8 だった。受け入れ条件の範囲（290〜320、30〜42）に入る。
   - `free(NULL)` の回数（`regex` `tsuzuri_fp` の既定のビルドで 1 サンプルあたり 1,867,766 回）と IR の個数は、起票時の値とすべて一致した。`algorithm` の命令数は、起票時の値との差が 0.4% 以内だった。
 - **Wave 6 の before**（`PR61`・`PR62` の比較に使う値。9 標本の中央値）:

@@ -1,5 +1,5 @@
 // Checked arithmetic, try/with/finally, `**`, bigint, composition, and the
-// literal forms of _specs, on native and WASM at -O0 and -O3.
+// literal forms of D-34, on native and WASM at -O0 and -O3.
 
 def checked_add_work :: own i64 -> own i64 -> Result<i64, Exception> = \a b ->
     try

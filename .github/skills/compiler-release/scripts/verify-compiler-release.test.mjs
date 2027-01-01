@@ -424,9 +424,9 @@ async function createVersionTreeFixture(directory) {
     )}\n`.replaceAll('\n', '\r\n'),
     'README.md':
       '現在は **2026.12.30+stable.2 — 単一仕様**\nTsuzuri 2026.12.30+stable.2 REPL; enter :quit\n`tsuzuri 2026.12.30+stable.2` の形式\n過去版 2026.12.14+stable.1\n',
-    'docs/language/01-overview-and-declarations.md': '# Tsuzuri 2026.12.30+stable.2 言語仕様\n',
-    'docs/language.md': '# Tsuzuri 2026.12.30+stable.2 言語仕様\n',
-    'docs/stability.md': '現行バージョンは Tsuzuri 2026.12.30+stable.2）\n履歴 2026.12.10\n',
+    '_docs/language/01-overview-and-declarations.md': '# Tsuzuri 2026.12.30+stable.2 言語仕様\n',
+    '_docs/language.md': '# Tsuzuri 2026.12.30+stable.2 言語仕様\n',
+    '_docs/stability.md': '現行バージョンは Tsuzuri 2026.12.30+stable.2）\n履歴 2026.12.10\n',
     'tests/golden/kg/shop/manifest.json': '{"compiler": "tsuzuri 2026.12.30+stable.2", "schema": "tz-kg/1"}\n',
     'vsc/CHANGELOG.md': '# Changelog\n\n## Unreleased\n\n- Improved codegen.\n\n## 2026.1230.2 - 2026-12-30\n\n- Previous.\n',
   };
@@ -464,12 +464,12 @@ test('set-version and check-version keep compiler, extension, lockfiles, and doc
     );
 
     await writeFile(
-      path.join(directory, 'docs/stability.md'),
+      path.join(directory, '_docs/stability.md'),
       '現行バージョンは Tsuzuri 2026.12.30+stable.2）\n',
     );
     await assert.rejects(
       checkCompilerReleaseVersion('2026.12.31+stable.1', directory),
-      /docs\/stability\.md compiler version mismatch/,
+      /_docs\/stability\.md compiler version mismatch/,
     );
   } finally {
     await rm(directory, { recursive: true, force: true });

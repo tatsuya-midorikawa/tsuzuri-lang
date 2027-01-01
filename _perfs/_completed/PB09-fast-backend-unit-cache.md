@@ -49,8 +49,8 @@ PB05（`--backend fast`）は Clang の起動・最適化コストを取り除�
 
 - `src/driver.rs:5622-5629` では `if fast && options.target == Target::Wasm32 { translate_fast_wasm(...) } else if fast { translate_fast(...) } else { ... units::build(...) }` となっており、`--backend fast` は常に単一モジュール全体を翻訳する。
 - `src/driver/units.rs:97` の `units::eligible` は `options.backend == Backend::Llvm` を必須条件としている。
-- [benchmarks.md](../../docs/benchmarks.md#pb05-デバッグビルド用の高速バックエンド) の実測（Apple M1 Max、合成 1,000 モジュール）では、`--backend fast` の `build-edit-body` において `backend` 翻訳段が native で **448 ms**（wasm32 で **284 ms**）、リンクが **79 ms**（wasm32 で **68 ms**）かかっている。20,000 関数のうち変更されたのは 20 関数（0.1%）にもかかわらず、残り 99.9% を毎回再翻訳している。
-- 一方、[benchmarks.md](../../docs/benchmarks.md#pb07-codegen-unit-による増分ビルド) の実測では、`Backend::Llvm` での unit 分割はキャッシュあり初回ビルドが 200 モジュールで +70%、1,000 モジュールで +52〜+58% 遅くなり、既定を `single` に留めた。遅れの主因は Clang の unit ごとの CPU 固定費（1,000 モジュールで CPU 時間が 9.2 s → 21.3 s）と並列ファイル書き込み競合だった。
+- [benchmarks.md](../../_docs/benchmarks.md#pb05-デバッグビルド用の高速バックエンド) の実測（Apple M1 Max、合成 1,000 モジュール）では、`--backend fast` の `build-edit-body` において `backend` 翻訳段が native で **448 ms**（wasm32 で **284 ms**）、リンクが **79 ms**（wasm32 で **68 ms**）かかっている。20,000 関数のうち変更されたのは 20 関数（0.1%）にもかかわらず、残り 99.9% を毎回再翻訳している。
+- 一方、[benchmarks.md](../../_docs/benchmarks.md#pb07-codegen-unit-による増分ビルド) の実測では、`Backend::Llvm` での unit 分割はキャッシュあり初回ビルドが 200 モジュールで +70%、1,000 モジュールで +52〜+58% 遅くなり、既定を `single` に留めた。遅れの主因は Clang の unit ごとの CPU 固定費（1,000 モジュールで CPU 時間が 9.2 s → 21.3 s）と並列ファイル書き込み競合だった。
 
 ## 変えてはいけない意味
 

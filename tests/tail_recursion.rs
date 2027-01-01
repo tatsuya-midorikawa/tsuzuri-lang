@@ -3855,7 +3855,7 @@ test "multi-arg pipe preserves left-first order and early return preserves self-
     let explicit_ir = definition(&ir, "explicit_return");
     assert!(
         explicit_ir.contains("@tz.fn.Main.explicit_return("),
-        "explicit `return f x` must remain a normal call per docs/language.md:\n{explicit_ir}"
+        "explicit `return f x` must remain a normal call per _docs/language.md:\n{explicit_ir}"
     );
     let sum_pipe_ir = definition(&ir, "sum_pipe");
     assert!(

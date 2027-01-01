@@ -1486,7 +1486,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 5. `tests/benchmark_styles.mjs` を書く（「テスト計画」）。確認: `node tests/benchmark_styles.mjs target/debug/tsuzuri` が通る。
 6. `.github/workflows/targets.yml` の「Benchmark correctness and metric records」の段（`575` 行から）で、`node tests/benchmark_list_memory.mjs target/release/tsuzuri`（`598` 行）の次の行に `node tests/benchmark_styles.mjs target/release/tsuzuri` を足す。確認: `node tests/platforms.mjs` が通る。PR には `ci:targets` のラベルを付ける。
 7. `README.md` の「検証と性能測定」に 2 行を足す（「ドキュメント」）。
-8. 同じ計測機で、`cargo build --release` の後に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/PX08-before` を実行する。完了報告に、標準出力の表、計測条件（[docs/benchmarks.md](../../docs/benchmarks.md) の「記録の規約」1・2）、「現状と計測」の値との差を載せる。比が 10% を超えて違う変種には、その差を説明する Wave 6 のチケットを添える。説明できないものは、その旨を書く。
+8. 同じ計測機で、`cargo build --release` の後に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/PX08-before` を実行する。完了報告に、標準出力の表、計測条件（[docs/benchmarks.md](../../_docs/benchmarks.md) の「記録の規約」1・2）、「現状と計測」の値との差を載せる。比が 10% を超えて違う変種には、その差を説明する Wave 6 のチケットを添える。説明できないものは、その旨を書く。
 
 ### Phase 2: 名前による判定の台帳のテスト
 
@@ -1522,7 +1522,7 @@ const LEDGER: &[Entry] = &[/* sorted by file, then function */];
 ## ドキュメント
 
 - `README.md` の「検証と性能測定」: テストの一覧の `node tests/benchmark_list_memory.mjs …` の行（`1274`）の次に `node tests/benchmark_styles.mjs target/release/tsuzuri` の行を、ランナーの一覧の `node benchmarks/run-list-memory.mjs …` の行（`1388`）の次に `node benchmarks/run-styles.mjs target/release/tsuzuri --metrics target/perf/<run_id>` の行を、それぞれ 1 行の説明つきで足す。「変更の種類別」の表（`1161` 行から）に、「コンパイラが std の名前で判定する箇所」の行（Rust テストは `tests/std_name_ledger.rs`）を足す。
-- [docs/architecture/02-build-cache-and-platform.md](../../docs/architecture/02-build-cache-and-platform.md) の「引数の順序とコンパイラのフック」（`349` 行）に、台帳のテストの段落を足す。書く内容は、走査の 7 つの型、`Performance` と `Kept` の違い、新しい判定を足すときの手順です。Wave の締めくくりで `docs/architecture.md` を再合成する。
+- [docs/architecture/02-build-cache-and-platform.md](../../_docs/architecture/02-build-cache-and-platform.md) の「引数の順序とコンパイラのフック」（`349` 行）に、台帳のテストの段落を足す。書く内容は、走査の 7 つの型、`Performance` と `Kept` の違い、新しい判定を足すときの手順です。Wave の締めくくりで `docs/architecture.md` を再合成する。
 - `docs/benchmarks.md` は、このチケットでは変えない（D1）。計測の結果と使い方は、[PW07](PW07-wave7-general-mechanisms-for-functional-style-parity.md) の締めくくりで、新しい節に書く。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 

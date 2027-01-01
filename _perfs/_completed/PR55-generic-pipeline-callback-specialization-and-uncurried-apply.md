@@ -123,7 +123,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) のコールバック特殊化・エスケープ解析・パイプライン下降の記述を更新する（`docs/architecture.md` の再合成は Wave 4 締めくくりコミットで行う）。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) のコールバック特殊化・エスケープ解析・パイプライン下降の記述を更新する（`docs/architecture.md` の再合成は Wave 4 締めくくりコミットで行う）。
 - 言語仕様・ユーザー向け API は変わらないため `docs/language.md` および `Tsuzuri-Reference` の変更は不要（性能特性メモのみ必要なら Wave 4 締めくくりで確認）。
 
 ## 受け入れ条件

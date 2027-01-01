@@ -2534,7 +2534,7 @@ static int tz_vk_strict_ok(void) {
 /* ---- Gpu.Auto: is a call worth running here? ---- */
 
 /* The measured cost rule of Gpu.Auto for this backend. The constants come from benchmarks/run-gpu-vulkan.mjs, which
-   times the same Tsuzuri kernels on the CPU reference and on Vulkan with the transfers included (docs/benchmarks.md
+   times the same Tsuzuri kernels on the CPU reference and on Vulkan with the transfers included (_docs/benchmarks.md
    has the method, the machine, the medians, and the load of that machine). They describe one machine (an Apple
    M1 Max through MoltenVK: an integrated GPU with unified memory), so they are heuristics, not guarantees: another
    GPU or driver has other constants, and TSUZURI_GPU_AUTO_MIN_WORK replaces the rule with a threshold of one's own. */

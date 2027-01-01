@@ -42,7 +42,7 @@ export function areas(files) {
         // `std/Tensor.tz` is assembled from `std/tensor/*.part` by the generator.
         tensor: any(/^std\/|^scripts\/gen-tensor-operators\.mjs$/),
         // What the generated blocks and the drift checks of `docs.yml` read (`Cargo.toml` holds the version they compare).
-        docs: any(/^(?:docs|std|src|crates|benchmarks)\/|^README\.md$|^Cargo\.|^scripts\/(?:gen-docs|check-cli-docs)\.mjs$/),
+        docs: any(/^(?:_docs|std|src|crates|benchmarks)\/|^README\.md$|^Cargo\.|^scripts\/(?:gen-docs|check-cli-docs)\.mjs$/),
         // The unit tests of `vsc/` also compare its keyword and module lists with these two files.
         vsc: any(/^vsc\/|^src\/lexer\.rs$|^crates\/tsuzuri-stdlib\/src\/lib\.rs$/),
         platforms: any(/^(?:\.github\/(?:workflows|actions)|scripts\/toolchain|vsc\/scripts)\/|^vsc\/package\.json$|^tests\/(?:platforms|features)\.mjs$/),
@@ -61,9 +61,9 @@ export function selectChecks({ files, removed = [], compiler = null }) {
         { name: 'repo-kb verify', ...node('scripts/repo-kb.mjs', 'verify') },
         { name: 'GUIDE-LITE references', ...node('scripts/check-guide-lite.mjs') },
     ];
-    // Links into `docs/benchmarks.md` (the check of `docs.yml`) and into every Markdown file that the change edits,
+    // Links into `_docs/benchmarks.md` (the check of `docs.yml`) and into every Markdown file that the change edits,
     // moves or deletes: a link to a moved ticket or to a renamed heading is reported here.
-    const pages = [...new Set(['docs/benchmarks.md', ...[...files, ...removed].filter(file => file.endsWith('.md'))])];
+    const pages = [...new Set(['_docs/benchmarks.md', ...[...files, ...removed].filter(file => file.endsWith('.md'))])];
     checks.push({ name: 'links', ...node('scripts/check-links.mjs', ...pages.flatMap(page => ['--into', page])) });
     if (touched.rust) {
         checks.push({ name: 'cargo fmt', command: 'cargo', args: ['fmt', '--all', '--', '--check'] });

@@ -12,7 +12,7 @@
 | 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（キャッシュヒット時の出力成果物・サイドカー・警告・終了コードを現行と 1 byte 単位で一致させる純粋なキャッシュ照会位置の前倒しであり、言語仕様・CLI オプション・生成コードを変えない） |
-| 改善する劣位 | [benchmarks.md](../../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の `PX03` において、ソースを **1 文字も変更していない `warm O0`（whole-build cache ヒット時）** が Rust workspace で **37 ms**・C/C++ `make` で **62 ms** なのに対し、Tsuzuri は 200 モジュールで **736 ms**、1,000 モジュールで **3,302 ms（3.3 秒）** かかっている。`src/driver.rs` が `Project::analyze_cached`（全モジュールの型検査・単相化・所有権検査）と `llvm::emit_*`（37 MB の LLVM IR 生成＋後処理）をすべて実行し終えた後に初めて `cache::build_key` を計算しているためである |
+| 改善する劣位 | [benchmarks.md](../../_docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の `PX03` において、ソースを **1 文字も変更していない `warm O0`（whole-build cache ヒット時）** が Rust workspace で **37 ms**・C/C++ `make` で **62 ms** なのに対し、Tsuzuri は 200 モジュールで **736 ms**、1,000 モジュールで **3,302 ms（3.3 秒）** かかっている。`src/driver.rs` が `Project::analyze_cached`（全モジュールの型検査・単相化・所有権検査）と `llvm::emit_*`（37 MB の LLVM IR 生成＋後処理）をすべて実行し終えた後に初めて `cache::build_key` を計算しているためである |
 | 手本にする既存実装 | 既存の成果物キャッシュ（マーカー・原子的配置・SHA-256 検証・GC・出力保護）: `src/cache.rs` の `BuildCache`・`build_key`、`src/driver.rs` の `build_complete_keyed`・`protect_sources`・`publish_outputs`。警告の表示と `--deny-warnings` 処理: `src/main.rs` の `cli`。E2E キャッシュ検証: `tests/cache.mjs` |
 | 主な影響ファイル | `src/cache.rs`, `src/driver.rs`, `src/main.rs`, `tests/cache.mjs`, `benchmarks/run-build.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
 | 計測対象 | PX03（`benchmarks/run-build.mjs`）の `build-warm`（200・1,000 モジュール、および `examples/` 実プロジェクト）、`tsuzuri run` の 2 回目起動までの壁時計時間、CPU 時間、最大 RSS |
@@ -48,7 +48,7 @@
 
 ## 現状と計測
 
-- [benchmarks.md](../../docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の実測値（M1 Max）:
+- [benchmarks.md](../../_docs/benchmarks.md#ビルド記録2026-10-14計上範囲の修正後) の実測値（M1 Max）:
   - 200 モジュール: `check` 450.6 ms、`LLVM IR` 610.4 ms、**`warm O0` 736.5 ms**。
   - 1,000 モジュール: `check` 2,242.9 ms、`LLVM IR` 2,942.6 ms、**`warm O0` 3,302.1 ms**。
 - PB08 による `check` 高速化後も、1,000 モジュールの `warm O0` は `check`（約 1.2 s）＋ `emit`（約 1.1 s）＋ 37 MB IR と全ソースの SHA-256（約 0.3 s）で依然 **約 2.5〜3.0 秒** かかる。

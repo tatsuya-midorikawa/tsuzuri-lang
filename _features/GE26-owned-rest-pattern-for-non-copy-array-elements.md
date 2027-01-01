@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS03 の実装報告の起票候補 4、PS03 の「残る課題」と、対象外にした受け入れ条件 2 件） |
 | 承認 | 要承認（言語仕様の追加。構文、所有権の規則、解放の順序を決めてから実装する） |
-| 主な影響ファイル | `src/control.rs`, `src/syntax.rs`, `src/ownership.rs`, `src/self_tail.rs`, `src/llvm_drop_plan.rs`, `tests/tail_recursion.rs`, `tests/ownership.rs`, `tests/pattern_matching.rs`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md` |
+| 主な影響ファイル | `src/control.rs`, `src/syntax.rs`, `src/ownership.rs`, `src/self_tail.rs`, `src/llvm_drop_plan.rs`, `tests/tail_recursion.rs`, `tests/ownership.rs`, `tests/pattern_matching.rs`, `_docs/language/05-control-and-expressions.md`, `_docs/language/06-numerics-recursion-abi.md` |
 
 ## 実装者向け早見
 
@@ -79,4 +79,4 @@
 - [ ] 候補 1 または 2 を採用した場合: 走査の途中の `return`・検索の成功・`try` が受け止める例外の各出口で、未消費の要素がそれぞれ 1 回だけ解放され、ムーブ済みの要素は解放されない。`Drop` を実装した要素の記録でテストが検査する。
 - [ ] 候補 3 を採用した場合: `E1012` のヘルプが代替の関数を案内し、その関数で `[string]` を先頭から消費するテストが、要素の複製 0 回で通過する。
 - [ ] 既存の `..rest` を使うテスト（`tests/pattern_matching.rs`、`tests/tail_recursion.rs` の `ps03_*`）が、変更なしで通過する。
-- [ ] `docs/language/05-control-and-expressions.md` に構文と規則を記載し、`node scripts/gen-docs.mjs --check` が通過する。`tsuzuri-docs` のパターンマッチのページを同期する。
+- [ ] `_docs/language/05-control-and-expressions.md` に構文と規則を記載し、`node scripts/gen-docs.mjs --check` が通過する。`tsuzuri-docs` のパターンマッチのページを同期する。

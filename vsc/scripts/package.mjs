@@ -32,7 +32,7 @@ async function verifyArchive(file) {
     'extension/syntaxes/tsuzuri.tmLanguage.json', 'extension/snippets/tsuzuri.json',
     'extension/instructions/tsuzuri.instructions.md', 'extension/resources/completions.json',
     'extension/resources/lldb/tsuzuri_lldb.py',
-    'extension/resources/handbook/docs/language.md', 'extension/LICENSE.txt', 'extension/toolchain/manifest.json']);
+    'extension/resources/handbook/_docs/language.md', 'extension/LICENSE.txt', 'extension/toolchain/manifest.json']);
   await new Promise((resolve, reject) => {
     yauzl.open(file, { lazyEntries: true }, (error, zip) => {
       if (error) { reject(error); return; }

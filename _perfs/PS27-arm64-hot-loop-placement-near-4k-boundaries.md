@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS05 の実装報告の起票候補 3 と、PS05 の受け入れ条件 1 の未達分） |
 | 承認 | 不要（機械語の配置だけを変える。ビルドオプションを追加する場合は、追加する前に承認を取る） |
-| 主な影響ファイル | `src/driver.rs`, `benchmarks/run-styles.mjs`, `tests/benchmark_styles.mjs`, `docs/benchmarks.md` |
+| 主な影響ファイル | `src/driver.rs`, `benchmarks/run-styles.mjs`, `tests/benchmark_styles.mjs`, `_docs/benchmarks.md` |
 
 ## 実装者向け早見
 

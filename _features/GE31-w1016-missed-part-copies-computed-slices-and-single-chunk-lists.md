@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 4・6、GE20 の追加修正（`fixup`）の報告の起票候補、PS02 の追加修正の報告の起票候補 D） |
 | 承認 | 不要（opt-in の警告の対象の変更。コード・種類・既定の動作を変えない） |
-| 主な影響ファイル | `src/self_tail.rs`, `src/llvm_quadratic.rs`, `src/llvm/emitter_expr.rs`, `tests/diagnostics.rs`, `benchmarks/list-memory/Main.tz`, `docs/language/05-control-and-expressions.md`, `docs/language/07-diagnostics.md`, `docs/architecture/04-ownership-and-lowering.md` |
+| 主な影響ファイル | `src/self_tail.rs`, `src/llvm_quadratic.rs`, `src/llvm/emitter_expr.rs`, `tests/diagnostics.rs`, `benchmarks/list-memory/Main.tz`, `_docs/language/05-control-and-expressions.md`, `_docs/language/07-diagnostics.md`, `_docs/architecture/04-ownership-and-lowering.md` |
 
 ## 実装者向け早見
 
@@ -63,7 +63,7 @@
 
 - 2 件はどちらも、カウンタによるリストの添字アクセスを測るベンチマークである。リストは `new [|i64|](n, …)` で作った 1 chunk なので、この 2 つの実行は 2 乗時間にならない（GE20 の実装報告）。
 - GE20 の決定事項 D1 の理由 2: 「`quadratic_list_index` が指す添字アクセスは、chunk が複数あるリスト（`List.cons` で伸ばしたリスト）でだけ 2 乗時間になり、一度に作った 1 chunk のリストでは $O(1)$ である。chunk の数は型付き AST からわからないので、既定の警告にすると 1 chunk のリストの添字ループにも表示される。」
-- 言語仕様（`docs/language/03-types-and-memory.md`）: 「一度に作ったリスト（`new`、リテラル、複製、`Array.to_list`、`List.map`、`List.rev`）は要素数ちょうどの 1 つの chunk で、`List.cons` で伸ばしたリストは chunk の連なりです。」
+- 言語仕様（`_docs/language/03-types-and-memory.md`）: 「一度に作ったリスト（`new`、リテラル、複製、`Array.to_list`、`List.map`、`List.rev`）は要素数ちょうどの 1 つの chunk で、`List.cons` で伸ばしたリストは chunk の連なりです。」
 - `benchmarks/list-memory/Main.tz` のコメント「Indexing a node list walks from the head, so it is quadratic there.」は、現在のリストの表現（`new [|i64|](n, …)` は 1 chunk で、添字アクセスは O(1)）と合っていない。
 
 ## 変えてはいけない意味
@@ -91,7 +91,7 @@
 
 ### Phase 4: GE20 の決定事項 D5 のそのほかの形
 - D5 の形ごとに、誤検出を出さない判定条件があるかを検討する。条件を決められない形は、D5 に残す理由をこのチケットに記録する。
-- `docs/language/05-control-and-expressions.md` の「関数型の書き方の性能指針」の「報告されません」の一覧と、`docs/language/07-diagnostics.md` の `W1016` の説明、`docs/architecture/04-ownership-and-lowering.md` の警告の節を更新し、`node scripts/gen-docs.mjs` で再生成する。`tsuzuri-docs` の該当ページも更新する。
+- `_docs/language/05-control-and-expressions.md` の「関数型の書き方の性能指針」の「報告されません」の一覧と、`_docs/language/07-diagnostics.md` の `W1016` の説明、`_docs/architecture/04-ownership-and-lowering.md` の警告の節を更新し、`node scripts/gen-docs.mjs` で再生成する。`tsuzuri-docs` の該当ページも更新する。
 
 ## テスト計画
 
@@ -112,4 +112,4 @@
 - [ ] `benchmarks/list-memory/Main.tz` のコメントが、1 chunk のリストの添字アクセスが O(1) であることと矛盾しない。
 - [ ] `examples/`・`benchmarks/` の発火件数を変更の前後で計測し、表をこのチケットに記録する。`quadratic_append`・`quadratic_array_part_copy` は 0 件のままである。
 - [ ] GE20 の決定事項 D5 の残りの形のそれぞれについて、追加した判定、または追加しなかった理由がこのチケットに記録される。
-- [ ] `docs/language/05-control-and-expressions.md`・`docs/language/07-diagnostics.md`・`docs/architecture/04-ownership-and-lowering.md` の記述が実装と一致し、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する。
+- [ ] `_docs/language/05-control-and-expressions.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/04-ownership-and-lowering.md` の記述が実装と一致し、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する。

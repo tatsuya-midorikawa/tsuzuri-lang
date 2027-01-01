@@ -56,7 +56,7 @@ function formatMilliseconds(value) {
   return value < 0.0000005 ? value.toExponential(3) : value.toFixed(6);
 }
 
-export function publishSummary(results, { document = join(root, "docs/benchmarks.md"), data = join(root, "docs/benchmarks-data/summary.json") } = {}) {
+export function publishSummary(results, { document = join(root, "_docs/benchmarks.md"), data = join(root, "_docs/benchmarks-data/summary.json") } = {}) {
   const summary = summarizeResults(results);
   const updated = replaceNamedBlock(readFileSync(document, "utf8"), "benchmark-summary", renderSummaryBlock(summary), document);
   mkdirSync(dirname(data), { recursive: true });

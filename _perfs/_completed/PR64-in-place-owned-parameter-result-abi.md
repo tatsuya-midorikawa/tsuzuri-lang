@@ -166,8 +166,8 @@
 
 ## ドキュメント
 
-- [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「内部関数の fastcc 呼び出し規約（PR17）」に、対の決め方と `InOut` を書く。38 行の「64 バイト超」を、実装の値に直す。
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の 225 行の段落（PR20・PR57・`sret`・自己末尾再帰）を更新する。
+- [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の「内部関数の fastcc 呼び出し規約（PR17）」に、対の決め方と `InOut` を書く。38 行の「64 バイト超」を、実装の値に直す。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の 225 行の段落（PR20・PR57・`sret`・自己末尾再帰）を更新する。
 - `src/llvm_facts.rs:27`・`57`、`tests/param_facts.rs:1786`、`tests/objc_weak.rs:537` のコメントの「64 B」を直す。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 

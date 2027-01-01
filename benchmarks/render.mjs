@@ -1,5 +1,5 @@
-// The benchmark tables of `docs/benchmarks.md` (G35): Markdown rendered from
-// `docs/benchmarks-data/summary.json` (`tz-bench-summary/1`) and `metrics.json` (`tz-bench-metrics/1`).
+// The benchmark tables of `_docs/benchmarks.md` (G35): Markdown rendered from
+// `_docs/benchmarks-data/summary.json` (`tz-bench-summary/1`) and `metrics.json` (`tz-bench-metrics/1`).
 // `benchmarks/report.mjs` and `benchmarks/metrics.mjs` write the JSON; `scripts/gen-docs.mjs` renders the blocks.
 
 const HTML = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
@@ -37,7 +37,7 @@ export function renderTable(headers, rows, { timingColumns = [] } = {}) {
     return lines;
 }
 
-/** The body of the `benchmark-summary` block of `docs/benchmarks.md`. */
+/** The body of the `benchmark-summary` block of `_docs/benchmarks.md`. */
 export function renderSummaryBlock(summary) {
     const environment = summary.environment;
     return [
@@ -58,7 +58,7 @@ export function renderSummaryBlock(summary) {
     ];
 }
 
-/** The body of the `perf-metrics` block of `docs/benchmarks.md`. */
+/** The body of the `perf-metrics` block of `_docs/benchmarks.md`. */
 export function renderMetricsBlock(metrics) {
     const lines = [];
     for (const run of metrics.runs) {

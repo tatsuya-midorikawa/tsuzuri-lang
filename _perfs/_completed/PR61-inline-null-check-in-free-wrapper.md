@@ -135,7 +135,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「allocator の選択（F13）」を更新する。Wave の締めくくりで `docs/architecture.md` を再合成する。
+- [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の「allocator の選択（F13）」を更新する。Wave の締めくくりで `docs/architecture.md` を再合成する。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 
 ## 受け入れ条件

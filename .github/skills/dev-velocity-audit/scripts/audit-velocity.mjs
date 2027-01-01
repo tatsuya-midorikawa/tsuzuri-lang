@@ -274,8 +274,8 @@ function checkRustPreventiveRules(root, rsFiles) {
 function checkChapterParity(root) {
   const violations = [];
   for (const [targetRel, sliceDirRel] of [
-    ['docs/language.md', 'docs/language'],
-    ['docs/architecture.md', 'docs/architecture'],
+    ['_docs/language.md', '_docs/language'],
+    ['_docs/architecture.md', '_docs/architecture'],
   ]) {
     const sliceDir = path.join(root, sliceDirRel);
     if (!existsSync(sliceDir)) continue;
@@ -742,14 +742,14 @@ export function auditRepository(root = defaultRoot, options = {}) {
     path.join(root, 'std'),
     p => /\.(tz|tt|tc|part)$/.test(p) && !(hasTensorParts && rel(root, p) === 'std/Tensor.tz'),
   );
-  const hasDocLanguageSlices = existsSync(path.join(root, 'docs', 'language'));
-  const hasDocArchSlices = existsSync(path.join(root, 'docs', 'architecture'));
-  const docFiles = walkFiles(path.join(root, 'docs'), p => {
+  const hasDocLanguageSlices = existsSync(path.join(root, '_docs', 'language'));
+  const hasDocArchSlices = existsSync(path.join(root, '_docs', 'architecture'));
+  const docFiles = walkFiles(path.join(root, '_docs'), p => {
     if (!p.endsWith('.md')) return false;
     const r = rel(root, p);
-    if (hasDocLanguageSlices && r === 'docs/language.md') return false;
-    if (hasDocArchSlices && r === 'docs/architecture.md') return false;
-    if (r === 'docs/benchmarks.md') return false;
+    if (hasDocLanguageSlices && r === '_docs/language.md') return false;
+    if (hasDocArchSlices && r === '_docs/architecture.md') return false;
+    if (r === '_docs/benchmarks.md') return false;
     return true;
   });
 

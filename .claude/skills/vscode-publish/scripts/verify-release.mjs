@@ -39,7 +39,7 @@ const MAX_SEGMENT = 2147483647;
 const cargoFiles = ['Cargo.toml', 'crates/tsuzuri-diagnostics/Cargo.toml', 'crates/tsuzuri-fast-backend/Cargo.toml', 'crates/tsuzuri-stdlib/Cargo.toml'];
 const cargoPackages = ['tsuzuri', 'tsuzuri-diagnostics', 'tsuzuri-fast-backend', 'tsuzuri-stdlib'];
 const versionFiles = ['vsc/package.json', 'vsc/package-lock.json', ...cargoFiles, 'Cargo.lock'];
-const documentFiles = ['README.md', 'docs/language/01-overview-and-declarations.md', 'docs/language.md', 'docs/stability.md', 'tests/golden/kg/shop/manifest.json'];
+const documentFiles = ['README.md', '_docs/language/01-overview-and-declarations.md', '_docs/language.md', '_docs/stability.md', 'tests/golden/kg/shop/manifest.json'];
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -227,10 +227,10 @@ function updateDocuments(texts, compiler) {
     [/(`tsuzuri )[^`\s]+(` の形式)/g, `$1${compiler}$2`],
   ];
   for (const [pattern, replacement] of readme) texts['README.md'] = replaceField(texts['README.md'], pattern, replacement, 'README compiler version', 1);
-  for (const file of ['docs/language/01-overview-and-declarations.md', 'docs/language.md']) {
+  for (const file of ['_docs/language/01-overview-and-declarations.md', '_docs/language.md']) {
     texts[file] = replaceField(texts[file], /^(# Tsuzuri )[^\s]+( 言語仕様)/gm, `$1${compiler}$2`, file, 1);
   }
-  texts['docs/stability.md'] = replaceField(texts['docs/stability.md'], /(現行バージョンは Tsuzuri )[^\s）)]+/g, `$1${compiler}`, 'docs/stability.md compiler version', 1);
+  texts['_docs/stability.md'] = replaceField(texts['_docs/stability.md'], /(現行バージョンは Tsuzuri )[^\s）)]+/g, `$1${compiler}`, '_docs/stability.md compiler version', 1);
   texts['tests/golden/kg/shop/manifest.json'] = replaceField(texts['tests/golden/kg/shop/manifest.json'], /("compiler": "tsuzuri )[^"]+("|$)/g,
     `$1${compiler}$2`, 'KG golden compiler version', 1);
 }

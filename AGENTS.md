@@ -2,7 +2,7 @@
 
 Tsuzuri aims for maximum practical performance as well as safety and clarity.
 This applies to the compiler, runtime, builtins, and every future standard-library API.
-`docs/architecture.md` and `docs/language.md` define the contracts: read the sections you change (see Working agreement).
+`_docs/architecture.md` and `_docs/language.md` define the contracts: read the sections you change (see Working agreement).
 
 - Prefer typed LLVM operations and intrinsics over generic software dispatch when
   they preserve the language semantics. Equivalent builtin and operator forms
@@ -25,16 +25,17 @@ This applies to the compiler, runtime, builtins, and every future standard-libra
   support. Do not add speed pass/fail thresholds to shared CI runners.
 
 Build and validation commands are in `README.md` (検証と性能測定). Reproducible performance
-comparisons and their limitations are in `docs/benchmarks.md`.
+comparisons and their limitations are in `_docs/benchmarks.md`.
 
 ## Working agreement
 
-- Read what the change needs. `docs/architecture.md` and `docs/language.md` are references of over 1 MB each: list the
+- Read what the change needs. `_docs/architecture.md` and `_docs/language.md` are references of over 1 MB each: list the
   headings with `grep -n '^#' <file>`, then read that range. A ticket in `_features/` or `_perfs/` starts from
   `node scripts/repo-kb.mjs brief <ID>` (including GUIDE-LITE and the ticket sections), and uses
   `_features/GUIDE.md` only for the sections the ticket cites.
   `_features/_completed/` and `_perfs/_completed/` are history that `.ignore` keeps out of searches; name the directory
-  to search it (`rg E1005 _features/_completed`).
+  to search it (`rg E1005 _features/_completed`). Its text keeps the directory names of its time: `docs/` is now `_docs/`,
+  and `spec/` is now `_specs/`.
 - One ticket or fix per branch and per pull request by default; when landing multiple independent tickets in one
   session, a batch-train pull request carrying one self-contained commit per ticket (`node scripts/repo-kb.mjs train`,
   see CI below) is also supported. Commit on your branch as you go; never commit to or push `main`. Push the branch when
@@ -121,7 +122,7 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
 ## CI
 
 - A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing the `tsuzuri` dev binary and a `cargo nextest` archive of the integration tests, 8 parallel `rust` test slices, `rust (unit)` compiling and running the unit tests beside `build-tests`, and 4 parallel `suites` slices plus `suites (matrix)` reusing that dev binary across all `tests/features.mjs` shards, WebAssembly `simd128`, `wasm64`, and standalone E2E suites), `repo-kb.yml` on every change, `docs.yml` when it changes
-  `docs/`, `README.md`, `src/`, `crates/`, `std/` or `benchmarks/`, and `spec.yml` when it changes `spec/`, `docs/` or `README.md` (the `paths` of each workflow are the full list). `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
+  `_docs/`, `README.md`, `src/`, `crates/`, `std/` or `benchmarks/`, and `spec.yml` when it changes `_specs/`, `_docs/` or `README.md` (the `paths` of each workflow are the full list). `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
   on a pull request with the matching scope label (`ci:targets`, `ci:windows`, `ci:vscode`, or the umbrella `ci:full` for cross-platform changes touching `src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, or multiple hosts). `targets.yml` and `windows.yml` call `targets-host.yml` and `windows-host.yml` once per host: add a step there, and take the release compiler from their job `compiler` (`.github/actions/release-compiler`, GE13) instead of building another one.
 - Decouple PR review from CI execution to eliminate redundant CI runs and `cancel-in-progress` restarts:
   1. Complete implementation, local T2 verification, and a passing `node scripts/check-pr-ready.mjs` before opening a pull request; keep one ticket or fix per pull request (or one self-contained commit per ticket in a batch-train pull request).
@@ -132,7 +133,7 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
   5. Squash-merge a single-ticket PR with `gh pr merge <number> --squash` (merge a multi-ticket batch-train PR with `gh pr merge <number> --rebase` or `--merge` instead so per-ticket commits remain individually bisectable and revertible while starting only one post-merge run on `main`). The repository takes the title and the description of the pull request as the message of a squash commit (`squash_merge_commit_title: PR_TITLE`, `squash_merge_commit_message: PR_BODY`), and `--rebase` keeps the commit messages of the branch, so keep `[skip ci]` out of the PR title, PR description, and final branch commits: a `[skip ci]` anywhere in the head commit message on `main` stops every `push` workflow of that merge (G54). Then read `gh run list --commit <sha>`: when no run started, start each workflow whose `paths` the merge touches with `gh workflow run <file> --ref main`.
 - **Batch-train pull requests (G70)** — when completing several independent tickets together to avoid N serial CI waits and N × 30 post-merge jobs on `main`:
   1. Plan with `node scripts/repo-kb.mjs train --limit <N> --lanes <K> [--no-macos] [--no-windows] [--open-prs] [--exclude <ID,...>]`: it selects ready `todo` tickets, prioritizes matching `ci.yml`-only scope within equal priority, and partitions them into file-disjoint connected-component lanes so overlapping files stay sequential in one warm worktree while disjoint lanes can run in parallel without merge conflicts.
-  2. Defer shared synthesis hotspots (`docs/language.md`, `docs/architecture.md`, `docs/benchmarks.md`, `_features/README.md`, `_perfs/README.md`) out of parallel lanes: edit chapter sources (`docs/language/*.md`, `docs/architecture/*.md`, `std/tensor/*.part`) and move each completed ticket to `_completed/` per commit, then run `node scripts/gen-docs.mjs`, ledger updates, and `node scripts/repo-kb.mjs build` once on the integrated train branch.
+  2. Defer shared synthesis hotspots (`_docs/language.md`, `_docs/architecture.md`, `_docs/benchmarks.md`, `_features/README.md`, `_perfs/README.md`) out of parallel lanes: edit chapter sources (`_docs/language/*.md`, `_docs/architecture/*.md`, `std/tensor/*.part`) and move each completed ticket to `_completed/` per commit, then run `node scripts/gen-docs.mjs`, ledger updates, and `node scripts/repo-kb.mjs build` once on the integrated train branch.
   3. Optionally stack intermediate `[skip ci]` review PRs (`base: main <- train/wave-1`, then `base: train/wave-1 <- train/all` with `[skip ci]`) so each Copilot review inspects only its wave's diff; once reviews settle, retarget `gh pr edit <all> --base main` and close intermediate review PRs **before** pushing the CI trigger commit without `[skip ci]`, so `pull_request` `paths` filters evaluate the full `main...train/all` diff across all waves. Merge `train/all` with `--rebase` or `--merge`. If a single ticket causes a deep CI failure, eject its commit from the train (`git rebase --onto`) rather than blocking the healthy commits.
 - Read CI yourself: `gh run list --branch <branch>`, `gh run watch <id> --exit-status`, `gh run view <id> --log-failed`.
   Do not ask a person to paste logs. A red job is blocking. Read `.github/instructions/ci.instructions.md` (the Windows,
@@ -143,8 +144,8 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
 
 The user-facing Japanese language reference lives in the companion repository
 `tatsuya-midorikawa/tsuzuri-docs` (`docs/`, contents: `docs/index.md`). Inside this repository,
-`docs/language.md` is the authoritative language specification. `node scripts/gen-docs.mjs` assembles it from
-the chapters in `docs/language/*.md` (and `docs/architecture.md` from `docs/architecture/*.md`) and overwrites
+`_docs/language.md` is the authoritative language specification. `node scripts/gen-docs.mjs` assembles it from
+the chapters in `_docs/language/*.md` (and `_docs/architecture.md` from `_docs/architecture/*.md`) and overwrites
 a direct edit, so edit the chapter and regenerate. Every change that adds, changes, fixes, or removes
 user-visible behavior updates the specification in the same pull request and keeps `tsuzuri-docs` synchronized.
 This covers syntax, semantics, types,
@@ -158,10 +159,10 @@ interop, documented performance characteristics, and known limitations or bugs.
 - A block between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->` (the diagnostic kinds, the
   complexity tables of the std collections, the benchmark tables) is made by `node scripts/gen-docs.mjs`:
   do not edit it by hand. After changing its source (`std/` tags, the diagnostic registry,
-  `docs/benchmarks-data/*.json`), run `node scripts/gen-docs.mjs`; `node scripts/gen-docs.mjs --check` and
+  `_docs/benchmarks-data/*.json`), run `node scripts/gen-docs.mjs`; `node scripts/gen-docs.mjs --check` and
   `node scripts/check-cli-docs.mjs` (flags, commands, variables, codes, versions, and optionally `--reference-dir ../tsuzuri-docs`)
   run in `docs.yml`.
-- Keep `docs/language.md` consistent in the same pull request. `README.md`
+- Keep `_docs/language.md` consistent in the same pull request. `README.md`
   states the quickstart, the feature list, the CLI synopsis and the validation
   commands: change it when the change makes one of those wrong. Pages
   are Japanese; see `_features/GUIDE.md` §8. If no page needs an update, say so

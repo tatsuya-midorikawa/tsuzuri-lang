@@ -12,7 +12,7 @@
 | 実装の基準 | `2282fd9`（PR #23 のマージ）、2026-10-13。ブランチ `features/g10-windows`、PR #24 |
 | 承認 | 不要。D3 の「push と workflow の実行は人間が行う」は、利用者の依頼（コミット・push・プルリクエストの作成までを求め、判断を包括的に任せた）に従って実装者が行った。GUIDE の [D-49](../GUIDE.md#d-49-g10windows-ネイティブ対応の確定) に記録した |
 | 改善する劣位 | C/C++ 比: 対応プラットフォームの幅（Windows の実行の確認） |
-| 利用者向け仕様 | [対応プラットフォームとクロスコンパイル](../../_tsuzuri/language-reference/compiler/platforms.md)、[コンパイラの使い方](../../_tsuzuri/language-reference/compiler/usage.md#windows)、[言語仕様](../../docs/language.md)、[コンパイラ構成](../../docs/architecture.md) |
+| 利用者向け仕様 | [対応プラットフォームとクロスコンパイル](../../_tsuzuri/language-reference/compiler/platforms.md)、[コンパイラの使い方](../../_tsuzuri/language-reference/compiler/usage.md#windows)、[言語仕様](../../_docs/language.md)、[コンパイラ構成](../../_docs/architecture.md) |
 
 ## 目的と実装範囲
 

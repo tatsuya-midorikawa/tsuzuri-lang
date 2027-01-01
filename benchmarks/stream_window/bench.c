@@ -1,4 +1,4 @@
-// PR15 の計測（docs/benchmarks.md「可変ステップのループの余裕の窓（PR15）」）: Main.tz の `decode` を 4 MiB の乱数の
+// PR15 の計測（_docs/benchmarks.md「可変ステップのループの余裕の窓（PR15）」）: Main.tz の `decode` を 4 MiB の乱数の
 // バイト列へ `passes` 回かけた時間（7 回の最小）と、C で独立に書いた参照とのチェックサムの照合。`regular` を付けると、
 // レコードの種類を 0・1・2・3 の順に並べ（種類 3 の長さは 16）、分岐の予測が当たる列にする。
 // 使い方: tsuzuri build benchmarks/stream_window --emit object -O3 -o m.o

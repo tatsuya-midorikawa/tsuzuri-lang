@@ -72,7 +72,7 @@ export function updateReportDocument(document, generated) {
   const start = "<!-- generated:ai-cost -->", end = "<!-- /generated:ai-cost -->";
   const a = document.indexOf(start), b = document.indexOf(end);
   if (document.split(start).length !== 2 || document.split(end).length !== 2 || a >= b) {
-    throw new Error("docs/ai-cost.md must contain exactly one <!-- generated:ai-cost --> before one <!-- /generated:ai-cost -->");
+    throw new Error("_docs/ai-cost.md must contain exactly one <!-- generated:ai-cost --> before one <!-- /generated:ai-cost -->");
   }
   return document.slice(0, a + start.length) + "\n" + generated.trimEnd() + "\n" + document.slice(b);
 }

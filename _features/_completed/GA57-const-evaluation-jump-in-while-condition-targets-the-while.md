@@ -19,7 +19,7 @@
 
 ## 現状
 
-- 言語の規則では、`break` は最も内側のループから抜けます（[docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md)）。`while` の条件の式は、その `while` の外側にあるので、条件の中の `break`・`continue` は、外側のループに働きます（[docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の解放計画の節）。実行時のコード生成は、この規則どおりです。
+- 言語の規則では、`break` は最も内側のループから抜けます（[docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md)）。`while` の条件の式は、その `while` の外側にあるので、条件の中の `break`・`continue` は、外側のループに働きます（[docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の解放計画の節）。実行時のコード生成は、この規則どおりです。
 - コンパイル時評価の `src/const_machine.rs` は、`run_loop` で `Task::Loop(Loop::While(..), ..)` を先に積み、その後に `Task::WhileTest` と条件の評価を積みます。`jump` は、積んだタスクを `Task::Loop` が出るまで取り除くので、条件の中の `break`・`continue` は、その `while` 自身の `Task::Loop` で止まり、外側のループに届きません。
 - 再現:
 

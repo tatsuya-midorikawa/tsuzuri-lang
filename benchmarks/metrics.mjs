@@ -136,7 +136,7 @@ export function summarize(samples) {
   return { samples: [...samples], median: middle, min, max };
 }
 
-// docs/benchmarks.md, rule 4: a ranking or a ratio is stated only when the ranges of the independent trials (the
+// _docs/benchmarks.md, rule 4: a ranking or a ratio is stated only when the ranges of the independent trials (the
 // minimum and maximum of the per-trial medians) do not overlap.
 export function rangesOverlap(left, right) {
   return left.min <= right.max && right.min <= left.max;
@@ -737,7 +737,7 @@ export function summarizeRecords(records) {
     tables };
 }
 
-export function publishMetrics(runs, { document = join(root, "docs/benchmarks.md"), data = join(root, "docs/benchmarks-data/metrics.json") } = {}) {
+export function publishMetrics(runs, { document = join(root, "_docs/benchmarks.md"), data = join(root, "_docs/benchmarks-data/metrics.json") } = {}) {
   assert.ok(runs.length > 0);
   const metrics = validateMetrics({ schema: "tz-bench-metrics/1", runs: runs.map(summarizeRecords) });
   const updated = replaceNamedBlock(readFileSync(document, "utf8"), "perf-metrics", renderMetricsBlock(metrics), document);
