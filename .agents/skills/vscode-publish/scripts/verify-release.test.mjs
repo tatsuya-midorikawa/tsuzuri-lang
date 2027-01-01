@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -14,6 +14,7 @@ import {
   compilerVersion,
   extensionVersion,
   extractChangelogVersions,
+  extractCompilerTagExtensionVersions,
   extractGitTagVersions,
   hosts,
   parseReleaseVersion,
@@ -21,16 +22,19 @@ import {
   resolveNextVersion,
   setReleaseVersion,
   verifyMarketplace,
+  verifyReleasePair,
   verifyVsix,
 } from './verify-release.mjs';
-import { platforms, mingwChecksums } from '../../../../scripts/toolchain/bundle.mjs';
+import { archiveFilename } from '../../compiler-release/scripts/verify-compiler-release.mjs';
+import { digest, entries, mingwChecksums, mingwVersion, platforms, zigVersion } from '../../../../scripts/toolchain/bundle.mjs';
+import { runtimeObjectCount } from '../../../../scripts/toolchain/runtime.mjs';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const require = createRequire(path.join(repository, 'vsc', 'package.json'));
 const { ZipFile } = require('yazl');
 const version = '2026.1214.1';
 
-async function fixture(directory, host, toolsArch, identityHost = host, targetVersion = version, releaseDate = '2026-12-14', compiler = compilerVersion(targetVersion)) {
+async function fixture(directory, host, toolsArch, identityHost = host, targetVersion = version, releaseDate = '2026-12-14', compiler = compilerVersion(targetVersion), toolchainId = 'a'.repeat(64)) {
   const [platform, arch] = host.split('-');
   const file = path.join(directory, `tsuzuri-${targetVersion}-${host}.vsix`);
   const zip = new ZipFile();
@@ -42,7 +46,7 @@ async function fixture(directory, host, toolsArch, identityHost = host, targetVe
     repository: { type: 'git', url: 'https://github.com/tatsuya-midorikawa/tsuzuri-lang.git' },
   }));
   add('extension.vsixmanifest', `<PackageManifest><Metadata><Identity Publisher="tmidorikawa" Id="tsuzuri" Version="${targetVersion}" TargetPlatform="${identityHost}" /></Metadata></PackageManifest>`);
-  add('extension/toolchain/manifest.json', JSON.stringify({ platform, arch: toolsArch ?? arch, id: 'a'.repeat(64),
+  add('extension/toolchain/manifest.json', JSON.stringify({ platform, arch: toolsArch ?? arch, id: toolchainId,
     ...(compiler === null ? {} : { compiler: `tsuzuri ${compiler}` }) }));
   add('extension/changelog.md', `# Changelog\n\n## ${targetVersion} - ${releaseDate}\n\n- Release.\n`);
   add('extension/dist/extension.js', '');
@@ -138,6 +142,12 @@ test('build-date YYYY.MMDD.N versioning parses valid dates and increments same-d
       'vsc-v2026.12.13\n0123456789abcdef\trefs/tags/vsc-v2026.1214.1\nfedcba9876543210\trefs/tags/vsc-v2026.1214.1^{}\n',
     ),
     ['2026.12.13', '2026.1214.1'],
+  );
+  assert.deepEqual(
+    extractCompilerTagExtensionVersions(
+      'vsc-v2026.1214.1\n0123456789abcdef\trefs/tags/v2027.1.1+stable.2\nfedcba9876543210\trefs/tags/v2027.1.1+stable.2^{}\nv2026.2.30+stable.1\n',
+    ),
+    ['2027.101.2'],
   );
 });
 
@@ -419,5 +429,141 @@ test('check-parity passes on the repository and catches missing attributes, SIMD
     await assert.rejects(checkExtensionParity(copyRoot), /Skill mirror drifted: \.agents\/skills\/vscode-publish\/SKILL\.md/);
   } finally {
     await rm(copyRoot, { recursive: true, force: true });
+  }
+});
+
+async function createMatchingCliArchive(outputDir, host, targetVersion) {
+  const compiler = compilerVersion(targetVersion);
+  const [platform, arch] = host.split('-');
+  const isWindows = host.startsWith('win32-');
+  const toolSuffix = isWindows ? '.exe' : '';
+  const rootName = `tsuzuri-${compiler}-${host}`;
+  const staging = await mkdtemp(path.join(outputDir, `.cli-stage-${host}-`));
+  const tree = path.join(staging, rootName);
+  try {
+    await mkdir(path.join(tree, 'bin'), { recursive: true });
+    await mkdir(path.join(tree, 'licenses'), { recursive: true });
+    await mkdir(path.join(tree, 'share', 'lldb'), { recursive: true });
+    await mkdir(path.join(tree, 'share', 'natvis'), { recursive: true });
+    await mkdir(path.join(tree, 'share', 'runtime'), { recursive: true });
+    const tools = [
+      'tsuzuri',
+      'tsuzuri-clang',
+      'clang',
+      'wasm-ld',
+      ...(host === 'darwin-arm64' ? ['dsymutil', 'llvm-link'] : []),
+      ...(host === 'win32-arm64' ? ['ld.lld'] : []),
+    ];
+    for (const tool of tools) {
+      const p = path.join(tree, 'bin', `${tool}${toolSuffix}`);
+      await writeFile(p, `bin:${tool}:${host}`, 'utf8');
+      if (!isWindows) await chmod(p, 0o755);
+    }
+    await writeFile(path.join(tree, 'share/lldb/tsuzuri_lldb.py'), 'def __lldb_init_module(debugger, internal_dict):\n    pass\n');
+    await writeFile(path.join(tree, 'share/natvis/tsuzuri.natvis'), '<AutoVisualizer />\n');
+    const objectCount = runtimeObjectCount(platform);
+    const objects = [];
+    for (let i = 0; i < objectCount; i += 1) {
+      const file = `obj-${i}.o`;
+      objects.push({ file, key: `k-${i}` });
+      await writeFile(path.join(tree, 'share/runtime', file), `obj-${i}`, 'utf8');
+    }
+    await writeFile(
+      path.join(tree, 'share/runtime/manifest.json'),
+      `${JSON.stringify({ format: 2, resource_fingerprint: 'c'.repeat(64), objects }, null, 2)}\n`,
+    );
+    await writeFile(path.join(tree, 'licenses/Tsuzuri.txt'), 'Apache-2.0\n');
+    await writeFile(path.join(tree, 'licenses/musl-COPYRIGHT.txt'), 'MIT\n');
+    await writeFile(path.join(tree, 'licenses/rust-crates.txt'), 'crates\n');
+    await writeFile(path.join(tree, 'licenses', mingwChecksums[host] ? 'llvm-mingw.txt' : 'Zig.txt'), 'license\n');
+
+    const files = await entries(tree);
+    const id = createHash('sha256').update(JSON.stringify(files)).digest('hex');
+    const manifest = {
+      version: 1,
+      platform,
+      arch,
+      compiler: `tsuzuri ${compiler}`,
+      zig: mingwChecksums[host] ? null : zigVersion,
+      mingw: mingwChecksums[host] ? mingwVersion : null,
+      llvm: 21,
+      toolVersions: { clang: 'clang version 21.1.8', 'wasm-ld': 'LLD 21.1.8' },
+      id,
+      files,
+    };
+    await writeFile(path.join(tree, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+
+    const filename = archiveFilename(compiler, host);
+    const archivePath = path.join(outputDir, filename);
+    if (isWindows) {
+      const zip = new ZipFile();
+      for (const item of [...files, { path: 'manifest.json' }]) {
+        zip.addFile(path.join(tree, ...item.path.split('/')), `${rootName}/${item.path}`);
+      }
+      zip.end();
+      await pipeline(zip.outputStream, createWriteStream(archivePath));
+    } else {
+      execFileSync('tar', ['--no-xattrs', '-czf', archivePath, '-C', staging, rootName], {
+        stdio: 'ignore',
+        env: { ...process.env, COPYFILE_DISABLE: '1' },
+      });
+    }
+    const sha256 = await digest(archivePath);
+    await writeFile(`${archivePath}.sha256`, `${sha256}  ${filename}\n`, 'utf8');
+    return { archivePath, sha256, toolchainId: id };
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+}
+
+test('verify-pair enforces identical toolchainId between VSIX and CLI archives across all five hosts', async () => {
+  const scratch = path.join(repository, 'target', 'scratch');
+  await mkdir(scratch, { recursive: true });
+  const directory = await mkdtemp(path.join(scratch, 'vscode-publish-pair-'));
+  try {
+    const vsixRoot = path.join(directory, 'vsix');
+    const cliRoot = path.join(directory, 'cli');
+    await mkdir(vsixRoot, { recursive: true });
+    await mkdir(cliRoot, { recursive: true });
+
+    const toolchainIds = new Map();
+    for (const host of hosts) {
+      const cli = await createMatchingCliArchive(cliRoot, host, version);
+      toolchainIds.set(host, cli.toolchainId);
+      const hostVsixDir = path.join(vsixRoot, host);
+      await mkdir(hostVsixDir, { recursive: true });
+      await fixture(hostVsixDir, host, undefined, host, version, '2026-12-14', compilerVersion(version), cli.toolchainId);
+    }
+
+    const result = await verifyReleasePair(version, vsixRoot, cliRoot, {
+      writeSha256Sums: true,
+      scratchRoot: directory,
+    });
+    assert.equal(result.version, version);
+    assert.equal(result.compilerVersion, '2026.12.14+stable.1');
+    assert.equal(result.tag, 'v2026.12.14+stable.1');
+    assert.equal(result.hosts.length, 5);
+    assert.equal(result.cliAssetFiles.length, 11);
+    for (const item of result.hosts) {
+      assert.equal(item.toolchainId, toolchainIds.get(item.host));
+    }
+
+    // Tamper one VSIX toolchainId and confirm verify-pair rejects the mismatch.
+    await fixture(
+      path.join(vsixRoot, 'linux-x64'),
+      'linux-x64',
+      undefined,
+      'linux-x64',
+      version,
+      '2026-12-14',
+      compilerVersion(version),
+      'f'.repeat(64),
+    );
+    await assert.rejects(
+      verifyReleasePair(version, vsixRoot, cliRoot, { scratchRoot: directory }),
+      /Toolchain identity mismatch between VSIX .* and CLI archive .* for linux-x64/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

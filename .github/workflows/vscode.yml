@@ -57,10 +57,64 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # When /vscode-publish creates a companion `v<YYYY.MM.DD+stable.N>` tag on the merged `main` commit right after a
+  # `vsc-v<YYYY.MMDD.N>` tag already built the identical tree with PGO on all five hosts, skip the duplicate 5-host
+  # build so runner capacity is not spent twice on identical artifacts. Standalone /compiler-release tags without a
+  # matching `vsc-v*` tag (or with a different tree) run the full 5-host PGO build as usual.
+  decide:
+    name: decide compiler release build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') && !startsWith(github.ref, 'refs/tags/vsc-v') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Check whether matching vsc-v tag already built this tree
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          ext_version="$(node --input-type=module -e '
+            import { parseCompilerVersion } from "./.claude/skills/compiler-release/scripts/verify-compiler-release.mjs";
+            try {
+              process.stdout.write(parseCompilerVersion(process.argv[1]).extensionVersion);
+            } catch {
+              // Invalid tag format: let the package job run and fail loudly in check-version.
+            }
+          ' "$tag_version")"
+          if [ -z "$ext_version" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          vsc_tag="vsc-v$ext_version"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/$vsc_tag" >/dev/null 2>&1; then
+            echo "No matching $vsc_tag tag on origin; running full 5-host PGO build."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-recurse-submodules --depth=1 origin "refs/tags/$vsc_tag:refs/tags/$vsc_tag"
+          head_tree="$(git rev-parse 'HEAD^{tree}')"
+          vsc_tree="$(git rev-parse "refs/tags/$vsc_tag^{tree}")"
+          if [ "$head_tree" = "$vsc_tree" ]; then
+            echo "Matching $vsc_tag already built identical tree $head_tree; skipping duplicate 5-host build."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tree of $vsc_tag ($vsc_tree) differs from HEAD ($head_tree); running full 5-host PGO build."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   package:
     # The installer and checksum of the Windows entries stay out of the name.
     name: package (${{ matrix.os }}, ${{ matrix.target }})
-    if: ${{ github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:vscode')) && (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:vscode')) }}
+    needs: [decide]
+    if: ${{ !cancelled() && (needs.decide.result == 'skipped' || (needs.decide.result == 'success' && needs.decide.outputs.build == 'true')) && (github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:vscode')) && (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:vscode'))) }}
     strategy:
       fail-fast: false
       matrix:

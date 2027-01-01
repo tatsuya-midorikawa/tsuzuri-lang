@@ -379,6 +379,8 @@ test('release hosts match the five supported toolchain platforms and verifier ha
     /^\s+- [^\n]*\*\+[^\n]*$/m,
     'GitHub Actions tag filter patterns treat + as a quantifier and reject *+',
   );
+  assert.match(vscodeWorkflow, /^  decide:\s*$/m, 'vscode.yml must include the duplicate-build decide job');
+  assert.match(vscodeWorkflow, /^\s+needs: \[decide\]\s*$/m, 'vscode.yml package job must depend on decide');
   const checked = await checkCompilerReleaseVersion(undefined, repository);
   assert.match(checked.compilerVersion, /^\d{4}\.\d{1,2}\.\d{1,2}\+stable\.\d+$/);
   assert.equal(checked.tag, `v${checked.compilerVersion}`);
