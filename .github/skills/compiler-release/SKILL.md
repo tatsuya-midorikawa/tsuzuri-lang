@@ -49,7 +49,9 @@ node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs next-ve
 対象版への更新コミットがまだ `origin/main` に存在しない場合は、以下の手順でバージョン更新 PR を作成して検証する。
 
 1. `git fetch origin main` を実行し、`origin/main` から専用ブランチ `release/compiler-<COMPILER_VERSION>` を作成する。`main` へ直接コミット・push しない。
-2. 前回のリリースタグからの言語仕様・標準ライブラリ・CLI・ターゲットの変更点（`git log <PREV_TAG>..HEAD -- src/ crates/ std/ docs/language/`）を確認する。主要機能の追加や仕様変更がある場合は、GitHub Pages 紹介ページ（`_pages/index.html`・`_pages/translations.js` の 5 言語 `en` / `ja` / `zh` / `ko` / `es`・`_pages/app.js`）の説明文やサンプルコードを最新仕様に合わせて更新する（素の HTML / CSS / JS のみを使用し、外部ライブラリは追加しない。サンプルコードを変更した場合は `./target/debug/tsuzuri check` と `./target/debug/tsuzuri fmt --check` で検証する）。
+2. 前回のリリースタグからの差分（`git log <PREV_TAG>..HEAD -- src/ crates/ std/ docs/language/ benchmarks/algorithm/`）を確認する。GitHub Pages 紹介ページ（`_pages/`）の既存の見出しや本文全体は書き換えず、手動編集は次の 2 ケースのピンポイント修正に限定する（バージョン・ベンチマーク数値・標準ライブラリ数・AI コスト値は次項の `set-version` / `sync-pages` で自動反映される）。
+   - 構文・標準ライブラリ API・公式コーディングルールが大幅に変更され、掲載中のサンプルコードが現行仕様に合わなくなった場合: 該当サンプルコード（およびそのコード行を直接説明している箇所のみ）を更新し、`./target/debug/tsuzuri check` と `./target/debug/tsuzuri fmt --check` で検証する。
+   - `benchmarks/algorithm/` に新しいアルゴリズムベンチマークスイートが追加された場合: `PAGES_ALGORITHM_SUITES` および `_pages/` のアルゴリズム比較タブ・抜粋コード・1 行概要に該当スイートのみを追加する（外部ライブラリは追加しない）。
 3. 同梱チェッカーでワークスペース 4 クレートの `Cargo.toml`・`Cargo.lock`、`vsc/package.json`・`vsc/package-lock.json`・`vsc/CHANGELOG.md`、現行版を記載するドキュメント（`README.md`・`docs/language/01-overview-and-declarations.md`・`docs/language.md`・`docs/stability.md`）、KG ゴールデンマニフェスト（`tests/golden/kg/shop/manifest.json`）、および GitHub Pages 紹介ページ（`_pages/spec-data.js`・`_pages/index.html` のバージョン・ダウンロード URL・ライブ言語仕様メトリクス・アルゴリズムベンチマーク比較値 `benchmarks/results.md`・Knowledge Graph AI コスト計測値 `docs/ai-cost.md`・5 言語翻訳整合）を一括同期して検証する。
 
 ```sh

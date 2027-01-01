@@ -590,7 +590,7 @@ function normalizeAlgoLangKey(rawLabel) {
 }
 
 function parseAlgorithmOverviewTable(markdown, suiteId) {
-  const headingRe = new RegExp(`^####\\s+5\\.[123]\\.2\\s+[^\\n]*\`${suiteId}\`[^\\n]*$`, 'm');
+  const headingRe = new RegExp(`^####\\s+5\\.\\d+\\.2\\s+[^\\n]*\`${suiteId}\`[^\\n]*$`, 'm');
   const headingMatch = headingRe.exec(markdown);
   assert.ok(headingMatch, `Missing 5.x.2 overview table for '${suiteId}' in benchmarks/results.md`);
   const after = markdown.slice(headingMatch.index + headingMatch[0].length);

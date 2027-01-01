@@ -54,15 +54,15 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs check-parity
 
 `check-parity` は `src/lexer.rs`・`src/syntax.rs`・`src/numeric.rs`・`src/parser.rs`・`src/parse_control.rs`・`src/check/builtins.rs`・`src/package.rs`・`src/capabilities.rs`・`crates/tsuzuri-stdlib/src/lib.rs`・`std/` と、`vsc/src/core.ts`・`vsc/src/editor.ts`・`vsc/src/extension.ts`・`vsc/src/testing.ts`・`vsc/syntaxes/tsuzuri.tmLanguage.json`・`vsc/scripts/toolchain.mjs`・`_pages/` を直接照合する（予約語・文脈キーワード・標準モジュール一覧・全 `@` 属性・全数値サフィックス／スカラー／30 種 SIMD 型（`src/simd.rs` ではなくチェッカー内の `deriveSimdTypes` の一覧と照合）・ドットメンバーキーワード・全 `extern` 構文・`pure`/`own`・無修飾組み込み関数・演算子・`Tsuzuri.toml` セクション／capability／依存オプション・`.tzlib` 監視・標準ライブラリ補完抽出・`_pages/` の仕様データと 5 言語翻訳整合・3 スキルミラーの一致）。
 
-2. 自動検査で拾えない表現や IDE 機能、および GitHub Pages 紹介ページ（`_pages/`）の記載内容も、前回の公開タグからの差分で目視確認する。
+2. 自動検査で拾えない表現や IDE 機能、および GitHub Pages 紹介ページ（`_pages/`）の要否も、前回の公開タグからの差分で確認する。
 
 ```sh
-git log --oneline <PREV_VSC_TAG>..HEAD -- src/ crates/ std/ docs/language/ vsc/
+git log --oneline <PREV_VSC_TAG>..HEAD -- src/ crates/ std/ docs/language/ vsc/ benchmarks/algorithm/
 ```
 
-確認対象: TextMate 文法（`vsc/syntaxes/tsuzuri.tmLanguage.json`）、括弧・インデント設定（`vsc/language-configuration.json`）、スニペット（`vsc/snippets/tsuzuri.json`）、フォールバック補完と標準ライブラリ補完（`vsc/src/editor.ts`, `vsc/scripts/toolchain.mjs`）、`Tsuzuri.toml` 解析・プロジェクト検出・ファイル監視（`vsc/src/core.ts`, `vsc/src/extension.ts`, `vsc/src/testing.ts`, `vsc/src/workflow.ts`）、コマンド・タスク・設定・整形・テスト・デバッグ／LLDB フォーマッター、LSP クライアント、同梱ハンドブックと文書、および GitHub Pages 紹介ページ（`_pages/index.html`・`_pages/translations.js` の 5 言語 `en` / `ja` / `zh` / `ko` / `es`・`_pages/app.js`。素の HTML / CSS / JS のみを使用し、外部ライブラリは追加しない）。
+確認対象: TextMate 文法（`vsc/syntaxes/tsuzuri.tmLanguage.json`）、括弧・インデント設定（`vsc/language-configuration.json`）、スニペット（`vsc/snippets/tsuzuri.json`）、フォールバック補完と標準ライブラリ補完（`vsc/src/editor.ts`, `vsc/scripts/toolchain.mjs`）、`Tsuzuri.toml` 解析・プロジェクト検出・ファイル監視（`vsc/src/core.ts`, `vsc/src/extension.ts`, `vsc/src/testing.ts`, `vsc/src/workflow.ts`）、コマンド・タスク・設定・整形・テスト・デバッグ／LLDB フォーマッター、LSP クライアント、同梱ハンドブックと文書、および GitHub Pages 紹介ページ（`_pages/`。既存の見出しや本文全体は書き換えず、手動編集は「コーディング規約・構文の大幅変更により掲載サンプルコードの修正が必要な場合」または「`benchmarks/algorithm/` に新規アルゴリズムベンチマークが追加された場合」のピンポイント更新に限定する。バージョン情報・ベンチマーク結果・AI コスト値は第 3 節の `set-version` で自動反映される）。
 
-3. 未対応の言語機能や紹介ページの仕様差分が見つかった場合は、拡張機能側の実装と単体テスト／文法テストおよび `_pages/` の更新（サンプルコード変更時は `./target/debug/tsuzuri check`・`fmt --check` を確認し、`verify-release.mjs sync-pages` で反映）を完了させ、`check-parity` と `npm --prefix vsc run test:unit` が通るまで次の節へ進まない。
+3. 拡張機能側の未対応言語機能、または上記条件に該当する `_pages/` のピンポイント更新がある場合は、実装と単体テスト／文法テスト（`_pages/` のサンプルコード変更時は `./target/debug/tsuzuri check`・`fmt --check` と `verify-release.mjs sync-pages`）を完了させ、`check-parity` と `npm --prefix vsc run test:unit` が通るまで次の節へ進まない。
 
 ## 3. バージョンを更新して検証する
 

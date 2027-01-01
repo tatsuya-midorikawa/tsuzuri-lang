@@ -34,3 +34,12 @@ GitHub Pages 紹介ページ（`_pages/`）、`README.md` の導入説明、VS C
 
 - `_pages/` は素の HTML / CSS / JavaScript のみで構成し、外部ライブラリ・外部フォント・CDN を一切使用しない。`/tsuzuri-lang/` サブパス公開で壊れないよう、ローカルアセットやリンクは `./` 相対パスに統一する。
 - バージョン・ダウンロード URL・標準ライブラリ規模・アルゴリズムベンチマーク値（[benchmarks/results.md](../../benchmarks/results.md)）・Knowledge Graph AI コスト値（[docs/ai-cost.md](../../docs/ai-cost.md)）は `_pages/spec-data.js` に集約し、`compiler-release` / `vscode-publish` スキル実行時（`sync-pages` / `check-pages`）に最新仕様へ自動同期・検証される状態を維持する。
+
+## 6. 保守・更新時はピンポイント修正に限定し、本文全体を書き換えない
+
+既存ページの更新時（リリース作業やベンチマーク更新時を含む）は、利用者から明示的な全面改稿の依頼がない限り、**確定済みの見出し・キャッチコピー・本文全体を書き換えてはならない**。更新内容は原則として次の 4 点のピンポイントな反映に限定する。
+
+1. **バージョン情報・自動集計データの反映**: `set-version` / `sync-pages` によるコンパイラ版・VS Code 拡張版・ダウンロード URL・標準ライブラリ規模などの自動更新。
+2. **ベンチマーク・AI コスト計測結果の更新反映**: [benchmarks/results.md](../../benchmarks/results.md)・`docs/benchmarks-data/summary.json`・[docs/ai-cost.md](../../docs/ai-cost.md) の再計測に伴う `sync-pages` での数値更新。
+3. **アルゴリズムベンチマーク（`benchmarks/algorithm/`）追加時の反映**: [benchmarks/algorithm/](../../benchmarks/algorithm/) に新しいベンチマークスイートが追加された場合の、該当スイートの抽出定義・タブ・並列比較コード・1 行概要のみの追加（既存セクションの本文は変更しない）。
+4. **コーディング規約や言語仕様の大幅変更に伴うサンプルコード更新**: 構文・標準ライブラリ API・公式コーディングルールが大きく変更され、掲載中のサンプルコードが現行ルールまたは `tsuzuri check` / `tsuzuri fmt --check` に適合しなくなった場合の、該当サンプルコード（およびそのコード行を直接説明している箇所のみ）のピンポイント修正。
