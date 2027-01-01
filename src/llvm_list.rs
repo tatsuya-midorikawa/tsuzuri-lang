@@ -1059,7 +1059,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// The address of the element at `index`, which is below the length: the loop runs once per
-    /// chunk that precedes it.
+    /// chunk that precedes it. Constant index `0` reads directly from the head chunk (PS24 / FP-E22).
     pub(super) fn list_locate(
         &mut self,
         element: &Type,
@@ -1067,6 +1067,13 @@ impl FunctionEmitter<'_, '_> {
         length: &str,
         index: &str,
     ) -> String {
+        if index == "0" {
+            let rest = self.list_load_field(element, head, 1);
+            let live = self.value(format!("sub i64 {length}, {rest}"));
+            let capacity = self.list_load_field(element, head, 2);
+            let first = self.value(format!("sub i64 {capacity}, {live}"));
+            return self.list_slot(element, head, &first);
+        }
         let entry = self.block.clone();
         let condition = self.label();
         let outside = self.label();

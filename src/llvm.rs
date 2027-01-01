@@ -12003,6 +12003,10 @@ struct FunctionEmitter<'a, 'b> {
     /// PR57: slots unconditionally moved out in the current basic block (cleared in `begin`,
     /// removed on bind/assign); `drop_slot` skips them to avoid dead `@tz.free(null)` calls.
     moved_slots: BTreeSet<String>,
+    /// PS24 (FP-E21): SSA length values already proven non-negative via `llvm.assume` in the
+    /// entry block (dominating the function) or the current basic block (cleared in `begin`).
+    assumed_nonneg_entry: BTreeSet<String>,
+    assumed_nonneg_block: BTreeSet<String>,
     /// PR62: which locals need neither a zero store nor a drop where they have moved, and what the
     /// body written so far has moved.
     drop_plan: drop_plan::DropPlan,

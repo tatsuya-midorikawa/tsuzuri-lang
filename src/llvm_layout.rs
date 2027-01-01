@@ -212,7 +212,7 @@ fn webassembly() -> bool {
 }
 
 /// Whether the active target uses 32-bit pointers (`wasm32` only; `wasm64` and native use 64-bit).
-fn ptr32_target() -> bool {
+pub(super) fn ptr32_target() -> bool {
     WEBASSEMBLY.get() && !MEMORY64.get()
 }
 
@@ -1236,6 +1236,98 @@ pub(crate) fn type_has_padding(ty: &Type, module: &CheckedModule) -> bool {
     let mut live = vec![false; size];
     mark_live_bytes(ty, 0, &mut live, module, ptr32, false);
     live.into_iter().any(|b| !b)
+}
+
+/// Whether every byte of an SSA value of type `ty` is guaranteed initialized with zero internal or
+/// trailing alignment padding and contains no non-recursive union (PS24 / PW40 D1 / FP-M03).
+/// Checked across both natural and capped wide-alignment (`i128` / SIMD) ABIs for `ptr32`.
+fn is_noundef_value(ty: &Type, module: &CheckedModule, ptr32: bool) -> bool {
+    match ty {
+        Type::Integer(..)
+        | Type::Binary(_)
+        | Type::Decimal(_)
+        | Type::FixedPoint(..)
+        | Type::Rational(_)
+        | Type::Bool
+        | Type::Unit
+        | Type::Char
+        | Type::Utf8Char
+        | Type::Simd(_)
+        | Type::FnPtr(_)
+        | Type::Handle(..)
+        | Type::Shared(..)
+        | Type::Function(..)
+        | Type::Once(_)
+        | Type::Dyn(_) => true,
+        // `{ ptr, i64 }` and `{ ptr, i64, i64 }` have 0 padding on 64-bit targets, but 4 bytes of
+        // alignment padding between `ptr` (4B) and `i64` (align 8) on 32-bit `wasm32`.
+        Type::Array(_) | Type::List(_) | Type::String | Type::Utf8String | Type::Vec(_) => !ptr32,
+        Type::Reference(..) => !ty.is_descriptor_ref() || !ptr32,
+        Type::Union(..) => module.types().recursive(ty),
+        Type::FixedArray(element, _) => {
+            fixed_length(ty) > 0 && is_noundef_value(element, module, ptr32)
+        }
+        Type::Tuple(elements) => {
+            if elements.is_empty()
+                || !elements
+                    .iter()
+                    .all(|elem| is_noundef_value(elem, module, ptr32))
+            {
+                return false;
+            }
+            [false, true].into_iter().all(|cap_wide| {
+                let (total, _) = compute_layout(ty, module, ptr32, cap_wide);
+                let field_sum: usize = elements
+                    .iter()
+                    .map(|elem| compute_layout(elem, module, ptr32, cap_wide).0)
+                    .sum();
+                total > 0 && total == field_sum
+            })
+        }
+        Type::Record(id, _) => {
+            let record = &module.records[*id];
+            if record.packed.is_some() {
+                return true;
+            }
+            if record.opaque()
+                || record.is_layout_opaque()
+                || record.opaque_layout.is_some()
+                || packed_c_layout(ty, module).is_some()
+                || drop_flag(ty, module).is_some()
+            {
+                return false;
+            }
+            let fields = physical_fields(ty, module);
+            if fields.is_empty()
+                || !fields
+                    .iter()
+                    .all(|(_, field_ty)| is_noundef_value(field_ty, module, ptr32))
+            {
+                return false;
+            }
+            [false, true].into_iter().all(|cap_wide| {
+                let (total, _) = compute_layout(ty, module, ptr32, cap_wide);
+                let field_sum: usize = fields
+                    .iter()
+                    .map(|(_, field_ty)| compute_layout(field_ty, module, ptr32, cap_wide).0)
+                    .sum();
+                total > 0 && total == field_sum
+            })
+        }
+        Type::ArrayView(_)
+        | Type::Length(_)
+        | Type::Application(..)
+        | Type::Error
+        | Type::Variable(_)
+        | Type::Infer(_)
+        | Type::Partial(_) => false,
+    }
+}
+
+/// Whether a non-union value aggregate of type `ty` is safe to annotate with LLVM `noundef` on
+/// the active target (PS24 / FP-M03): every byte is defined with zero alignment padding.
+pub(crate) fn noundef_aggregate(ty: &Type, module: &CheckedModule) -> bool {
+    !matches!(ty, Type::Union(..)) && is_noundef_value(ty, module, ptr32_target())
 }
 
 /// Evaluates whether placing the `i8`/`i16` tag of non-`user_drop`, non-recursive union `id`

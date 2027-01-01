@@ -2,7 +2,8 @@
 
 use super::error::{Failure, FxMap, Res, bail};
 use super::func::{
-    BinOp, Block, CallArg, Callee, CastOp, Cx, FPred, Func, IPred, Inst, NONE, Op, Ordering, RmwOp,
+    BinOp, Block, CallArg, Callee, CastOp, Const, Cx, FPred, Func, IPred, Inst, NONE, Op, Ordering,
+    RmwOp,
 };
 use super::lex::Lexer;
 use super::module::{Ext, parse_header, skip_function_attributes, starts_type};
@@ -18,8 +19,10 @@ struct Parser<'a, 'c> {
     unnamed_entry: Option<u32>,
     /// False once the second block begins: an alloca after that would be a dynamic one.
     in_entry: bool,
-    /// The values that a skipped `llvm.assume` reads.
-    assumed: Vec<u32>,
+    /// Block currently being parsed.
+    current_block: u32,
+    /// `(block_id, inst_pos, cond_local)` for each skipped `llvm.assume`.
+    assumed: Vec<(u32, u32, u32)>,
 }
 
 const SKIPPED_INTRINSICS: [&str; 8] = [
@@ -62,6 +65,7 @@ pub(crate) fn parse_function<'a>(cx: &mut Cx<'a>, header_pos: usize) -> Res<Func
         labels: FxMap::default(),
         unnamed_entry: None,
         in_entry: true,
+        current_block: 0,
         assumed: Vec::new(),
     };
     parser.func.subprogram = subprogram;
@@ -91,6 +95,7 @@ impl<'a> Parser<'a, '_> {
                 self.begin_block(None)?
             }
         };
+        self.current_block = current;
         // After a terminator the rest of the block is dead: `call @llvm.trap` is followed by its
         // `unreachable`, and a trap is never followed by code that runs.
         let mut closed = false;
@@ -103,15 +108,18 @@ impl<'a> Parser<'a, '_> {
             if let Some(label) = self.try_label() {
                 self.func.blocks[current as usize].last = self.func.insts.len() as u32;
                 current = self.begin_block(Some(label))?;
+                self.current_block = current;
                 self.in_entry = false;
                 closed = false;
                 continue;
             }
             let before = self.func.insts.len();
+            let assumed_before = self.assumed.len();
             self.instruction()?;
             let location = self.end_of_instruction()?;
             if closed {
                 self.func.insts.truncate(before);
+                self.assumed.truncate(assumed_before);
             } else if let Some(inst) = self.func.insts[before..].last() {
                 closed = matches!(
                     inst,
@@ -145,8 +153,370 @@ impl<'a> Parser<'a, '_> {
             }
         }
         self.func.n_locals = self.locals.len() as u32;
+        self.propagate_assumptions();
         self.drop_assumed_compares();
         Ok(())
+    }
+
+    /// PS24 (FP-M11): propagates comparison facts from `llvm.assume` calls in the entry block
+    /// (dominating every block) and within the same basic block to fold redundant `icmp` checks,
+    /// constant conditional branches, and known-tag `switch` terminators without a dominator pass.
+    fn propagate_assumptions(&mut self) {
+        if self.assumed.is_empty() {
+            return;
+        }
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum FactOp {
+            Local(u32),
+            Int(i128),
+            Other(u32),
+        }
+        let norm = |consts: &[Const], op: Op| -> FactOp {
+            match op {
+                Op::Local(id) => FactOp::Local(id),
+                Op::Const(id) => match consts[id as usize] {
+                    Const::Int(v) => FactOp::Int(v),
+                    Const::Zero => FactOp::Int(0),
+                    _ => FactOp::Other(id),
+                },
+            }
+        };
+        #[derive(Default, Clone)]
+        struct FactSet {
+            preds: FxMap<(IPred, Ty, FactOp, FactOp), bool>,
+            nonneg: FxMap<(Ty, u32), ()>,
+            known_const: FxMap<u32, i128>,
+        }
+        impl FactSet {
+            fn record_icmp(&mut self, pred: IPred, ty: Ty, a: FactOp, b: FactOp) {
+                self.preds.insert((pred, ty, a, b), true);
+                self.preds.insert((pred.invert(), ty, a, b), false);
+                self.preds.insert((pred.swap(), ty, b, a), true);
+                self.preds.insert((pred.swap().invert(), ty, b, a), false);
+                if let (FactOp::Local(x), FactOp::Int(c)) = (a, b) {
+                    match pred {
+                        IPred::Sge if c >= 0 => {
+                            self.nonneg.insert((ty, x), ());
+                        }
+                        IPred::Sgt if c >= -1 => {
+                            self.nonneg.insert((ty, x), ());
+                        }
+                        IPred::Eq => {
+                            self.known_const.insert(x, c);
+                            if c >= 0 {
+                                self.nonneg.insert((ty, x), ());
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let (FactOp::Int(c), FactOp::Local(x)) = (a, b) {
+                    match pred {
+                        IPred::Sle if c >= 0 => {
+                            self.nonneg.insert((ty, x), ());
+                        }
+                        IPred::Slt if c >= -1 => {
+                            self.nonneg.insert((ty, x), ());
+                        }
+                        IPred::Eq => {
+                            self.known_const.insert(x, c);
+                            if c >= 0 {
+                                self.nonneg.insert((ty, x), ());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            fn eval_icmp(&self, pred: IPred, ty: Ty, a: FactOp, b: FactOp) -> Option<bool> {
+                if let Some(&result) = self.preds.get(&(pred, ty, a, b)) {
+                    return Some(result);
+                }
+                // If both operands are proven non-negative, signed `<`/`<=`/`>`/`>=` agree with
+                // unsigned comparisons, letting `0 <= i < len` discharge `icmp ult i, len`.
+                let is_nonneg = |op: FactOp| match op {
+                    FactOp::Int(v) => v >= 0,
+                    FactOp::Local(x) => self.nonneg.contains_key(&(ty, x)),
+                    FactOp::Other(_) => false,
+                };
+                if is_nonneg(a) && is_nonneg(b) {
+                    let alt = match pred {
+                        IPred::Ult => Some(IPred::Slt),
+                        IPred::Ule => Some(IPred::Sle),
+                        IPred::Ugt => Some(IPred::Sgt),
+                        IPred::Uge => Some(IPred::Sge),
+                        IPred::Slt => Some(IPred::Ult),
+                        IPred::Sle => Some(IPred::Ule),
+                        IPred::Sgt => Some(IPred::Ugt),
+                        IPred::Sge => Some(IPred::Uge),
+                        _ => None,
+                    };
+                    if let Some(alt_pred) = alt
+                        && let Some(&result) = self.preds.get(&(alt_pred, ty, a, b))
+                    {
+                        return Some(result);
+                    }
+                }
+                // Compare two known constants when `eq x, C` was assumed.
+                let val_of = |op: FactOp| match op {
+                    FactOp::Int(v) => Some(v),
+                    FactOp::Local(x) => self.known_const.get(&x).copied(),
+                    FactOp::Other(_) => None,
+                };
+                if let (Some(va), Some(vb)) = (val_of(a), val_of(b))
+                    && let Ty::Int(bits) = ty
+                    && bits <= 128
+                {
+                    let mask = if bits == 128 {
+                        u128::MAX
+                    } else {
+                        (1u128 << bits) - 1
+                    };
+                    let ua = (va as u128) & mask;
+                    let ub = (vb as u128) & mask;
+                    let sign = |u: u128| -> i128 {
+                        if bits == 128 {
+                            u as i128
+                        } else {
+                            let shift = 128 - bits;
+                            ((u as i128) << shift) >> shift
+                        }
+                    };
+                    let sa = sign(ua);
+                    let sb = sign(ub);
+                    return Some(match pred {
+                        IPred::Eq => ua == ub,
+                        IPred::Ne => ua != ub,
+                        IPred::Ult => ua < ub,
+                        IPred::Ule => ua <= ub,
+                        IPred::Ugt => ua > ub,
+                        IPred::Uge => ua >= ub,
+                        IPred::Slt => sa < sb,
+                        IPred::Sle => sa <= sb,
+                        IPred::Sgt => sa > sb,
+                        IPred::Sge => sa >= sb,
+                    });
+                }
+                None
+            }
+        }
+
+        let n_locals = self.func.local_ty.len();
+        let mut def_inst: Vec<u32> = vec![NONE; n_locals];
+        for (idx, &inst) in self.func.insts.iter().enumerate() {
+            match inst {
+                Inst::ICmp { dst, .. }
+                | Inst::Bin {
+                    dst,
+                    op: BinOp::And,
+                    ..
+                } => def_inst[dst as usize] = idx as u32,
+                _ => {}
+            }
+        }
+
+        let mut assumes_by_block: FxMap<u32, Vec<(u32, u32)>> = FxMap::default();
+        for &(block_id, pos, cond) in &self.assumed {
+            assumes_by_block
+                .entry(block_id)
+                .or_default()
+                .push((pos, cond));
+        }
+
+        let unpack = |facts: &mut FactSet, root: u32, insts: &[Inst<'_>], consts: &[Const]| {
+            let mut work = vec![root];
+            let mut steps = 0usize;
+            while let Some(local) = work.pop() {
+                steps += 1;
+                if steps > 16 {
+                    break;
+                }
+                let def = def_inst[local as usize];
+                if def == NONE {
+                    continue;
+                }
+                match insts[def as usize] {
+                    Inst::ICmp { pred, ty, a, b, .. } => {
+                        facts.record_icmp(pred, ty, norm(consts, a), norm(consts, b));
+                    }
+                    Inst::Bin {
+                        op: BinOp::And,
+                        a,
+                        b,
+                        ..
+                    } => {
+                        if let Op::Local(x) = a {
+                            work.push(x);
+                        }
+                        if let Op::Local(y) = b {
+                            work.push(y);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        let mut block_has_phi = vec![false; self.func.blocks.len()];
+        for (b_idx, block) in self.func.blocks.iter().enumerate() {
+            if block.first < block.last
+                && matches!(self.func.insts[block.first as usize], Inst::Phi { .. })
+            {
+                block_has_phi[b_idx] = true;
+            }
+        }
+
+        let mut entry_facts = FactSet::default();
+        let mut folded_const: FxMap<u32, Op> = FxMap::default();
+        let mut const_false: Option<Op> = None;
+        let mut const_true: Option<Op> = None;
+        let mut get_bool = |func: &mut Func<'_>, value: bool| -> Op {
+            let slot = if value {
+                &mut const_true
+            } else {
+                &mut const_false
+            };
+            *slot.get_or_insert_with(|| {
+                let id = func.consts.len() as u32;
+                func.consts.push(Const::Int(i128::from(value)));
+                Op::Const(id)
+            })
+        };
+
+        let mut folded_locals: Vec<u32> = Vec::new();
+        for b_idx in 0..self.func.blocks.len() {
+            let b_id = b_idx as u32;
+            let mut facts = if b_id == 0 {
+                FactSet::default()
+            } else {
+                entry_facts.clone()
+            };
+            let block_assumes = assumes_by_block
+                .get(&b_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut assume_cursor = 0usize;
+            let first = self.func.blocks[b_idx].first;
+            let last = self.func.blocks[b_idx].last;
+            for inst_idx in first..last {
+                while assume_cursor < block_assumes.len()
+                    && block_assumes[assume_cursor].0 <= inst_idx
+                {
+                    unpack(
+                        &mut facts,
+                        block_assumes[assume_cursor].1,
+                        &self.func.insts,
+                        &self.func.consts,
+                    );
+                    assume_cursor += 1;
+                }
+                if !folded_const.is_empty() {
+                    self.func
+                        .rewrite_inst_uses(inst_idx as usize, |op| match op {
+                            Op::Local(id) => folded_const.get(&id).copied().unwrap_or(op),
+                            _ => op,
+                        });
+                }
+                match self.func.insts[inst_idx as usize] {
+                    Inst::ICmp {
+                        dst,
+                        pred,
+                        ty,
+                        a,
+                        b,
+                    } => {
+                        let na = norm(&self.func.consts, a);
+                        let nb = norm(&self.func.consts, b);
+                        if let Some(res) = facts.eval_icmp(pred, ty, na, nb) {
+                            let op = get_bool(&mut self.func, res);
+                            folded_const.insert(dst, op);
+                            folded_locals.push(dst);
+                        }
+                    }
+                    Inst::CondBr {
+                        cond: Op::Const(c),
+                        then_block,
+                        else_block,
+                    } => {
+                        if let Some(val) = match self.func.consts[c as usize] {
+                            Const::Int(v) => Some(v != 0),
+                            Const::Zero => Some(false),
+                            _ => None,
+                        } {
+                            let (live, dead) = if val {
+                                (then_block, else_block)
+                            } else {
+                                (else_block, then_block)
+                            };
+                            if !block_has_phi[dead as usize] {
+                                self.func.insts[inst_idx as usize] = Inst::Br { target: live };
+                            }
+                        }
+                    }
+                    Inst::Switch {
+                        ty: Ty::Int(bits),
+                        cond: Op::Local(x),
+                        default,
+                        start,
+                        len,
+                    } if bits <= 128 => {
+                        if let Some(&val) = facts.known_const.get(&x) {
+                            let mask = if bits == 128 {
+                                u128::MAX
+                            } else {
+                                (1u128 << bits) - 1
+                            };
+                            let needle = (val as u128) & mask;
+                            let cases = &self.func.cases[start as usize..(start + len) as usize];
+                            let target = cases
+                                .iter()
+                                .find_map(|&(c, tgt)| {
+                                    (((c as u128) & mask) == needle).then_some(tgt)
+                                })
+                                .unwrap_or(default);
+                            let safe = (default == target || !block_has_phi[default as usize])
+                                && cases
+                                    .iter()
+                                    .all(|&(_, tgt)| tgt == target || !block_has_phi[tgt as usize]);
+                            if safe {
+                                self.func.insts[inst_idx as usize] = Inst::Br { target };
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            while assume_cursor < block_assumes.len() {
+                unpack(
+                    &mut facts,
+                    block_assumes[assume_cursor].1,
+                    &self.func.insts,
+                    &self.func.consts,
+                );
+                assume_cursor += 1;
+            }
+            if b_id == 0 {
+                entry_facts = facts;
+            }
+        }
+        if !folded_const.is_empty() {
+            for inst_idx in 0..self.func.insts.len() {
+                self.func.rewrite_inst_uses(inst_idx, |op| match op {
+                    Op::Local(id) => folded_const.get(&id).copied().unwrap_or(op),
+                    _ => op,
+                });
+            }
+            for (operand, _) in &mut self.func.phi_in {
+                if let Op::Local(id) = *operand
+                    && let Some(&replacement) = folded_const.get(&id)
+                {
+                    *operand = replacement;
+                }
+            }
+            for dst in folded_locals {
+                self.assumed.push((0, 0, dst));
+            }
+        }
     }
 
     /// The translators skip `llvm.assume`, so a compare that only an assumption reads would compute
@@ -173,7 +543,7 @@ impl<'a> Parser<'a, '_> {
             }
         }
         let mut dead = vec![false; uses.len()];
-        for &value in &self.assumed {
+        for &(_, _, value) in &self.assumed {
             dead[value as usize] = uses[value as usize] == 0;
         }
         // The new index of each instruction. A terminator stays, so no block becomes empty.
@@ -1211,7 +1581,11 @@ impl<'a> Parser<'a, '_> {
                             let ty = self.ty()?;
                             self.argument_attributes()?;
                             if let Op::Local(value) = self.operand(ty)? {
-                                self.assumed.push(value);
+                                self.assumed.push((
+                                    self.current_block,
+                                    self.func.insts.len() as u32,
+                                    value,
+                                ));
                             }
                         }
                         self.lex.skip_to_eol();

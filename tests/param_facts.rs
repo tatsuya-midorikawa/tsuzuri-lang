@@ -228,8 +228,15 @@ def different :: ref mut i64 -> ref f64 -> unit = \output input -> deref output 
 "#;
     for wasm in [false, true] {
         let ir = emit(source, wasm);
+        let expected = if wasm {
+            "(%tz.array %arg0, %tz.array %arg1, i64 noundef %arg2)"
+        } else {
+            "(%tz.array noundef %arg0, %tz.array noundef %arg1, i64 noundef %arg2)"
+        };
         assert!(
-            header(&ir, "update").contains("(%tz.array %arg0, %tz.array %arg1, i64 noundef %arg2)")
+            header(&ir, "update").contains(expected),
+            "wasm={wasm}\n{}",
+            header(&ir, "update")
         );
         let update = function(&ir, "update");
         assert!(update.contains("!alias.scope"));
@@ -958,14 +965,14 @@ fn promoted_byval_pb07_split_compilation_matches_across_units() {
     let main_unit = units.iter().find(|u| u.name == "m.Main").unwrap();
     assert!(
         helper_unit.text.contains(
-            "define hidden fastcc i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48) %arg0, ptr readonly nocapture noundef nonnull align 8 dereferenceable(128) %arg1)"
+            "define hidden fastcc noundef i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48) %arg0, ptr readonly nocapture noundef nonnull align 8 dereferenceable(128) %arg1)"
         ),
         "{}",
         helper_unit.text
     );
     assert!(
         main_unit.text.contains(
-            "declare hidden fastcc i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48), ptr readonly nocapture noundef nonnull align 8 dereferenceable(128))"
+            "declare hidden fastcc noundef i64 @tz.fn.Helper.score(ptr readonly nocapture noundef nonnull align 8 dereferenceable(48), ptr readonly nocapture noundef nonnull align 8 dereferenceable(128))"
         ),
         "{}",
         main_unit.text
@@ -1857,9 +1864,16 @@ fn step_small s =
             "wasm={wasm}\n{fwd_body}"
         );
         // Small `<= 64 B` aggregates stay register/value-passed and value-returned (PR17).
+        // On 64-bit targets `SmallState` (holding `Vec` + `i64`s) has zero padding and gets
+        // `noundef`; on wasm32 `Vec` has 4B padding so `noundef` is omitted (PS24).
         let small_hdr = header(&ir, "step_small");
+        let expected_small = if wasm {
+            "define internal fastcc %tz.record.Main.SmallState @tz.fn.Main.step_small(%tz.record.Main.SmallState %arg0)"
+        } else {
+            "define internal fastcc noundef %tz.record.Main.SmallState @tz.fn.Main.step_small(%tz.record.Main.SmallState noundef %arg0)"
+        };
         assert!(
-            small_hdr.contains("define internal fastcc %tz.record.Main.SmallState @tz.fn.Main.step_small(%tz.record.Main.SmallState %arg0)"),
+            small_hdr.contains(expected_small),
             "wasm={wasm}\n{small_hdr}"
         );
     }
@@ -1971,13 +1985,15 @@ fn as_value _u = bump_big
             ),
         );
         // 64 bytes stay a value. So does a value that needs no drop, which is lent as before (PR20).
-        at(
-            "edge_step",
-            "define internal fastcc %tz.record.Main.EdgeState @tz.fn.Main.edge_step(%tz.record.Main.EdgeState %arg0)",
-        );
+        let expected_edge = if wasm {
+            "define internal fastcc %tz.record.Main.EdgeState @tz.fn.Main.edge_step(%tz.record.Main.EdgeState %arg0)"
+        } else {
+            "define internal fastcc noundef %tz.record.Main.EdgeState @tz.fn.Main.edge_step(%tz.record.Main.EdgeState noundef %arg0)"
+        };
+        at("edge_step", expected_edge);
         at(
             "flat_step",
-            "define internal fastcc %tz.record.Main.FlatState @tz.fn.Main.flat_step(ptr readonly nocapture",
+            "define internal fastcc noundef %tz.record.Main.FlatState @tz.fn.Main.flat_step(ptr readonly nocapture",
         );
         at(
             "over_step",
@@ -2147,5 +2163,181 @@ fn cap_owned_move flag big =
             owned_cap_header.contains("(ptr %arg0, "),
             "{owned_cap_header}"
         );
+    }
+}
+
+/// PS24 (FP-M03 / FP-M04 / FP-E20 / FP-E21 / FP-E22): padding-free non-union aggregates get
+/// `noundef` (while padded records and non-recursive unions never do), pure helpers carry
+/// `nosync nofree willreturn`, non-nullary recursive unions get `nonnull`, and constant list
+/// index `0` loads from the head chunk without a loop.
+#[test]
+fn ps24_aggregate_noundef_pure_attrs_and_list_head_fast_path() {
+    let source = r#"
+record Tight { x: i64, y: i64 }
+record Padded { tag: i8, value: i64 }
+record WithUnion { x: i64, opt: Maybe<i64> }
+union NonEmpty = One of i64 | Cons of i64 * NonEmpty
+
+def take_slice :: ref [i64] -> i64 = \xs -> xs.length
+def take_closure :: (i64 -> i64) -> i64 -> i64 = \f x -> f x
+def make_tight :: i64 -> i64 -> Tight = \x y -> Tight { x: x, y: y }
+def read_tight :: Tight -> i64 = \p -> p.x + p.y
+def make_padded :: i8 -> i64 -> Padded = \t v -> Padded { tag: t, value: v }
+def read_padded :: Padded -> i64 = \p -> p.value
+def read_with_union :: WithUnion -> i64 = \w -> w.x
+def read_maybe :: Maybe<i64> -> i64 = \m -> match m with | Some v -> v | None -> 0
+def read_non_empty :: own NonEmpty -> i64 = \n -> match n with | One v -> v | Cons (v, _) -> v
+def list_head :: ref [|i64|] -> i64 = \xs -> xs[0]
+def pure_read :: ref Tight -> i64 = \p -> p.x
+"#;
+    for wasm in [false, true] {
+        let ir = emit(source, wasm);
+
+        // Closure `{ ptr, ptr }` has 0 padding on both 64-bit and wasm32.
+        let cls_hdr = header(&ir, "take_closure");
+        assert!(
+            cls_hdr.contains("%tz.closure noundef %arg0"),
+            "wasm={wasm}\n{cls_hdr}"
+        );
+
+        // Slice `%tz.array = { ptr, i64 }` has 0 padding on 64-bit, 4B padding on wasm32.
+        let slice_hdr = header(&ir, "take_slice");
+        if wasm {
+            assert!(
+                slice_hdr.contains("(%tz.array %arg0)"),
+                "wasm={wasm}\n{slice_hdr}"
+            );
+        } else {
+            assert!(
+                slice_hdr.contains("(%tz.array noundef %arg0)"),
+                "wasm={wasm}\n{slice_hdr}"
+            );
+        }
+
+        // Tight record `{ i64, i64 }` has 0 padding on both targets -> param & return `noundef`.
+        let make_tight = header(&ir, "make_tight");
+        assert!(
+            make_tight.starts_with("define internal fastcc noundef %tz.record.Main.Tight"),
+            "wasm={wasm}\n{make_tight}"
+        );
+        let read_tight = header(&ir, "read_tight");
+        assert!(
+            read_tight.contains("%tz.record.Main.Tight noundef %arg0"),
+            "wasm={wasm}\n{read_tight}"
+        );
+        assert!(
+            read_tight.contains("memory(none) nosync nofree willreturn"),
+            "wasm={wasm}\n{read_tight}"
+        );
+
+        // Padded record `{ i8, i64 }` NEVER gets `noundef` on param or return.
+        let make_padded = header(&ir, "make_padded");
+        assert!(
+            !make_padded.starts_with("define internal fastcc noundef"),
+            "wasm={wasm}\n{make_padded}"
+        );
+        let read_padded = header(&ir, "read_padded");
+        assert!(
+            !read_padded.contains("%tz.record.Main.Padded noundef"),
+            "wasm={wasm}\n{read_padded}"
+        );
+
+        // Non-recursive unions and records containing them NEVER get aggregate `noundef` (PW40 D1).
+        let read_with_union = header(&ir, "read_with_union");
+        assert!(
+            !read_with_union.contains("%tz.record.Main.WithUnion noundef"),
+            "wasm={wasm}\n{read_with_union}"
+        );
+        let read_maybe = header(&ir, "read_maybe");
+        assert!(
+            !read_maybe.contains("noundef %arg0"),
+            "wasm={wasm}\n{read_maybe}"
+        );
+
+        // Non-nullary recursive union owned pointer gets `noalias noundef nonnull align ... dereferenceable(...)`.
+        let non_empty_hdr = header(&ir, "read_non_empty");
+        assert!(
+            non_empty_hdr.contains("ptr noalias noundef nonnull align ")
+                && non_empty_hdr.contains("dereferenceable("),
+            "wasm={wasm}\n{non_empty_hdr}"
+        );
+
+        // Pure read-only helper gets `memory(argmem: read) nosync nofree willreturn`.
+        let pure_read_hdr = header(&ir, "pure_read");
+        assert!(
+            pure_read_hdr.contains("memory(argmem: read) nosync nofree willreturn"),
+            "wasm={wasm}\n{pure_read_hdr}"
+        );
+
+        // Constant list index `0` reads head chunk directly without a chunk-search `phi` loop.
+        let list_head_fn = function(&ir, "list_head");
+        assert!(
+            !list_head_fn.contains("phi ptr"),
+            "wasm={wasm}\n{list_head_fn}"
+        );
+    }
+}
+
+/// PS24 (FP-D16 / FP-D21): empty arrays (`[]`, `Array.empty()`, escaping `Array.init 0`,
+/// empty `Array.filter`, empty `Array.copy`, empty `Array.append`, and `Array.blit` with count 0)
+/// allocate zero heap blocks and handle empty boundaries safely on Native and Wasm32 at `-O0`/`-O3`.
+#[test]
+fn ps24_empty_arrays_zero_alloc_and_blit_append_boundaries() {
+    use tsuzuri::driver::{self, Target, TestOptions};
+    let source = r#"
+def make_init_zero :: unit -> [i64] = \() -> Array.init 0 (\i -> i)
+def make_empty_copy :: ref [i64] -> [i64] = \xs -> Array.copy xs
+def make_empty_append :: ref [i64] -> ref [i64] -> [i64] = \a b -> Array.append a b
+
+test "empty arrays allocate zero heap blocks" =
+    let s0 = Alloc.snapshot ()
+    let a: [i64] = []
+    let b: [i64] = Array.empty()
+    let c: [i64] = make_init_zero ()
+    let d: [i64] = make_empty_copy (ref a)
+    let e: [i64] = make_empty_append (ref a) (ref b)
+    let src = [1i64, 2, 3]
+    let f: [i64] = Array.filter (\x -> x > 100) (ref src)
+    let used = Alloc.since s0
+    assert (used.allocs == 0 && used.reallocs == 0 && used.frees == 0 && used.bytes == 0)
+    assert (a.length == 0 && b.length == 0 && c.length == 0 && d.length == 0 && e.length == 0 && f.length == 0)
+
+test "Array.blit and Array.fill and Array.append handle empty arrays safely" =
+    let mut dst: [i64] = Array.empty()
+    let empty: [i64] = []
+    Array.blit 0 0 0 (ref empty) (ref mut dst)
+    Array.fill 0 0 42 (ref mut dst)
+    let mut non_empty = new [10i64, 20, 30]
+    Array.blit 0 1 0 (ref empty) (ref mut non_empty)
+    let a1 = Array.append (ref empty) (ref non_empty)
+    let a2 = Array.append (ref non_empty) (ref empty)
+    let a3 = Array.concat [empty, empty]
+    assert (non_empty[0] == 10 && non_empty[1] == 20 && non_empty[2] == 30)
+    assert (a1.length == 3 && a2.length == 3 && a3.length == 0)
+    assert (a1[0] == 10 && a2[2] == 30)
+"#;
+    let module = analyze(source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = driver::run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
     }
 }

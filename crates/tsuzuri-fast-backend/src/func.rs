@@ -74,7 +74,7 @@ pub(crate) enum CastOp {
     BitCast,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum IPred {
     Eq,
     Ne,
@@ -86,6 +86,38 @@ pub(crate) enum IPred {
     Sge,
     Slt,
     Sle,
+}
+
+impl IPred {
+    pub(crate) fn invert(self) -> Self {
+        match self {
+            Self::Eq => Self::Ne,
+            Self::Ne => Self::Eq,
+            Self::Ugt => Self::Ule,
+            Self::Uge => Self::Ult,
+            Self::Ult => Self::Uge,
+            Self::Ule => Self::Ugt,
+            Self::Sgt => Self::Sle,
+            Self::Sge => Self::Slt,
+            Self::Slt => Self::Sge,
+            Self::Sle => Self::Sgt,
+        }
+    }
+
+    pub(crate) fn swap(self) -> Self {
+        match self {
+            Self::Eq => Self::Eq,
+            Self::Ne => Self::Ne,
+            Self::Ugt => Self::Ult,
+            Self::Uge => Self::Ule,
+            Self::Ult => Self::Ugt,
+            Self::Ule => Self::Uge,
+            Self::Sgt => Self::Slt,
+            Self::Sge => Self::Sle,
+            Self::Slt => Self::Sgt,
+            Self::Sle => Self::Sge,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -837,6 +869,77 @@ impl<'a> Func<'a> {
             Inst::Ret { val, .. } => op(val),
             Inst::CondBr { cond, .. } | Inst::Switch { cond, .. } => op(cond),
             // A phi reads its values on the edges that enter it.
+            Inst::Phi { .. }
+            | Inst::Alloca { .. }
+            | Inst::Fence
+            | Inst::Unreachable
+            | Inst::Br { .. } => {}
+        }
+    }
+
+    /// Rewrites every local operand in `self.insts[index]` (and auxiliary argument slices) through
+    /// `map`, returning whether any operand changed.
+    pub(crate) fn rewrite_inst_uses(&mut self, index: usize, mut map: impl FnMut(Op) -> Op) {
+        match &mut self.insts[index] {
+            Inst::Bin { a, b, .. }
+            | Inst::ICmp { a, b, .. }
+            | Inst::FCmp { a, b, .. }
+            | Inst::ShuffleVector { a, b, .. } => {
+                *a = map(*a);
+                *b = map(*b);
+            }
+            Inst::FNeg { a, .. } | Inst::Cast { a, .. } | Inst::Freeze { a, .. } => *a = map(*a),
+            Inst::Select { cond, a, b, .. } => {
+                *cond = map(*cond);
+                *a = map(*a);
+                *b = map(*b);
+            }
+            Inst::Load { ptr, .. } => *ptr = map(*ptr),
+            Inst::Store { val, ptr, .. } | Inst::AtomicRmw { val, ptr, .. } => {
+                *val = map(*val);
+                *ptr = map(*ptr);
+            }
+            Inst::Gep {
+                base, start, len, ..
+            } => {
+                *base = map(*base);
+                let (start, len) = (*start as usize, *len as usize);
+                for (_, idx) in &mut self.gep_idx[start..start + len] {
+                    *idx = map(*idx);
+                }
+            }
+            Inst::ExtractValue { agg, .. } => *agg = map(*agg),
+            Inst::InsertValue { agg, val, .. } => {
+                *agg = map(*agg);
+                *val = map(*val);
+            }
+            Inst::ExtractElement { vec, idx, .. } => {
+                *vec = map(*vec);
+                *idx = map(*idx);
+            }
+            Inst::InsertElement { vec, elem, idx, .. } => {
+                *vec = map(*vec);
+                *elem = map(*elem);
+                *idx = map(*idx);
+            }
+            Inst::Call {
+                callee, start, len, ..
+            } => {
+                if let Callee::Indirect(pointer) = callee {
+                    *pointer = map(*pointer);
+                }
+                let (start, len) = (*start as usize, *len as usize);
+                for argument in &mut self.call_args[start..start + len] {
+                    argument.op = map(argument.op);
+                }
+            }
+            Inst::CmpXchg { ptr, cmp, new, .. } => {
+                *ptr = map(*ptr);
+                *cmp = map(*cmp);
+                *new = map(*new);
+            }
+            Inst::Ret { val, .. } => *val = map(*val),
+            Inst::CondBr { cond, .. } | Inst::Switch { cond, .. } => *cond = map(*cond),
             Inst::Phi { .. }
             | Inst::Alloca { .. }
             | Inst::Fence
