@@ -105,7 +105,13 @@ pub(super) fn stays_in_slot(ty: &Type, module: &CheckedModule) -> bool {
     let aggregate = match ty {
         Type::Record(id, _) => module.records[*id].packed.is_none(),
         Type::Union(id, arguments) => {
-            !types.recursive(ty) && union_layout(*id, arguments, module).is_aggregate()
+            !types.recursive(ty)
+                && match union_layout(*id, arguments, module) {
+                    UnionLayout::Niche { payload, niche, .. } => {
+                        !niche.needs_widened_type() && stays_in_slot(&payload, module)
+                    }
+                    other => other.is_aggregate(),
+                }
         }
         Type::Tuple(_) | Type::FixedArray(..) => true,
         _ => false,
@@ -2050,7 +2056,7 @@ fn memory_effects(
     instructions: &[(Option<&str>, &str)],
     values: &BTreeMap<String, Origin>,
 ) -> String {
-    let (mut read, mut write) = (false, false);
+    let (mut read, mut write, mut indirect_read) = (false, false, false);
     for &(_, rhs) in instructions {
         if let Some((_, address, storing)) = access(rhs) {
             match values.get(address) {
@@ -2059,8 +2065,9 @@ fn memory_effects(
                     read |= !storing;
                     write |= storing;
                 }
-                // PS24 (FP-M04): read-only loads directly from a borrowed record/field/frozen
-                // argument pointer only read argument memory.
+                // PS24 (FP-M04): direct GEP offsets from a pointer argument read only argument
+                // memory; loads through indirect heap pointers extracted from a descriptor
+                // (`Origin::Buffer`) read general memory (`memory(read)`).
                 Some(
                     Origin::Record(_)
                     | Origin::Field(_, _)
@@ -2072,9 +2079,20 @@ fn memory_effects(
                 ) if !storing => {
                     read = true;
                 }
+                Some(Origin::Buffer(_)) if !storing => {
+                    indirect_read = true;
+                }
                 _ => return String::new(),
             }
         }
+    }
+    if indirect_read {
+        return if write {
+            " memory(readwrite) nosync nofree willreturn"
+        } else {
+            " memory(read) nosync nofree willreturn"
+        }
+        .into();
     }
     match (read, write) {
         (false, false) => " memory(none) nosync nofree willreturn",

@@ -11046,6 +11046,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 j += 1;
                 continue;
             }
+            let mut target_has_seq = matches!(
+                &bindings[j].1.kind,
+                TypedExprKind::Block { bindings: inner_bs, .. }
+                    if inner_bs.iter().any(|(_, e)| seq_state_call_kind(e, self.module).is_some())
+            );
             let mut sunk_any = false;
             let mut k = j;
             while k > 0 {
@@ -11054,10 +11059,23 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 if cand_local.mutable {
                     continue;
                 }
-                let is_sinkable = seq_state_call_kind(cand_init, self.module).is_some()
-                    || is_pure_seq_setup_expr(cand_init, state);
+                let is_seq_producer = seq_state_call_kind(cand_init, self.module).is_some();
+                let is_sinkable =
+                    is_seq_producer || (target_has_seq && is_pure_seq_setup_expr(cand_init, state));
                 if !is_sinkable {
                     continue;
+                }
+                let types = self.module.types();
+                if cand_local.ty.needs_drop(&types) {
+                    if bindings[j].0.ty.carries_loans(&types) {
+                        continue;
+                    }
+                    if cand_local.ty.drops_some(&types, |p| {
+                        p.has_user_drop(&types) || matches!(p, Type::Shared(..))
+                    }) && (j + 1 < bindings.len() || !matches!(result.kind, TypedExprKind::Unit))
+                    {
+                        continue;
+                    }
                 }
                 let cand_id = cand_local.id;
                 let used_in_target = expr_mentions_local(&bindings[j].1, cand_id);
@@ -11076,7 +11094,6 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 // Every intervening binding between `k` and `j` must be pure and drop-free so
                 // moving `k` past it cannot reorder effects or drops.
-                let types = self.module.types();
                 let intervening_safe = bindings[k + 1..j].iter().all(|(l, e)| {
                     !l.ty.drop_runs_code(&types) && self.is_pure_binding_init(e, state)
                 });
@@ -11092,6 +11109,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     unreachable!();
                 };
                 inner_bs.insert(0, item);
+                if is_seq_producer {
+                    target_has_seq = true;
+                }
                 state.changed = true;
                 sunk_any = true;
             }
@@ -13051,7 +13071,7 @@ def flat_map_fold :: ref [i64] -> i64 = \xs ->
             ));
         }
 
-        // FP-G11 safety: side-effecting and trapping map prefixes MUST keep their skip loops!
+        // FP-G11 safety: side-effecting and trapping map prefixes MUST keep their skip loops.
         let impure = find_fn("skip_impure_map");
         if !has_kind(&impure.body, &|k| {
             matches!(

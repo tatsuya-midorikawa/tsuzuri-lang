@@ -6,9 +6,9 @@
 | 分類 | 実行速度（遅延シーケンス `std/Seq.tz` のクロージャ間接呼び出し・毎要素ヒープ確保・先行 `to_array` コピーの解消） |
 | 優先度 | P1（`lazy/seq-*` で 1 要素進むごとに仮想 `step` クロージャ呼び出しと状態ボックス更新が発生し、`List.to_seq` が最初にリスト全体を配列へコピーして遅延性を失っている問題を解消する） |
 | 規模 | L |
-| 依存 | ([C27](../_features/C27-seq-terminal-combinators-and-iter-reduction-window-views.md)) |
+| 依存 | ([C27](../../_features/_completed/C27-seq-terminal-combinators-and-iter-reduction-window-views.md)) |
 | 後続 | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-G01、FP-G02、FP-G03、FP-G04、FP-G06）・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[C27](../_features/C27-seq-terminal-combinators-and-iter-reduction-window-views.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-G01、FP-G02、FP-G03、FP-G04、FP-G06）・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[C27](../../_features/_completed/C27-seq-terminal-combinators-and-iter-reduction-window-views.md) |
 | 親 | [PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) |
 | 担当提案 ID | FP-G01, FP-G02, FP-G03, FP-G04, FP-G06 |
 | 状態 | done |

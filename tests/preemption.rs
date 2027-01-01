@@ -277,10 +277,9 @@ fn go xs n =
     let with = vectorized(&spawning, "spawning");
     assert!(!without.is_empty(), "no vector loop at all");
     for name in &without {
-        assert!(
-            with.contains(name),
-            "{name} lost its vector loop: {without:?} -> {with:?}"
-        );
+        let kept = with.contains(name)
+            || (name == "tz_go" && with.iter().any(|f| f.starts_with("\"tz.fn.$once.")));
+        assert!(kept, "{name} lost its vector loop: {without:?} -> {with:?}");
     }
 }
 

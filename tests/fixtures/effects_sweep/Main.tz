@@ -831,6 +831,47 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let _bw_fin = BufIo.into_winner bw1
     let (ar0, ar_h0) = Arena.insert_owned 10i64 (Arena.empty())
     let _ar1 = Arena.update_owned ar_h0 (\x -> x + 1) ar0
+    // PW38/PW39: collection, computation expression, Iter, and Seq additions
+    let pw_arr = [1, 2, 3]
+    let pw_lst = [|1, 2, 3|]
+    let _pw_afm = (Array.fold_map (\x -> Monoids.Sum { value: x }) (ref pw_arr), Array.fold_mapr (\x -> Monoids.Sum { value: deref x }) (ref pw_arr))
+    let _pw_lfm = (List.count (\x -> x > 1) (ref pw_lst), List.countr (\x -> deref x > 1) (ref pw_lst), List.fold_map (\x -> Monoids.Sum { value: x }) (ref pw_lst), List.fold_mapr (\x -> Monoids.Sum { value: deref x }) (ref pw_lst))
+    let mut pw_hm: HashMap<i64, i64> = HashMap.of_array [(1, 10), (2, 20)]
+    HashMap.change_mut 1 (\prev -> match prev with | Maybe.Some v -> Maybe.Some (v + 1) | Maybe.None -> Maybe.Some 1) (ref mut pw_hm)
+    let pw_hm2 = HashMap.change 2 (\prev -> match prev with | Maybe.Some v -> Maybe.Some (v + 2) | Maybe.None -> Maybe.None) pw_hm
+    let _pw_hm_tf: Result<i64, i64> = HashMap.try_fold (\acc _k v -> Result.Ok (acc + deref v)) 0 (ref pw_hm2)
+    let pw_hs: HashSet<i64> = HashSet.of_array [1, 2]
+    let _pw_hs_tf: Result<i64, i64> = HashSet.try_fold (\acc k -> Result.Ok (acc + deref k)) 0 (ref pw_hs)
+    let pw_m1: Map<i64, i64> = Map.of_array [(1, 10), (2, 20)]
+    let pw_m2: Map<i64, i64> = Map.of_array [(2, 25), (3, 30)]
+    let pw_mk = 1
+    let _pw_m_q = (Map.get_ref (ref pw_mk) (ref pw_m1), Map.try_at_ref (ref pw_mk) (ref pw_m1), Map.exists (\_k v -> deref v > 5) (ref pw_m1), Map.forall (\_k v -> deref v > 0) (ref pw_m1), Map.count (\_k v -> deref v > 5) (ref pw_m1))
+    let _pw_m_tf: Result<i64, i64> = Map.try_fold (\acc _k v -> Result.Ok (acc + deref v)) 0 (ref pw_m1)
+    let pw_mu = Map.union pw_m1 pw_m2
+    let pw_mm = Map.map (\_k v -> v + 1) pw_mu
+    let _pw_mf = Map.filter (\_k v -> deref v > 10) pw_mm
+    let pw_s: Set<i64> = Set.of_array [1, 2, 3]
+    let _pw_s_q = (Set.exists (\k -> deref k > 1) (ref pw_s), Set.forall (\k -> deref k > 0) (ref pw_s), Set.count (\k -> deref k > 1) (ref pw_s))
+    let _pw_s_tf: Result<i64, i64> = Set.try_fold (\acc k -> Result.Ok (acc + deref k)) 0 (ref pw_s)
+    let pw_v = Vec.of_array [1, 2, 3]
+    let _pw_vf = (Vec.fold (\acc x -> acc + x) 0 (ref pw_v), Vec.foldr (\acc x -> acc + deref x) 0 (ref pw_v))
+    let _pw_vi = Iter.count (Vec.into_iter pw_v)
+    let _pw_it1 = (Iter.count (Iter.chunks 2 (ref pw_arr)), Iter.count (Iter.windows 2 (ref pw_arr)), Iter.count (Iter.take_while (\x -> deref x < 3) (Iter.range 0 5)), Iter.count (Iter.skip_while (\x -> deref x < 2) (Iter.range 0 5)))
+    let _pw_it2 = (Iter.count (Iter.flat_map (\x -> Iter.range 0 x) (Iter.range 1 3)), Iter.count (Iter.scan (\acc x -> acc + x) 0 (Iter.range 1 4)))
+    let _pw_it3 = (Iter.sum (Iter.range 1 4), Iter.min (Iter.range 1 4), Iter.max (Iter.range 1 4), Iter.reduce (\a b -> a + b) (Iter.range 1 4))
+    let pw_guard: fn(unit) -> bool = \() -> false
+    let pw_m_for_body: fn(i64) -> Maybe<unit> = \_x -> Maybe.Some ()
+    let pw_m_wh_body: fn(unit) -> Maybe<unit> = \() -> Maybe.Some ()
+    let pw_r_for_body: fn(i64) -> Result<unit, i64> = \_x -> Result.Ok ()
+    let pw_r_wh_body: fn(unit) -> Result<unit, i64> = \() -> Result.Ok ()
+    let _pw_m_ce = (Maybe.For [1, 2] pw_m_for_body, Maybe.While pw_guard pw_m_wh_body)
+    let pw_r_del: fn(unit) -> Result<i64, i64> = Result.Delay (\() -> Result.Ok 1)
+    let pw_r_for: Result<unit, i64> = Result.For [1, 2] pw_r_for_body
+    let pw_r_wh: Result<unit, i64> = Result.While pw_guard pw_r_wh_body
+    let _pw_r_ce = (pw_r_del (), pw_r_for, pw_r_wh)
+    let _pw_seq1 = Seq.fold (\acc x -> acc + x) 0 (Seq.take 2 (Seq.of_iter (Iter.range 1 5)))
+    Seq.each (\_x -> ()) (Seq.of_iter (Iter.range 1 3))
+    let _pw_seq2 = (Seq.any (\x -> deref x == 2) (Seq.of_iter (Iter.range 1 4)), Seq.find (\x -> deref x == 2) (Seq.of_iter (Iter.range 1 4)))
     _ba2 + _sw_len
 
 test "generators" =

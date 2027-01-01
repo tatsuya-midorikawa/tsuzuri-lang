@@ -710,7 +710,9 @@ impl FunctionEmitter<'_, '_> {
         element: &Type,
     ) -> Option<ArrayConstructorKind> {
         let function = self.module.functions.get(id)?;
-        if function.origin.inline == Some(crate::syntax::InlineHint::Never) {
+        if function.capture_count != 0
+            || function.origin.inline == Some(crate::syntax::InlineHint::Never)
+        {
             return None;
         }
         let TypedExprKind::NewArray(length, initializer) =
@@ -1371,43 +1373,41 @@ impl FunctionEmitter<'_, '_> {
             }
         };
 
-        let is_empty = self.value(format!("icmp eq i64 {len}, 0"));
-        let empty_from = self.block.clone();
-        let nonempty_blk = self.label();
-        let heap_blk = self.label();
-        let init_blk = self.label();
-        let done_blk = self.label();
-        self.branch(&is_empty, &done_blk, &nonempty_blk);
+        let delegates_to_wrapper = match &prepared {
+            PreparedDynamic::ZeroCreate { .. } | PreparedDynamic::Fill { .. } => true,
+            PreparedDynamic::Init {
+                initializer,
+                direct,
+                dynamic,
+            } => {
+                if direct.is_none() {
+                    dynamic
+                        .as_ref()
+                        .is_some_and(|(_, frames)| frames.is_empty())
+                } else {
+                    let mut inner = Self::unwrap_trivial_block(initializer);
+                    while let TypedExprKind::Cast(casted) = &inner.kind {
+                        inner = Self::unwrap_trivial_block(casted);
+                    }
+                    matches!(&inner.kind, TypedExprKind::Function(FunctionRef::User(_)))
+                        || matches!(&inner.kind, TypedExprKind::Closure(_, caps) if caps.is_empty())
+                }
+            }
+        };
 
-        self.begin(&nonempty_blk);
-        // Unsigned comparison routes both `len > max_elems` and negative `len < 0` to `heap_blk`,
-        // where `allocate_array` enforces `AllocationSize` and `WasmHeapFits` traps.
-        let fits_stack = self.value(format!("icmp ule i64 {len}, {max_elems}"));
-        let stack_from = self.block.clone();
-        self.branch(&fits_stack, &init_blk, &heap_blk);
-
-        self.begin(&heap_blk);
-        let (_, heap_data) = self.allocate_array(element, &len);
-        let heap_from = self.block.clone();
-        self.jump(&init_blk);
-
-        self.begin(&init_blk);
-        let data = self.value(format!(
-            "phi ptr [ {buffer}, %{stack_from} ], [ {heap_data}, %{heap_from} ]"
-        ));
-        match &prepared {
+        let emit_init_body = |emitter: &mut Self, data: &str| match &prepared {
             PreparedDynamic::ZeroCreate {
                 lambda_id,
                 use_memset,
             } => {
                 if *use_memset {
-                    let byte_len = self.value(format!(
+                    let byte_len = emitter.value(format!(
                         "mul i64 {len}, ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)"
                     ));
-                    self.memset_bytes(&data, "0", &byte_len);
+                    emitter.memset_bytes(data, "0", &byte_len);
                 } else {
-                    let symbol = format!("@tz.fn.{}", self.globals.function_name(*lambda_id));
-                    self.array_loop(&len, |emitter, index| {
+                    let symbol = format!("@tz.fn.{}", emitter.globals.function_name(*lambda_id));
+                    emitter.array_loop(&len, |emitter, index| {
                         let value = emitter.emit_fastcc_call(
                             *lambda_id,
                             0,
@@ -1415,20 +1415,20 @@ impl FunctionEmitter<'_, '_> {
                             &[format!("i64 {index}")],
                             None,
                         );
-                        let pointer = emitter.element_pointer(element, &data, index);
+                        let pointer = emitter.element_pointer(element, data, index);
                         emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
                     });
                 }
             }
             PreparedDynamic::Fill { evaluated } => {
-                if element.needs_drop(&self.module.types()) {
-                    self.array_loop(&len, |emitter, index| {
+                if element.needs_drop(&emitter.module.types()) {
+                    emitter.array_loop(&len, |emitter, index| {
                         let cloned = emitter.clone_value(element, evaluated);
-                        let pointer = emitter.element_pointer(element, &data, index);
+                        let pointer = emitter.element_pointer(element, data, index);
                         emitter.instruction(format!("store {ty} {cloned}, ptr {pointer}"));
                     });
                 } else {
-                    self.fill_slots(element, &data, evaluated, &len);
+                    emitter.fill_slots(element, data, evaluated, &len);
                 }
             }
             PreparedDynamic::Init {
@@ -1436,7 +1436,7 @@ impl FunctionEmitter<'_, '_> {
                 direct,
                 dynamic,
             } => {
-                self.array_loop(&len, |emitter, index| {
+                emitter.array_loop(&len, |emitter, index| {
                     let value = if let Some(call) = direct {
                         emitter.emit_borrowed_call(call, &[index.to_owned()])
                     } else {
@@ -1445,43 +1445,175 @@ impl FunctionEmitter<'_, '_> {
                             .apply_value(callee, &initializer.ty, Some((&Type::I64, index)), true)
                             .0
                     };
-                    let pointer = emitter.element_pointer(element, &data, index);
+                    let pointer = emitter.element_pointer(element, data, index);
                     emitter.instruction(format!("store {ty} {value}, ptr {pointer}"));
                 });
             }
-        }
-        let nonempty_arr = self.value(format!(
-            "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
-        ));
-        let nonempty_arr = self.value(format!(
-            "insertvalue %tz.array {nonempty_arr}, i64 {len}, 1"
-        ));
-        let init_from = self.block.clone();
-        self.jump(&done_blk);
+        };
 
-        self.begin(&done_blk);
-        let array = self.value(format!(
-            "phi %tz.array [ zeroinitializer, %{empty_from} ], [ {nonempty_arr}, %{init_from} ]"
-        ));
-        match prepared {
-            PreparedDynamic::ZeroCreate { .. } => {}
-            PreparedDynamic::Fill { evaluated } => {
-                if element.needs_drop(&self.module.types()) {
-                    self.drop_value(element, &evaluated);
+        let is_empty = self.value(format!("icmp eq i64 {len}, 0"));
+        let nonempty_blk = self.label();
+        let heap_blk = self.label();
+        let init_blk = self.label();
+        let done_blk = self.label();
+
+        let array = if delegates_to_wrapper {
+            let empty_blk = self.label();
+            self.branch(&is_empty, &empty_blk, &nonempty_blk);
+
+            self.begin(&empty_blk);
+            match &prepared {
+                PreparedDynamic::ZeroCreate { .. } => {}
+                PreparedDynamic::Fill { evaluated } => {
+                    if element.needs_drop(&self.module.types()) {
+                        self.drop_value(element, evaluated);
+                    }
+                }
+                PreparedDynamic::Init {
+                    initializer,
+                    direct,
+                    dynamic,
+                } => {
+                    if direct.is_none()
+                        && let Some((callee, frames)) = dynamic
+                    {
+                        self.drop_framed(&initializer.ty, callee, frames);
+                    }
                 }
             }
-            PreparedDynamic::Init {
-                initializer,
-                direct,
-                dynamic,
-            } => {
-                if let Some(call) = &direct {
-                    self.finish_borrowed_call(call);
-                } else if let Some((callee, frames)) = &dynamic {
-                    self.drop_framed(&initializer.ty, callee, frames);
+            let empty_from = self.block.clone();
+            self.jump(&done_blk);
+
+            self.begin(&nonempty_blk);
+            // Unsigned comparison routes both `len > max_elems` and negative `len < 0` to `heap_blk`,
+            // where the original constructor wrapper enforces `AllocationSize` and `WasmHeapFits` traps.
+            let fits_stack = self.value(format!("icmp ule i64 {len}, {max_elems}"));
+            self.branch(&fits_stack, &init_blk, &heap_blk);
+
+            self.begin(&init_blk);
+            emit_init_body(self, &buffer);
+            match &prepared {
+                PreparedDynamic::ZeroCreate { .. } => {}
+                PreparedDynamic::Fill { evaluated } => {
+                    if element.needs_drop(&self.module.types()) {
+                        self.drop_value(element, evaluated);
+                    }
+                }
+                PreparedDynamic::Init {
+                    initializer,
+                    direct,
+                    dynamic,
+                } => {
+                    if direct.is_none()
+                        && let Some((callee, frames)) = dynamic
+                    {
+                        self.drop_framed(&initializer.ty, callee, frames);
+                    }
                 }
             }
-        }
+            let stack_arr = self.value(format!(
+                "insertvalue %tz.array zeroinitializer, ptr {buffer}, 0"
+            ));
+            let stack_arr = self.value(format!("insertvalue %tz.array {stack_arr}, i64 {len}, 1"));
+            let init_from = self.block.clone();
+            self.jump(&done_blk);
+
+            self.begin(&heap_blk);
+            let wrapper_sym = format!("@tz.fn.{}", self.globals.function_name(wrapper_id));
+            let heap_arr = match &prepared {
+                PreparedDynamic::ZeroCreate { .. } => {
+                    let passed = self.pass_values(wrapper_id, 0, [&len]);
+                    self.emit_fastcc_call(wrapper_id, 0, &wrapper_sym, &passed, None)
+                }
+                PreparedDynamic::Fill { evaluated } => {
+                    let passed = self.pass_values(wrapper_id, 0, [&len, evaluated]);
+                    self.emit_fastcc_call(wrapper_id, 0, &wrapper_sym, &passed, None)
+                }
+                PreparedDynamic::Init {
+                    initializer,
+                    direct,
+                    dynamic,
+                } => {
+                    if direct.is_some() {
+                        let fn_val = self.expression(initializer);
+                        let passed = self.pass_values(wrapper_id, 0, [&len, &fn_val]);
+                        self.emit_fastcc_call(wrapper_id, 0, &wrapper_sym, &passed, None)
+                    } else {
+                        let (callee, _) = dynamic.as_ref().unwrap();
+                        let passed = self.pass_values(wrapper_id, 0, [&len, callee]);
+                        self.emit_fastcc_call(wrapper_id, 0, &wrapper_sym, &passed, None)
+                    }
+                }
+            };
+            let heap_from = self.block.clone();
+            self.jump(&done_blk);
+
+            self.begin(&done_blk);
+            let array = self.value(format!(
+                "phi %tz.array [ zeroinitializer, %{empty_from} ], [ {stack_arr}, %{init_from} ], [ {heap_arr}, %{heap_from} ]"
+            ));
+            if let PreparedDynamic::Init {
+                direct: Some(call), ..
+            } = &prepared
+            {
+                self.finish_borrowed_call(call);
+            }
+            array
+        } else {
+            let empty_from = self.block.clone();
+            self.branch(&is_empty, &done_blk, &nonempty_blk);
+
+            self.begin(&nonempty_blk);
+            // Unsigned comparison routes both `len > max_elems` and negative `len < 0` to `heap_blk`,
+            // where `allocate_array` enforces `AllocationSize` and `WasmHeapFits` traps.
+            let fits_stack = self.value(format!("icmp ule i64 {len}, {max_elems}"));
+            let stack_from = self.block.clone();
+            self.branch(&fits_stack, &init_blk, &heap_blk);
+
+            self.begin(&heap_blk);
+            let (_, heap_data) = self.allocate_array(element, &len);
+            let heap_from = self.block.clone();
+            self.jump(&init_blk);
+
+            self.begin(&init_blk);
+            let data = self.value(format!(
+                "phi ptr [ {buffer}, %{stack_from} ], [ {heap_data}, %{heap_from} ]"
+            ));
+            emit_init_body(self, &data);
+            let nonempty_arr = self.value(format!(
+                "insertvalue %tz.array zeroinitializer, ptr {data}, 0"
+            ));
+            let nonempty_arr = self.value(format!(
+                "insertvalue %tz.array {nonempty_arr}, i64 {len}, 1"
+            ));
+            let init_from = self.block.clone();
+            self.jump(&done_blk);
+
+            self.begin(&done_blk);
+            let array = self.value(format!(
+                "phi %tz.array [ zeroinitializer, %{empty_from} ], [ {nonempty_arr}, %{init_from} ]"
+            ));
+            match &prepared {
+                PreparedDynamic::ZeroCreate { .. } => {}
+                PreparedDynamic::Fill { evaluated } => {
+                    if element.needs_drop(&self.module.types()) {
+                        self.drop_value(element, evaluated);
+                    }
+                }
+                PreparedDynamic::Init {
+                    initializer,
+                    direct,
+                    dynamic,
+                } => {
+                    if let Some(call) = direct {
+                        self.finish_borrowed_call(call);
+                    } else if let Some((callee, frames)) = dynamic {
+                        self.drop_framed(&initializer.ty, callee, frames);
+                    }
+                }
+            }
+            array
+        };
         self.cover_call(wrapper_id);
         Some((array, vec![Frame::DynamicArray { buffer }]))
     }

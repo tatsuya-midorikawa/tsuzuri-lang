@@ -276,6 +276,7 @@ section("-O1 and above keep one definition of equal generated functions, and eve
     "record Meters { value: i64 }",
     "record Seconds { value: i64 }",
     "",
+    "@inline(never)",
     "def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x",
     "",
     "export def run :: i64 -> i64 = \\seed ->",
@@ -460,7 +461,8 @@ section("non-concurrent native executables elide blocking-call hooks and writabl
         '@link("c")',
         'extern "abs" def c_abs :: i32 -> i32',
         "export def echo :: string -> i64 = \\s -> s.length",
-        'IO.puts (str (c_abs (-42i32)))',
+        'let s = String.repeat (c_abs (-42i32) as i64) "a"',
+        "IO.puts (str s.length)",
         "",
       ].join("\n"),
     );
@@ -494,8 +496,8 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
   writeFileSync(
     join(full, "Main.tz"),
     [
-      "def rec fib :: i64 -> i64 = \\n ->",
-      "    if n <= 1 then n else fib (n - 1) + fib (n - 2)",
+      "def rec fib :: i64 -> i64 -> i64 = \\n acc ->",
+      "    if n <= 1 then acc + n else fib (n - 1) (fib (n - 2) acc)",
       "",
       "def main :: unit -> i32 = \\() ->",
       '    let wrote = File.writes "pm22.txt" "hello"',
@@ -509,7 +511,7 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
       "        | Result.Error _ -> 0i32u",
       '    let _ = File.rm "pm22.txt"',
       "    let ok = match (wrote, closed) with | (Result.Ok _, Result.Ok _) -> 1 | _ -> 0",
-      '    IO.puts $"{ok}:{fib 10}:{sum}"',
+      '    IO.puts $"{ok}:{fib 10 0}:{sum}"',
       "    0",
       "",
     ].join("\n"),

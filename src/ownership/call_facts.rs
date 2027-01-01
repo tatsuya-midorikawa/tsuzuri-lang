@@ -1509,6 +1509,7 @@ fn joint_facts_inner(
     // before the piped one). A closed callee needs no facts until a check revokes its result.
     let mut callers: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
     let mut callees: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    let mut seq_state_steps: BTreeSet<usize> = BTreeSet::new();
     for (caller, function) in module.functions.iter().enumerate() {
         let mut pending = vec![&function.body];
         while let Some(expression) = pending.pop() {
@@ -1537,6 +1538,20 @@ fn joint_facts_inner(
             {
                 callers.entry(id).or_default().insert(caller);
                 callees.entry(caller).or_default().insert(id);
+            }
+            if let E::Call(callee, arguments) = &expression.kind
+                && !arguments.is_empty()
+                && builtin_called(module, callee) == Some(crate::check::Builtin::SeqStateMut)
+                && expression.ty.carries_loans(&types)
+                && let E::Closure(id, _) | E::Function(crate::check::FunctionRef::User(id)) =
+                    &arguments[0].peel_callable_cast().kind
+                && retention_eligible(module, *id)
+            {
+                callers.entry(*id).or_default().insert(caller);
+                callees.entry(caller).or_default().insert(*id);
+                if module.functions[*id].capture_count == 0 {
+                    seq_state_steps.insert(*id);
+                }
             }
             expression
                 .try_for_each_child(&mut |child| {
@@ -1789,6 +1804,7 @@ fn joint_facts_inner(
     } else {
         let mut sites = flag_sites(module);
         sites.extend(module.user_drops.values().copied());
+        sites.retain(|&id| storing[id]);
         sites
     };
     let mut pending: Vec<usize> = first.iter().copied().collect();
@@ -1869,6 +1885,7 @@ fn joint_facts_inner(
                 infer,
                 &facts,
                 retention.contains(&id),
+                seq_state_steps.contains(&id),
                 contents_targets.contains(&id),
                 storing[id],
                 facts.closed[id] && revocable(id),
@@ -1943,7 +1960,32 @@ fn joint_facts_inner(
         if exhausted {
             // The checks that were made saw the flags of their time: when those were not the
             // highest, every function that may store stores anything.
-            if !(facts.sinks && facts.owned_sinks && facts.reference_sinks && facts.escapes) {
+            let found = sink_flags(module, &facts.stores);
+            let has_escape =
+                !found.escaping.is_empty() || (!found.wrapped.is_empty() && found.takes_owned);
+            let (self_types, self_paths, self_any) = self_borrow_types(module, &facts.stores);
+            let self_settled = (!self_any || facts.self_borrow_any)
+                && self_types.iter().all(|(ty, ordered)| {
+                    facts
+                        .self_borrow_types
+                        .get(ty)
+                        .is_some_and(|known| !*known || *ordered)
+                })
+                && self_paths.iter().all(|(ty, paths)| {
+                    facts.self_borrow_paths.get(ty).is_some_and(|known| {
+                        paths.iter().all(|p| {
+                            known
+                                .iter()
+                                .any(|k| p.len() >= k.len() && p[..k.len()] == k[..])
+                        })
+                    })
+                });
+            let flags_settled = (facts.sinks || !(found.sinks || found.owned))
+                && (facts.owned_sinks || !found.owned)
+                && (facts.reference_sinks || !found.references)
+                && (facts.escapes || !has_escape)
+                && self_settled;
+            if !flags_settled {
                 for id in 0..count {
                     if candidates.may_store[id] {
                         facts.stores[id] = StoreFacts::top();
@@ -1957,7 +1999,7 @@ fn joint_facts_inner(
                 facts.sinks = true;
                 facts.owned_sinks = true;
                 facts.reference_sinks = true;
-                facts.escapes = true;
+                facts.escapes |= has_escape;
                 facts.self_borrow_any = true;
             }
             if facts.owners.is_empty() {
@@ -3612,6 +3654,7 @@ pub(in crate::ownership) fn check_facts(
     infer: bool,
     facts: &CallFacts,
     retention: bool,
+    seq_state_step: bool,
     contents: bool,
     stores: bool,
     revocable: bool,
@@ -3619,7 +3662,20 @@ pub(in crate::ownership) fn check_facts(
 ) -> FactsOutcome {
     let function = &module.functions[id];
     let types = module.types();
-    let retention = retention && !facts.lending.no_facts(id);
+    let no_facts = if seq_state_step {
+        let mut cache = BTreeMap::new();
+        let own = opaque_calls(&function.body, module, &mut cache);
+        own.direct
+            || own.environment
+            || own
+                .callees
+                .iter()
+                .chain(&closure_targets(&function.body))
+                .any(|&child| facts.lending.no_facts(child))
+    } else {
+        facts.lending.no_facts(id)
+    };
+    let retention = retention && !no_facts;
     let shared_contents = contents && !facts.lending.no_reads(id);
     let mut_contents = contents
         && function.parameters.iter().any(|parameter| {
@@ -3772,11 +3828,25 @@ pub(in crate::ownership) fn check_facts(
         } else {
             (None, None)
         };
-        let contents_returns = if contents
-            && result.loans.iter().all(|loan| {
-                let root = checker.loans[*loan].place.root;
-                roots.contains_key(&root) || is_static_root(root)
-            }) {
+        let loans_from_roots_or_static = |loan_set: &BTreeSet<usize>| -> bool {
+            let mut pending: Vec<usize> = loan_set.iter().copied().collect();
+            let mut seen = BTreeSet::new();
+            while let Some(loan_id) = pending.pop() {
+                if !seen.insert(loan_id) {
+                    continue;
+                }
+                let loan = &checker.loans[loan_id];
+                if loan.parents.is_empty()
+                    && !roots.contains_key(&loan.place.root)
+                    && !is_static_root(loan.place.root)
+                {
+                    return false;
+                }
+                pending.extend(&loan.parents);
+            }
+            true
+        };
+        let contents_returns = if contents && loans_from_roots_or_static(&result.loans) {
             let types = module.types();
             let dropped = checker.dropped.as_ref();
             let mut flags = vec![false; function.parameters.len()];
@@ -3827,8 +3897,9 @@ pub(in crate::ownership) fn check_facts(
                             .slots
                             .get(&(param_root, 0))
                             .is_some_and(|slot| slot.target.contains(&loan_id));
-                        let valid_place = loan.place.fields.is_empty() && !loan.share;
-                        if !(carries && valid_place && (is_through || is_dropped)) {
+                        let valid_contents = !loan.share
+                            && (is_through || (loan.place.fields.is_empty() && is_dropped));
+                        if !(carries && valid_contents) {
                             all_contents = false;
                             break;
                         }
@@ -3863,10 +3934,7 @@ pub(in crate::ownership) fn check_facts(
                 BTreeSet::new(),
             );
         }
-        if result.loans.iter().any(|loan| {
-            let root = checker.loans[*loan].place.root;
-            !roots.contains_key(&root) && !is_static_root(root)
-        }) {
+        if !loans_from_roots_or_static(&result.loans) {
             return (
                 Ok(FactsOutcome {
                     retained: None,

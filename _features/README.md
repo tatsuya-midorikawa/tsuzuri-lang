@@ -240,9 +240,9 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | C24 | [`Arena` のインプレース更新・スロット先行予約循環構築・プレース添字と多成分排他借用添字](_completed/C24-arena-inplace-cyclic-and-place-indexing.md) | P1 | L | C10, NC18, NC20 | done（2026-12-10。正準 `Arena.insert`・`remove`・`update` の `ref mut` インプレース化と `*_owned` 併設、`at_mut`・`get_mut`・`reserve`・`put`、単一ハンドルプレース添字 `g[h]` および 1〜4 要素ハンドル組の `Index`・`IndexBorrowMut` を実装） |
 | C25 | [排他スライス上の非 `Copy` 要素置換（`Array.replace_in`・`Array.try_replace_in`）の追加](_completed/C25-array-slice-in-place-element-replace.md) | P1 | S | PM33, PM34 | done（2026-12-29、Wave 30） |
 | C26 | [平坦 `@c_layout` レコードに対するバイトスライスおよび `BumpArena` からのゼロコピー型付きビュー投影](_completed/C26-safe-zero-copy-pod-slice-views.md) | P2 | L | C25 | done（2026-12-29、Wave 30） |
-| C27 | [`Seq` の終端集計・`take` API（`fold`・`each`・`take`・`any`・`find`）および `Iter` の遅延アダプタ・数値 SIMD 集計・スライスウィンドウビュー API の追加](C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | P2 | M | – | todo |
-| C28 | [`Map`・`HashMap` の単一検索更新 `change`、借用スライス検索、一括構築 `of_array`/`of_list`、および連想コレクションの短絡走査 `try_fold` の追加](C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | P2 | M | – | todo |
-| C29 | [`Vec` の所有消費イテレータ・`fold`、`Array.fold_map`、および `List`/`Map`/`Set` のゼロ確保条件集計 `count` の追加](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | P2 | M | – | todo |
+| C27 | [`Seq` の終端集計・`take` API（`fold`・`each`・`take`・`any`・`find`）および `Iter` の遅延アダプタ・数値 SIMD 集計・スライスウィンドウビュー API の追加](_completed/C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | P2 | M | – | done（2027-01-01、PW38） |
+| C28 | [`Map`・`HashMap` の単一検索更新 `change`、借用スライス検索、一括構築 `of_array`/`of_list`、および連想コレクションの短絡走査 `try_fold` の追加](_completed/C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | P2 | M | – | done（2027-01-01、PW38） |
+| C29 | [`Vec` の所有消費イテレータ・`fold`、`Array.fold_map`、および `List`/`Map`/`Set` のゼロ確保条件集計 `count` の追加](_completed/C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | P2 | M | – | done（2027-01-01、PW38） |
 
 ### D. 文字列・数値・組み込み関数
 
@@ -2731,7 +2731,7 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 
 ## 追加チケット（2026-12-30。関数型スタイル性能改善計画に基づく正当性修正・診断レポート・標準ライブラリ遅延／連想 API 拡充：Wave 33・34・38 / GE17〜GE20・C27〜C29）
 
-[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（第 2 版）の 238 提案のうち、コード生成の正当性修正（`GE17`）、エフェクト検査の一貫性修正（`GE18`）、開発者向け融合／予算レポートと 2 乗累積警告（`GE19`・`GE20`）、および標準ライブラリ公開 API の拡充（`C27`〜`C29`）の **7 件**を機能チケットとして起票し、`_perfs/` 側の性能改善チケット 36 件とともに Wave 33（[PW33](../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)）・Wave 34（[PW34](../_perfs/_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)）・Wave 38（[PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md)）へ組み込みました。
+[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（第 2 版）の 238 提案のうち、コード生成の正当性修正（`GE17`）、エフェクト検査の一貫性修正（`GE18`）、開発者向け融合／予算レポートと 2 乗累積警告（`GE19`・`GE20`）、および標準ライブラリ公開 API の拡充（`C27`〜`C29`）の **7 件**を機能チケットとして起票し、`_perfs/` 側の性能改善チケット 36 件とともに Wave 33（[PW33](../_perfs/_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)）・Wave 34（[PW34](../_perfs/_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)）・Wave 38（[PW38](../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md)）へ組み込みました。
 
 | チケット | 分類 | 要旨 | 承認 |
 | --- | --- | --- | --- |
@@ -2739,9 +2739,9 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 | [GE18](_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md) | 不具合（エフェクト検査） | パイプライン適用 `x \|> f a` と直接呼び出し `f a x` の `@no_alloc` エフェクト判定不一致を解消する | 不要 |
 | [GE19](_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) | 機能（診断レポート） | `tsuzuri check --report fusion` でストリーム融合の成立・不成立理由を出力し、大関数での最適化上限スキップを可視化する | 要承認 |
 | [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) | 機能（警告・ドキュメント） | 自動ビルダ昇格対象外のループ内 2 乗累積に対する警告と、関数型パフォーマンスガイド・計算量注記を追加する | 要承認 |
-| [C27](C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | 機能（`Seq`・`Iter` API） | `Seq` 終端関数（`fold`・`each`・`take`・`any`・`find`）と `Iter` の遅延アダプタ・数値集計・ウィンドウ／チャンクビューを追加する | 要承認 |
-| [C28](C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | 機能（連想コレクション API） | `Map`/`HashMap.change`、借用スライスキー検索、一括構築 `of_array`/`of_list`、短絡走査 `try_fold` を追加する | 要承認 |
-| [C29](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | 機能（`Vec`/`Array`/`List` API） | `Vec` の所有消費イテレータ／`fold`、`Array.fold_map`、および `List`/`Map`/`Set` の `count` を追加する | 要承認 |
+| [C27](_completed/C27-seq-terminal-combinators-and-iter-reduction-window-views.md) | 機能（`Seq`・`Iter` API） | `Seq` 終端関数（`fold`・`each`・`take`・`any`・`find`）と `Iter` の遅延アダプタ・数値集計・ウィンドウ／チャンクビューを追加する | 承認済み（2027-01-01、委任決定） |
+| [C28](_completed/C28-associative-collection-change-borrowed-lookup-of-array-and-try-fold.md) | 機能（連想コレクション API） | `Map`/`HashMap.change`、借用スライスキー検索、一括構築 `of_array`/`of_list`、短絡走査 `try_fold` を追加する | 承認済み（2027-01-01、委任決定） |
+| [C29](_completed/C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) | 機能（`Vec`/`Array`/`List` API） | `Vec` の所有消費イテレータ／`fold`、`Array.fold_map`、および `List`/`Map`/`Set` の `count` を追加する | 承認済み（2027-01-01、委任決定） |
 
 ## 追加チケット（2026-12-31。Wave 33〜35（PW33〜PW35）の実装とレビューで見つけた問題：GE21〜GE36）
 

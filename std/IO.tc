@@ -189,18 +189,17 @@ private io def try_output :: Display<'a> => own i32 -> own bool -> 'a -> Result<
         if written >= 0 then
             if newline then buf[written] = 10uy
             let total = written + (if newline then 1 else 0)
-            match Utf8String.try_borrow (ref buf[0 ..< total]) with
-            | Maybe.Some utf8 -> return write_result (IO.__write destination utf8)
-            | Maybe.None -> return Result.Error InvalidEncoding
+            let utf8 = Utf8String.__borrow_valid_bytes 0 total (ref buf[0 ..< total])
+            return write_result (IO.__write destination utf8)
     if !newline then
         if !(String.is_well_formed text) then return Result.Error InvalidEncoding
         let bytes = Utf8String.of_str text
         return write_result (IO.__write destination bytes)
     match encode_utf8_vec_ln text with
     | Maybe.Some out ->
-        match Utf8String.try_borrow (Vec.as_slice out) with
-        | Maybe.Some utf8 -> write_result (IO.__write destination utf8)
-        | Maybe.None -> Result.Error InvalidEncoding
+        let slice = Vec.as_slice out
+        let utf8 = Utf8String.__borrow_valid_bytes 0 slice.length slice
+        write_result (IO.__write destination utf8)
     | Maybe.None -> Result.Error InvalidEncoding
 
 /// Writes the display form of `value` to standard output without a newline, giving

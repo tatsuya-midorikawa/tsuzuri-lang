@@ -212,7 +212,7 @@ def sub :: Copy<'a> => own i64 -> own i64 -> ref ['a] -> ['a] = \start count val
 /// ```
 def tail :: Copy<'a> => ref ['a] -> ['a] = \values ->
     assert (values.length > 0)
-    deref (ref values[1 ..< values.length])
+    sub 1 (values.length - 1) values
 
 /// A copy of the first `count` elements; traps when `count` is negative or greater than the length.
 ///

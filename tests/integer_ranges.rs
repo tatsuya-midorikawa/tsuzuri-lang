@@ -268,7 +268,15 @@ const STRUCTURAL: &[(&str, &[&str])] = &[
             "sub i64 %, %",
         ],
     ),
-    ("each_text", &["add i64 %, %", "add nuw i64 %, 1"]),
+    (
+        "each_text",
+        &[
+            "add i64 %, %",
+            "add i64 %, %",
+            "add nuw i64 %, 1",
+            "add nuw i64 %, 1",
+        ],
+    ),
     (
         "arithmetic",
         &["add i64 %, %", "mul i64 %, 3", "sub i64 %, 1"],
@@ -347,7 +355,7 @@ fn audit_mode_traps_instead_of_writing_a_flag() {
         ("stepped", 0),
         ("each_array", 1),
         ("each_list", 1),
-        ("each_text", 1),
+        ("each_text", 2),
         ("arithmetic", 0),
         // The range loop (`nuw nsw`), the loop that fills the new array, and `values.length - 1`.
         ("counted", 4),

@@ -109,6 +109,34 @@ impl NicheInfo {
             NicheKind::IntRange(niche) => niche.sentinel_value(slot).to_string(),
         }
     }
+
+    /// A valid non-niche LLVM scalar constant for the payload (`some`) case, used by
+    /// `split_union_tag_into` so `load_tag` on a tag-only niche subject slot branches to `some`
+    /// without copying the whole payload.
+    pub(crate) fn scalar_some_const(&self) -> String {
+        match self.kind {
+            NicheKind::NegativeLength { .. } => "0".into(),
+            NicheKind::NullPointer | NicheKind::NullDescriptor => "inttoptr (i32 1 to ptr)".into(),
+            NicheKind::ByteRange { .. } => "0".into(),
+            NicheKind::IntRange(niche) => {
+                if !niche.uses_zero {
+                    "0".into()
+                } else {
+                    let cand = niche.sentinel_start + niche.sentinel_count as i128;
+                    let max = if niche.signed {
+                        (1i128 << (niche.bits - 1)) - 1
+                    } else {
+                        (1i128 << niche.bits) - 1
+                    };
+                    if cand <= max {
+                        cand.to_string()
+                    } else {
+                        (niche.sentinel_start - 1).to_string()
+                    }
+                }
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -2387,16 +2415,70 @@ impl FunctionEmitter<'_, '_> {
 
     /// Writes the tag of case `case_id` to the union at `slot`, an aggregate, after the payload.
     pub(super) fn store_tag(&mut self, ty: &Type, case_id: usize, slot: &str) {
-        if matches!(self.union_layout(ty), UnionLayout::TagInPadding { .. }) {
-            self.rewrite_tag_if_in_padding(ty, case_id, slot);
-        } else {
-            let tag = self.value(format!(
-                "getelementptr inbounds {}, ptr {slot}, i32 0, i32 0",
-                self.ty(ty)
-            ));
-            let tag_ty = tag_type(ty, self.module);
-            self.instruction(format!("store {tag_ty} {case_id}, ptr {tag}"));
+        match self.union_layout(ty) {
+            UnionLayout::TagInPadding { .. } => {
+                self.rewrite_tag_if_in_padding(ty, case_id, slot);
+            }
+            UnionLayout::Niche { some, .. } => {
+                if case_id != some {
+                    let val = self.construct_value(ty, case_id, None);
+                    self.instruction(format!("store {} {val}, ptr {slot}", self.ty(ty)));
+                }
+            }
+            UnionLayout::Enum => {
+                let tag_ty = tag_type(ty, self.module);
+                self.instruction(format!("store {tag_ty} {case_id}, ptr {slot}"));
+            }
+            UnionLayout::Common(_) | UnionLayout::General { .. } => {
+                let tag = self.value(format!(
+                    "getelementptr inbounds {}, ptr {slot}, i32 0, i32 0",
+                    self.ty(ty)
+                ));
+                let tag_ty = tag_type(ty, self.module);
+                self.instruction(format!("store {tag_ty} {case_id}, ptr {tag}"));
+            }
         }
+    }
+
+    /// Writes only the scalar niche field of `ty` at `slot` for `case_id` (`some` or a nullary
+    /// sentinel), used by `split_union_tag_into` for tag-only `match` subject slots of large
+    /// niche-packed unions.
+    pub(super) fn store_niche_tag(&mut self, ty: &Type, case_id: usize, slot: &str) {
+        let UnionLayout::Niche {
+            niche,
+            some,
+            nullary,
+            ..
+        } = self.union_layout(ty)
+        else {
+            unreachable!("store_niche_tag requires UnionLayout::Niche");
+        };
+        let scalar_ty = niche.scalar_llvm_type();
+        let pointer = if niche.field_path.is_empty() || niche.field_path.iter().all(|&idx| idx == 0)
+        {
+            slot.to_owned()
+        } else {
+            let indices = niche
+                .field_path
+                .iter()
+                .map(|i| format!("i32 {i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.value(format!(
+                "getelementptr inbounds {}, ptr {slot}, i32 0, {indices}",
+                self.ty(ty)
+            ))
+        };
+        let val = if case_id == some {
+            niche.scalar_some_const()
+        } else {
+            let slot_idx = nullary
+                .iter()
+                .position(|&(c, _)| c == case_id)
+                .expect("nullary niche case must exist");
+            niche.scalar_nullary_const(slot_idx)
+        };
+        self.instruction(format!("store {scalar_ty} {val}, ptr {pointer}"));
     }
 
     pub(super) fn construct(

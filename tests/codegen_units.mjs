@@ -1789,7 +1789,9 @@ test("PB58 --lto thin defines helpers beside their only users", () => {
   const space = workspace(0, {
     "Main.tz": [
       "def total :: ref [|i64|] -> i64 = \\xs ->",
-      "    List.map (\\v -> v * 3 + 1) xs |> List.fold (\\acc v -> acc + v) 0",
+      "    let ys = List.map (\\v -> v * 3 + 1) xs",
+      "    let extra = if List.is_empty (ref ys) then 1 else 0",
+      "    List.fold (\\acc v -> acc + v) extra (ref ys)",
       "",
       "def main :: unit -> i32 = \\() ->",
       "    let xs = new [|i64|](10, \\i -> i)",

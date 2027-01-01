@@ -1182,7 +1182,7 @@ pub(in crate::llvm) fn match_inplace_vec_builder_in_block(
         }
     }
     // Verify `b_local` is consumed by `Vec.__into_array(b_local)` right after the loop (either
-    // in `result` or `bindings[b_idx + 2]`) and neither `b_local` nor `src_id` is used after!
+    // in `result` or `bindings[b_idx + 2]`) and neither `b_local` nor `src_id` is used after.
     let is_into_array = |e: &TypedExpr| -> bool {
         let TypedExprKind::Call(c, a) = &e.kind else {
             return false;

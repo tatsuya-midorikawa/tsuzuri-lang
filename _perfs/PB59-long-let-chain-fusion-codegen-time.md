@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
 | 後続 | – |
-| 関連 | [PS07](PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)（FP-M08: 大きい関数での `last_use` と簡約の線形化）・[PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md)・[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) |
+| 関連 | [PS07](_completed/PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)（FP-M08: 大きい関数での `last_use` と簡約の線形化）・[PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md)・[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04・GE19 の実装報告の起票候補 8。`origin/main` の `bc6d547fc` にもある既存の傾向） |
 | 承認 | 不要（生成コードを変えない、コンパイラ内部の計算量の改善） |

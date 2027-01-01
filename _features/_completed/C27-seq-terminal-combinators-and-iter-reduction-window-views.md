@@ -7,9 +7,9 @@
 | 優先度 | P2（中間配列への `to_array` 実体化やウィンドウごとの配列ヒープ確保を不要にし、ゼロ確保の遅延パイプラインで完結できる範囲を広げる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
+| 後続 | [PW38](../../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-G05、FP-G14、FP-D12、FP-I20）・[C19](_completed/C19-zero-alloc-value-iterator-protocol.md)・[KS05](_completed/KS05-std-collections-numeric-and-ffi-simple-names.md) |
-| 親 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
+| 親 | [PW38](../../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-G05, FP-G14（`Iter` 部分）, FP-D12（ウィンドウ `Iter` ビュー）, FP-I20（チャンク `Iter` ビュー） |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

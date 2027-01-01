@@ -502,7 +502,7 @@ function runGuiStage(compiler, clang, directory) {
 
   const unwindTzDir = join(directory, "unwind-tz");
   mkdirSync(unwindTzDir, { recursive: true });
-  writeFileSync(join(unwindTzDir, "Main.tz"), "export def rec fib :: i64 -> i64\nfn rec fib n = if n <= 1 then n else fib (n - 1) + fib (n - 2)\n");
+  writeFileSync(join(unwindTzDir, "Main.tz"), "@inline(never)\ndef step :: i64 -> i64 = \\x -> x * 3 + 1\nexport def rec fib :: i64 -> i64\nfn rec fib n = if n <= 1 then n else fib (n - 1) + fib (n - 2) + step n\n");
   const unwindTzObj = join(directory, "unwind_tz.obj");
   execute(compiler, ["build", unwindTzDir, "--no-cache", "-O3", "--emit", "object", "-o", unwindTzObj]);
   const tzUnwind = unwindFunctions(unwindTzObj);

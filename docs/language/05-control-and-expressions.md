@@ -1859,6 +1859,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Array.choose` | $O(n)$ | - | - |
 | `Array.fold` | $O(n)$ | - | `Array.foldr` |
 | `Array.fold_monoid` | $O(n)$ | 0.1.0 | `Array.fold`, `Parallel.fold` |
+| `Array.fold_map` | $O(n)$ | 0.1.0 | `Array.fold_monoid`, `Array.fold_mapr` |
+| `Array.fold_mapr` | $O(n)$ | 0.1.0 | `Array.fold_map` |
 | `Array.foldr` | $O(n)$ | - | `Array.fold` |
 | `Array.fold2` | $O(n)$ | - | - |
 | `Array.fold_back` | $O(n)$ | - | `Array.foldr_back` |
@@ -1975,6 +1977,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | 関数 | 計算量 | 版 | 関連 |
 | --- | --- | --- | --- |
 | `Vec.iter` | $O(1)$ | - | - |
+| `Vec.into_iter` | $O(n)$ | 0.1.0 | `Vec.iter` |
 | `Vec.of_seq` | $O(n)$ | - | - |
 | `Vec.of_list` | $O(n)$ | - | - |
 | `Vec.set_cap` | $O(k)$ | - | - |
@@ -2046,6 +2049,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Vec.bsearch_range` | $O(\log n)$ | - | - |
 | `Vec.eachr` | $O(n)$ | - | `Vec.each` |
 | `Vec.each` | $O(n)$ | - | `Vec.eachr` |
+| `Vec.fold` | $O(n)$ | 0.1.0 | `Vec.foldr` |
+| `Vec.foldr` | $O(n)$ | 0.1.0 | `Vec.fold` |
 | `Vec.convert_allr` | $O(n)$ | - | `Vec.convert_all` |
 | `Vec.convert_all` | $O(n)$ | - | `Vec.convert_allr` |
 | `Vec.as_slice` | $O(1)$ | 0.1.0 | - |
@@ -2061,47 +2066,65 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 **Map**
 
 <!-- generated:complexity:Map -->
-| 関数 | 計算量 |
-| --- | --- |
-| `Map.empty` | $O(1)$ |
-| `Map.singleton` | $O(1)$ |
-| `Map.len` | $O(1)$ |
-| `Map.is_empty` | $O(1)$ |
-| `Map.chunk_count` | $O(1)$ |
-| `Map.has` | $O(\log n)$ |
-| `Map.get` | $O(\log n)$ |
-| `Map.at` | $O(\log n)$ |
-| `Map.insert` | $O(n)$ |
-| `Map.remove` | $O(n)$ |
-| `Map.change` | $O(n)$ |
-| `Map.to_array` | $O(n)$ |
-| `Map.keys` | $O(n)$ |
-| `Map.values` | $O(n)$ |
-| `Map.fold` | $O(n)$ |
-| `Map.iter` | $O(1)$ |
-| `Map.invariants_hold` | $O(n)$ |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `Map.empty` | $O(1)$ | - | - |
+| `Map.singleton` | $O(1)$ | - | - |
+| `Map.len` | $O(1)$ | - | - |
+| `Map.is_empty` | $O(1)$ | - | - |
+| `Map.chunk_count` | $O(1)$ | - | - |
+| `Map.has_ref` | $O(\log n)$ | 0.1.0 | `Map.has` |
+| `Map.has` | $O(\log n)$ | - | `Map.has_ref` |
+| `Map.get_ref` | $O(\log n)$ | 0.1.0 | `Map.get` |
+| `Map.get` | $O(\log n)$ | - | `Map.get_ref` |
+| `Map.at_ref` | $O(\log n)$ | 0.1.0 | `Map.at` |
+| `Map.try_at_ref` | $O(\log n)$ | 0.1.0 | `Map.at_ref` |
+| `Map.at` | $O(\log n)$ | - | `Map.at_ref` |
+| `Map.insert` | $O(n)$ | - | - |
+| `Map.remove` | $O(n)$ | - | - |
+| `Map.change` | $O(n)$ | - | - |
+| `Map.to_array` | $O(n)$ | - | - |
+| `Map.keys` | $O(n)$ | - | - |
+| `Map.values` | $O(n)$ | - | - |
+| `Map.of_array` | $O(n \log n)$ | 0.1.0 | `Map.to_array` |
+| `Map.map` | $O(n)$ | 0.1.0 | - |
+| `Map.filter` | $O(n)$ | 0.1.0 | - |
+| `Map.union` | $O(n + m)$ | 0.1.0 | - |
+| `Map.fold` | $O(n)$ | - | - |
+| `Map.try_fold` | $O(n)$ | 0.1.0 | `Map.fold` |
+| `Map.exists` | $O(n)$ | 0.1.0 | `Map.forall` |
+| `Map.forall` | $O(n)$ | 0.1.0 | `Map.exists` |
+| `Map.count` | $O(n)$ | 0.1.0 | `Map.exists` |
+| `Map.iter` | $O(1)$ | - | - |
+| `Map.invariants_hold` | $O(n)$ | - | - |
 <!-- /generated:complexity:Map -->
 
 **Set**
 
 <!-- generated:complexity:Set -->
-| 関数 | 計算量 |
-| --- | --- |
-| `Set.empty` | $O(1)$ |
-| `Set.singleton` | $O(1)$ |
-| `Set.len` | $O(1)$ |
-| `Set.is_empty` | $O(1)$ |
-| `Set.chunk_count` | $O(1)$ |
-| `Set.contains` | $O(\log n)$ |
-| `Set.insert` | $O(n)$ |
-| `Set.remove` | $O(n)$ |
-| `Set.to_array` | $O(n)$ |
-| `Set.fold` | $O(n)$ |
-| `Set.union` | $O(n + m)$ |
-| `Set.intersect` | $O(n + m)$ |
-| `Set.difference` | $O(n + m)$ |
-| `Set.iter` | $O(1)$ |
-| `Set.invariants_hold` | $O(n)$ |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `Set.empty` | $O(1)$ | - | - |
+| `Set.singleton` | $O(1)$ | - | - |
+| `Set.len` | $O(1)$ | - | - |
+| `Set.is_empty` | $O(1)$ | - | - |
+| `Set.chunk_count` | $O(1)$ | - | - |
+| `Set.contains_ref` | $O(\log n)$ | 0.1.0 | `Set.contains` |
+| `Set.contains` | $O(\log n)$ | - | `Set.contains_ref` |
+| `Set.insert` | $O(n)$ | - | - |
+| `Set.remove` | $O(n)$ | - | - |
+| `Set.to_array` | $O(n)$ | - | - |
+| `Set.of_array` | $O(n \log n)$ | 0.1.0 | `Set.to_array` |
+| `Set.fold` | $O(n)$ | - | - |
+| `Set.try_fold` | $O(n)$ | 0.1.0 | `Set.fold` |
+| `Set.exists` | $O(n)$ | 0.1.0 | `Set.forall` |
+| `Set.forall` | $O(n)$ | 0.1.0 | `Set.exists` |
+| `Set.count` | $O(n)$ | 0.1.0 | `Set.exists` |
+| `Set.union` | $O(n + m)$ | - | - |
+| `Set.intersect` | $O(n + m)$ | - | - |
+| `Set.difference` | $O(n + m)$ | - | - |
+| `Set.iter` | $O(1)$ | - | - |
+| `Set.invariants_hold` | $O(n)$ | - | - |
 <!-- /generated:complexity:Set -->
 
 **HashMap**
@@ -2127,6 +2150,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.at` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at_ref` |
 | `HashMap.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.insert` |
 | `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
+| `HashMap.change_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.change` |
+| `HashMap.change` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.change_mut` |
 | `HashMap.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashMap.remove_ref` |
 | `HashMap.clear_mut` | $O(k)$ | 0.1.0 | - |
 | `HashMap.reserve_mut` | $O(k)$ | 0.1.0 | `HashMap.with_cap` |
@@ -2142,7 +2167,9 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.to_array` | $O(n)$ | - | - |
 | `HashMap.keys` | $O(n)$ | - | - |
 | `HashMap.values` | $O(n)$ | - | - |
+| `HashMap.of_array` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.to_array` |
 | `HashMap.fold` | $O(n)$ | - | - |
+| `HashMap.try_fold` | $O(n)$ | 0.1.0 | `HashMap.fold` |
 | `HashMap.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashMap -->
 
@@ -2170,141 +2197,147 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashSet.contains` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains_ref` |
 | `HashSet.longest_probe` | $O(k)$ | - | - |
 | `HashSet.to_array` | $O(n)$ | - | - |
+| `HashSet.of_array` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashSet.to_array` |
 | `HashSet.fold` | $O(n)$ | - | - |
+| `HashSet.try_fold` | $O(n)$ | 0.1.0 | `HashSet.fold` |
 | `HashSet.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashSet -->
 
 **List**
 
 <!-- generated:complexity:List -->
-| 関数 | 計算量 | 関連 |
-| --- | --- | --- |
-| `List.len` | $O(1)$ | - |
-| `List.is_empty` | $O(1)$ | - |
-| `List.copy` | $O(n)$ | - |
-| `List.empty` | $O(1)$ | - |
-| `List.singleton` | $O(1)$ | - |
-| `List.replicate` | $O(k)$ | - |
-| `List.init` | $O(k)$ | - |
-| `List.head` | $O(1)$ | - |
-| `List.try_head` | $O(1)$ | - |
-| `List.item` | $O(n)$ | - |
-| `List.try_item` | $O(n)$ | - |
-| `List.last` | $O(n)$ | - |
-| `List.try_last` | $O(n)$ | - |
-| `List.exactly_one` | $O(1)$ | - |
-| `List.try_exactly_one` | $O(1)$ | - |
-| `List.take` | $O(k)$ | - |
-| `List.skip` | $O(n)$ | - |
-| `List.truncate` | $O(k)$ | - |
-| `List.split_at` | $O(n)$ | - |
-| `List.take_while` | $O(n)$ | - |
-| `List.skip_while` | $O(n)$ | - |
-| `List.where` | $O(n)$ | - |
-| `List.filter` | $O(n)$ | - |
-| `List.transpose` | $O(n + k)$ | - |
-| `List.iter` | $O(n)$ | `List.iterr` |
-| `List.iterr` | $O(n)$ | `List.iter` |
-| `List.iteri` | $O(n)$ | `List.iterir` |
-| `List.iterir` | $O(n)$ | `List.iteri` |
-| `List.iter2` | $O(n)$ | - |
-| `List.iteri2` | $O(n)$ | - |
-| `List.mapi` | $O(n)$ | `List.mapir` |
-| `List.mapir` | $O(n)$ | `List.mapi` |
-| `List.map2` | $O(n)$ | - |
-| `List.mapi2` | $O(n)$ | - |
-| `List.map3` | $O(n)$ | - |
-| `List.map_fold` | $O(n)$ | - |
-| `List.map_fold_back` | $O(n)$ | - |
-| `List.collect` | $O(n + k)$ | - |
-| `List.choose` | $O(n)$ | - |
-| `List.fold` | $O(n)$ | - |
-| `List.fold2` | $O(n)$ | - |
-| `List.fold_back` | $O(n)$ | `List.foldr_back` |
-| `List.foldr_back` | $O(n)$ | `List.fold_back` |
-| `List.fold_back2` | $O(n)$ | - |
-| `List.reduce` | $O(n)$ | - |
-| `List.reduce_back` | $O(n)$ | - |
-| `List.scan` | $O(n)$ | - |
-| `List.scan_back` | $O(n)$ | - |
-| `List.exists` | $O(n)$ | `List.existsr` |
-| `List.existsr` | $O(n)$ | `List.exists` |
-| `List.exists2` | $O(n + m)$ | - |
-| `List.forall` | $O(n)$ | `List.forallr` |
-| `List.forallr` | $O(n)$ | `List.forall` |
-| `List.forall2` | $O(n + m)$ | - |
-| `List.try_find_index` | $O(n)$ | - |
-| `List.find_index` | $O(n)$ | - |
-| `List.try_find_index_back` | $O(n)$ | - |
-| `List.find_index_back` | $O(n)$ | - |
-| `List.try_find` | $O(n)$ | `List.try_findr` |
-| `List.find` | $O(n)$ | `List.findr` |
-| `List.try_find_back` | $O(n)$ | - |
-| `List.find_back` | $O(n)$ | - |
-| `List.try_findr` | $O(n)$ | `List.try_find` |
-| `List.findr` | $O(n)$ | `List.find` |
-| `List.try_pick` | $O(n)$ | - |
-| `List.pick` | $O(n)$ | - |
-| `List.partition` | $O(n)$ | - |
-| `List.partition_with` | $O(n)$ | - |
-| `List.sum` | $O(n)$ | - |
-| `List.sum_by` | $O(n)$ | - |
-| `List.average` | $O(n)$ | - |
-| `List.average_by` | $O(n)$ | - |
-| `List.min` | $O(n)$ | `List.minr` |
-| `List.max` | $O(n)$ | `List.maxr` |
-| `List.minr` | $O(n)$ | `List.min` |
-| `List.maxr` | $O(n)$ | `List.max` |
-| `List.min_by` | $O(n)$ | - |
-| `List.max_by` | $O(n)$ | - |
-| `List.compare_with` | $O(n + m)$ | - |
-| `List.containsr` | $O(n)$ | `List.contains` |
-| `List.contains` | $O(n)$ | `List.containsr` |
-| `List.append` | $O(n + m)$ | - |
-| `List.concat` | $O(n + k)$ | - |
-| `List.zip` | $O(n)$ | - |
-| `List.zip3` | $O(n)$ | - |
-| `List.unzip` | $O(n)$ | - |
-| `List.unzip3` | $O(n)$ | - |
-| `List.all_pairs` | $O(n \cdot m)$ | - |
-| `List.indexed` | $O(n)$ | - |
-| `List.pairwise` | $O(n)$ | - |
-| `List.windowed` | $O(n + k)$ | - |
-| `List.chunk_by_size` | $O(n)$ | - |
-| `List.split_into` | $O(n)$ | - |
-| `List.unfold` | $O(k)$ | - |
-| `List.permute` | $O(n)$ | - |
-| `List.insert_at` | $O(n)$ | - |
-| `List.insert_many_at` | $O(n + m)$ | - |
-| `List.remove_at` | $O(n)$ | - |
-| `List.remove_many_at` | $O(n)$ | - |
-| `List.update_at` | $O(n)$ | - |
-| `List.of_array` | $O(n)$ | - |
-| `List.of_seq` | $O(n)$ | - |
-| `List.to_seqr` | $O(n)$ | `List.to_seq` |
-| `List.to_seq` | $O(n)$ | `List.to_seqr` |
-| `List.distinct` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.distinct_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.except` | 平均 $O(n + m)$、最悪 $O(n \cdot n + n \cdot m + m \cdot m)$ | - |
-| `List.count_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.group_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.sort` | $O(n \log n)$ | - |
-| `List.rsort` | $O(n \log n)$ | - |
-| `List.sort_with` | $O(n \log n)$ | - |
-| `List.sort_by` | $O(n \log n)$ | - |
-| `List.rsort_by` | $O(n \log n)$ | - |
-| `List.random_shuffle_by` | $O(n)$ | - |
-| `List.random_shuffle_with` | $O(n)$ | - |
-| `List.random_choice_by` | $O(n)$ | - |
-| `List.random_choice_with` | $O(n)$ | - |
-| `List.random_choices_by` | $O(n + k)$ | - |
-| `List.random_choices_with` | $O(n + k)$ | - |
-| `List.random_sample_by` | $O(n)$ | - |
-| `List.random_sample_with` | $O(n)$ | - |
-| `List.random_shuffle` | $O(n)$ | - |
-| `List.random_choice` | $O(n)$ | - |
-| `List.random_choices` | $O(n + k)$ | - |
-| `List.random_sample` | $O(n)$ | - |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `List.len` | $O(1)$ | - | - |
+| `List.is_empty` | $O(1)$ | - | - |
+| `List.copy` | $O(n)$ | - | - |
+| `List.empty` | $O(1)$ | - | - |
+| `List.singleton` | $O(1)$ | - | - |
+| `List.replicate` | $O(k)$ | - | - |
+| `List.init` | $O(k)$ | - | - |
+| `List.head` | $O(1)$ | - | - |
+| `List.try_head` | $O(1)$ | - | - |
+| `List.item` | $O(n)$ | - | - |
+| `List.try_item` | $O(n)$ | - | - |
+| `List.last` | $O(n)$ | - | - |
+| `List.try_last` | $O(n)$ | - | - |
+| `List.exactly_one` | $O(1)$ | - | - |
+| `List.try_exactly_one` | $O(1)$ | - | - |
+| `List.take` | $O(k)$ | - | - |
+| `List.skip` | $O(n)$ | - | - |
+| `List.truncate` | $O(k)$ | - | - |
+| `List.split_at` | $O(n)$ | - | - |
+| `List.take_while` | $O(n)$ | - | - |
+| `List.skip_while` | $O(n)$ | - | - |
+| `List.where` | $O(n)$ | - | - |
+| `List.filter` | $O(n)$ | - | - |
+| `List.transpose` | $O(n + k)$ | - | - |
+| `List.iter` | $O(n)$ | - | `List.iterr` |
+| `List.iterr` | $O(n)$ | - | `List.iter` |
+| `List.iteri` | $O(n)$ | - | `List.iterir` |
+| `List.iterir` | $O(n)$ | - | `List.iteri` |
+| `List.iter2` | $O(n)$ | - | - |
+| `List.iteri2` | $O(n)$ | - | - |
+| `List.mapi` | $O(n)$ | - | `List.mapir` |
+| `List.mapir` | $O(n)$ | - | `List.mapi` |
+| `List.map2` | $O(n)$ | - | - |
+| `List.mapi2` | $O(n)$ | - | - |
+| `List.map3` | $O(n)$ | - | - |
+| `List.map_fold` | $O(n)$ | - | - |
+| `List.map_fold_back` | $O(n)$ | - | - |
+| `List.collect` | $O(n + k)$ | - | - |
+| `List.choose` | $O(n)$ | - | - |
+| `List.fold` | $O(n)$ | - | - |
+| `List.fold_map` | $O(n)$ | 0.1.0 | `List.fold`, `List.fold_mapr` |
+| `List.fold_mapr` | $O(n)$ | 0.1.0 | `List.fold_map` |
+| `List.fold2` | $O(n)$ | - | - |
+| `List.fold_back` | $O(n)$ | - | `List.foldr_back` |
+| `List.foldr_back` | $O(n)$ | - | `List.fold_back` |
+| `List.fold_back2` | $O(n)$ | - | - |
+| `List.reduce` | $O(n)$ | - | - |
+| `List.reduce_back` | $O(n)$ | - | - |
+| `List.scan` | $O(n)$ | - | - |
+| `List.scan_back` | $O(n)$ | - | - |
+| `List.exists` | $O(n)$ | - | `List.existsr` |
+| `List.existsr` | $O(n)$ | - | `List.exists` |
+| `List.exists2` | $O(n + m)$ | - | - |
+| `List.forall` | $O(n)$ | - | `List.forallr` |
+| `List.forallr` | $O(n)$ | - | `List.forall` |
+| `List.forall2` | $O(n + m)$ | - | - |
+| `List.count` | $O(n)$ | 0.1.0 | `List.countr` |
+| `List.countr` | $O(n)$ | 0.1.0 | `List.count` |
+| `List.try_find_index` | $O(n)$ | - | - |
+| `List.find_index` | $O(n)$ | - | - |
+| `List.try_find_index_back` | $O(n)$ | - | - |
+| `List.find_index_back` | $O(n)$ | - | - |
+| `List.try_find` | $O(n)$ | - | `List.try_findr` |
+| `List.find` | $O(n)$ | - | `List.findr` |
+| `List.try_find_back` | $O(n)$ | - | - |
+| `List.find_back` | $O(n)$ | - | - |
+| `List.try_findr` | $O(n)$ | - | `List.try_find` |
+| `List.findr` | $O(n)$ | - | `List.find` |
+| `List.try_pick` | $O(n)$ | - | - |
+| `List.pick` | $O(n)$ | - | - |
+| `List.partition` | $O(n)$ | - | - |
+| `List.partition_with` | $O(n)$ | - | - |
+| `List.sum` | $O(n)$ | - | - |
+| `List.sum_by` | $O(n)$ | - | - |
+| `List.average` | $O(n)$ | - | - |
+| `List.average_by` | $O(n)$ | - | - |
+| `List.min` | $O(n)$ | - | `List.minr` |
+| `List.max` | $O(n)$ | - | `List.maxr` |
+| `List.minr` | $O(n)$ | - | `List.min` |
+| `List.maxr` | $O(n)$ | - | `List.max` |
+| `List.min_by` | $O(n)$ | - | - |
+| `List.max_by` | $O(n)$ | - | - |
+| `List.compare_with` | $O(n + m)$ | - | - |
+| `List.containsr` | $O(n)$ | - | `List.contains` |
+| `List.contains` | $O(n)$ | - | `List.containsr` |
+| `List.append` | $O(n + m)$ | - | - |
+| `List.concat` | $O(n + k)$ | - | - |
+| `List.zip` | $O(n)$ | - | - |
+| `List.zip3` | $O(n)$ | - | - |
+| `List.unzip` | $O(n)$ | - | - |
+| `List.unzip3` | $O(n)$ | - | - |
+| `List.all_pairs` | $O(n \cdot m)$ | - | - |
+| `List.indexed` | $O(n)$ | - | - |
+| `List.pairwise` | $O(n)$ | - | - |
+| `List.windowed` | $O(n + k)$ | - | - |
+| `List.chunk_by_size` | $O(n)$ | - | - |
+| `List.split_into` | $O(n)$ | - | - |
+| `List.unfold` | $O(k)$ | - | - |
+| `List.permute` | $O(n)$ | - | - |
+| `List.insert_at` | $O(n)$ | - | - |
+| `List.insert_many_at` | $O(n + m)$ | - | - |
+| `List.remove_at` | $O(n)$ | - | - |
+| `List.remove_many_at` | $O(n)$ | - | - |
+| `List.update_at` | $O(n)$ | - | - |
+| `List.of_array` | $O(n)$ | - | - |
+| `List.of_seq` | $O(n)$ | - | - |
+| `List.to_seqr` | $O(1)$ | - | `List.to_seq` |
+| `List.to_seq` | $O(1)$ | - | `List.to_seqr` |
+| `List.distinct` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.distinct_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.except` | 平均 $O(n + m)$、最悪 $O(n \cdot n + n \cdot m + m \cdot m)$ | - | - |
+| `List.count_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.group_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.sort` | $O(n \log n)$ | - | - |
+| `List.rsort` | $O(n \log n)$ | - | - |
+| `List.sort_with` | $O(n \log n)$ | - | - |
+| `List.sort_by` | $O(n \log n)$ | - | - |
+| `List.rsort_by` | $O(n \log n)$ | - | - |
+| `List.random_shuffle_by` | $O(n)$ | - | - |
+| `List.random_shuffle_with` | $O(n)$ | - | - |
+| `List.random_choice_by` | $O(n)$ | - | - |
+| `List.random_choice_with` | $O(n)$ | - | - |
+| `List.random_choices_by` | $O(n + k)$ | - | - |
+| `List.random_choices_with` | $O(n + k)$ | - | - |
+| `List.random_sample_by` | $O(n)$ | - | - |
+| `List.random_sample_with` | $O(n)$ | - | - |
+| `List.random_shuffle` | $O(n)$ | - | - |
+| `List.random_choice` | $O(n)$ | - | - |
+| `List.random_choices` | $O(n + k)$ | - | - |
+| `List.random_sample` | $O(n)$ | - | - |
 <!-- /generated:complexity:List -->
 
 **String**

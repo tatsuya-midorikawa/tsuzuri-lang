@@ -335,7 +335,6 @@ impl Plan {
             }
             match &expr.kind {
                 TypedExprKind::Block { result, .. } => stack.push(result),
-                TypedExprKind::Return(value) => stack.push(value),
                 TypedExprKind::If {
                     then_branch,
                     else_branch,
@@ -665,8 +664,7 @@ fn build_plan(
                 continue;
             }
             TypedExprKind::Return(value) => {
-                // PS21 / FP-E12: an explicit `return f x` is in tail position of the function.
-                stack.push((value, true));
+                stack.push((value, false));
                 continue;
             }
             TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {

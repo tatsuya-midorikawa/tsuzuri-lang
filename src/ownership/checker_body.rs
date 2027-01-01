@@ -12222,6 +12222,35 @@ impl<'a, 'run> Checker<'a, 'run> {
                     };
                     return Err(error(kind, message, argument.span));
                 }
+                if !self.infer
+                    && self.builtin_called(callee) == Some(crate::check::Builtin::SeqStateMut)
+                    && index == 0
+                    && !expression.ty.contains_unknown()
+                    && expression.ty.carries_loans(&self.module.types())
+                    && !self.is_builtin_wrapper_parameter(argument)
+                {
+                    let borrows_state = match &argument.peel_callable_cast().kind {
+                        E::Closure(id, captures) => {
+                            let state_param = captures.len() + 1;
+                            !self.facts.closed[*id]
+                                && !self.facts.temporary(*id, state_param)
+                                && !self.facts.returns_contents(*id, state_param)
+                        }
+                        E::Function(crate::check::FunctionRef::User(id)) => {
+                            !self.facts.closed[*id]
+                                && !self.facts.temporary(*id, 1)
+                                && !self.facts.returns_contents(*id, 1)
+                        }
+                        _ => !value.closed_result[0],
+                    };
+                    if borrows_state {
+                        return Err(error(
+                            DiagnosticKind::BorrowConflict,
+                            "cannot return a borrow of the sequence state from a Seq.__state_mut step callback: the sequence mutates and drops its state between steps",
+                            argument.span,
+                        ));
+                    }
+                }
                 if index == 0
                     && let Some(item) = &anchored
                     && item.carries_loans(&self.module.types())
@@ -12405,6 +12434,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                         current.non_direct_share = true;
                         current.absorb(&popped);
                     }
+                    // PS20: `List.__step_cursor` advances a `(i64 * i64 * i64)` cursor and returns
+                    // a reference to an element of the list argument (`index == 1`), never a borrow
+                    // of the cursor (`index == 0`).
+                    None if index == 0
+                        && self.builtin_called(callee)
+                            == Some(crate::check::Builtin::ListStepCursor) => {}
                     // C23: a function proven to return only contents behind a `ref mut` parameter
                     // (`Vec.pop_mut`, `HashMap.insert_mut`, `HashMap.remove_mut`, ...) reads the
                     // target's stored loans right after `apply_facts` so stores made by the same call

@@ -7,7 +7,7 @@
 | 優先度 | P1（`tsuzuri run` 既定 `--trap-info`・`tsuzuri test` 既定 `-O0 --overflow-report`・`-g`・`-Os`/`-Oz`・自動 ThinLTO で簡約や融合が無効になっていた非対称を解消する） |
 | 規模 | L（子チケット 2 件：`PB57` L・`PB58` M。対象提案 9 件） |
 | 依存 | ([PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)), [PB57](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md), [PB58](PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) |
-| 後続 | [PW36](../PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
+| 後続 | [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PB43](PB43-embedded-ir-runtime-reachability-pruning-and-auto-thinlto-release.md) |
 | 子チケット | PB57, PB58 |
 | 状態 | done（2026-12-31） |

@@ -1409,7 +1409,10 @@ impl FunctionEmitter<'_, '_> {
             || !self.meeting_slots.is_empty()
             || !self.drop_plan.is_static(local.id)
             || !matches!(local.ty, Type::Union(..))
-            || matches!(self.union_layout(&local.ty), UnionLayout::Niche { .. })
+            || matches!(
+                self.union_layout(&local.ty),
+                UnionLayout::Niche { niche, .. } if niche.needs_widened_type()
+            )
         {
             return false;
         }

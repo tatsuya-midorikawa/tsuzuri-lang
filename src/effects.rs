@@ -551,7 +551,6 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecToArray
         | VecView
         | VecAsSlice
-        | ListRevScan
         | ListZipScan
         | ListStepCursor
         | VecPushUnchecked
@@ -775,6 +774,7 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | ListReverse
         | ListToArray
         | ListOfVecMove
+        | ListRevScan
         | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | Utf8StringToBytes | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
@@ -2490,11 +2490,21 @@ impl<'s, 'a> Scan<'s, 'a> {
         {
             self.source_why(Effect::Trap, span, builtin_why(instance.builtin));
         }
-        // PM33: inline-lowered 2-argument sort builtins (and thin 2-argument wrappers such as
-        // `Array.sort_with` / `Array.sort_with_mut`) emit their allocation directly in the caller,
-        // so record the direct `alloc` source on the caller as well.
-        if supplied.len() == 2
-            && let Some(builtin) = crate::llvm::inline_sort_builtin(self.state.module, callee)
+        // PS12: `List.__rev_scan` lowers inline in the caller's `for` loop (`list_loop_control_rev`),
+        // which allocates a temporary pointer array when a list exceeds 64 chunks.
+        if let Some(instance) = crate::llvm::call_specialization::builtin_wrapper(target)
+            && instance.builtin == crate::check::Builtin::ListRevScan
+            && supplied.len() == target.parameters.len()
+            && builtin_facts(instance.builtin).alloc
+        {
+            self.source_why(Effect::Alloc, span, builtin_why(instance.builtin));
+        }
+        // PM33 / PS06: inline-lowered 1- or 2-argument sort builtins (and thin wrappers such as
+        // `Array.sort`, `Array.rsort`, `Array.sort_with`, `Array.sort_with_mut`) emit their
+        // allocation directly in the caller, so record the direct `alloc` source on the caller too.
+        if matches!(supplied.len(), 1 | 2)
+            && let Some(builtin) =
+                crate::llvm::inline_sort_builtin(self.state.module, callee, supplied.len())
             && builtin_facts(builtin).alloc
         {
             self.source_why(Effect::Alloc, span, builtin_why(builtin));

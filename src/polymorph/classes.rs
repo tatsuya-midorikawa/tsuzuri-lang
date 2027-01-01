@@ -2273,7 +2273,7 @@ impl Classes {
                                 instance.class.span,
                             ));
                         }
-                        let mut inference = Inference::default();
+                        let mut inference = Inference::quiet();
                         let mut fresh = |head: &Type| {
                             let substitutions = variables(head)
                                 .into_iter()

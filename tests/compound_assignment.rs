@@ -647,18 +647,22 @@ def bump_mut { r } :: ref mut Tensor.Mut<f64> { r } -> unit = \m ->
 def bump_tensor :: ref mut Tensor<f64> -> unit = \m ->
     deref m += 2.0
 
+@inline(never)
 def return_plain :: unit -> Tensor<f64> = \() ->
     let t = Tensor.zeros [256]
     t
 
+@inline(never)
 def return_after_add :: ref Tensor<f64> -> Tensor<f64> = \u ->
     let mut t = Tensor.zeros [256]
     t += u
     t
 
+@inline(never)
 def return_model_plain :: unit -> Model = \() ->
     Model { w: Tensor.zeros [256], g: Tensor.ones [256] }
 
+@inline(never)
 def return_model_after_add :: ref Tensor<f64> -> Model = \u ->
     let mut m = Model { w: Tensor.zeros [256], g: Tensor.ones [256] }
     m.w += u

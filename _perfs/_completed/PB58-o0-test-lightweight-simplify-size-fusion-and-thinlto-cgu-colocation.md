@@ -65,7 +65,7 @@
 - **D5（`-O0` の軽量簡約は明示したときだけ実行する。既定化は要承認）**: `TSUZURI_SIMPLIFY=light` を追加し、`-g` なしの `-O0` のビルドと `tsuzuri test` で、PS01 を除くすべての規則と融合を実行する。最初の案は、ラムダの即時適用と関数値を受ける呼び出しだけを展開するものだった。この案では、`Iter` のアダプタの `next` を分解するトリガー (4)・(5) が働かず、反復子の連鎖がほとんど短縮されないので、規則を制限しない形にした。それでも `reduce/iter-chain` は手続き型の 6.7 倍で、目標の 3.0 倍に届かない。展開後のループに、反復子のレコードのフィールドに格納されたクロージャの間接呼び出しが 1 要素あたり 2〜3 回残るためである（`-O3` では LLVM の SROA とインライン展開が除く）。レコードに格納された関数値の特殊化は PS06 の範囲なので、このチケットでは実装していない。既定（`on`）の `-O0` は変えていない。D-75 が、既定化の前にビルド時間の増加率を示して承認を得ると定めているためである。判断に使う実測値は「計測」の節にあり、既定化は [PB60](../PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md) で扱う。
 - **D6（水準の渡し方）**: ビルドの水準（`simplify::Effort`: `Full`・`Size`・`Light`）は、ドライバとテストランナーが `SimplifyEffortScope`（スレッドローカル。`NoUnrollHints` と同じ形）で設定し、`lower_std_builders` が `Effort::current()` で読む。`lower_std_builders` のシグネチャと `Instrumentation` のフィールドは変えていない。
 - **D7（FP-B06 は対象外）**: 上限付きヒープの WebAssembly で可変長ビルダの融合を有効にする案（FP-B06）は、FP-D15 の「1 パス目で要素数を数えて正確な大きさで 1 回だけ確保する」方式が前提で、このチケットには手順も受け入れ条件もない。実装していない。
-- **D8（`--lto full` が `--lto thin` より遅いケース）**: `callback/param-direct` と `table/let-capture` では、単一モジュールの `-O3` が、インライナがクロージャの間接呼び出しを直接呼び出しに変える前に IPSCCP の関数特殊化を実行するので、汎用のループに間接呼び出しが残る。ThinLTO は、リンク前に簡約した本体をリンク後の IPSCCP が特殊化する。CGU の配置では解決しないので、同じ書き方を扱う [PS06](../PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md) に計測値を追記した。
+- **D8（`--lto full` が `--lto thin` より遅いケース）**: `callback/param-direct` と `table/let-capture` では、単一モジュールの `-O3` が、インライナがクロージャの間接呼び出しを直接呼び出しに変える前に IPSCCP の関数特殊化を実行するので、汎用のループに間接呼び出しが残る。ThinLTO は、リンク前に簡約した本体をリンク後の IPSCCP が特殊化する。CGU の配置では解決しないので、同じ書き方を扱う [PS06](PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md) に計測値を追記した。
 
 ## 実装と検証（2026-12-31）
 

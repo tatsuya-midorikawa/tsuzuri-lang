@@ -1470,6 +1470,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         then_branch: &TypedExpr,
         else_branch: &TypedExpr,
     ) -> Option<String> {
+        if self.globals.debug.is_some() {
+            return None;
+        }
         fn unwrap_block(mut expr: &TypedExpr) -> &TypedExpr {
             while let TypedExprKind::Block { bindings, result } = &expr.kind
                 && bindings.is_empty()
@@ -1657,6 +1660,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         then_branch: &TypedExpr,
         else_branch: &TypedExpr,
     ) -> bool {
+        if self.globals.debug.is_some() {
+            return false;
+        }
         fn unwrap_block(mut expr: &TypedExpr) -> &TypedExpr {
             while let TypedExprKind::Block { bindings, result } = &expr.kind
                 && bindings.is_empty()
@@ -4959,24 +4965,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 "0".into()
             }
             TypedExprKind::Return(value) => {
-                if self.ensures_target.is_none()
-                    && !self.join_sink
-                    && self.convention.is_none()
-                    && self
-                        .self_tail
-                        .as_ref()
-                        .is_some_and(|plan| plan.wrap().is_none())
-                    && self.is_self_expr(value)
-                    && let Some((arguments, _)) =
-                        crate::self_tail::self_call_args(value, self.function_id)
-                    && arguments.len() == self.function.parameters.len()
-                {
-                    let exit = Exit::Jump(last_use::key(self.current_span));
-                    self.emit_self_tail_jump_with_exit(value, &arguments, exit, true, |_| {});
-                    let dead = self.label();
-                    self.begin(&dead);
-                    return "poison".into();
-                }
                 if let Some(convention) = self.convention.clone()
                     && self.ensures_target.is_none()
                 {
@@ -5901,9 +5889,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(result) = self.try_emit_array_sort_pipe(argument, callee) {
             return result;
         }
-        if let Some(result) =
-            self.try_emit_list_skip_call(callee, std::slice::from_ref(argument))
-        {
+        if let Some(result) = self.try_emit_list_skip_call(callee, std::slice::from_ref(argument)) {
             return result;
         }
         if matches!(callee.kind, TypedExprKind::Function(_)) {
@@ -8531,20 +8517,28 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.element_pointer(element, &data, &index)
     }
 
-    /// PM33: resolves a user function id that unwraps (through 0+ thin 2-argument forwarding
-    /// wrappers) to an inline-lowered sort builtin (`ArraySortBy` / `ArraySortWith` /
-    /// `ArraySortWithMut`). Shared with `src/effects.rs` so caller-local `Effect::Alloc` matches
-    /// the emitted IR.
+    /// PM33 / PS06: resolves a user function id that unwraps (through 0+ thin forwarding wrappers)
+    /// to an inline-lowered sort builtin (`ArraySortBy` / `ArraySortWith` / `ArraySortWithMut`)
+    /// for 2-argument or 1-argument (`Array.sort` / `Array.rsort`) call sites. Shared with
+    /// `src/effects.rs` so caller-local `Effect::Alloc` matches the emitted IR.
     pub(crate) fn resolve_sort_builtin_id(
         module: &CheckedModule,
         callee_id: usize,
+        arity: usize,
     ) -> Option<Builtin> {
         let synthetic = TypedExpr {
             kind: TypedExprKind::Function(FunctionRef::User(callee_id)),
             ty: Type::Unit,
             span: Span::default(),
         };
-        Self::resolve_sort_builtin(module, &synthetic).map(|(instance, _)| instance.builtin)
+        match arity {
+            2 => {
+                Self::resolve_sort_builtin(module, &synthetic).map(|(instance, _)| instance.builtin)
+            }
+            1 => Self::resolve_unary_sort_builtin(module, &synthetic)
+                .map(|(instance, _, _)| instance.builtin),
+            _ => None,
+        }
     }
 
     /// PR24: a `Vec.at` call whose index `ranges` proved in bounds.

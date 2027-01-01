@@ -3829,14 +3829,19 @@ def rec pipe_order :: ref Atomic<i64> -> own i64 -> own i64 -> own i64 -> i64 = 
 def rec sum_return :: own i64 -> own i64 -> i64 = \n acc ->
     if n == 0 then return acc
     let label = (if n > 0 then "ab" else "abc") + "z"
-    return sum_return (n - 1) (acc + n + label.length - 3)
+    sum_return (n - 1) (acc + n + label.length - 3)
 
-test "multi-arg pipe preserves left-first order and return self-tail loops" =
+def rec explicit_return :: own i64 -> own i64 -> i64 = \n acc ->
+    if n == 0 then acc
+    else return explicit_return (n - 1) (acc + n)
+
+test "multi-arg pipe preserves left-first order and early return preserves self-tail loop" =
     let xs = new [i64](1000, \i -> i + 1)
     assert (sum_pipe (ref xs) 0 0 == 1000 * 1001 / 2)
     let log = Atomic.create 0
     assert (pipe_order (ref log) 2 0 0 == 1212)
     assert (sum_return 50000 0 == 50000 * 50001 / 2)
+    assert (explicit_return 100 0 == 100 * 101 / 2)
 "#;
     let ir = native(source);
     for name in ["sum_pipe", "pipe_order", "sum_return"] {
@@ -3847,6 +3852,11 @@ test "multi-arg pipe preserves left-first order and return self-tail loops" =
             "{name} should loop without recursive calls:\n{body}"
         );
     }
+    let explicit_ir = definition(&ir, "explicit_return");
+    assert!(
+        explicit_ir.contains("@tz.fn.Main.explicit_return("),
+        "explicit `return f x` must remain a normal call per docs/language.md:\n{explicit_ir}"
+    );
     let sum_pipe_ir = definition(&ir, "sum_pipe");
     assert!(
         !sum_pipe_ir.contains("llvm.trap"),
@@ -4026,4 +4036,71 @@ test "linear recurrence runs in O(n) and cross-SCC local array stays on stack" =
     for res in &report.results {
         assert!(res.failure.is_none(), "fib 50 O3: {:?}", res.failure);
     }
+}
+
+#[test]
+fn ps21_mutual_tail_scc_respects_observable_user_drop_order() {
+    let drop_source = r#"
+extern "drop_log" def drop_log :: own i64 -> unit
+
+record Guard { id: i64 }
+
+instance Drop<Guard> {
+    fn drop self = drop_log self.id
+}
+
+def rec bounce :: own i64 -> i64
+    def and rebound :: own i64 -> i64
+fn rec bounce n =
+    let held = Guard { id: 100 + n }
+    if n == 0 then held.id else rebound (n - 1)
+and rebound n =
+    let held = Guard { id: 200 + n }
+    if n == 0 then held.id else bounce (n - 1)
+
+export def run :: i64 = bounce 2
+"#;
+    let drop_module = analyze(drop_source).unwrap();
+    let wasm_drop_ir = llvm::emit_with_options(
+        &drop_module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: true,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+    assert!(
+        !wasm_drop_ir.contains("@tz.fn.Main.$mutual."),
+        "wasm32 mutual recursion with user Drop must not fuse into a self-tail loop:\n{wasm_drop_ir}"
+    );
+
+    let pure_source = r#"
+def rec even :: own i64 -> bool = \n -> if n == 0 then true else odd (n - 1)
+and odd :: own i64 -> bool = \n -> if n == 0 then false else even (n - 1)
+
+export def run :: own i64 -> bool = \n -> even n
+"#;
+    let pure_module = analyze(pure_source).unwrap();
+    let wasm_pure_ir = llvm::emit_with_options(
+        &pure_module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: true,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+    assert!(
+        wasm_pure_ir.contains("@tz.fn.Main.$mutual."),
+        "pure wasm32 mutual recursion should still fuse into a state-machine loop:\n{wasm_pure_ir}"
+    );
 }

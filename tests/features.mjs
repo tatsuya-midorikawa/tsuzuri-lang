@@ -2617,8 +2617,15 @@ const suites = {
       for (const type of ["String", "Utf8String"]) {
         const methods = new Set([...ir.matchAll(new RegExp(`^define internal [^\\n]*@tz\\.fn\\.${type}\\.\\$instance\\.\\d+\\.(\\w+)\\(`, "gm"))].map((match) => match[1]));
         for (const method of ["length", "compare", "clone", "find", "rfind", "contains", "starts_with", "ends_with", "slice", "sub", "join", "concat", "split", "trim", "trim_start", "trim_end", "to_ascii_lower", "to_ascii_upper", "repeat", "replace"]) {
-          // Typed-AST simplification may inline a small `$instance` wrapper directly to its target method.
-          const direct = new RegExp(`call [^\\n]*@tz\\.fn\\.${type}\\.${method}\\(`).test(ir);
+          // Typed-AST simplification may inline a small `$instance` wrapper directly to its target method
+          // (and inline small `sub` / `Utf8String.slice` wrappers into `slice` / `boundary`).
+          const target =
+            method === "sub"
+              ? type === "Utf8String" ? "(?:sub|slice|boundary)" : "(?:sub|slice)"
+              : method === "slice" && type === "Utf8String"
+                ? "(?:slice|boundary)"
+                : method;
+          const direct = new RegExp(`call [^\\n]*@tz\\.fn\\.${type}\\.${target}\\(`).test(ir);
           assert.ok(methods.has(method) || direct, `${type} instance method ${method}`);
         }
       }

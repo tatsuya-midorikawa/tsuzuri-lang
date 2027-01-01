@@ -153,9 +153,15 @@ fn result_and_takes_options() {
     let root = Root::new("parts");
     let text = stdout(&find(&root, &["--limit", "100", "--result", "bool"]));
     assert!(text.contains("exact   Array.is_empty :: "), "{text}");
-    let text = stdout(&find(&root, &["--takes", "string", "--result", "i64"]));
+    let text = stdout(&find(
+        &root,
+        &["--limit", "100", "--takes", "string", "--result", "i64"],
+    ));
     assert!(text.contains("borrow  String.len :: "), "{text}");
-    let text = stdout(&find(&root, &["--takes", "ref string", "--result", "i64"]));
+    let text = stdout(&find(
+        &root,
+        &["--limit", "100", "--takes", "ref string", "--result", "i64"],
+    ));
     assert!(text.contains("exact   String.len :: "), "{text}");
 }
 

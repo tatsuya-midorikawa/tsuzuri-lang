@@ -597,16 +597,16 @@ fn exports_and_callbacks_preserve_c_abi_while_internal_calls_use_fastcc() {
     let helper_unit = units.iter().find(|u| u.name == "m.Helper").unwrap();
     let main_unit = units.iter().find(|u| u.name == "m.Main").unwrap();
     assert!(
-        helper_unit
-            .text
-            .contains("define hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array %arg0)"),
+        helper_unit.text.contains(
+            "define hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array noundef %arg0)"
+        ),
         "{}",
         helper_unit.text
     );
     assert!(
-        main_unit
-            .text
-            .contains("declare hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array)"),
+        main_unit.text.contains(
+            "declare hidden fastcc { i64, i64, i64 } @tz.fn.Helper.step(%tz.array noundef)"
+        ),
         "{}",
         main_unit.text
     );

@@ -199,11 +199,7 @@ def stays :: own i64 -> bool -> i64 = \n flag ->
     let used = Alloc.since start
     result * 10 + used.allocs
 
-// Native code for Windows keeps the environment of a local closure on the heap. Its block is the one that
-// `stays` allocates, and the call frees it. Elsewhere the environment is in the frame.
-@cfg(os = "windows")
-const ENVIRONMENT_BLOCKS: i64 = 1
-@cfg(not(os = "windows"))
+// PM37: non-escaping local closure environments stay in the stack frame on all native targets, including Win64.
 const ENVIRONMENT_BLOCKS: i64 = 0
 
 test "a call of a closure that only reads copies nothing that it captured" =

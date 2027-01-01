@@ -8,7 +8,7 @@
 | 規模 | L |
 | 依存 | [PS03](../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md) |
 | 後続 | – |
-| 関連 | [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)・[C29](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md)（FP-I25: 所有 `Vec` を先頭から消費するイテレータ）・[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A07） |
+| 関連 | [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)・[C29](_completed/C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md)（FP-I25: 所有 `Vec` を先頭から消費するイテレータ）・[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A07） |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS03 の実装報告の起票候補 4、PS03 の「残る課題」と、対象外にした受け入れ条件 2 件） |
 | 承認 | 要承認（言語仕様の追加。構文、所有権の規則、解放の順序を決めてから実装する） |
@@ -42,7 +42,7 @@
 - PS03 の「残る課題」: 「`[s, ..rest]` で先頭要素をムーブし、残りを所有したまま渡す構文（所有の `..rest`、または所有スライス型）は言語仕様の追加になる。追加する場合は、ムーブ済みの範囲と未消費の範囲を区別して解放する必要がある。」
 - PS03 が対象外にした受け入れ条件: 「`[String]` の所有配列での同じ走査」と「非 `Copy` 要素（`[String]`）の走査途中で意図的にトラップさせたテスト」。
 - PS03 の実装（決定事項 D2）: `Copy` 要素の配列では、仮引数のスロットが反復の読む部分 `{ ptr + offset, len }` を保持し、配列全体の所有はフレームの別のスロットが持つ。解放は、既存の経路（`drop_all`・`drop_on_jump`・早期 `return`）がこのスロットを通じて実行する。
-- 関連する標準ライブラリの計画: [C29](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) は、所有 `Vec<'a>` を先頭から順にムーブで消費するイテレータ（または `Vec.fold`）を追加する（FP-I25）。配列 `[T]` の同じ API は、C29 の範囲に入っていない。
+- 関連する標準ライブラリの計画: [C29](_completed/C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md) は、所有 `Vec<'a>` を先頭から順にムーブで消費するイテレータ（または `Vec.fold`）を追加する（FP-I25）。配列 `[T]` の同じ API は、C29 の範囲に入っていない。
 - 計測値（この形の利用頻度、代替の書き方の実行時間）は、実装報告にない。
 
 ## 変えてはいけない意味
