@@ -4292,3 +4292,196 @@ fn zero_trip_assert values i =
         );
     }
 }
+
+#[test]
+fn ps15_vec_and_string_length_alias_bounds_and_pop_kill() {
+    let proven_source = r#"
+@inline(never)
+def sum_ref_vec :: ref Vec<i64> -> i64 = \v ->
+    let n = Vec.len v
+    let mut total = 0
+    for i in 0 ..< n do
+        total = total + v[i] + Maybe.or 0 (Vec.get i v)
+    total
+
+@inline(never)
+def build_then_read_vec :: i64 -> i64 = \count ->
+    let mut v: Vec<i64> = Vec.empty()
+    for i in 0 ..< count do
+        Vec.push_mut (i * 2) v
+    let n = Vec.len v
+    let mut total = 0
+    for i in 0 ..< n do
+        total = total + v[i]
+    total
+
+@inline(never)
+def mut_elem_at_mut_vec :: ref mut Vec<i64> -> i64 = \v ->
+    let n = Vec.len v
+    let mut total = 0
+    for i in 0 ..< n do
+        let p = Vec.at_mut i v
+        deref p = deref p + 1
+        total = total + deref p
+    total
+
+@inline(never)
+def sum_string_alias :: ref string -> i64 = \s ->
+    let n = String.len s
+    let mut total = 0
+    for i in 0 ..< n do
+        total = total + (s[i] as i64)
+    total
+
+@inline(never)
+def build_then_read_string :: i64 -> i64 = \extra ->
+    let mut s = "ab"
+    if extra > 0 then s = s + "cd"
+    let n = String.len s
+    let mut total = 0
+    for i in 0 ..< n do
+        total = total + (s[i] as i64)
+    total
+
+export def drive_proven :: i64 -> i64 = \n ->
+    let mut v = Vec.of_array [10, 20, 30]
+    let s = "ABC"
+    let a = sum_ref_vec (ref v) + build_then_read_vec n + mut_elem_at_mut_vec (ref mut v)
+    a + sum_string_alias (ref s) + build_then_read_string n
+
+test "PS15 proven Vec and String length-alias loops run cleanly" =
+    let mut v = Vec.of_array [10, 20, 30]
+    Test.equal (ref 120i64) (ref (sum_ref_vec (ref v)))
+    Test.equal (ref 20i64) (ref (build_then_read_vec 5))
+    Test.equal (ref 63i64) (ref (mut_elem_at_mut_vec (ref mut v)))
+    let s = "ABC"
+    Test.equal (ref 198i64) (ref (sum_string_alias (ref s)))
+    Test.equal (ref 394i64) (ref (build_then_read_string 1))
+    Test.equal (ref 195i64) (ref (build_then_read_string 0))
+"#;
+    let vec_wrappers = [
+        "$builtin.Vec.at",
+        "$builtin.Vec.get",
+        "$builtin.Vec.__at_mut",
+    ];
+    for wasm in [false, true] {
+        let ir = library_ir(proven_source, wasm);
+        for name in [
+            "sum_ref_vec",
+            "mut_elem_at_mut_vec",
+            "sum_string_alias",
+            "build_then_read_string",
+        ] {
+            let body = function(&ir, &format!("@tz.fn.Main.{name}("));
+            assert_eq!(
+                body.matches("call void @llvm.trap()").count(),
+                0,
+                "PS15 {name} must have 0 bounds traps (wasm={wasm}):\n{body}"
+            );
+            assert_eq!(
+                checked_calls(body, &vec_wrappers),
+                0,
+                "PS15 {name} must inline proven Vec accesses without checked wrappers (wasm={wasm}):\n{body}"
+            );
+        }
+        // `build_then_read_vec` builds via `Vec.push_mut`, then reads in a second loop:
+        // zero `BoundsCheck` traps in the entire function (only allocation traps inside push_mut).
+        let build_body = function(&ir, "@tz.fn.Main.build_then_read_vec(");
+        assert_eq!(
+            build_body.matches("call void @llvm.trap()").count(),
+            0,
+            "PS15 build_then_read_vec must have 0 bounds traps in read loop (wasm={wasm}):\n{build_body}"
+        );
+    }
+
+    let killed_source = r#"
+export def pop_inside_loop :: i64 -> i64 = \_ ->
+    let mut v = Vec.of_array [10, 20, 30, 40]
+    let n = Vec.len v
+    let mut total = 0
+    for i in 0 ..< n do
+        let _ = Vec.pop_mut v
+        total = total + v[i]
+    total
+
+export def pop_in_branch :: bool -> i64 = \flag ->
+    let mut v = Vec.of_array [10, 20, 30]
+    let n = Vec.len v
+    if flag then
+        let _ = Vec.pop_mut v
+    v[n - 1]
+
+export def pop_before_index :: i64 -> i64 = \idx ->
+    let mut v = Vec.of_array [10, 20, 30]
+    let n = Vec.len v
+    assert (idx >= 0 && idx < n)
+    let _ = Vec.pop_mut v
+    v[idx]
+
+test "pop inside loop traps" =
+    let _ = pop_inside_loop 0
+    ()
+
+test "pop in branch traps" =
+    let _ = pop_in_branch true
+    ()
+
+test "pop before index traps" =
+    let _ = pop_before_index 2
+    ()
+"#;
+    for wasm in [false, true] {
+        let ir = library_ir(killed_source, wasm);
+        for name in ["pop_inside_loop", "pop_in_branch", "pop_before_index"] {
+            let body = function(&ir, &format!("@tz.fn.Main.{name}("));
+            assert!(
+                body.contains("call void @llvm.trap()"),
+                "PS15 {name} must retain bounds trap after Vec.pop_mut (wasm={wasm}):\n{body}"
+            );
+        }
+    }
+
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let proven_mod = tsuzuri::analyze_current(proven_source)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let killed_mod = tsuzuri::analyze_current(killed_source)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &proven_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+
+            let trap_report = run_tests(
+                &killed_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(trap_report.results.len(), 3);
+            for result in &trap_report.results {
+                assert!(
+                    result.failure.is_some(),
+                    "PS15 {target:?} -O{optimization} {} must trap",
+                    result.case.name
+                );
+            }
+        }
+    }
+}

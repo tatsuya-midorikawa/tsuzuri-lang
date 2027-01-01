@@ -40,6 +40,20 @@ enum Root {
 struct Target {
     root: Root,
     fields: Vec<usize>,
+    /// `0` for function-wide length-stable targets (`stable` / `Static`); `>= 1` for flow-tracked
+    /// mutable collection locals (`flow_length_locals`), bumped on every length-mutating operation
+    /// so stale length facts stop matching automatically (PS15).
+    version: u32,
+}
+
+impl Target {
+    fn new(root: Root, fields: Vec<usize>) -> Self {
+        Self {
+            root,
+            fields,
+            version: 0,
+        }
+    }
 }
 
 /// `0 <= base` and `base + slack <= len(array)`, from a condition (F19): the `width` elements at
@@ -128,6 +142,13 @@ pub(crate) struct RangeFacts {
     bounded: Vec<(usize, Target)>,
     /// PR98: fixed `i64` locals proven equal to `len(target)` for a length-stable `target`.
     length_aliases: BTreeMap<usize, Target>,
+    /// PS15: mutable collection locals (never duplicated, no escaped `ref mut`) whose lengths are
+    /// tracked flow-sensitively during `flow::prove` and invalidated on any length-changing write.
+    flow_length_locals: BTreeSet<usize>,
+    /// PS15: current generation tag (`>= 1`) per flow-tracked mutable collection local in `flow`.
+    length_versions: BTreeMap<usize, u32>,
+    /// PS15: monotonic generation allocator for `length_versions`.
+    next_length_version: u32,
     /// PR98: mutable tracked `i64` locals whose initialization and every assignment inductively
     /// preserve `local >= 0` (populated only inside `flow::prove`).
     non_negative_mut: BTreeSet<usize>,
@@ -377,10 +398,7 @@ fn apply_entry_facts(function: &CheckedFunction, facts: &mut RangeFacts, entry: 
         {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -400,10 +418,7 @@ fn apply_entry_facts(function: &CheckedFunction, facts: &mut RangeFacts, entry: 
         {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -425,10 +440,7 @@ fn apply_entry_facts(function: &CheckedFunction, facts: &mut RangeFacts, entry: 
         if !is_tracked_collection(&param_k.ty) {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -505,10 +517,7 @@ pub(super) fn apply_static_entry_facts(
         {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -541,10 +550,7 @@ pub(super) fn apply_static_entry_facts(
         {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -567,10 +573,7 @@ pub(super) fn apply_static_entry_facts(
         if !is_tracked_collection(&param_k.ty) {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -588,14 +591,8 @@ pub(super) fn apply_static_entry_facts(
         if !is_tracked_collection(&param_a.ty) || !is_tracked_collection(&param_b.ty) {
             continue;
         }
-        let target_a = Target {
-            root: Root::Local(param_a.id),
-            fields: Vec::new(),
-        };
-        let target_b = Target {
-            root: Root::Local(param_b.id),
-            fields: Vec::new(),
-        };
+        let target_a = Target::new(Root::Local(param_a.id), Vec::new());
+        let target_b = Target::new(Root::Local(param_b.id), Vec::new());
         if !facts.length_stable(&target_a) || !facts.length_stable(&target_b) {
             continue;
         }
@@ -615,10 +612,7 @@ pub(super) fn apply_static_entry_facts(
         {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -638,10 +632,7 @@ pub(super) fn apply_static_entry_facts(
         if !is_tracked_collection(&param_k.ty) {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -655,10 +646,7 @@ pub(super) fn apply_static_entry_facts(
         if !is_tracked_collection(&param_k.ty) {
             continue;
         }
-        let target_k = Target {
-            root: Root::Local(param_k.id),
-            fields: Vec::new(),
-        };
+        let target_k = Target::new(Root::Local(param_k.id), Vec::new());
         if !facts.length_stable(&target_k) {
             continue;
         }
@@ -689,10 +677,7 @@ pub(super) fn apply_static_entry_facts(
         if !facts.fixed.contains(&idx_lid) {
             continue;
         }
-        let target_c = Target {
-            root: Root::Local(coll_lid),
-            fields: Vec::new(),
-        };
+        let target_c = Target::new(Root::Local(coll_lid), Vec::new());
         if facts.length_stable(&target_c) {
             facts.guards.push((idx_lid, target_c));
         }
@@ -909,7 +894,7 @@ impl RangeFacts {
             } => value.as_ref(),
             _ => argument,
         };
-        target(place).filter(|target| self.length_stable(target))
+        target(place).and_then(|target| self.stamp(target))
     }
 
     /// What the loop, literal and guard facts prove of `array[index]` here, where the index is
@@ -952,11 +937,11 @@ impl RangeFacts {
         if !matches!(array.ty, Type::Array(_)) {
             return None;
         }
-        target(array).filter(|target| self.length_stable(target))
+        target(array).and_then(|target| self.stamp(target))
     }
 
     /// The collection (`[T]`, `Vec<T>`, `string` or `utf8string`) that `array` names, when its
-    /// length cannot change here (F12, PR24).
+    /// length cannot change here (F12, PR24, PS15).
     fn array_target(&self, array: &TypedExpr) -> Option<Target> {
         if !matches!(
             array.ty,
@@ -964,30 +949,30 @@ impl RangeFacts {
         ) {
             return None;
         }
-        target(array).filter(|target| self.length_stable(target))
+        target(array).and_then(|target| self.stamp(target))
     }
 
     /// The tracked collection (`[T]`, `Vec<T>`, `string`, `utf8string`, refs to them, or slices)
-    /// that `argument` names, when its length cannot change here (PR72).
+    /// that `argument` names, when its length cannot change here (PR72, PS15).
     fn collection_target(&self, argument: &TypedExpr) -> Option<Target> {
-        target(argument).filter(|target| self.length_stable(target))
+        target(argument).and_then(|target| self.stamp(target))
     }
 
-    /// The `Vec<T>` that a `ref Vec<T>` argument of `Vec.at` names, when its length cannot change
-    /// here (PR24).
+    /// The `Vec<T>` that a `ref Vec<T>` or `ref mut Vec<T>` argument of `Vec.at`, `Vec.get`, or
+    /// `Vec.at_mut` names, when its length cannot change here (PR24, PS15).
     fn vec_ref_target(&self, argument: &TypedExpr) -> Option<Target> {
         if !matches!(
             &argument.ty,
-            Type::Reference(inner, false) if matches!(inner.as_ref(), Type::Vec(_))
+            Type::Reference(inner, _) if matches!(inner.as_ref(), Type::Vec(_))
         ) {
             return None;
         }
-        target(argument).filter(|target| self.length_stable(target))
+        target(argument).and_then(|target| self.stamp(target))
     }
 
-    /// Whether no assignment or mutable borrow of the function can replace the collection `target`
-    /// or a record or reference that holds it (PR10, PR14).
-    fn length_stable(&self, target: &Target) -> bool {
+    /// Whether no assignment or mutable borrow anywhere in the function can replace `target`
+    /// or an enclosing record/reference (PR10, PR14).
+    fn stable_global(&self, target: &Target) -> bool {
         match target.root {
             Root::Static(_) => true,
             Root::Local(local) => {
@@ -996,6 +981,56 @@ impl RangeFacts {
                         !paths.iter().any(|path| target.fields.starts_with(path))
                     })
             }
+        }
+    }
+
+    /// Stamps `target` with its active generation tag (`0` when globally length-stable, or the
+    /// active flow version `>= 1` for a flow-tracked mutable collection local during `flow::prove`,
+    /// PS15). Returns `None` if `target`'s length is not tracked here.
+    fn stamp(&self, mut target: Target) -> Option<Target> {
+        if self.stable_global(&target) {
+            target.version = 0;
+            return Some(target);
+        }
+        if self.in_flow
+            && target.fields.is_empty()
+            && let Root::Local(id) = target.root
+            && self.flow_length_locals.contains(&id)
+        {
+            target.version = self.length_versions.get(&id).copied().unwrap_or(1);
+            return Some(target);
+        }
+        None
+    }
+
+    /// Bumps the generation tag of a flow-tracked mutable collection local so every previously
+    /// recorded length alias, guard, upper bound, window, or inductive fact referencing its old
+    /// length stops matching immediately (PS15).
+    fn kill_length(&mut self, id: usize) {
+        if self.flow_length_locals.contains(&id) {
+            self.next_length_version = self.next_length_version.saturating_add(1).max(2);
+            self.length_versions.insert(id, self.next_length_version);
+            for window in &mut self.windows {
+                if window.array.root == Root::Local(id) {
+                    window.live = false;
+                }
+            }
+        }
+    }
+
+    /// Whether `target` is still length-valid at the current program point (PR10, PR14, PS15).
+    fn length_stable(&self, target: &Target) -> bool {
+        if target.version == 0 {
+            self.stable_global(target)
+        } else {
+            self.in_flow
+                && target.fields.is_empty()
+                && matches!(
+                    target.root,
+                    Root::Local(id)
+                        if self.flow_length_locals.contains(&id)
+                            && self.length_versions.get(&id).copied().unwrap_or(1) == target.version
+                )
         }
     }
 
@@ -1047,21 +1082,24 @@ impl RangeFacts {
             || self.below_length.contains_key(&local)
             || self.guards.iter().any(|(index, _)| *index == local)
             || self.bounded.iter().any(|(index, _)| *index == local)
-            || self
-                .windows
-                .iter()
-                .any(|window| window.live && window.base == local && !window.counted)
+            || self.windows.iter().any(|window| {
+                window.live
+                    && window.base == local
+                    && !window.counted
+                    && self.length_stable(&window.array)
+            })
     }
 
-    /// PR98: resolves `expression` to a length-stable collection target when it is syntactically
-    /// `len(root)` or an immutable `fixed` local aliased to `len(root)`.
+    /// PR98 + PS15: resolves `expression` to a length-stable (or currently live flow-tracked)
+    /// collection target when it is syntactically `len(root)` or an immutable `fixed` local
+    /// aliased to `len(root)`.
     fn length_root_resolved(
         &self,
         module: &CheckedModule,
         expression: &TypedExpr,
     ) -> Option<Target> {
         if let Some(target) = length_root(module, expression) {
-            return Some(target);
+            return self.stamp(target);
         }
         if let TypedExprKind::Local(id) = expression.kind
             && expression.ty == Type::I64
@@ -1074,10 +1112,26 @@ impl RangeFacts {
         None
     }
 
-    /// PR98: every length-stable collection target `root` such that `expression <= len(root)`
-    /// (including direct `len(root)`, `length_aliases`, and `upper_bounds` on `fixed` locals).
-    /// When `require_non_negative` is true (needed before subtracting a constant `expression - k`
-    /// without underflow wrap), upper-bounded locals must also be provably non-negative.
+    /// PS15: resolves `len(root) - 1` (including length-aliased `n - 1`) to a stamped target.
+    fn last_index_root_resolved(
+        &self,
+        module: &CheckedModule,
+        expression: &TypedExpr,
+    ) -> Option<Target> {
+        let TypedExprKind::Binary(BinaryOp::Subtract, length, one) = &expression.kind else {
+            return None;
+        };
+        if !matches!(one.kind, TypedExprKind::Int(1)) {
+            return None;
+        }
+        self.length_root_resolved(module, length)
+    }
+
+    /// PR98 + PS15: every length-stable (or currently live flow-tracked) collection target `root`
+    /// such that `expression <= len(root)` (including direct `len(root)`, `length_aliases`, and
+    /// `upper_bounds` on `fixed` locals). When `require_non_negative` is true (needed before
+    /// subtracting a constant `expression - k` without underflow wrap), upper-bounded locals must
+    /// also be provably non-negative.
     fn length_upper_roots(
         &self,
         module: &CheckedModule,
@@ -1085,7 +1139,7 @@ impl RangeFacts {
         require_non_negative: bool,
     ) -> Vec<Target> {
         if let Some(target) = length_root(module, expression) {
-            return vec![target];
+            return self.stamp(target).into_iter().collect();
         }
         let TypedExprKind::Local(id) = expression.kind else {
             return Vec::new();
@@ -1631,7 +1685,7 @@ impl RangeFacts {
                             scale: 1,
                             extra: u64::from(strict),
                         });
-                    } else if let Some(array) = last_index_root(module, large)
+                    } else if let Some(array) = self.last_index_root_resolved(module, large)
                         && self.length_stable(&array)
                     {
                         self.upper_bounds.push(UpperBound {
@@ -1853,6 +1907,14 @@ struct Scan {
     lent: BTreeSet<usize>,
     /// Generated `$contract.result` locals whose value contains an early `return` (GD80).
     returning: BTreeSet<usize>,
+    /// PS15: declared collection locals eligible for flow-sensitive length tracking when unstable.
+    tracked_collection_locals: BTreeSet<usize>,
+    /// PS15: locals whose `ref mut` borrow escaped outside a direct call/pipe argument.
+    escaped_mut_ref: BTreeSet<usize>,
+    /// PS15: addresses of `ref mut` borrow expressions passed directly as a call/pipe argument.
+    direct_call_mut_args: BTreeSet<usize>,
+    /// PS15: addresses of `ref mut` borrow expressions passed to a length-preserving call.
+    length_preserving_borrows: BTreeSet<usize>,
 }
 
 impl Scan {
@@ -1869,6 +1931,9 @@ impl Scan {
         }
         if local.ty == Type::I64 {
             self.integers.insert(local.id);
+        }
+        if is_tracked_collection(&local.ty) && !local.ty.is_view() {
+            self.tracked_collection_locals.insert(local.id);
         }
     }
 
@@ -1932,14 +1997,30 @@ impl Scan {
                 }
             }
             TypedExprKind::Borrow(target, true) => {
-                self.mutate(target);
-                self.lend(target);
+                let expr_addr = address(expression);
+                if !self.length_preserving_borrows.contains(&expr_addr) {
+                    self.mutate(target);
+                    self.lend(target);
+                }
+                if !self.direct_call_mut_args.contains(&expr_addr)
+                    && let Some(root) = place_root_local(target)
+                {
+                    self.escaped_mut_ref.insert(root);
+                }
             }
             TypedExprKind::BorrowOperand(target)
                 if matches!(expression.ty, Type::Reference(_, true)) =>
             {
-                self.mutate(target);
-                self.lend(target);
+                let expr_addr = address(expression);
+                if !self.length_preserving_borrows.contains(&expr_addr) {
+                    self.mutate(target);
+                    self.lend(target);
+                }
+                if !self.direct_call_mut_args.contains(&expr_addr)
+                    && let Some(root) = place_root_local(target)
+                {
+                    self.escaped_mut_ref.insert(root);
+                }
             }
             TypedExprKind::Index(collection, _)
                 if matches!(
@@ -1952,16 +2033,26 @@ impl Scan {
             TypedExprKind::Call(callee, arguments) => {
                 if simd_access(module, callee, arguments.len()).is_some()
                     || bytes_access(module, callee, arguments.len()).is_some()
-                    || vec_at_access(module, callee, arguments.len()).is_some()
+                    || vec_indexed_access(module, callee, arguments.len()).is_some()
                     || array_replace_in_access(module, callee, arguments.len())
                     || vec_capacity_call(module, callee, arguments.len()).is_some()
                 {
                     self.indexes = true;
                 }
-                for argument in arguments {
+                let length_preserving =
+                    is_length_preserving_mut_call(module, callee, arguments.len());
+                let last_idx = arguments.len().saturating_sub(1);
+                for (arg_idx, argument) in arguments.iter().enumerate() {
+                    if matches!(argument.ty, Type::Reference(_, true)) {
+                        self.direct_call_mut_args.insert(address(argument));
+                        if length_preserving && arg_idx == last_idx {
+                            self.length_preserving_borrows.insert(address(argument));
+                        }
+                    }
                     if matches!(argument.kind, TypedExprKind::Local(_))
                         && matches!(argument.ty, Type::Reference(_, true))
                         && !argument.ty.is_view()
+                        && !(length_preserving && arg_idx == last_idx)
                     {
                         self.mutate(argument);
                         self.lend(argument);
@@ -1969,7 +2060,12 @@ impl Scan {
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                let (pipe_callee, pipe_arity) = match &callee.kind {
+                    TypedExprKind::Call(inner, args) => (inner.as_ref(), args.len() + 1),
+                    _ => (callee.as_ref(), 1),
+                };
                 if vec_capacity_call(module, callee, 1) == Some(Builtin::VecWithCapacity)
+                    || vec_indexed_access(module, pipe_callee, pipe_arity).is_some()
                     || matches!(
                         &callee.kind,
                         TypedExprKind::Call(inner, args)
@@ -1978,9 +2074,18 @@ impl Scan {
                 {
                     self.indexes = true;
                 }
+                let length_preserving =
+                    is_length_preserving_mut_call(module, pipe_callee, pipe_arity);
+                if matches!(argument.ty, Type::Reference(_, true)) {
+                    self.direct_call_mut_args.insert(address(argument));
+                    if length_preserving {
+                        self.length_preserving_borrows.insert(address(argument));
+                    }
+                }
                 if matches!(argument.kind, TypedExprKind::Local(_))
                     && matches!(argument.ty, Type::Reference(_, true))
                     && !argument.ty.is_view()
+                    && !length_preserving
                 {
                     self.mutate(argument);
                     self.lend(argument);
@@ -2004,13 +2109,8 @@ impl Scan {
                     {
                         self.returning.insert(local.id);
                     } else if let Some(length) = literal_length(module, value) {
-                        self.literals.push((
-                            Target {
-                                root: Root::Local(local.id),
-                                fields: Vec::new(),
-                            },
-                            length,
-                        ));
+                        self.literals
+                            .push((Target::new(Root::Local(local.id), Vec::new()), length));
                     } else if let Some(resolved) = resolve_static_subexpr(module, value) {
                         collect_value_lengths(
                             resolved,
@@ -2096,12 +2196,22 @@ impl Scan {
             .filter(|id| !self.unstable.contains(id) && !self.duplicated.contains(id))
             .collect();
         let fixed = stable.difference(&self.mutable).copied().collect();
+        let flow_length_locals: BTreeSet<usize> = self
+            .tracked_collection_locals
+            .into_iter()
+            .filter(|id| {
+                self.unstable.contains(id)
+                    && !self.duplicated.contains(id)
+                    && !self.escaped_mut_ref.contains(id)
+            })
+            .collect();
         let mut facts = RangeFacts {
             stable,
             replaced: self.replaced,
             counters,
             tracked,
             fixed,
+            flow_length_locals,
             steps: if intervals { intervals::STEP_BUDGET } else { 0 },
             returning: self.returning,
             ..RangeFacts::default()
@@ -2140,48 +2250,24 @@ fn collect_value_lengths(
     match (&value.ty, &value.kind) {
         (Type::Array(_), TypedExprKind::Array(elements)) => {
             if let Ok(len) = u64::try_from(elements.len()) {
-                out.push((
-                    Target {
-                        root,
-                        fields: prefix.clone(),
-                    },
-                    len,
-                ));
+                out.push((Target::new(root, prefix.clone()), len));
             }
         }
         (Type::Array(_), TypedExprKind::NewLiteral(literal)) => {
             if let TypedExprKind::Array(elements) = &literal.kind
                 && let Ok(len) = u64::try_from(elements.len())
             {
-                out.push((
-                    Target {
-                        root,
-                        fields: prefix.clone(),
-                    },
-                    len,
-                ));
+                out.push((Target::new(root, prefix.clone()), len));
             }
         }
         (Type::String | Type::Utf8String, TypedExprKind::String(text)) => {
             if let Ok(len) = u64::try_from(text.len()) {
-                out.push((
-                    Target {
-                        root,
-                        fields: prefix.clone(),
-                    },
-                    len,
-                ));
+                out.push((Target::new(root, prefix.clone()), len));
             }
         }
         (Type::Array(_), TypedExprKind::ByteString(bytes)) => {
             if let Ok(len) = u64::try_from(bytes.len()) {
-                out.push((
-                    Target {
-                        root,
-                        fields: prefix.clone(),
-                    },
-                    len,
-                ));
+                out.push((Target::new(root, prefix.clone()), len));
             }
         }
         (Type::Record(..), TypedExprKind::Record(fields)) => {
@@ -2254,7 +2340,9 @@ fn target(collection: &TypedExpr) -> Option<Target> {
     let mut fields = Vec::new();
     loop {
         match &place.kind {
-            TypedExprKind::Borrow(inner, false) | TypedExprKind::BorrowOperand(inner) => {
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner) => {
                 place = inner.as_ref();
             }
             TypedExprKind::Dereference(inner) if matches!(inner.ty, Type::Reference(..)) => {
@@ -2275,10 +2363,7 @@ fn target(collection: &TypedExpr) -> Option<Target> {
                     matches!(referent, Type::Record(..))
                 };
                 fields.reverse();
-                return named.then_some(Target {
-                    root: Root::Local(*id),
-                    fields,
-                });
+                return named.then_some(Target::new(Root::Local(*id), fields));
             }
             TypedExprKind::Static(id) => {
                 let named = if fields.is_empty() {
@@ -2287,10 +2372,7 @@ fn target(collection: &TypedExpr) -> Option<Target> {
                     matches!(place.ty, Type::Record(..))
                 };
                 fields.reverse();
-                return named.then_some(Target {
-                    root: Root::Static(*id),
-                    fields,
-                });
+                return named.then_some(Target::new(Root::Static(*id), fields));
             }
             _ => return None,
         }
@@ -2613,34 +2695,133 @@ pub(crate) fn bytes_access(
     (count == 2 + usize::from(store)).then_some((builtin, u64::from(bits / 8)))
 }
 
-/// The element type of a full call of `Vec.at` (2 arguments: index and `ref Vec<T>`), directly or
-/// through its generated `$builtin` wrapper (PR24).
-pub(crate) fn vec_at_access<'a>(
+fn place_root_local(expr: &TypedExpr) -> Option<usize> {
+    let mut place = expr;
+    loop {
+        match &place.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::ListTail(inner, _)
+            | TypedExprKind::UnionPayload { value: inner, .. }
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner) => place = inner.as_ref(),
+            _ => return None,
+        }
+    }
+}
+
+fn unwrap_std_forwarding_builtin<'a>(
+    module: &'a CheckedModule,
+    callee: &'a TypedExpr,
+) -> Option<&'a crate::check::BuiltinInstance> {
+    match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => Some(instance),
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            let func = module.functions.get(*id)?;
+            if func.module == "$builtin" {
+                let TypedExprKind::Call(inner, _) = &func.body.kind else {
+                    return None;
+                };
+                let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner.kind else {
+                    return None;
+                };
+                return Some(instance);
+            }
+            if func.origin.module != ModuleOrigin::Std {
+                return None;
+            }
+            let mut body = &func.body;
+            while let TypedExprKind::Block { bindings, result } = &body.kind
+                && bindings.is_empty()
+            {
+                body = result;
+            }
+            let TypedExprKind::Call(inner, args) = &body.kind else {
+                return None;
+            };
+            if args.len() != func.parameters.len() {
+                return None;
+            }
+            for (param, arg) in func.parameters.iter().zip(args.iter()) {
+                let mut cur = arg;
+                while let TypedExprKind::Borrow(next, _)
+                | TypedExprKind::BorrowOperand(next)
+                | TypedExprKind::Dereference(next)
+                | TypedExprKind::ReferenceOperand(next) = &cur.kind
+                {
+                    cur = next;
+                }
+                if !matches!(cur.kind, TypedExprKind::Local(lid) if lid == param.id) {
+                    return None;
+                }
+            }
+            match &inner.kind {
+                TypedExprKind::Function(FunctionRef::Builtin(instance)) => Some(instance),
+                TypedExprKind::Function(FunctionRef::User(inner_id))
+                    if module.functions.get(*inner_id)?.module == "$builtin" =>
+                {
+                    let TypedExprKind::Call(inner2, _) = &module.functions[*inner_id].body.kind
+                    else {
+                        return None;
+                    };
+                    let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner2.kind
+                    else {
+                        return None;
+                    };
+                    Some(instance)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The `(Builtin, element type)` of a full 2-argument call of `Vec.at`, `Vec.get`, or `Vec.at_mut`
+/// (`Vec.__at_mut`), directly or through its `$builtin` / std forwarding wrapper (PR24, PS15).
+pub(crate) fn vec_indexed_access<'a>(
     module: &'a CheckedModule,
     callee: &'a TypedExpr,
     count: usize,
-) -> Option<&'a Type> {
+) -> Option<(Builtin, &'a Type)> {
     if count != 2 {
         return None;
     }
-    let instance = match &callee.kind {
-        TypedExprKind::Function(FunctionRef::Builtin(instance)) => instance,
-        TypedExprKind::Function(FunctionRef::User(id))
-            if module.functions.get(*id)?.module == "$builtin" =>
-        {
-            let TypedExprKind::Call(inner, _) = &module.functions[*id].body.kind else {
-                return None;
-            };
-            let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &inner.kind else {
-                return None;
-            };
-            instance
-        }
-        _ => return None,
+    let instance = unwrap_std_forwarding_builtin(module, callee)?;
+    if matches!(
+        instance.builtin,
+        Builtin::VecAt | Builtin::VecGet | Builtin::VecAtMut
+    ) {
+        instance.types.first().map(|ty| (instance.builtin, ty))
+    } else {
+        None
+    }
+}
+
+/// Whether a call taking a `ref mut` collection as its last argument only mutates elements (or
+/// yields a fixed-length element/slice view) and can never change the collection's length (PS15).
+pub(super) fn is_length_preserving_mut_call(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    count: usize,
+) -> bool {
+    let Some(instance) = unwrap_std_forwarding_builtin(module, callee) else {
+        return false;
     };
-    (instance.builtin == Builtin::VecAt)
-        .then(|| instance.types.first())
-        .flatten()
+    match instance.builtin {
+        Builtin::VecView => count == 1,
+        Builtin::VecAtMut => count == 2,
+        Builtin::ArrayWrite
+        | Builtin::ArrayReplaceIn
+        | Builtin::ArrayTryReplaceIn
+        | Builtin::ArraySwapIn => count == 3,
+        Builtin::ArrayFill | Builtin::ArrayCopyWithin => count == 4,
+        Builtin::ArrayBlit => count == 5,
+        _ => false,
+    }
 }
 
 /// Whether `callee` with `count` arguments is a full call of `Array.replace_in` (3 arguments:

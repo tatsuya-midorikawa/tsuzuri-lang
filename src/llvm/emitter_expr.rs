@@ -8712,11 +8712,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         Some(result)
     }
 
-    pub(in crate::llvm) fn unchecked_vec_at(
+    fn unchecked_vec_element_pointer(
         &mut self,
         element: &Type,
         arguments: &[TypedExpr],
-    ) -> String {
+    ) -> (usize, String) {
         let temporary_base = self.temporaries.len();
         let index = self.expression(&arguments[0]);
         let vec_ptr = self.expression(&arguments[1]);
@@ -8725,7 +8725,40 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         ));
         let data = self.value(format!("load ptr, ptr {data_field}"));
         let pointer = self.element_pointer(element, &data, &index);
+        (temporary_base, pointer)
+    }
+
+    pub(in crate::llvm) fn unchecked_vec_at(
+        &mut self,
+        element: &Type,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let (temporary_base, pointer) = self.unchecked_vec_element_pointer(element, arguments);
         let result = self.borrowed_element(element, &pointer);
+        self.temporaries.truncate(temporary_base);
+        result
+    }
+
+    pub(in crate::llvm) fn unchecked_vec_at_mut(
+        &mut self,
+        element: &Type,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let (temporary_base, pointer) = self.unchecked_vec_element_pointer(element, arguments);
+        self.temporaries.truncate(temporary_base);
+        pointer
+    }
+
+    pub(in crate::llvm) fn unchecked_vec_get(
+        &mut self,
+        element: &Type,
+        result_ty: &Type,
+        arguments: &[TypedExpr],
+    ) -> String {
+        let (temporary_base, pointer) = self.unchecked_vec_element_pointer(element, arguments);
+        let loaded = self.value(format!("load {}, ptr {pointer}", self.ty(element)));
+        let cloned = self.clone_value(element, &loaded);
+        let result = self.integer_some(result_ty, element, &cloned);
         self.temporaries.truncate(temporary_base);
         result
     }
@@ -9605,12 +9638,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.cover_call(id);
                 return value;
             }
-            // PR24: so has `Vec.at` on a length-stable `ref Vec<T>`.
-            if let Some(element) =
-                crate::ranges::vec_at_access(self.module, callee, arguments.len())
+            // PR24 + PS15: proven-in-bounds `Vec.at`, `Vec.get`, and `Vec.at_mut` (`Vec.__at_mut`).
+            if let Some((builtin, element)) =
+                crate::ranges::vec_indexed_access(self.module, callee, arguments.len())
                 && self.ranges.access_in_bounds(&arguments[0])
             {
-                let value = self.unchecked_vec_at(element, arguments);
+                let value = match builtin {
+                    Builtin::VecAt => self.unchecked_vec_at(element, arguments),
+                    Builtin::VecAtMut => self.unchecked_vec_at_mut(element, arguments),
+                    Builtin::VecGet => {
+                        let result_ty = self.module.functions[id].signature.result.clone();
+                        self.unchecked_vec_get(element, &result_ty, arguments)
+                    }
+                    _ => unreachable!(),
+                };
                 self.cover_call(id);
                 return value;
             }

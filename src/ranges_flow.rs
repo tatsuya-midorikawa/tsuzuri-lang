@@ -68,18 +68,21 @@ enum Step<'a> {
     /// The body of this `for` range loop begins.
     Counter(&'a TypedExpr),
     /// A loop begins: what changes in its body may have changed before the code that it repeats,
-    /// so the windows and floors of the locals that can change end (F19, PR15, PR33, PR45).
-    Loop(BTreeSet<usize>),
-    /// A loop ends: assignments inside its body may have run zero times (PR45).
-    EndLoop(BTreeSet<usize>),
-    /// Invalidate `mut_locals`, `windows`, and `floors` for locals that may have been assigned on
-    /// an earlier branch/alternative/try body (GA62).
-    Invalidate(BTreeSet<usize>),
+    /// so the windows and floors of the locals that can change end (F19, PR15, PR33, PR45, PS15).
+    Loop(BTreeSet<usize>, BTreeSet<usize>),
+    /// A loop ends: assignments inside its body may have run zero times (PR45, PS15).
+    EndLoop(BTreeSet<usize>, BTreeSet<usize>),
+    /// Invalidate `mut_locals`, `windows`, `floors`, and mutated collection lengths for locals
+    /// that may have been changed on an earlier branch/alternative/try body (GA62, PS15).
+    Invalidate(BTreeSet<usize>, BTreeSet<usize>),
+    /// PS15: a flow-tracked mutable collection local had a length-mutating operation.
+    KillLength(usize),
     /// Body of a verified monobound binary search loop begins (PR45).
     EnterMonobound(MonoboundActive),
     /// Verified monobound binary search loop ends (PR45).
     LeaveMonobound {
         assigned: BTreeSet<usize>,
+        mutated_lengths: BTreeSet<usize>,
         post_base: Option<(usize, BTreeSet<Target>)>,
     },
     /// The tracked local has been assigned `value`, which is `local + c` for `Some(c)` (F19,
@@ -90,15 +93,15 @@ enum Step<'a> {
     Fork,
     /// The guard of a `match` arm has been computed: the next arm starts from the meet of the
     /// state before this arm and the state after its guard, minus any locals assigned by this
-    /// arm's tests, bindings, or guard (GA62).
-    Guarded(BTreeSet<usize>),
+    /// arm's tests, bindings, or guard (GA62, PS15).
+    Guarded(BTreeSet<usize>, BTreeSet<usize>),
     /// One alternative ends and the next one begins.
     Next,
     /// The last alternative ends.
     Join,
     /// Save the pre-`try` flow state before entering `try` so `finally` meets with mid-handler
-    /// throws invalidated by `body ∪ handler` assignments (GA62).
-    PushTry(BTreeSet<usize>),
+    /// throws invalidated by `body ∪ handler` assignments (GA62, PS15).
+    PushTry(BTreeSet<usize>, BTreeSet<usize>),
     /// Meet the current state after `try`/`with` with the saved pre-`try` state invalidated by
     /// `body ∪ handler` assignments before visiting `finally` (GA62).
     MeetTry,
@@ -160,13 +163,15 @@ struct ExprUpperBound<'a> {
     live: bool,
 }
 
-/// Live state of windows, floors, and mutable local facts across branch forks (PR15, PR33, PR45).
+/// Live state of windows, floors, mutable local facts, and flow-tracked collection length versions
+/// across branch forks (PR15, PR33, PR45, PS15).
 #[derive(Clone)]
 struct FlowState {
     windows: Vec<(bool, u64)>,
     floors: Vec<bool>,
     expr_bounds: Vec<bool>,
     mut_locals: BTreeMap<usize, MutLocalState>,
+    length_versions: BTreeMap<usize, u32>,
 }
 
 /// The state where the alternatives of an `if` or a `match` begin, and what the alternatives
@@ -235,8 +240,9 @@ struct Walk<'a, 'f> {
     site_recorder: Option<&'f mut entry::SiteRecorder>,
     /// Stack of early-return joins for enclosing `$contract.result` bindings (GD80).
     returns: Vec<ReturnJoin>,
-    /// Saved pre-`try` states and `body ∪ handler` assigned sets for `finally` joins (GA62).
-    try_states: Vec<(FlowState, BTreeSet<usize>)>,
+    /// Saved pre-`try` states and `body ∪ handler` assigned/length-mutated sets for `finally` joins
+    /// (GA62, PS15).
+    try_states: Vec<(FlowState, BTreeSet<usize>, BTreeSet<usize>)>,
 }
 
 /// Fills `facts.proven`, `facts.applied_entry`, and `facts.loop_non_negative` from the walk of
@@ -270,6 +276,8 @@ pub(super) fn prove(
         facts.floors.clear();
         facts.bounded.clear();
         facts.length_aliases.clear();
+        facts.length_versions.clear();
+        facts.next_length_version = 1;
         facts.non_negative_mut.clear();
         facts.guards.clear();
         facts.min_lengths.clear();
@@ -388,6 +396,8 @@ pub(super) fn prove(
     facts.floors.clear();
     facts.bounded.clear();
     facts.length_aliases.clear();
+    facts.length_versions.clear();
+    facts.next_length_version = 0;
     facts.non_negative_mut.clear();
     facts.guards.clear();
     facts.min_lengths.clear();
@@ -518,7 +528,7 @@ impl<'a> Walk<'a, '_> {
                     self.expr_bounds.truncate(mark.expr_bounds);
                     self.facts.restore(mark.narrowed);
                 }
-                Step::Loop(assigned) => {
+                Step::Loop(assigned, mutated_lengths) => {
                     for window in &mut self.facts.windows {
                         if !self.facts.fixed.contains(&window.base) {
                             window.live = false;
@@ -537,27 +547,40 @@ impl<'a> Walk<'a, '_> {
                     for id in assigned {
                         self.mut_locals.remove(&id);
                     }
+                    for id in mutated_lengths {
+                        self.facts.kill_length(id);
+                    }
                 }
-                Step::EndLoop(assigned) => {
+                Step::EndLoop(assigned, mutated_lengths) => {
                     for id in assigned {
                         self.mut_locals.remove(&id);
                     }
+                    for id in mutated_lengths {
+                        self.facts.kill_length(id);
+                    }
                 }
-                Step::Invalidate(assigned) => {
+                Step::Invalidate(assigned, mutated_lengths) => {
                     let mut state = self.state();
-                    self.invalidate_state(&mut state, &assigned);
+                    self.invalidate_state(&mut state, &assigned, &mutated_lengths);
                     self.restore(&state);
+                }
+                Step::KillLength(id) => {
+                    self.facts.kill_length(id);
                 }
                 Step::EnterMonobound(active) => {
                     self.monobound_active.push(active);
                 }
                 Step::LeaveMonobound {
                     assigned,
+                    mutated_lengths,
                     post_base,
                 } => {
                     self.monobound_active.pop();
                     for id in assigned {
                         self.mut_locals.remove(&id);
+                    }
+                    for id in mutated_lengths {
+                        self.facts.kill_length(id);
                     }
                     if let Some((base, lt_arrays)) = post_base {
                         self.mut_locals.insert(
@@ -575,7 +598,10 @@ impl<'a> Walk<'a, '_> {
                     if self.facts.counters.contains(&local) {
                         let bounded = step.is_some_and(|step| {
                             self.facts.windows.iter().any(|window| {
-                                window.live && window.base == local && window.slack >= step
+                                window.live
+                                    && window.base == local
+                                    && window.slack >= step
+                                    && self.facts.length_stable(&window.array)
                             })
                         });
                         if !bounded {
@@ -632,49 +658,43 @@ impl<'a> Walk<'a, '_> {
                         merged: None,
                     });
                 }
-                Step::Guarded(assigned) => {
+                Step::Guarded(assigned, mutated_lengths) => {
                     let state = self.state();
-                    let fork = self.forks.last_mut().expect("a match began");
-                    let mut start = meet(Some(fork.start.clone()), state);
-                    for id in &assigned {
-                        start.mut_locals.remove(id);
-                    }
-                    for (window, (live, _)) in self.facts.windows.iter().zip(&mut start.windows) {
-                        if assigned.contains(&window.base) {
-                            *live = false;
-                        }
-                    }
-                    for (floor, live) in self.facts.floors.iter().zip(&mut start.floors) {
-                        if assigned.contains(&floor.base) {
-                            *live = false;
-                        }
-                    }
-                    for (bound, live) in self.expr_bounds.iter().zip(&mut start.expr_bounds) {
-                        if expr_mentions_any(bound.expr, &assigned) {
-                            *live = false;
-                        }
-                    }
-                    fork.start = start;
+                    let fork_start = self.forks.last().expect("a match began").start.clone();
+                    let mut start =
+                        meet(Some(fork_start), state, &mut self.facts.next_length_version);
+                    self.invalidate_state(&mut start, &assigned, &mutated_lengths);
+                    self.forks.last_mut().expect("a match began").start = start;
                 }
                 Step::Next => {
                     let state = self.state();
                     let fork = self.forks.last_mut().expect("alternatives began");
-                    fork.merged = Some(meet(fork.merged.take(), state));
+                    fork.merged = Some(meet(
+                        fork.merged.take(),
+                        state,
+                        &mut self.facts.next_length_version,
+                    ));
                     let start = fork.start.clone();
                     self.restore(&start);
                 }
                 Step::Join => {
                     let fork = self.forks.pop().expect("alternatives began");
-                    let state = meet(fork.merged, self.state());
+                    let state = meet(
+                        fork.merged,
+                        self.state(),
+                        &mut self.facts.next_length_version,
+                    );
                     self.restore(&state);
                 }
-                Step::PushTry(assigned) => {
-                    self.try_states.push((self.state(), assigned));
+                Step::PushTry(assigned, mutated_lengths) => {
+                    self.try_states
+                        .push((self.state(), assigned, mutated_lengths));
                 }
                 Step::MeetTry => {
-                    let (mut pre, assigned) = self.try_states.pop().expect("a try began");
-                    self.invalidate_state(&mut pre, &assigned);
-                    let state = meet(Some(pre), self.state());
+                    let (mut pre, assigned, mutated_lengths) =
+                        self.try_states.pop().expect("a try began");
+                    self.invalidate_state(&mut pre, &assigned, &mutated_lengths);
+                    let state = meet(Some(pre), self.state(), &mut self.facts.next_length_version);
                     self.restore(&state);
                 }
                 Step::PushReturn => {
@@ -689,7 +709,11 @@ impl<'a> Walk<'a, '_> {
                             None
                         };
                         let join = self.returns.last_mut().expect("returns is non-empty");
-                        join.state = Some(meet(join.state.take(), state));
+                        join.state = Some(meet(
+                            join.state.take(),
+                            state,
+                            &mut self.facts.next_length_version,
+                        ));
                         if let Some(measured) = interval {
                             match measured {
                                 Some(iv) => {
@@ -708,7 +732,11 @@ impl<'a> Walk<'a, '_> {
                 }
                 Step::BindReturning(local, value) => {
                     let join = self.returns.pop().expect("a returning binding began");
-                    let state = meet(join.state, self.state());
+                    let state = meet(
+                        join.state,
+                        self.state(),
+                        &mut self.facts.next_length_version,
+                    );
                     self.restore(&state);
                     if self.facts.trackable(local).is_some()
                         && !join.unknown
@@ -753,6 +781,7 @@ impl<'a> Walk<'a, '_> {
             floors: self.facts.floors.iter().map(|floor| floor.live).collect(),
             expr_bounds: self.expr_bounds.iter().map(|bound| bound.live).collect(),
             mut_locals: self.mut_locals.clone(),
+            length_versions: self.facts.length_versions.clone(),
         }
     }
 
@@ -768,14 +797,24 @@ impl<'a> Walk<'a, '_> {
             bound.live = live;
         }
         self.mut_locals.clone_from(&state.mut_locals);
+        self.facts
+            .length_versions
+            .clone_from(&state.length_versions);
     }
 
-    fn invalidate_state(&self, state: &mut FlowState, assigned: &BTreeSet<usize>) {
+    fn invalidate_state(
+        &mut self,
+        state: &mut FlowState,
+        assigned: &BTreeSet<usize>,
+        mutated_lengths: &BTreeSet<usize>,
+    ) {
         for id in assigned {
             state.mut_locals.remove(id);
         }
         for (window, (live, _)) in self.facts.windows.iter().zip(&mut state.windows) {
-            if assigned.contains(&window.base) {
+            if assigned.contains(&window.base)
+                || matches!(window.array.root, Root::Local(id) if mutated_lengths.contains(&id))
+            {
                 *live = false;
             }
         }
@@ -787,6 +826,15 @@ impl<'a> Walk<'a, '_> {
         for (bound, live) in self.expr_bounds.iter().zip(&mut state.expr_bounds) {
             if expr_mentions_any(bound.expr, assigned) {
                 *live = false;
+            }
+        }
+        for &id in mutated_lengths {
+            if self.facts.flow_length_locals.contains(&id) {
+                self.facts.next_length_version =
+                    self.facts.next_length_version.saturating_add(1).max(2);
+                state
+                    .length_versions
+                    .insert(id, self.facts.next_length_version);
             }
         }
     }
@@ -992,37 +1040,48 @@ impl<'a> Walk<'a, '_> {
                         stack.push(Step::Open);
                     }
                     let mut arm_assigned = BTreeSet::new();
+                    let mut arm_mutated_lengths = BTreeSet::new();
                     let mut or_assigned = BTreeSet::new();
+                    let mut or_mutated_lengths = BTreeSet::new();
                     let mut prior_assigned = Vec::new();
+                    let mut prior_mutated_lengths = Vec::new();
                     let is_or = arm.alternatives.len() > 1;
                     for alternative in &arm.alternatives {
                         if is_or {
                             prior_assigned.push(or_assigned.clone());
+                            prior_mutated_lengths.push(or_mutated_lengths.clone());
                         }
                         for step in &alternative.steps {
                             let ids = assigned_locals(step.expression());
+                            let lens = length_mutated_locals(self.module, step.expression());
                             if is_or {
                                 or_assigned.extend(ids.iter().copied());
+                                or_mutated_lengths.extend(lens.iter().copied());
                             }
                             arm_assigned.extend(ids);
+                            arm_mutated_lengths.extend(lens);
                         }
                         for (_, value) in &alternative.bindings {
                             let ids = assigned_locals(value);
+                            let lens = length_mutated_locals(self.module, value);
                             if is_or {
                                 or_assigned.extend(ids.iter().copied());
+                                or_mutated_lengths.extend(lens.iter().copied());
                             }
                             arm_assigned.extend(ids);
+                            arm_mutated_lengths.extend(lens);
                         }
                     }
                     if let Some(guard) = &arm.guard {
                         arm_assigned.extend(assigned_locals(guard));
+                        arm_mutated_lengths.extend(length_mutated_locals(self.module, guard));
                     }
-                    stack.push(Step::Guarded(arm_assigned));
+                    stack.push(Step::Guarded(arm_assigned, arm_mutated_lengths));
                     if let Some(guard) = &arm.guard {
                         stack.push(Step::Visit(guard));
                     }
-                    if !or_assigned.is_empty() {
-                        stack.push(Step::Invalidate(or_assigned));
+                    if !or_assigned.is_empty() || !or_mutated_lengths.is_empty() {
+                        stack.push(Step::Invalidate(or_assigned, or_mutated_lengths));
                     }
                     if is_or {
                         stack.push(Step::Join);
@@ -1035,8 +1094,13 @@ impl<'a> Walk<'a, '_> {
                             stack.push(Step::Visit(step.expression()));
                         }
                         if is_or && alt_index > 0 {
-                            if !prior_assigned[alt_index].is_empty() {
-                                stack.push(Step::Invalidate(prior_assigned[alt_index].clone()));
+                            if !prior_assigned[alt_index].is_empty()
+                                || !prior_mutated_lengths[alt_index].is_empty()
+                            {
+                                stack.push(Step::Invalidate(
+                                    prior_assigned[alt_index].clone(),
+                                    prior_mutated_lengths[alt_index].clone(),
+                                ));
                             }
                             stack.push(Step::Next);
                         }
@@ -1069,10 +1133,11 @@ impl<'a> Walk<'a, '_> {
             }
             TypedExprKind::ForRange(fr) => {
                 let assigned = assigned_locals(expression);
-                stack.push(Step::EndLoop(assigned.clone()));
+                let mutated_lengths = length_mutated_locals(self.module, &fr.body);
+                stack.push(Step::EndLoop(assigned.clone(), mutated_lengths.clone()));
                 stack.push(Step::Close);
                 stack.push(Step::Visit(&fr.body));
-                stack.push(Step::Loop(assigned));
+                stack.push(Step::Loop(assigned, mutated_lengths));
                 stack.push(Step::Counter(expression));
                 stack.push(Step::Open);
                 stack.push(Step::Visit(&fr.finish));
@@ -1085,6 +1150,7 @@ impl<'a> Walk<'a, '_> {
             // holds after the loop whenever `rem >= 1` held before it.
             TypedExprKind::While { condition, body } => {
                 let assigned = assigned_locals(expression);
+                let mutated_lengths = length_mutated_locals(self.module, expression);
                 if let Some(mono) = match_monobound_while(self.facts, condition, body)
                     && self
                         .mut_locals
@@ -1108,6 +1174,7 @@ impl<'a> Walk<'a, '_> {
                         });
                         stack.push(Step::LeaveMonobound {
                             assigned: assigned.clone(),
+                            mutated_lengths: mutated_lengths.clone(),
                             post_base,
                         });
                         stack.push(Step::Leave);
@@ -1119,27 +1186,33 @@ impl<'a> Walk<'a, '_> {
                         }));
                         stack.push(Step::Enter(condition));
                         stack.push(Step::Visit(condition));
-                        stack.push(Step::Loop(assigned));
+                        stack.push(Step::Loop(assigned, mutated_lengths));
                         return;
                     }
                 }
-                stack.push(Step::EndLoop(assigned.clone()));
+                stack.push(Step::EndLoop(assigned.clone(), mutated_lengths.clone()));
                 stack.push(Step::Leave);
                 stack.push(Step::Visit(body));
                 stack.push(Step::Enter(condition));
                 stack.push(Step::Visit(condition));
-                stack.push(Step::Loop(assigned));
+                stack.push(Step::Loop(assigned, mutated_lengths));
             }
             TypedExprKind::ForEach(fe) => {
                 let assigned = assigned_locals(expression);
-                stack.push(Step::EndLoop(assigned.clone()));
+                let mutated_lengths = length_mutated_locals(self.module, &fe.body);
+                stack.push(Step::EndLoop(assigned.clone(), mutated_lengths.clone()));
                 stack.push(Step::Visit(&fe.body));
-                stack.push(Step::Loop(assigned));
+                stack.push(Step::Loop(assigned, mutated_lengths));
                 stack.push(Step::Visit(&fe.source));
             }
             // The emitter computes the value before the place, whose index can read the local
             // that the value assigns (PR15).
             TypedExprKind::Assign(target, value) => {
+                if let Some(id) = assign_length_mutated_local(target)
+                    && self.facts.flow_length_locals.contains(&id)
+                {
+                    stack.push(Step::KillLength(id));
+                }
                 if let TypedExprKind::Local(id) = target.kind
                     && self.facts.tracked.contains(&id)
                 {
@@ -1149,6 +1222,15 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Visit(value));
             }
             TypedExprKind::Call(callee, arguments) => {
+                if !is_length_preserving_mut_call(self.module, callee, arguments.len()) {
+                    for argument in arguments {
+                        if let Some(id) = call_mut_ref_local(argument)
+                            && self.facts.flow_length_locals.contains(&id)
+                        {
+                            stack.push(Step::KillLength(id));
+                        }
+                    }
+                }
                 if let Some((_, vector)) = simd_access(self.module, callee, arguments.len())
                     && let Some(counter) =
                         self.access_proof(&arguments[0], &arguments[1], u64::from(vector.lanes()))
@@ -1159,7 +1241,7 @@ impl<'a> Walk<'a, '_> {
                         self.access_proof(&arguments[arguments.len() - 1], &arguments[0], width)
                 {
                     self.accesses.push((address(&arguments[0]), counter));
-                } else if vec_at_access(self.module, callee, arguments.len()).is_some() {
+                } else if vec_indexed_access(self.module, callee, arguments.len()).is_some() {
                     stack.push(Step::CheckVecAt(&arguments[1], &arguments[0]));
                 } else if array_replace_in_access(self.module, callee, arguments.len()) {
                     stack.push(Step::CheckSliceIndex(&arguments[2], &arguments[0]));
@@ -1217,6 +1299,8 @@ impl<'a> Walk<'a, '_> {
             TypedExprKind::Try(t) => {
                 let body_assigned = assigned_locals(&t.body);
                 let handler_assigned = assigned_locals(&t.handler);
+                let body_mut_lens = length_mutated_locals(self.module, &t.body);
+                let handler_mut_lens = length_mutated_locals(self.module, &t.handler);
                 let has_finally = t.finally.is_some();
                 if let Some(finally) = &t.finally {
                     stack.push(Step::Visit(finally));
@@ -1224,14 +1308,19 @@ impl<'a> Walk<'a, '_> {
                 }
                 stack.push(Step::Join);
                 stack.push(Step::Visit(&t.handler));
-                stack.push(Step::Invalidate(body_assigned.clone()));
+                stack.push(Step::Invalidate(
+                    body_assigned.clone(),
+                    body_mut_lens.clone(),
+                ));
                 stack.push(Step::Next);
                 stack.push(Step::Visit(&t.body));
                 stack.push(Step::Fork);
                 if has_finally {
                     let mut both = body_assigned;
                     both.extend(handler_assigned);
-                    stack.push(Step::PushTry(both));
+                    let mut both_lens = body_mut_lens;
+                    both_lens.extend(handler_mut_lens);
+                    stack.push(Step::PushTry(both, both_lens));
                 }
             }
             // `select.rs` moves arm bodies into an outer `match`; here each arm evaluates its
@@ -1259,6 +1348,16 @@ impl<'a> Walk<'a, '_> {
                 }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                let (pipe_callee, pipe_arity) = match &callee.kind {
+                    TypedExprKind::Call(inner, args) => (inner.as_ref(), args.len() + 1),
+                    _ => (callee.as_ref(), 1),
+                };
+                if !is_length_preserving_mut_call(self.module, pipe_callee, pipe_arity)
+                    && let Some(id) = call_mut_ref_local(argument)
+                    && self.facts.flow_length_locals.contains(&id)
+                {
+                    stack.push(Step::KillLength(id));
+                }
                 if self.allow_params && self.self_tail.is_some_and(|plan| plan.is_jump(expression))
                 {
                     stack.push(Step::CheckSelfTail(expression));
@@ -1271,6 +1370,14 @@ impl<'a> Walk<'a, '_> {
                     // arguments (`idx`, `value`), and the bounds check runs after all operands.
                     stack.push(Step::CheckSliceIndex(argument, &args[0]));
                     stack.push(Step::Visit(&args[1]));
+                    stack.push(Step::Visit(&args[0]));
+                    stack.push(Step::Visit(inner));
+                    stack.push(Step::Visit(argument));
+                } else if let TypedExprKind::Call(inner, args) = &callee.kind
+                    && args.len() == 1
+                    && vec_indexed_access(self.module, inner, 2).is_some()
+                {
+                    stack.push(Step::CheckVecAt(argument, &args[0]));
                     stack.push(Step::Visit(&args[0]));
                     stack.push(Step::Visit(inner));
                     stack.push(Step::Visit(argument));
@@ -1501,7 +1608,7 @@ impl<'a> Walk<'a, '_> {
             out.push((BoundTarget::Length(array), 1, 0));
             return;
         }
-        if let Some(array) = last_index_root(self.module, expr)
+        if let Some(array) = self.facts.last_index_root_resolved(self.module, expr)
             && self.facts.length_stable(&array)
         {
             out.push((BoundTarget::Length(array), 1, 1));
@@ -1535,7 +1642,7 @@ impl<'a> Walk<'a, '_> {
                 if let TypedExprKind::Int(count) = rhs.kind {
                     let shift = (count & 63) as u32;
                     if shift < 63
-                        && let Some(array) = length_root(self.module, lhs)
+                        && let Some(array) = self.facts.length_root_resolved(self.module, lhs)
                         && self.facts.length_stable(&array)
                     {
                         out.push((BoundTarget::Length(array), 1_u64 << shift, 0));
@@ -1545,7 +1652,7 @@ impl<'a> Walk<'a, '_> {
             TypedExprKind::Binary(BinaryOp::Divide, lhs, rhs) => {
                 if let Some(divisor) = offset_literal(rhs)
                     && divisor >= 1
-                    && let Some(array) = length_root(self.module, lhs)
+                    && let Some(array) = self.facts.length_root_resolved(self.module, lhs)
                     && self.facts.length_stable(&array)
                 {
                     out.push((BoundTarget::Length(array), divisor, 0));
@@ -1682,7 +1789,7 @@ impl<'a> Walk<'a, '_> {
         {
             arrays.insert(arr);
         }
-        if let Some(arr) = last_index_root(self.module, expr)
+        if let Some(arr) = self.facts.last_index_root_resolved(self.module, expr)
             && self.facts.length_stable(&arr)
         {
             arrays.insert(arr);
@@ -2494,9 +2601,9 @@ impl<'a> Walk<'a, '_> {
     }
 }
 
-/// What two alternatives leave of the windows, floors, and mutable local facts: live where both
-/// are, with the smaller slack and intersected bounds.
-fn meet(merged: Option<FlowState>, state: FlowState) -> FlowState {
+/// What two alternatives leave of the windows, floors, mutable local facts, and flow-tracked
+/// collection length versions: live where both are, with the smaller slack and intersected bounds.
+fn meet(merged: Option<FlowState>, state: FlowState, next_length_version: &mut u32) -> FlowState {
     let Some(merged) = merged else {
         return state;
     };
@@ -2528,6 +2635,25 @@ fn meet(merged: Option<FlowState>, state: FlowState) -> FlowState {
             }
         }
     }
+    let mut length_versions = BTreeMap::new();
+    for &id in merged
+        .length_versions
+        .keys()
+        .chain(state.length_versions.keys())
+    {
+        if length_versions.contains_key(&id) {
+            continue;
+        }
+        let left_ver = merged.length_versions.get(&id).copied().unwrap_or(1);
+        let right_ver = state.length_versions.get(&id).copied().unwrap_or(1);
+        let ver = if left_ver == right_ver {
+            left_ver
+        } else {
+            *next_length_version = next_length_version.saturating_add(1).max(2);
+            *next_length_version
+        };
+        length_versions.insert(id, ver);
+    }
     FlowState {
         windows: merged
             .windows
@@ -2550,7 +2676,104 @@ fn meet(merged: Option<FlowState>, state: FlowState) -> FlowState {
             .map(|(live, other_live)| live && other_live)
             .collect(),
         mut_locals,
+        length_versions,
     }
+}
+
+/// If `target` assigns to a collection local or an enclosing record (not an element write),
+/// returns that local id (PS15).
+fn assign_length_mutated_local(target: &TypedExpr) -> Option<usize> {
+    let mut place = target;
+    loop {
+        match &place.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::Borrow(inner, _)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::ReferenceOperand(inner) => place = inner.as_ref(),
+            TypedExprKind::Index(..)
+            | TypedExprKind::ListTail(..)
+            | TypedExprKind::UnionPayload { .. } => return None,
+            _ => return None,
+        }
+    }
+}
+
+/// If `arg` passes a `ref mut` borrow of a local (not an element) into a call, returns its root
+/// local id (PS15).
+fn call_mut_ref_local(arg: &TypedExpr) -> Option<usize> {
+    match &arg.kind {
+        TypedExprKind::Borrow(inner, true) => assign_length_mutated_local(inner),
+        TypedExprKind::BorrowOperand(inner) if matches!(arg.ty, Type::Reference(_, true)) => {
+            assign_length_mutated_local(inner)
+        }
+        TypedExprKind::Local(id) if matches!(arg.ty, Type::Reference(_, true)) => Some(*id),
+        _ => None,
+    }
+}
+
+/// Collects every local whose collection length may change anywhere inside `expr` (outside
+/// lambdas): whole-local/field assignments and `ref mut` borrows not consumed by a
+/// length-preserving call (PS15).
+fn length_mutated_locals(module: &CheckedModule, expr: &TypedExpr) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let mut length_preserving_borrows = BTreeSet::new();
+    let mut work = vec![expr];
+    while let Some(node) = work.pop() {
+        match &node.kind {
+            TypedExprKind::Lambda(..) => continue,
+            TypedExprKind::Assign(target, _) => {
+                if let Some(id) = assign_length_mutated_local(target) {
+                    out.insert(id);
+                }
+            }
+            TypedExprKind::Call(callee, args) => {
+                let length_preserving = is_length_preserving_mut_call(module, callee, args.len());
+                let last_idx = args.len().saturating_sub(1);
+                for (arg_idx, arg) in args.iter().enumerate() {
+                    if length_preserving
+                        && arg_idx == last_idx
+                        && matches!(arg.ty, Type::Reference(_, true))
+                    {
+                        length_preserving_borrows.insert(address(arg));
+                    } else if let Some(id) = call_mut_ref_local(arg) {
+                        out.insert(id);
+                    }
+                }
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, arg, callee) => {
+                let (pipe_callee, pipe_arity) = match &callee.kind {
+                    TypedExprKind::Call(inner, args) => (inner.as_ref(), args.len() + 1),
+                    _ => (callee.as_ref(), 1),
+                };
+                if is_length_preserving_mut_call(module, pipe_callee, pipe_arity)
+                    && matches!(arg.ty, Type::Reference(_, true))
+                {
+                    length_preserving_borrows.insert(address(arg));
+                } else if let Some(id) = call_mut_ref_local(arg) {
+                    out.insert(id);
+                }
+            }
+            TypedExprKind::Borrow(target, true) => {
+                if !length_preserving_borrows.contains(&address(node))
+                    && let Some(id) = assign_length_mutated_local(target)
+                {
+                    out.insert(id);
+                }
+            }
+            TypedExprKind::BorrowOperand(target) if matches!(node.ty, Type::Reference(_, true)) => {
+                if !length_preserving_borrows.contains(&address(node))
+                    && let Some(id) = assign_length_mutated_local(target)
+                {
+                    out.insert(id);
+                }
+            }
+            _ => {}
+        }
+        work.extend(node.children());
+    }
+    out
 }
 
 /// PR98: if `expr` is a call to `Bytes.find` / `Bytes.find_from` / `Bytes.find_byte2` /
