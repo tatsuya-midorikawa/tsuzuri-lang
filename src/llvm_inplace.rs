@@ -173,10 +173,9 @@ impl Convention {
             return None;
         }
         let layout = union_layout(union_id, type_args, module);
-        if !layout.is_aggregate() {
-            return None;
-        }
-        if matches!(&layout, UnionLayout::Niche { niche, .. } if niche.needs_widened_type()) {
+        if !layout.is_aggregate()
+            && !matches!(&layout, UnionLayout::Niche { niche, .. } if !niche.needs_widened_type())
+        {
             return None;
         }
         let cases = types.union_payloads(union_id, type_args);
@@ -950,11 +949,15 @@ impl FunctionEmitter<'_, '_> {
         self.branch(&is_ok, &ok_bb, &err_bb);
 
         self.begin(&ok_bb);
-        self.store_tag(result_ty, ur.ok_case, subject_slot);
+        if matches!(self.union_layout(result_ty), UnionLayout::Niche { .. }) {
+            self.store_niche_tag(result_ty, ur.ok_case, subject_slot);
+        } else {
+            self.store_tag(result_ty, ur.ok_case, subject_slot);
+        }
         self.jump(&done_bb);
 
         self.begin(&err_bb);
-        self.store_union_non_ok(ur, result_ty, rest_val, subject_slot);
+        self.store_union_non_ok_tag_only(ur, result_ty, rest_val, subject_slot);
         self.jump(&done_bb);
 
         self.begin(&done_bb);
@@ -977,6 +980,27 @@ impl FunctionEmitter<'_, '_> {
         rest_val: &str,
         dest: &str,
     ) {
+        self.store_union_non_ok_inner(ur, result_ty, rest_val, dest, false);
+    }
+
+    fn store_union_non_ok_tag_only(
+        &mut self,
+        ur: &UnionReturn,
+        result_ty: &Type,
+        rest_val: &str,
+        dest: &str,
+    ) {
+        self.store_union_non_ok_inner(ur, result_ty, rest_val, dest, true);
+    }
+
+    fn store_union_non_ok_inner(
+        &mut self,
+        ur: &UnionReturn,
+        result_ty: &Type,
+        rest_val: &str,
+        dest: &str,
+        tag_only: bool,
+    ) {
         if let Some((err_case, err_ty)) = &ur.err_payload {
             let rest_ty = self.ty(&Type::Tuple(vec![Type::Bool, err_ty.clone()]));
             let err_val = self.value(format!("extractvalue {rest_ty} {rest_val}, 1"));
@@ -995,11 +1019,15 @@ impl FunctionEmitter<'_, '_> {
         let nullary_cases: Vec<usize> = (0..cases.len()).filter(|&c| c != ur.ok_case).collect();
         if let [only_case] = nullary_cases.as_slice() {
             if matches!(self.union_layout(result_ty), UnionLayout::Niche { .. }) {
-                let none_val = self.construct_value(result_ty, *only_case, None);
-                self.instruction(format!(
-                    "store {} {none_val}, ptr {dest}",
-                    self.ty(result_ty)
-                ));
+                if tag_only {
+                    self.store_niche_tag(result_ty, *only_case, dest);
+                } else {
+                    let none_val = self.construct_value(result_ty, *only_case, None);
+                    self.instruction(format!(
+                        "store {} {none_val}, ptr {dest}",
+                        self.ty(result_ty)
+                    ));
+                }
             } else {
                 self.store_tag(result_ty, *only_case, dest);
             }
@@ -1017,8 +1045,12 @@ impl FunctionEmitter<'_, '_> {
         for (&case_id, label) in nullary_cases.iter().zip(&labels) {
             self.begin(label);
             if matches!(self.union_layout(result_ty), UnionLayout::Niche { .. }) {
-                let val = self.construct_value(result_ty, case_id, None);
-                self.instruction(format!("store {} {val}, ptr {dest}", self.ty(result_ty)));
+                if tag_only {
+                    self.store_niche_tag(result_ty, case_id, dest);
+                } else {
+                    let val = self.construct_value(result_ty, case_id, None);
+                    self.instruction(format!("store {} {val}, ptr {dest}", self.ty(result_ty)));
+                }
             } else {
                 self.store_tag(result_ty, case_id, dest);
             }
@@ -1510,7 +1542,7 @@ impl FunctionEmitter<'_, '_> {
     pub(super) fn store_held(&mut self, ty: &Type, held: Held, place: &str) {
         match held {
             Held::Value(value) => {
-                self.instruction(format!("store {} {value}, ptr {place}", self.ty(ty)));
+                self.store_preserving_padding(ty, &value, place);
                 self.forget_temporary(&value);
             }
             Held::Slot { name, .. } if name == place => {}

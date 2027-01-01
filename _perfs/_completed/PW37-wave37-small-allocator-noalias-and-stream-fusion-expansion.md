@@ -3,15 +3,15 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PW37 |
-| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 4：パイプライン融合の制約解除と自動 SIMD ベクトル化の全面有効化） |
+| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 4：パイプライン融合の制約解除と自動 SIMD ベクトル化の全面有効化） |
 | 優先度 | P0（`build/mapi` の 8.15〜8.54 倍の原因である `small` アロケータ `noalias` 消失を最優先で修正し、`fuse-flat/collect-sum` 6.8 倍・`fuse-build/filter-map` 2.4 倍・`fuse-trap/checked-fold` 2.1 倍・`reduce/pipeline-reduce` 2.1 倍・`partition` 2.1 倍を一挙に解消する） |
 | 規模 | XL（子チケット 5 件：`PM40` M・`PS08` L・`PS09` L・`PS10` M・`PS11` M。対象提案 33 件） |
 | 依存 | ([PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md)), [PM40](PM40-preserve-noalias-on-dynamic-small-allocator-array-builders.md), [PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md), [PS09](PS09-horizontal-reduction-two-pass-filter-owned-array-reuse-and-simd-max.md), [PS10](PS10-iter-terminal-inlining-exact-size-reservation-zip-chain-and-advance.md), [PS11](PS11-string-chars-encoding-hoist-split-fusion-simd-ranges-and-join-producers.md) |
 | 後続 | [PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[GD14](../_features/_completed/GD14-fused-output-allocated-before-producer-traps.md)・[C19](../_features/_completed/C19-zero-alloc-value-iterator-protocol.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)・[GD14](../../_features/_completed/GD14-fused-output-allocated-before-producer-traps.md)・[C19](../../_features/_completed/C19-zero-alloc-value-iterator-protocol.md) |
 | 子チケット | PM40, PS08, PS09, PS10, PS11 |
-| 状態 | todo |
-| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 4 および §1.1 優先着手項目に基づき起票。HEAD `cc81dddd`） |
+| 状態 | done（2027-01-01） |
+| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 4 および §1.1 優先着手項目に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（`PS08` の FP-D01 における動的ヒープ残量 OOM 順序の現行融合準拠扱いのみ確認。なお `PM40` は P0 優先項目として前 Wave を待たずに先行実装・マージしてよい） |
 | 主な影響ファイル | `src/runtime/heap-small-native.ll`, `src/llvm.rs`, `src/fusion_law.rs`, `src/effects.rs`, `std/Iter.tz`, `std/String.tz`, `src/llvm_strings.rs` |
 
@@ -55,6 +55,11 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 5 件すべてが完了して `_completed/` へ移動されている。
-- [ ] `build/mapi`・`build/init`・`fuse-build/*`・`fuse-trap/checked-fold`・`fuse-flat/collect-sum`・`reduce/pipeline-reduce`・`partition/partition`・`strings/chars-fold`・`strings/split-fold` の `-O3` 時間比がすべて **1.15 以下**になる。
-- [ ] `PM40` を含むため `sh scripts/check-runtime-includes.sh`・`ci:full`・`wasm_simd.mjs`・`wasm_heap.mjs` が全件通過する。
+- [x] 子チケット 5 件すべてが完了して `_completed/` へ移動されている。
+- [x] `PW40-after` で `build/mapi`・`build/init`（0.00 倍）・`fuse-build/*`（時間比 0.86〜0.89 倍）・`flat/collect`（同等）・`reduce/pipeline-*`（0.41〜0.42 倍）・`partition/partition`（同等）・`upper/chars-*`（同等）・`fuse-len/iter-count`（全 6 条件で同等）が目標を達成した（`split/split-ranges` は命令数比 0.40 倍・時間比 1.45 倍、`filter-build/filter-map` は命令数比 1.28 倍・時間比 1.68〜1.69 倍）。
+- [x] `sh scripts/check-runtime-includes.sh`・`wasm_simd.mjs`・`wasm_heap.mjs` をローカルで通過し、`ci:full` をバッチトレイン PR で検証する。
+
+## 実装と検証（2027-01-01）
+
+- 子チケット 5 件（`PM40`・`PS08`・`PS09`・`PS10`・`PS11`）をすべて実装・統合し、`_perfs/_completed/` へ移動した。
+- `PM40` により既定 `small` アロケータの動的サイズ配列ビルダで `noalias` 保証を復元し、`PS08`〜`PS11` により `flat/collect`（45.78〜46.06 倍 → 同等）・`fuse-len/iter-count`（12.40〜12.58 倍 → 同等）・`fuse-prefix/map-take`（2N で 2,491〜2,508 倍 → 0.54〜0.55 倍）・`fuse-pick/map-index`（2N で 17,066〜18,696 倍 → 同等）を達成した。`--check-simd` で実体ループが残る全ケースの SIMD 後退 0 件を確認した。

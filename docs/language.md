@@ -4462,9 +4462,9 @@ let total = sum3 point            // point は Copy なのでこの後も使え�
 
 `Vec<T>` は、動的な要素追加が可能な所有権付きの可変長バッファ型であり、常に非 Copy 型として扱われます。インスタンスの生成には `Vec.empty()`、事前確保を行う `Vec.with_cap count`、配列・列・リストからの `Vec.of_array`・`Vec.of_seq`・`Vec.of_list` を使用します。
 `Vec` モジュールは、.NET の `List<T>` のメンバー（コンストラクター、`Capacity`、`Count`、インデクサーを含む）に、同じ名前（snake_case）の関数で対応します。`AsReadOnly` だけは、共有借用 `ref values` が代わりです。引数は .NET の順に並べ、**`Vec` は最後の引数**です（`Vec.insert index item values`、`Vec.index_of_range item index count values`）。F# の `List` や `Array` と同じ形なので、`|>` と `>>` でつなげられ、前の引数が同じ `Vec` を借りて計算することもできます（`Vec.insert (Vec.len (ref values)) item values`）。
-`Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.get`、`Vec.at`、`Vec.clone`、`Vec.iter`、`Vec.as_slice`、および検索・走査・複製の関数（`index_of`、`contains`、`find_index`、`exists`、`bsearch`、`each`、`convert_all`、`get_range`、`copy_to` など）は共有借用参照を受け取り、
-`push`・`add`・`insert`・`remove_at`・`reverse`・`sort` などの更新操作は所有する Vec インスタンスを消費して更新後の新しい Vec インスタンスを返却します。`remove` と `remove_all` は結果との組 `(Vec, bool)`・`(Vec, i64)`、`pop` はタプル `(残りのVec, Maybe<末尾要素>)` を返します。
-`Vec.get`、`clone`、および要素を値で受け取るコールバックの関数（`find_index`、`exists`、`sort_with`、`remove_all`、`get_range` など）は要素型に対して `Copy` 制約を要求します。関数名の末尾に `r` を付けた形（`find_indexr`、`existsr`、`sort_withr`、`remove_allr`、`containsr` など）は要素や探す値を借用するので、`Copy` でない要素にも使えます。`_from` と `_range` を付けた範囲指定の関数は、値で受ける形だけです。
+`Vec.len`、`Vec.cap`、`Vec.is_empty`、`Vec.get`、`Vec.at`、`Vec.clone`、`Vec.iter`、`Vec.as_slice`、および検索・走査・畳み込み・複製の関数（`index_of`、`contains`、`find_index`、`exists`、`bsearch`、`each`、`fold`、`convert_all`、`get_range`、`copy_to` など）は共有借用参照を受け取り、
+`push`・`add`・`insert`・`remove_at`・`reverse`・`sort` などの更新操作は所有する Vec インスタンスを消費して更新後の新しい Vec インスタンスを返却します。`remove` と `remove_all` は結果との組 `(Vec, bool)`・`(Vec, i64)`、`pop` はタプル `(残りのVec, Maybe<末尾要素>)` を返します。また、`Vec.into_iter` は所有する `Vec<T>` を消費し、非 `Copy` 要素を含めて先頭から順に所有権をムーブして取り出すイテレータ（`Vec.IntoIter<T>`、フィールド非公開）を返します（途中の `break` や破棄でも未消費の残り要素は漏れなく 1 回だけ解放されます）。
+`Vec.get`、`clone`、および要素を値で受け取るコールバックの関数（`find_index`、`exists`、`fold`、`sort_with`、`remove_all`、`get_range` など）は要素型に対して `Copy` 制約を要求します。関数名の末尾に `r` を付けた形（`find_indexr`、`existsr`、`foldr`、`sort_withr`、`remove_allr`、`containsr` など）は要素や探す値を借用するので、`Copy` でない要素にも使えます。`_from` と `_range` を付けた範囲指定の関数は、値で受ける形だけです。
 `push` は末尾への要素追加（`add` と同じ）、`reserve` は追加要素数分の容量事前確保、`truncate` および `clear` は削除された余剰要素を先頭から順次解放しつつ既存バッファ容量を保持します。
 `Vec.fill value values`（`Copy<T>`）は長さと容量を維持したまま全初期化済み要素を `value` で上書きし（`Array.fill` 経由のバルク／`memset` 経路へ下降）、`Vec.resize length value values`（`Copy<T>`）は既存容量を再利用しつつ長さを `length` へ合わせます（縮小時は切り詰め、伸長時は `value` を末尾追記、負の長さはトラップ）。所有値 `Vec` や `PriorityQueue` をレコードにまとめて線形スレッディング（`own Scratch -> (Result * Scratch)`）し、`Vec.clear`・`Vec.fill`・`Vec.resize`・`PriorityQueue.clear` で再利用することで、`ref mut` や破壊的ループを用いずに再確保ゼロの純粋関数型スクラッチ／エポック状態管理を記述できます。
 `set` および `swap` は既存インデックス要素の安全な更新および交換を行います。
@@ -4570,7 +4570,7 @@ Json.decode_bytes :: Decode<'a> => ref [ubyte] -> Result<'a, Error>
 標準ライブラリの型クラス `Monoid<'m>`（`std/Monoid.tt`。`empty :: unit -> 'm` と `combine :: 'm -> 'm -> 'm`）の instance が、結合律と単位元の法則（ビットまで同じ）を満たすとき、`Parallel.fold values`（`Parallel.reduce (Monoid.empty ()) (\left right -> Monoid.combine left right) values` と同じ）は、チャンクの分け方によらず `Array.fold_monoid values`（`Monoid.empty ()` から添字の昇順に `combine` を重ねる）とビット単位で同じ値を返します。左単位元で各チャンクと全体の先頭の `empty ()` が消え、結合律で括弧を付け替えられるので、どの境界で分けても同じ式になります（境界の値を使わないので、チャンクの規則が変わっても成り立ちます）。
 コンパイラは法則を検査しません。条件は、法則が成り立つこと、途中で `combine` がトラップしないこと（`combine` が途中の値によってトラップするとき（`r64`・`r128` の `Sum`・`Product`、溢れを検査する instance など）は、`Parallel.fold` と `Array.fold_monoid` の片方だけがトラップすることがあり、どの位置のトラップが報告されるかも未規定）、浮動小数点を含まないこと、`empty`・`combine` が外から見える作用（出力・共有状態への書き込み・時刻・乱数）を持たないことです。作用を持つと `combine` を呼ぶ回数・順序・組み合わせが `Array.fold_monoid` と違い、結果の値も違いえます。作用は型検査では拒否しません（`check --report parallel` の `parallel_safe` が示します）。
 浮動小数点の数（`f16`・`f32`・`f64`・`f128`・`d32`・`d64`・`d128`、浮動小数点のレーンの SIMD。record のフィールド・union の payload・タプル・配列・リスト・`Vec`・`Maybe`・排他スライス `ref mut [T..]` の中身を辿って届くもの）を含む型への `Monoid` の制約は、その制約を作った呼び出し（`Array.fold_monoid`・`Parallel.fold`・`Monoid.combine`）の位置で `E1039`（kind `monoid_float_instance`）です。型変数を含む型でも、浮動小数点がすでに届くもの（`Wrapped<'a> { value: f64, .. }`）は同じです。浮動小数点が型変数からしか来ないもの（`Boxed<'a> { value: 'a }`）は、ジェネリック関数を特殊化して `Monoid` のメソッドのレシーバが決まるところ（その関数の中の `Monoid.combine` などの位置）で `E1039` です。どの呼び出しにも使われない instance の宣言は検査しません。
-整数向けの型 `Sum`・`Product`・`MaxOf`・`MinOf`・`BitAnd`・`BitOr`・`BitXor`・`All`・`Any`（中身は `value`）は opt-in の `Monoids` モジュールにあり、`Monoids.Sum` のように修飾して書きます。`Sum`・`Product` は演算子と同じく折り返し、折り返しも結合的なので逐次と同一です。`MaxOf`・`MinOf` の中身は `Maybe` で、空は `Maybe.None`、同じ値なら左を残します。
+整数向けの型 `Sum`・`Product`・`MaxOf`・`MinOf`・`BitAnd`・`BitOr`・`BitXor`・`All`・`Any`（中身は `value`）は opt-in の `Monoids` モジュールにあり、`Monoids.Sum` のように修飾して書きます。`Sum`・`Product` は演算子と同じく折り返し、折り返しも結合的なので逐次と同一です。`MaxOf`・`MinOf` の中身は `Maybe` で、空は `Maybe.None`、同じ値なら左を残します。射影関数を渡して中間配列・中間リストを作らずに 1 パスで畳み込む `Array.fold_map`・`Array.fold_mapr`・`List.fold_map`・`List.fold_mapr` も提供されます。
 
 他の API の保証は表のとおりです。コールバックが純粋（`pure def` と同じ効果の規則で、外界・時計と乱数・並行・共有可変状態・GPU・動的ディスパッチ・利用者の `Drop` に届かない）でなければ、副作用の回数・順序・実行するスレッドは未規定で、複数の要素がトラップするとき、どれが報告されるかも未規定です。
 
@@ -4776,11 +4776,12 @@ let result = Seq.to_array selected
 - `Seq.empty()` は空のシーケンスを生成し、`Seq.once value` は単一要素のシーケンスを生成します。`once` は所有文字列などの所有値を保持可能であり、消費されないまま破棄された場合でも内部リソースが漏れなく安全に drop されます。
 - `Seq.defer step` は、遅延ステップ生成関数 `unit -> (Seq<'a> * Maybe<'a>)` を受け取り、`next` が実際に呼び出されるまでステップ計算を遅延します。
 - `Seq.unfold generator state` は、状態遷移関数 `state -> Maybe<('a * state)>` を繰り返し呼び出して無限または有限の列を生成します（状態変数 `state` にはクロージャの通常の `Capture` 制約が適用されます）。
-- `Seq.map transform sequence` は要素変換 `'a -> 'b` を、`Seq.filter predicate sequence` は述語関数 `ref 'a -> bool` を遅延適用します（シーケンス内に保存される入力要素型には `Capture` 制約が要求されます）。
+- `Seq.map transform sequence` は要素変換 `'a -> 'b` を、`Seq.filter predicate sequence` は条件関数 `ref 'a -> bool` を遅延適用します。`Seq.take count sequence` は先頭から最大 `count` 要素だけを取り出す遅延シーケンスを返します（`count <= 0` のときは空のシーケンスを返します）。いずれの変換でもシーケンス内に保存される入力要素型には `Capture` 制約が要求されます。
+- `Seq.fold folder state sequence` は全要素を左結合で畳み込み、`Seq.each action sequence` は各要素へ順に `action` を適用します。`Seq.any predicate sequence` は条件を満たす最初の要素で短絡して `true` を返し、`Seq.find predicate sequence` は最初に条件を満たす要素を `Maybe<'a>` で返します（いずれも終端消費であり、要素型に `Copy` や `Capture` の制約は不要です）。
 - `Seq.to_array` はシーケンス全体を消費し、内部で可変長 Vec に集約した後に固定長所有配列へと移送して返却します（無限シーケンスに対して呼び出した場合の停止性は保証されません）。
 - `Seq.of_iter iterator` は、任意の値型 `Iterator<'it, 'a>` を遅延 `Seq<'a>` へ変換します（PR71 Phase 4）。反復子型 `'it` には `Capture` 制約が要求され、`Rc`・`Drop` 実装型・同期プリミティブなどを含む反復子は `E1005` で拒否されます（反復子を `for ... in iterator` で直接走査する場合は制約不要です）。
 - `Array.to_seqr` と `List.to_seqr` は各要素への共有借用参照を順次列挙する `Seq` を返し、要素が `Copy` なら値を列挙する `Array.to_seq` と `List.to_seq` も使えます。`Vec.iter`・`Map.iter`・`Set.iter`・`HashMap.iter`・`HashSet.iter`・`SmallVec.iter`・`Arena.iter`・`PriorityQueue.iter` は、それぞれ各モジュールの具体 `Iterator` レコード（`Vec.Iter<'a> { r }` 等）を返し、ヒープ確保なしで `for ... in` 走査できます（`Seq` が必要な場合は `Seq.of_iter` を使用します）。これらのレコードはオペークで、モジュールの外での構築・フィールド参照・フィールド代入・パターン分解・レコード更新は `E1022` です。型注釈・引数・戻り値・フィールドの型には使えます。配列の `Array.iter` とリストの `List.iter` は F# と同じく各要素に関数を適用して `unit` を返す関数です。元のコンテナの生存期間および借用競合チェックは厳格に維持されます。
-- `List.to_seqr` と `List.to_seq` は、リストのリンクを 1 回走査して各要素への参照ポインタを格納した一時 Vec を内部で準備します。この前準備には計算量 $O(n)$ の時間と一時メモリを消費しますが、要素データ自身のディープコピーは発生しません（なお、前述のリストに対する直接の `for…in` ループであれば、このような一時メモリを一切消費せず直接走査可能です）。
+- `List.to_seqr` と `List.to_seq` は、現在のチャンクスライスと次チャンクカーソルだけを保持して $O(1)$ で起動する遅延走査を行います。リスト全体を事前に配列や一時 `Vec` へ展開しないため、`List.to_seq big_list |> Seq.take k` のような先頭消費は $O(k)$ 時間・定数作業メモリで完了します。また、`Array.to_seq`・`List.to_seq`・`Seq.map`・`Seq.take` などの要素数上限または確定長が分かるシーケンスでは、`Seq.to_array` が初期容量を事前予約して再確保を削減します。
 
 Seq の内部データ構造は完全にオペークであり、ユーザーコードからのレコード構築、内部フィールドの参照、パターン分解、およびレコード更新構文の適用は禁止されています。シーケンスの `next` 呼び出しは、保持しているクロージャ環境をディープコピーすることなく効率的に呼び出します。
 なお、コンピュテーション式内の `For` 操作は従来どおりビルダーモジュールの API へと展開され、言語組み込みの Seq 反復へと勝手に書き換えられることはありません（展開後の構文木の入れ子に対しても、コンパイラの資源上限である深度 128 が適用されます）。
@@ -4818,7 +4819,10 @@ for x in range_counter 0 10 do
   - 関数が仮引数として受け取った `ref mut` の反復子そのものを `Iterator.next it`・`Iter.next it`・`Iterator.next (ref mut (deref it))` で同じ本文から 2 回渡し、または `Vec.pop_mut v` を `v: ref mut Vec<ref T>` に対して 2 回呼び、2 つの要素を同時に使う形（総称関数を含む。仮引数の暗黙・明示の再借用をたどって仮引数の根の借用に到達するため、GA48。lending 反復子および生存中の局所再借用との別名競合は引き続き `E1014`）
 - 受け手の型が型変数を含むメソッド呼び出し（`Iterator.next` や利用者定義の型クラスメソッド）は、重なり得る他の宣言インスタンスが存在せず、`Iterator` 以外の組み込みクラスでもなく、単一の宣言インスタンスが受け手の型を剛体的に包摂する場合（制約付きの総称インスタンス `Eq1<'t> => Iterator<BoxIter<'t>, ref 't>` や `Iter.SliceIter<'t>`・`HashMap.Iter<'key, unit>` 等を含む）はそのインスタンスの契約を使います（GA52）。それ以外（型変数そのものを受け手とする呼び出し等）の要素は、反復子の排他借用を持つものとして扱われ、2 つの要素を同時に使う形や外の変数へ持ち越す形は `E1014` です。`Iter.next (ref mut it)` で書くと通ります。
 - 反復子自身のインライン配列を貸し出す lending 反復子では、要素参照の寿命がその反復ステップ内に制限されます。`Iter.filter`・`Iter.filter_map` は要素を次のステップへ持ち越さないので、lending 反復子にも `Iter.count` や `for` で使えます。要素を次のステップへ持ち越す消費（`Iter.last`・`Iter.to_vec`・`Iter.find` など）は、アダプタを挟んでも `E1014`・`E1013` で拒否され、エラーはその消費関数を呼ぶ利用者の式の位置に出ます。
-- opt-in 標準モジュール `Iter`（`std/Iter.tz`、D-59 準拠で主語が最終引数）は、スタック値生成子（`empty`・`once`・`repeat_n`・`range`・`slice`・`drain_back`・`unfold`）、ゼロコピーのバイト列・文字列走査反復子（`lines_bytes`・`split_byte`・`split_bytes`・`lines_utf8`・`split_utf8`・`chars_utf8`・`chars`・`lines_ranges`・`split_ranges`）、ゼロ確保アダプタ（`take`・`skip`・`step_by`・`enumerate`・`map`・`filter`・`filter_map`・`chain`・`zip`）、および終端消費関数（`next`・`count`・`fold`・`each`・`any`・`all`・`find`・`nth`・`last`・`collect_into`・`to_vec`・`to_array`）を提供します。
+- opt-in 標準モジュール `Iter`（`std/Iter.tz`、D-59 準拠で主語が最終引数）は、スタック値生成子（`empty`・`once`・`repeat_n`・`range`・`slice`・`windows`・`chunks`・`drain_back`・`unfold`）、ゼロコピーのバイト列・文字列走査反復子（`lines_bytes`・`split_byte`・`split_bytes`・`lines_utf8`・`split_utf8`・`chars_utf8`・`chars`・`lines_ranges`・`split_ranges`）、ゼロ確保アダプタ（`take`・`skip`・`step_by`・`enumerate`・`map`・`filter`・`filter_map`・`chain`・`zip`・`take_while`・`skip_while`・`flat_map`・`scan`）、および終端消費関数（`next`・`count`・`fold`・`each`・`any`・`all`・`find`・`nth`・`last`・`sum`・`min`・`max`・`reduce`・`collect_into`・`to_vec`・`to_array`）を提供します。
+  - `Iter.windows size items` は長さ `size` の連続部分スライス参照 `ref ['a]` を 1 要素ずつずらしながら返し（`size > items.length` のときは空）、`Iter.chunks size items` は最大長さ `size` の重複しない連続部分スライス参照 `ref ['a]` を返します（いずれも `size <= 0` でトラップし、ヒープ確保は 0 回です）。
+  - `Iter.sum` は `Numeric<'a>` に対して左結合の加算で合計を返します（空の場合は `0` を返し、浮動小数点の丸め順を維持します）。`Iter.min`・`Iter.max`（`Ord<'a>`、同値は先頭を優先）と `Iter.reduce`（左結合）は空のイテレータで `Maybe.None` を返します。
+  - すべての `Iter.*` 状態レコード（`Windows`・`Chunks`・`TakeWhile`・`SkipWhile`・`FlatMap`・`Scan` を含む）はオペークであり、外部モジュールからの構築・フィールド参照・パターン分解・レコード更新は `E1022` で拒否されます。
 
 ### Map / Set
 
@@ -4835,17 +4839,18 @@ let map = Map.remove 2 map
 ```
 
 `Map` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key value`、`len (ref map)`、`is_empty (ref map)`、`insert key value map`、`change key f map`、`remove key map`、
-`has key (ref map)`、`get key (ref map)`、`at key (ref map)`、`to_array (ref map)`、`keys (ref map)`、`values (ref map)`、`fold folder initial (ref map)`、診断用の `chunk_count (ref map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (ref map)`（チャンクの規則を満たすか）。
-`get` は Copy 型の値に対して `Maybe<V>` を返し、`at` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。検索キーは通常の値渡しで渡され、関数呼び出し完了時に安全に解放されます。
+`empty()`、`singleton key value`、`of_array pairs`、`len (ref map)`、`is_empty (ref map)`、`insert key value map`、`change key f map`、`remove key map`、
+`has key (ref map)`、`has_ref (ref key) (ref map)`、`get key (ref map)`、`get_ref (ref key) (ref map)`、`at key (ref map)`、`at_ref (ref key) (ref map)`、`try_at_ref (ref key) (ref map)`、
+`map transform source`、`filter predicate source`、`union left right`、`to_array (ref map)`、`keys (ref map)`、`values (ref map)`、`fold folder initial (ref map)`、`try_fold folder initial (ref map)`、`exists predicate (ref map)`、`forall predicate (ref map)`、`count predicate (ref map)`、`iter (ref map)`、診断用の `chunk_count (ref map)`（エントリを持つチャンクの個数。空なら 0）と `invariants_hold (ref map)`（チャンクの規則を満たすか）。
+`get` と `get_ref` は Copy 型の値に対して `Maybe<V>` を返し、`at` と `at_ref` はキーが存在しない場合に安全にトラップする共有借用参照 `ref V` を返します。`try_at_ref` はキーが存在すれば `Maybe.Some (ref V)`、存在しなければ `Maybe.None` を返します。`has_ref`・`get_ref`・`at_ref`・`try_at_ref` はキーを共有借用参照で受け取るため、`string` のような所有キーを検索するときもヒープ確保や複製が発生しません（`at_ref` の戻り値はマップ自身のみを借用します）。`change` は Copy 型の値に対して 1 回の二分探索で既存値（存在すれば `Some v`、なければ `None`）を `f` に渡し、`Some new_val` が返れば挿入またはインプレース置換し、`None` が返れば削除します（PR45）。`of_array` は `(key, value)` ペアの所有配列を安定ソート・重複集約してチャンクを直接構築し、重複キーは先頭のキー代表値と末尾の値を保持します（左から `insert` を畳み込んだ結果と一致します）。`map`・`filter`・`union` はマップの所有権を消費して非 Copy のキー・値のまま変換・抽出・統合します（`union` で重複キーがある場合は左辺のエントリが保持されます）。`try_fold` はキーの昇順に畳み込み、最初の `Result.Error` を受け取った時点で残りのエントリを走査せずに即座に終了します。
 既存のキーと同一のキーに対して `insert` を行った場合は、最初に格納されていたキーの代表値がそのまま維持され、新しく渡されたキーと古い値が解放されて値のみが新しい値へと置換されます（キーが存在しない `remove` はマップを変更せずにそのまま返却します）。
-`to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state` です。
+`to_array` はキーと値の双方に Copy 制約を要求し、`keys` はキーのみ、`values` は値のみに Copy 制約を要求します。`fold` のコールバックシグネチャは `state -> ref K -> ref V -> state`、`try_fold` は `state -> ref K -> ref V -> Result<state, error>` です。
 
 `Set` モジュールが提供する主な API は以下のとおりです:
-`empty()`、`singleton key`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (ref set)`、
-`to_array (ref set)`、`fold folder initial (ref set)`、`union left right`、`intersect (ref left) (ref right)`、`difference (ref left) (ref right)`、診断用の `chunk_count (ref set)` と `invariants_hold (ref set)`。
-`union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
-`fold` のコールバックシグネチャは `state -> ref K -> state` であり、非 Copy なキーに対しても安全に適用可能です。
+`empty()`、`singleton key`、`of_array keys`、`len`、`is_empty`、`insert key set`、`remove key set`、`contains key (ref set)`、`contains_ref (ref key) (ref set)`、
+`to_array (ref set)`、`fold folder initial (ref set)`、`try_fold folder initial (ref set)`、`exists predicate (ref set)`、`forall predicate (ref set)`、`count predicate (ref set)`、`iter (ref set)`、`union left right`、`intersect (ref left) (ref right)`、`difference (ref left) (ref right)`、診断用の `chunk_count (ref set)` と `invariants_hold (ref set)`。
+`contains_ref` はキーを共有借用参照で検索するため、`string` などの所有キーでもヒープ確保が発生しません。`of_array` は所有配列を安定ソート・重複除去してチャンクを直接構築し、重複キーは先頭のキー代表値を保持します。`union` は両方の Set の所有権を消費して統合し、重複キーが存在した場合は左辺側のキー代表値が維持されます。`intersect`、`difference`、および `to_array` は返却配列を構築するためキー型に `Copy` 制約を要求します。
+`fold` のコールバックシグネチャは `state -> ref K -> state`、`try_fold` は `state -> ref K -> Result<state, error>` であり、非 Copy なキーに対しても利用でき、`try_fold` は最初の `Result.Error` で即座に走査を終了します。
 
 内部は、キーの昇順に並べたソート済み配列構造です（先頭のチャンクが `head`、残りのチャンク列が `rest`）。`rest` が空の単層状態では `head` に 1〜1,024 エントリを保持し、1 段の二分探索で検索します。1,024 エントリを超える挿入時に `head` を 512 エントリずつのチャンクへ分割（`head` の容量も 512 へ縮小）し、以降は 1〜512 エントリのチャンク列として管理します。複数チャンク状態では隣り合う 2 つのチャンクのエントリ数の合計は常に 256 を超え、チャンク数 $c$ は $2n/257 + 1$ 以下です（併合で `rest` が空に戻った場合は再び単層として 1,024 エントリまで伸長します）。診断用のチャンク数は実装の詳細であり、将来の版で変更されえます。
 各操作の計算量は、検索（`has`・`get`・`at`・`contains`）が $O(\log n)$ 回の比較で確保なし、挿入および削除が $O(\log n)$ 回の比較と 1 チャンク内の要素移動（単層時は最大 1,023 エントリ、複数チャンク時は最大 511 エントリ）、チャンクの分割・併合を伴う更新がさらに $O(c)$ のチャンク移動、スナップショット生成および `fold` が $O(n)$、集合演算が $O(n + m)$ です。最大キーより大きいキーの挿入（昇順挿入）は末尾への追加となり、単層時は 1,024 エントリを超えた時点で 512 エントリずつのチャンクへ分割して新規チャンクを開始し、複数チャンク時は末尾チャンクが 512 エントリに達した時点で次のチャンクを開始します。`invariants_hold` はこれらの不変条件を $O(n)$ で検査します。
@@ -5072,10 +5077,11 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 
 | 提供 API | 型シグネチャおよび仕様契約 |
 |---|---|
-| `empty()`／`with_cap count` | 空のマップ、または `count` 件まで再確保なしで挿入可能な容量を事前確保したマップを生成（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一） |
+| `empty()`／`with_cap count`／`of_array pairs` | 空のマップ、`count` 件まで再確保なしで挿入可能な事前確保マップ（`count` は 0 以上 $2^{60}$ 以下の整数、範囲外はトラップ。0 は `empty()` と同一）、または `(key, value)` ペアの所有配列から容量を一括予約して構築したマップを生成（重複キーは先頭のキー代表値と末尾の値を保持） |
 | `len (ref map)`／`is_empty (ref map)` | マップ内の要素数、および空かどうかの真偽値を返却 |
 | `insert key value map` | マップを消費して更新結果を返却。新しいキーは末尾に追加。`Eq` で等しい既存キーが存在する場合は最初のキー代表値を維持し、新しいキーと古い値を解放して値のみをインプレース置換（順序位置は変更なし） |
 | `insert_mut key value (ref mut map)` | `ref mut HashMap` をインプレース更新し、既存キーを置換した場合は旧値を `Maybe.Some old`、新規挿入なら `Maybe.None` を返却（単一ハッシュ・単一プローブ。A31 により `key`・`value` が保持する借用は `map` の所有者へ記録される） |
+| `change key f map`／`change_mut key f (ref mut map)` | 単一ハッシュ・単一プローブで `key` を検索し、既存値があれば `Maybe.Some value`、不在なら `Maybe.None` を `f` へ渡す。`Maybe.Some new_val` が返れば挿入または旧キー代表値を維持した値置換を行い、`Maybe.None` が返れば既存エントリを削除する（非 Copy のキーと値にも対応） |
 | `remove key map` | マップを消費して結果を返却。キーが存在しなければそのまま返し、存在すればエントリを安全に解放（要素順序への影響は後述） |
 | `remove_mut (ref key) (ref mut map)` | `ref 'key` で検索して `ref mut HashMap` からインプレース削除し、削除した値を `Maybe<V>` として返却（キーの複製・消費なし） |
 | `clear_mut (ref mut map)`／`reserve_mut additional (ref mut map)` | `clear_mut` は確保済み `entries`／`slots` 容量を維持したまま全エントリを削除して空にする。`reserve_mut` は追加 `additional` 件分の容量をインプレースで事前確保する |
@@ -5084,13 +5090,13 @@ str (HashMap.keys (ref ages))      // [10, 40, 30]
 | `has key (ref map)`／`get key (ref map)`／`at key (ref map)` | 検索キーは値渡しで渡され、比較完了時に安全に解放。`get` は `Maybe<V>`（`Copy<V>` 制約が必要）、`at` はキーが存在しない場合にトラップする共有借用参照 `ref V` を返却 |
 | `has_ref`／`get_ref`／`at_ref`／`remove_ref` | 上記と同一の操作を、キーを `ref 'key` の共有借用参照で受け取る形式。キーの所有権を手放さずに検索可能であり、`at_ref` の戻り値はマップ自身のみを借用 |
 | `to_array (ref map)`／`keys (ref map)`／`values (ref map)` | 内部走査順序に従った `[(K * V)]`、`[K]`、`[V]` の配列を生成（複製される型に `Copy` 制約を要求） |
-| `fold folder initial (ref map)`／`iter (ref map)` | `folder` の型は `'state -> ref K -> ref V -> 'state`、`iter` は具体 `Iterator` レコード `HashMap.Iter<K, V> { r }` を返却（`Seq` が必要な場合は `Seq.of_iter` を使用。テーブル破損を防ぐためキーの排他借用は提供されない） |
+| `fold folder initial (ref map)`／`try_fold folder initial (ref map)`／`iter (ref map)` | `folder` の型は `fold` が `'state -> ref K -> ref V -> 'state`、`try_fold` が `'state -> ref K -> ref V -> Result<'state, 'error>`（最初の `Result.Error` で残りを走査せず即座に終了）、`iter` は具体 `Iterator` レコード `HashMap.Iter<K, V> { r }` を返却（`Seq` が必要な場合は `Seq.of_iter` を使用。テーブル破損を防ぐためキーの排他借用は提供されない） |
 | `with_seed seed`／`with_cap_seed count seed` | 指定された `seed: i64u` でハッシュ計算を鍵付けしたマップを生成（後述の [seed と HashDoS](#seed-と-hashdos) 参照） |
 | `randomized ()`／`try_randomized ()` | OS の暗号論的乱数によって安全にシード鍵付けされたマップを生成する `IO` アクション（[seed と HashDoS](#seed-と-hashdos) 参照） |
 | `longest_probe (ref map)` | 理想のハッシュ位置から最も遠いエントリまでの最大探査距離（空マップでは 0、内部診断用） |
 | `sip13 key0 key1 word` | `i64u` の 1 ワードに対する SipHash-1-3 を計算して返す純粋関数（シード付きマップが内部で使用するアルゴリズムと同一） |
 
-`HashSet` モジュールも同様に、`empty()`、`with_cap`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (ref set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`iter` は具体 `Iterator` レコード `HashSet.Iter<K> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用）、`to_array` は `[K]` を返します）。
+`HashSet` モジュールも同様に、`empty()`、`with_cap`、`of_array`、`len`、`is_empty`、`insert key set`、`insert_mut key (ref mut set)`（新規追加時 `true`・既存時 `false`）、`remove`、`remove_mut (ref key) (ref mut set)`（削除時 `true`）、`clear_mut (ref mut set)`、`reserve_mut additional (ref mut set)`、`contains key (ref set)`、`remove_ref`、`contains_ref`、`to_array`、`fold`、`try_fold`、`iter`、`with_seed`、`with_cap_seed`、`randomized`、`try_randomized`、`longest_probe` を備えており、動作契約は `HashMap` と完全に同一です（`fold` のコールバックシグネチャは `'state -> ref K -> 'state`、`try_fold` は `'state -> ref K -> Result<'state, 'error>`、`iter` は具体 `Iterator` レコード `HashSet.Iter<K> { r }`（`Seq` が必要な場合は `Seq.of_iter` を使用）、`to_array` は `[K]` を返します）。
 所有権の管理規則は `Map` と同一です。`insert` や `remove` によって消費されたマップ変数を再利用しようとするとコンパイルエラー `E1012`、`at` による借用参照の生存中にマップ自身を更新・移動しようとすると `E1014`、`at` で得た参照を関数の外側へ返却しようとすると `E1013` エラーとなります。また、キー型に `Hash` または `Eq` インスタンスが定義されていない場合、ならびに `get`、`keys`、`values`、`to_array` において対象型に `Copy` 制約が満たされていない場合は `E1005` エラーとなります。
 
 #### 反復順序
@@ -5489,9 +5495,9 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 `Array` モジュールは、[F# の `Array` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-arraymodule.html)のうち `Array.Parallel` を除く 131 関数を、配列を最後の引数に取る形で提供します。引数の順は F# と同じですが、F# で配列が最後にない `get`、`set`、`sub`、`fill`、`blit`、`fold_back`、`fold_back2`、`scan_back`、`map_fold_back` だけは、配列を最後へ移しています（`Array.get index values`、`Array.fold_back f state values`）。名前は camelCase を snake_case にしたもの（`tryFind` は `try_find`、`foldBack` は `fold_back`）です。
 関数の添字、個数、比較関数の戻り値は `i64` で（添字式 `xs[i]` はどの整数型でも書けます）、F# が例外を投げる場面（空配列、範囲外、長さの不一致、見つからない `find`）は安全なトラップになります。`try_item`、`try_find`、`try_head` のように `try_` が付く関数は `Maybe` を返します。
 `seq` の引数は配列で受け取り（`to_seq` と `of_seq` は `Seq<'a>`）、`Choice` は `Result` に対応します。全関数の一覧と型は [Array](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/array.md) にあります。
-F# にはない `at`、`count`、`index_of`、`equal`、`bsearch`、`product`、`sum_pairwise`、`sum_kahan`、`dot`、`dot_fma` と、更新の `update`、`swap`、`write`、`copy_within`、`swap_in`、`split_at_mut`、キャッシュのプリフェッチのヒントの `prefetch_read`、`prefetch_write` も提供します。
+F# にはない `at`、`count`、`fold_monoid`、`fold_map`、`index_of`、`equal`、`bsearch`、`product`、`sum_pairwise`、`sum_kahan`、`dot`、`dot_fma` と、更新の `update`、`swap`、`write`、`copy_within`、`swap_in`、`split_at_mut`、キャッシュのプリフェッチのヒントの `prefetch_read`、`prefetch_write` も提供します。
 `List` モジュールは、[F# の `List` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-listmodule.html)のうち、廃止予定の `nth` を除く 117 関数を、`Array` と同じ規則（snake_case の名前、リストを最後に取る引数順、`i64`、トラップと `try_`、`Choice` は `Result`、`seq` の引数はリスト）で提供します。F# でリストが最後にない `fold_back`、`fold_back2`、`scan_back`、`map_fold_back` は、リストを最後へ移しています。全関数の一覧と型は [List](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/list.md) にあります。
-F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提供します。`cons`、`tail`、`map`、`mapr`、`rev`、`foldr`、`to_array` はコンパイラ組み込みで、残りは `std/List.tz` の関数です。
+F# にはない `cons`（式の `x :: xs` に当たります）、`copy`、`count`、`fold_map` も提供します。`cons`、`tail`、`map`、`mapr`、`rev`、`foldr`、`to_array` はコンパイラ組み込みで、残りは `std/List.tz` の関数です。
 2 つのリストを取る関数は、F# と同じく共有する組を先に処理してから長さの違いをトラップします（`exists2` と `forall2` は、答えが決まれば長さを問いません。`fold_back2` と、コールバックのない `zip` などは先に検査します）。
 リストの添字は先行する chunk の数に比例するので、`List` の関数はリストを添字で回さず、`for` で走査するか、いったん配列へコピーして処理します。F# のリストと違ってリストどうしは末尾を共有しないため、`append` や `skip` は要素を複製します。
 なお、`Array.copy` および `List.copy` は、借用したコレクションの全要素を明示的に複製して新しい独立所有コレクションを構築する関数です（要素型に対して `Copy` 制約を要求します）。
@@ -5523,7 +5529,7 @@ F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提
 
 要素の値を値として読み出すコールバック関数や、新しい所有コレクションへの要素コピーを伴う操作は、要素型に対して `Copy` 制約を要求します。
 要素を共有借用参照で取り扱う関数は、非 Copy な所有要素（文字列や配列の配列）に対しても安全に適用できます。`Array` モジュールでは、その借用版の名前は F# の関数名の最初の語の直後に `r` を付けたものです（`map` に対する `mapr`、`fold` に対する `foldr`、`fold_back` に対する `foldr_back`、`try_find` に対する `try_findr`）。
-借用版は `mapr`、`mapir`、`foldr`、`foldr_back`、`iterr`、`iterir`、`existsr`、`forallr`、`countr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` で、コールバックは `ref 'a` を受け取ります。`findr`、`minr`、`maxr` は要素への参照を返し、`try_findr` は `Maybe<ref T>` を返します。`List` の借用版も同じ規則で、`mapr`、`mapir`、`foldr`、`foldr_back`、`iterr`、`iterir`、`existsr`、`forallr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` です（以前の `map_ref` と `fold_ref` は `mapr` と `foldr` になりました）。`Maybe`、`Result`、`HashMap`、`HashSet`、`Parallel` の `_ref` の名前は変わりません。
+借用版は `mapr`、`mapir`、`foldr`、`foldr_back`、`fold_mapr`、`iterr`、`iterir`、`existsr`、`forallr`、`countr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` で、コールバックは `ref 'a` を受け取ります。`findr`、`minr`、`maxr` は要素への参照を返し、`try_findr` は `Maybe<ref T>` を返します。`List` の借用版も同じ規則で、`mapr`、`mapir`、`foldr`、`foldr_back`、`fold_mapr`、`iterr`、`iterir`、`existsr`、`forallr`、`countr`、`findr`、`try_findr`、`minr`、`maxr`、`containsr`、`to_seqr` です（以前の `map_ref` と `fold_ref` は `mapr` と `foldr` になりました）。`Maybe`、`Result`、`Map`、`Set`、`HashMap`、`HashSet`、`Parallel` の `_ref` の名前は変わりません。
 `find`、`min`、`max`、`get`、`reduce` は値を返し、失敗する場面（空配列、範囲外、見つからない検索）ではトラップします。`index_of` および `bsearch` は `Maybe<i64>` を返します。
 `at` は要素への参照を、`get` と `item` は要素の値を返し、いずれも範囲外の添字に対して安全にトラップします（`Maybe` を返す形は `try_item`）。`sub start count values` は不正な範囲指定に対してトラップします。
 `zip` は 2 つのコレクションの長さが一致しない場合に安全にトラップします。
@@ -5742,6 +5748,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Array.choose` | $O(n)$ | - | - |
 | `Array.fold` | $O(n)$ | - | `Array.foldr` |
 | `Array.fold_monoid` | $O(n)$ | 0.1.0 | `Array.fold`, `Parallel.fold` |
+| `Array.fold_map` | $O(n)$ | 0.1.0 | `Array.fold_monoid`, `Array.fold_mapr` |
+| `Array.fold_mapr` | $O(n)$ | 0.1.0 | `Array.fold_map` |
 | `Array.foldr` | $O(n)$ | - | `Array.fold` |
 | `Array.fold2` | $O(n)$ | - | - |
 | `Array.fold_back` | $O(n)$ | - | `Array.foldr_back` |
@@ -5858,6 +5866,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | 関数 | 計算量 | 版 | 関連 |
 | --- | --- | --- | --- |
 | `Vec.iter` | $O(1)$ | - | - |
+| `Vec.into_iter` | $O(n)$ | 0.1.0 | `Vec.iter` |
 | `Vec.of_seq` | $O(n)$ | - | - |
 | `Vec.of_list` | $O(n)$ | - | - |
 | `Vec.set_cap` | $O(k)$ | - | - |
@@ -5929,6 +5938,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Vec.bsearch_range` | $O(\log n)$ | - | - |
 | `Vec.eachr` | $O(n)$ | - | `Vec.each` |
 | `Vec.each` | $O(n)$ | - | `Vec.eachr` |
+| `Vec.fold` | $O(n)$ | 0.1.0 | `Vec.foldr` |
+| `Vec.foldr` | $O(n)$ | 0.1.0 | `Vec.fold` |
 | `Vec.convert_allr` | $O(n)$ | - | `Vec.convert_all` |
 | `Vec.convert_all` | $O(n)$ | - | `Vec.convert_allr` |
 | `Vec.as_slice` | $O(1)$ | 0.1.0 | - |
@@ -5944,47 +5955,65 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 **Map**
 
 <!-- generated:complexity:Map -->
-| 関数 | 計算量 |
-| --- | --- |
-| `Map.empty` | $O(1)$ |
-| `Map.singleton` | $O(1)$ |
-| `Map.len` | $O(1)$ |
-| `Map.is_empty` | $O(1)$ |
-| `Map.chunk_count` | $O(1)$ |
-| `Map.has` | $O(\log n)$ |
-| `Map.get` | $O(\log n)$ |
-| `Map.at` | $O(\log n)$ |
-| `Map.insert` | $O(n)$ |
-| `Map.remove` | $O(n)$ |
-| `Map.change` | $O(n)$ |
-| `Map.to_array` | $O(n)$ |
-| `Map.keys` | $O(n)$ |
-| `Map.values` | $O(n)$ |
-| `Map.fold` | $O(n)$ |
-| `Map.iter` | $O(1)$ |
-| `Map.invariants_hold` | $O(n)$ |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `Map.empty` | $O(1)$ | - | - |
+| `Map.singleton` | $O(1)$ | - | - |
+| `Map.len` | $O(1)$ | - | - |
+| `Map.is_empty` | $O(1)$ | - | - |
+| `Map.chunk_count` | $O(1)$ | - | - |
+| `Map.has_ref` | $O(\log n)$ | 0.1.0 | `Map.has` |
+| `Map.has` | $O(\log n)$ | - | `Map.has_ref` |
+| `Map.get_ref` | $O(\log n)$ | 0.1.0 | `Map.get` |
+| `Map.get` | $O(\log n)$ | - | `Map.get_ref` |
+| `Map.at_ref` | $O(\log n)$ | 0.1.0 | `Map.at` |
+| `Map.try_at_ref` | $O(\log n)$ | 0.1.0 | `Map.at_ref` |
+| `Map.at` | $O(\log n)$ | - | `Map.at_ref` |
+| `Map.insert` | $O(n)$ | - | - |
+| `Map.remove` | $O(n)$ | - | - |
+| `Map.change` | $O(n)$ | - | - |
+| `Map.to_array` | $O(n)$ | - | - |
+| `Map.keys` | $O(n)$ | - | - |
+| `Map.values` | $O(n)$ | - | - |
+| `Map.of_array` | $O(n \log n)$ | 0.1.0 | `Map.to_array` |
+| `Map.map` | $O(n)$ | 0.1.0 | - |
+| `Map.filter` | $O(n)$ | 0.1.0 | - |
+| `Map.union` | $O(n + m)$ | 0.1.0 | - |
+| `Map.fold` | $O(n)$ | - | - |
+| `Map.try_fold` | $O(n)$ | 0.1.0 | `Map.fold` |
+| `Map.exists` | $O(n)$ | 0.1.0 | `Map.forall` |
+| `Map.forall` | $O(n)$ | 0.1.0 | `Map.exists` |
+| `Map.count` | $O(n)$ | 0.1.0 | `Map.exists` |
+| `Map.iter` | $O(1)$ | - | - |
+| `Map.invariants_hold` | $O(n)$ | - | - |
 <!-- /generated:complexity:Map -->
 
 **Set**
 
 <!-- generated:complexity:Set -->
-| 関数 | 計算量 |
-| --- | --- |
-| `Set.empty` | $O(1)$ |
-| `Set.singleton` | $O(1)$ |
-| `Set.len` | $O(1)$ |
-| `Set.is_empty` | $O(1)$ |
-| `Set.chunk_count` | $O(1)$ |
-| `Set.contains` | $O(\log n)$ |
-| `Set.insert` | $O(n)$ |
-| `Set.remove` | $O(n)$ |
-| `Set.to_array` | $O(n)$ |
-| `Set.fold` | $O(n)$ |
-| `Set.union` | $O(n + m)$ |
-| `Set.intersect` | $O(n + m)$ |
-| `Set.difference` | $O(n + m)$ |
-| `Set.iter` | $O(1)$ |
-| `Set.invariants_hold` | $O(n)$ |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `Set.empty` | $O(1)$ | - | - |
+| `Set.singleton` | $O(1)$ | - | - |
+| `Set.len` | $O(1)$ | - | - |
+| `Set.is_empty` | $O(1)$ | - | - |
+| `Set.chunk_count` | $O(1)$ | - | - |
+| `Set.contains_ref` | $O(\log n)$ | 0.1.0 | `Set.contains` |
+| `Set.contains` | $O(\log n)$ | - | `Set.contains_ref` |
+| `Set.insert` | $O(n)$ | - | - |
+| `Set.remove` | $O(n)$ | - | - |
+| `Set.to_array` | $O(n)$ | - | - |
+| `Set.of_array` | $O(n \log n)$ | 0.1.0 | `Set.to_array` |
+| `Set.fold` | $O(n)$ | - | - |
+| `Set.try_fold` | $O(n)$ | 0.1.0 | `Set.fold` |
+| `Set.exists` | $O(n)$ | 0.1.0 | `Set.forall` |
+| `Set.forall` | $O(n)$ | 0.1.0 | `Set.exists` |
+| `Set.count` | $O(n)$ | 0.1.0 | `Set.exists` |
+| `Set.union` | $O(n + m)$ | - | - |
+| `Set.intersect` | $O(n + m)$ | - | - |
+| `Set.difference` | $O(n + m)$ | - | - |
+| `Set.iter` | $O(1)$ | - | - |
+| `Set.invariants_hold` | $O(n)$ | - | - |
 <!-- /generated:complexity:Set -->
 
 **HashMap**
@@ -6010,6 +6039,8 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.at` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashMap.at_ref` |
 | `HashMap.insert_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.insert` |
 | `HashMap.insert` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | - | - |
+| `HashMap.change_mut` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.change` |
+| `HashMap.change` | 償却 $O(1)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.change_mut` |
 | `HashMap.remove_mut` | 平均 $O(1)$、最悪 $O(n)$ | 0.1.0 | `HashMap.remove_ref` |
 | `HashMap.clear_mut` | $O(k)$ | 0.1.0 | - |
 | `HashMap.reserve_mut` | $O(k)$ | 0.1.0 | `HashMap.with_cap` |
@@ -6025,7 +6056,9 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashMap.to_array` | $O(n)$ | - | - |
 | `HashMap.keys` | $O(n)$ | - | - |
 | `HashMap.values` | $O(n)$ | - | - |
+| `HashMap.of_array` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashMap.to_array` |
 | `HashMap.fold` | $O(n)$ | - | - |
+| `HashMap.try_fold` | $O(n)$ | 0.1.0 | `HashMap.fold` |
 | `HashMap.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashMap -->
 
@@ -6053,141 +6086,147 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `HashSet.contains` | 平均 $O(1)$、最悪 $O(n)$ | - | `HashSet.contains_ref` |
 | `HashSet.longest_probe` | $O(k)$ | - | - |
 | `HashSet.to_array` | $O(n)$ | - | - |
+| `HashSet.of_array` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | 0.1.0 | `HashSet.to_array` |
 | `HashSet.fold` | $O(n)$ | - | - |
+| `HashSet.try_fold` | $O(n)$ | 0.1.0 | `HashSet.fold` |
 | `HashSet.iter` | $O(1)$ | - | - |
 <!-- /generated:complexity:HashSet -->
 
 **List**
 
 <!-- generated:complexity:List -->
-| 関数 | 計算量 | 関連 |
-| --- | --- | --- |
-| `List.len` | $O(1)$ | - |
-| `List.is_empty` | $O(1)$ | - |
-| `List.copy` | $O(n)$ | - |
-| `List.empty` | $O(1)$ | - |
-| `List.singleton` | $O(1)$ | - |
-| `List.replicate` | $O(k)$ | - |
-| `List.init` | $O(k)$ | - |
-| `List.head` | $O(1)$ | - |
-| `List.try_head` | $O(1)$ | - |
-| `List.item` | $O(n)$ | - |
-| `List.try_item` | $O(n)$ | - |
-| `List.last` | $O(n)$ | - |
-| `List.try_last` | $O(n)$ | - |
-| `List.exactly_one` | $O(1)$ | - |
-| `List.try_exactly_one` | $O(1)$ | - |
-| `List.take` | $O(k)$ | - |
-| `List.skip` | $O(n)$ | - |
-| `List.truncate` | $O(k)$ | - |
-| `List.split_at` | $O(n)$ | - |
-| `List.take_while` | $O(n)$ | - |
-| `List.skip_while` | $O(n)$ | - |
-| `List.where` | $O(n)$ | - |
-| `List.filter` | $O(n)$ | - |
-| `List.transpose` | $O(n + k)$ | - |
-| `List.iter` | $O(n)$ | `List.iterr` |
-| `List.iterr` | $O(n)$ | `List.iter` |
-| `List.iteri` | $O(n)$ | `List.iterir` |
-| `List.iterir` | $O(n)$ | `List.iteri` |
-| `List.iter2` | $O(n)$ | - |
-| `List.iteri2` | $O(n)$ | - |
-| `List.mapi` | $O(n)$ | `List.mapir` |
-| `List.mapir` | $O(n)$ | `List.mapi` |
-| `List.map2` | $O(n)$ | - |
-| `List.mapi2` | $O(n)$ | - |
-| `List.map3` | $O(n)$ | - |
-| `List.map_fold` | $O(n)$ | - |
-| `List.map_fold_back` | $O(n)$ | - |
-| `List.collect` | $O(n + k)$ | - |
-| `List.choose` | $O(n)$ | - |
-| `List.fold` | $O(n)$ | - |
-| `List.fold2` | $O(n)$ | - |
-| `List.fold_back` | $O(n)$ | `List.foldr_back` |
-| `List.foldr_back` | $O(n)$ | `List.fold_back` |
-| `List.fold_back2` | $O(n)$ | - |
-| `List.reduce` | $O(n)$ | - |
-| `List.reduce_back` | $O(n)$ | - |
-| `List.scan` | $O(n)$ | - |
-| `List.scan_back` | $O(n)$ | - |
-| `List.exists` | $O(n)$ | `List.existsr` |
-| `List.existsr` | $O(n)$ | `List.exists` |
-| `List.exists2` | $O(n + m)$ | - |
-| `List.forall` | $O(n)$ | `List.forallr` |
-| `List.forallr` | $O(n)$ | `List.forall` |
-| `List.forall2` | $O(n + m)$ | - |
-| `List.try_find_index` | $O(n)$ | - |
-| `List.find_index` | $O(n)$ | - |
-| `List.try_find_index_back` | $O(n)$ | - |
-| `List.find_index_back` | $O(n)$ | - |
-| `List.try_find` | $O(n)$ | `List.try_findr` |
-| `List.find` | $O(n)$ | `List.findr` |
-| `List.try_find_back` | $O(n)$ | - |
-| `List.find_back` | $O(n)$ | - |
-| `List.try_findr` | $O(n)$ | `List.try_find` |
-| `List.findr` | $O(n)$ | `List.find` |
-| `List.try_pick` | $O(n)$ | - |
-| `List.pick` | $O(n)$ | - |
-| `List.partition` | $O(n)$ | - |
-| `List.partition_with` | $O(n)$ | - |
-| `List.sum` | $O(n)$ | - |
-| `List.sum_by` | $O(n)$ | - |
-| `List.average` | $O(n)$ | - |
-| `List.average_by` | $O(n)$ | - |
-| `List.min` | $O(n)$ | `List.minr` |
-| `List.max` | $O(n)$ | `List.maxr` |
-| `List.minr` | $O(n)$ | `List.min` |
-| `List.maxr` | $O(n)$ | `List.max` |
-| `List.min_by` | $O(n)$ | - |
-| `List.max_by` | $O(n)$ | - |
-| `List.compare_with` | $O(n + m)$ | - |
-| `List.containsr` | $O(n)$ | `List.contains` |
-| `List.contains` | $O(n)$ | `List.containsr` |
-| `List.append` | $O(n + m)$ | - |
-| `List.concat` | $O(n + k)$ | - |
-| `List.zip` | $O(n)$ | - |
-| `List.zip3` | $O(n)$ | - |
-| `List.unzip` | $O(n)$ | - |
-| `List.unzip3` | $O(n)$ | - |
-| `List.all_pairs` | $O(n \cdot m)$ | - |
-| `List.indexed` | $O(n)$ | - |
-| `List.pairwise` | $O(n)$ | - |
-| `List.windowed` | $O(n + k)$ | - |
-| `List.chunk_by_size` | $O(n)$ | - |
-| `List.split_into` | $O(n)$ | - |
-| `List.unfold` | $O(k)$ | - |
-| `List.permute` | $O(n)$ | - |
-| `List.insert_at` | $O(n)$ | - |
-| `List.insert_many_at` | $O(n + m)$ | - |
-| `List.remove_at` | $O(n)$ | - |
-| `List.remove_many_at` | $O(n)$ | - |
-| `List.update_at` | $O(n)$ | - |
-| `List.of_array` | $O(n)$ | - |
-| `List.of_seq` | $O(n)$ | - |
-| `List.to_seqr` | $O(n)$ | `List.to_seq` |
-| `List.to_seq` | $O(n)$ | `List.to_seqr` |
-| `List.distinct` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.distinct_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.except` | 平均 $O(n + m)$、最悪 $O(n \cdot n + n \cdot m + m \cdot m)$ | - |
-| `List.count_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.group_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - |
-| `List.sort` | $O(n \log n)$ | - |
-| `List.rsort` | $O(n \log n)$ | - |
-| `List.sort_with` | $O(n \log n)$ | - |
-| `List.sort_by` | $O(n \log n)$ | - |
-| `List.rsort_by` | $O(n \log n)$ | - |
-| `List.random_shuffle_by` | $O(n)$ | - |
-| `List.random_shuffle_with` | $O(n)$ | - |
-| `List.random_choice_by` | $O(n)$ | - |
-| `List.random_choice_with` | $O(n)$ | - |
-| `List.random_choices_by` | $O(n + k)$ | - |
-| `List.random_choices_with` | $O(n + k)$ | - |
-| `List.random_sample_by` | $O(n)$ | - |
-| `List.random_sample_with` | $O(n)$ | - |
-| `List.random_shuffle` | $O(n)$ | - |
-| `List.random_choice` | $O(n)$ | - |
-| `List.random_choices` | $O(n + k)$ | - |
-| `List.random_sample` | $O(n)$ | - |
+| 関数 | 計算量 | 版 | 関連 |
+| --- | --- | --- | --- |
+| `List.len` | $O(1)$ | - | - |
+| `List.is_empty` | $O(1)$ | - | - |
+| `List.copy` | $O(n)$ | - | - |
+| `List.empty` | $O(1)$ | - | - |
+| `List.singleton` | $O(1)$ | - | - |
+| `List.replicate` | $O(k)$ | - | - |
+| `List.init` | $O(k)$ | - | - |
+| `List.head` | $O(1)$ | - | - |
+| `List.try_head` | $O(1)$ | - | - |
+| `List.item` | $O(n)$ | - | - |
+| `List.try_item` | $O(n)$ | - | - |
+| `List.last` | $O(n)$ | - | - |
+| `List.try_last` | $O(n)$ | - | - |
+| `List.exactly_one` | $O(1)$ | - | - |
+| `List.try_exactly_one` | $O(1)$ | - | - |
+| `List.take` | $O(k)$ | - | - |
+| `List.skip` | $O(n)$ | - | - |
+| `List.truncate` | $O(k)$ | - | - |
+| `List.split_at` | $O(n)$ | - | - |
+| `List.take_while` | $O(n)$ | - | - |
+| `List.skip_while` | $O(n)$ | - | - |
+| `List.where` | $O(n)$ | - | - |
+| `List.filter` | $O(n)$ | - | - |
+| `List.transpose` | $O(n + k)$ | - | - |
+| `List.iter` | $O(n)$ | - | `List.iterr` |
+| `List.iterr` | $O(n)$ | - | `List.iter` |
+| `List.iteri` | $O(n)$ | - | `List.iterir` |
+| `List.iterir` | $O(n)$ | - | `List.iteri` |
+| `List.iter2` | $O(n)$ | - | - |
+| `List.iteri2` | $O(n)$ | - | - |
+| `List.mapi` | $O(n)$ | - | `List.mapir` |
+| `List.mapir` | $O(n)$ | - | `List.mapi` |
+| `List.map2` | $O(n)$ | - | - |
+| `List.mapi2` | $O(n)$ | - | - |
+| `List.map3` | $O(n)$ | - | - |
+| `List.map_fold` | $O(n)$ | - | - |
+| `List.map_fold_back` | $O(n)$ | - | - |
+| `List.collect` | $O(n + k)$ | - | - |
+| `List.choose` | $O(n)$ | - | - |
+| `List.fold` | $O(n)$ | - | - |
+| `List.fold_map` | $O(n)$ | 0.1.0 | `List.fold`, `List.fold_mapr` |
+| `List.fold_mapr` | $O(n)$ | 0.1.0 | `List.fold_map` |
+| `List.fold2` | $O(n)$ | - | - |
+| `List.fold_back` | $O(n)$ | - | `List.foldr_back` |
+| `List.foldr_back` | $O(n)$ | - | `List.fold_back` |
+| `List.fold_back2` | $O(n)$ | - | - |
+| `List.reduce` | $O(n)$ | - | - |
+| `List.reduce_back` | $O(n)$ | - | - |
+| `List.scan` | $O(n)$ | - | - |
+| `List.scan_back` | $O(n)$ | - | - |
+| `List.exists` | $O(n)$ | - | `List.existsr` |
+| `List.existsr` | $O(n)$ | - | `List.exists` |
+| `List.exists2` | $O(n + m)$ | - | - |
+| `List.forall` | $O(n)$ | - | `List.forallr` |
+| `List.forallr` | $O(n)$ | - | `List.forall` |
+| `List.forall2` | $O(n + m)$ | - | - |
+| `List.count` | $O(n)$ | 0.1.0 | `List.countr` |
+| `List.countr` | $O(n)$ | 0.1.0 | `List.count` |
+| `List.try_find_index` | $O(n)$ | - | - |
+| `List.find_index` | $O(n)$ | - | - |
+| `List.try_find_index_back` | $O(n)$ | - | - |
+| `List.find_index_back` | $O(n)$ | - | - |
+| `List.try_find` | $O(n)$ | - | `List.try_findr` |
+| `List.find` | $O(n)$ | - | `List.findr` |
+| `List.try_find_back` | $O(n)$ | - | - |
+| `List.find_back` | $O(n)$ | - | - |
+| `List.try_findr` | $O(n)$ | - | `List.try_find` |
+| `List.findr` | $O(n)$ | - | `List.find` |
+| `List.try_pick` | $O(n)$ | - | - |
+| `List.pick` | $O(n)$ | - | - |
+| `List.partition` | $O(n)$ | - | - |
+| `List.partition_with` | $O(n)$ | - | - |
+| `List.sum` | $O(n)$ | - | - |
+| `List.sum_by` | $O(n)$ | - | - |
+| `List.average` | $O(n)$ | - | - |
+| `List.average_by` | $O(n)$ | - | - |
+| `List.min` | $O(n)$ | - | `List.minr` |
+| `List.max` | $O(n)$ | - | `List.maxr` |
+| `List.minr` | $O(n)$ | - | `List.min` |
+| `List.maxr` | $O(n)$ | - | `List.max` |
+| `List.min_by` | $O(n)$ | - | - |
+| `List.max_by` | $O(n)$ | - | - |
+| `List.compare_with` | $O(n + m)$ | - | - |
+| `List.containsr` | $O(n)$ | - | `List.contains` |
+| `List.contains` | $O(n)$ | - | `List.containsr` |
+| `List.append` | $O(n + m)$ | - | - |
+| `List.concat` | $O(n + k)$ | - | - |
+| `List.zip` | $O(n)$ | - | - |
+| `List.zip3` | $O(n)$ | - | - |
+| `List.unzip` | $O(n)$ | - | - |
+| `List.unzip3` | $O(n)$ | - | - |
+| `List.all_pairs` | $O(n \cdot m)$ | - | - |
+| `List.indexed` | $O(n)$ | - | - |
+| `List.pairwise` | $O(n)$ | - | - |
+| `List.windowed` | $O(n + k)$ | - | - |
+| `List.chunk_by_size` | $O(n)$ | - | - |
+| `List.split_into` | $O(n)$ | - | - |
+| `List.unfold` | $O(k)$ | - | - |
+| `List.permute` | $O(n)$ | - | - |
+| `List.insert_at` | $O(n)$ | - | - |
+| `List.insert_many_at` | $O(n + m)$ | - | - |
+| `List.remove_at` | $O(n)$ | - | - |
+| `List.remove_many_at` | $O(n)$ | - | - |
+| `List.update_at` | $O(n)$ | - | - |
+| `List.of_array` | $O(n)$ | - | - |
+| `List.of_seq` | $O(n)$ | - | - |
+| `List.to_seqr` | $O(1)$ | - | `List.to_seq` |
+| `List.to_seq` | $O(1)$ | - | `List.to_seqr` |
+| `List.distinct` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.distinct_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.except` | 平均 $O(n + m)$、最悪 $O(n \cdot n + n \cdot m + m \cdot m)$ | - | - |
+| `List.count_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.group_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
+| `List.sort` | $O(n \log n)$ | - | - |
+| `List.rsort` | $O(n \log n)$ | - | - |
+| `List.sort_with` | $O(n \log n)$ | - | - |
+| `List.sort_by` | $O(n \log n)$ | - | - |
+| `List.rsort_by` | $O(n \log n)$ | - | - |
+| `List.random_shuffle_by` | $O(n)$ | - | - |
+| `List.random_shuffle_with` | $O(n)$ | - | - |
+| `List.random_choice_by` | $O(n)$ | - | - |
+| `List.random_choice_with` | $O(n)$ | - | - |
+| `List.random_choices_by` | $O(n + k)$ | - | - |
+| `List.random_choices_with` | $O(n + k)$ | - | - |
+| `List.random_sample_by` | $O(n)$ | - | - |
+| `List.random_sample_with` | $O(n)$ | - | - |
+| `List.random_shuffle` | $O(n)$ | - | - |
+| `List.random_choice` | $O(n)$ | - | - |
+| `List.random_choices` | $O(n + k)$ | - | - |
+| `List.random_sample` | $O(n)$ | - | - |
 <!-- /generated:complexity:List -->
 
 **String**

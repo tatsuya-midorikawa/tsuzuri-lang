@@ -7,7 +7,7 @@
 | 優先度 | P0（`table/read-capture` の **13,173〜14,470 倍**という全ベンチマーク最大の劣化、および `callback/param-direct` の **13.00〜13.31 倍**を解消する） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS06](../PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS06](PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A03、FP-C01、FP-C02、FP-C03）・[PR55](PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)・[PR75](PR75-pipeline-function-value-callee-escape-classification.md)・[GE18](../../_features/_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md) |
 | 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A03, FP-C01, FP-C02, FP-C03 |
@@ -66,7 +66,7 @@
   - 未達の項目: 時間比は 3 系列の計測で 1.14・1.19・1.20（変更前は約 2,600）。ループの機械語は基準と同じ 10 命令（2 要素分）で、差は実行ファイル内でのループの配置による。処理と関係のない `match` 分岐を 1 つ足して配置をずらしたプログラムでは 0.99〜1.02 になる。計測値は「実装と検証」の表を参照。
 - [ ] `callback/param-direct` および `fn2/*` の `-O3` 時間比・命令数比が **1.10 以下**になる。
   - 達成した項目: `param-direct` は時間比 0.98〜1.02・命令数比 0.83（変更前 12.08・14.83）、`param-wrapped` は 0.96〜1.02・0.83（変更前 12.23・9.33）、`read-callback` は命令数比 1.00・確保 0 回（変更前 10,000,000 回）。
-  - 未達の項目: `fn2` プローブの `callback` グループのうち `chosen`（時間比 2.25・命令数比 2.17）と `strategy`（3.81・3.33）は変更前と同じ値である。レポートはこの 2 件を FP-C05・FP-C07 として [PS06](../PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md) に割り当てており、本チケットの担当提案 ID に含まれない。`read-nocapture` の命令数比 1.17（時間比 1.09）も変更前と同じで、基準が実行時の値 `k` を掛けるのに対しこの変種は定数 3 を掛けるため、命令列が異なる。`read-callback` の時間比は 2 系列で 0.99 と 1.15 で、ループの機械語は基準と同じである。
+  - 未達の項目: `fn2` プローブの `callback` グループのうち `chosen`（時間比 2.25・命令数比 2.17）と `strategy`（3.81・3.33）は変更前と同じ値である。レポートはこの 2 件を FP-C05・FP-C07 として [PS06](PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md) に割り当てており、本チケットの担当提案 ID に含まれない。`read-nocapture` の命令数比 1.17（時間比 1.09）も変更前と同じで、基準が実行時の値 `k` を掛けるのに対しこの変種は定数 3 を掛けるため、命令列が異なる。`read-callback` の時間比は 2 系列で 0.99 と 1.15 で、ループの機械語は基準と同じである。
 - [x] エスケープする部分適用クロージャと段階的副作用を持つカリー化関数の回帰テストが `-O0`・`-O3` 双方で全件通過する（`call_specialization::ps05_read_callbacks_and_whole_calls_keep_values_allocations_and_drop_order`。native と `wasm32` の両方で 14 件）。
 
 ## 決定事項

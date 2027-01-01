@@ -258,7 +258,7 @@ def make :: i32 -> P = \\n -> P { x: n, y: n + 1i32 }
     let t6_lines: Vec<&str> = t6.lines().collect();
     assert_eq!(
         t1_lines.len(),
-        t6_lines.len() + 1,
+        t6_lines.len(),
         "t1 vs t6 line count:\n--- t1 ---\n{t1}\n--- t6 ---\n{t6}"
     );
     let zero_stores = |ir: &str| {
@@ -271,8 +271,8 @@ def make :: i32 -> P = \\n -> P { x: n, y: n + 1i32 }
     };
     assert_eq!(
         zero_stores(&t1),
-        1,
-        "expected exactly one temporary cleanup store in t1:\n{t1}"
+        0,
+        "non-drop temporary in t1 must not emit dead zeroinitializer cleanup:\n{t1}"
     );
     assert_eq!(
         zero_stores(&t6),

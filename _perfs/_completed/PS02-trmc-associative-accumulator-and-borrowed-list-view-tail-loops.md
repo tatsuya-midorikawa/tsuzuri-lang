@@ -4,10 +4,10 @@
 | --- | --- |
 | ID | PS02 |
 | 分類 | 実行速度・スタック安全性（`src/self_tail.rs` の非末尾単一再帰ループ化と `ref [|T|]` 分解末尾再帰のループ変換） |
-| 優先度 | P0（素朴な `map`／`sum` 再帰の $O(N)$ スタック消費によるスタックオーバーフローを解消する。`lists-owned/sum-rec` の `-O3` の時間比 1.38・命令数比 2.07 は、所有リストを 1 要素ずつ取り出す費用（FP-H03）が残るため [PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md) が扱う） |
+| 優先度 | P0（素朴な `map`／`sum` 再帰の $O(N)$ スタック消費によるスタックオーバーフローを解消する。`lists-owned/sum-rec` の `-O3` の時間比 1.38・命令数比 2.07 は、所有リストを 1 要素ずつ取り出す費用（FP-H03）が残るため [PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md) が扱う） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)) |
+| 後続 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md), ([PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の 1・2、FP-A05、FP-E01）・[PR69](PR69-self-tail-loop-normalization-before-analyses.md) |
 | 親 | [PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md) |
 | 担当提案 ID | FP-A04（TRMC・結合的演算部）, FP-A05, FP-E01 |
@@ -26,7 +26,7 @@
 
 ## 目的
 
-1. 借用リスト `ref [|T|]` を `v :: rest` で辿る自己末尾再帰（`benchmarks/styles/list-scaling` の `ref-pattern`）のスタック消費を $O(N)$ から $O(1)$ にする。起票時はこの項目に `lists/sum-rec` の命令数比 2.07・時間比 1.38 の解消を含めていたが、`lists-owned/sum-rec` は所有リストに対する非末尾再帰 `f v + sum_rec rest`（目的 2 の対象）で、`ref [|T|]` の走査ではない。`-O3` の比は LLVM がすでにループへ変換した後の値であり、残る差は所有リストを 1 要素ずつ取り出す費用（FP-H03、[PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)）である（「実装と検証」の計測を参照）。
+1. 借用リスト `ref [|T|]` を `v :: rest` で辿る自己末尾再帰（`benchmarks/styles/list-scaling` の `ref-pattern`）のスタック消費を $O(N)$ から $O(1)$ にする。起票時はこの項目に `lists/sum-rec` の命令数比 2.07・時間比 1.38 の解消を含めていたが、`lists-owned/sum-rec` は所有リストに対する非末尾再帰 `f v + sum_rec rest`（目的 2 の対象）で、`ref [|T|]` の走査ではない。`-O3` の比は LLVM がすでにループへ変換した後の値であり、残る差は所有リストを 1 要素ずつ取り出す費用（FP-H03、[PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)）である（「実装と検証」の計測を参照）。
 2. アキュムレータを手書きしない自然な `map` 風再帰（TRMC）および整数 `sum` 風再帰（`x + f rest`）が深さ $10^6$ 以上でもスタックオーバーフローせず高速に実行されるようにする。
 
 ## 現状と計測
@@ -60,7 +60,7 @@
 ## 受け入れ条件
 
 - [x] 要素数 $1,000,000$ の `ref [|i64|]` に対する `v :: rest` 末尾再帰と TRMC リスト構築再帰が、ネイティブと wasm32 の `-O0`・`-O3` でスタックオーバーフローせず完了する（`tests/tail_recursion.rs` の `ps02_suffix_views_and_wrapped_self_calls_run_1m_rounds_in_constant_stack`、`tests/stack_overflow.mjs` の `wrapped`）。
-- [ ] `lists/sum-rec` の命令数比が 1.10 以下になる。**未達**（`-O3` で 2.54、変更前と同じ）。`-O3` では変更前から LLVM がループへ変換しており、差は所有リストを 1 要素ずつ取り出す費用（1 要素あたり約 18 命令。基準の `for` は約 7 命令）である。この費用は FP-H03 の対象で、このチケットの担当提案（FP-A04・FP-A05・FP-E01）には含まれない。[PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md) が扱う。`-O0` では、変更前はトラップしていた同じ再帰が完走する。
+- [ ] `lists/sum-rec` の命令数比が 1.10 以下になる。**未達**（`-O3` で 2.54、変更前と同じ）。`-O3` では変更前から LLVM がループへ変換しており、差は所有リストを 1 要素ずつ取り出す費用（1 要素あたり約 18 命令。基準の `for` は約 7 命令）である。この費用は FP-H03 の対象で、このチケットの担当提案（FP-A04・FP-A05・FP-E01）には含まれない。[PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md) が扱う。`-O0` では、変更前はトラップしていた同じ再帰が完走する。
 - [x] 正負が混在する整数の加算で途中のオーバーフローが起きる場合の結果・例外・報告が `-O0` と `-O3` で一致し、浮動小数点の再帰の丸め結果が変化しない。折り返し演算の結果は閉じた式の値と一致する（`mixed`）。`@checked` は右結合のままで、左結合なら例外になる入力 `[i64::MAX, 1, -1]` が例外なしで完了する（`checked_sum`）。オーバーフローレポートが有効なときは `+`・`*` の自己呼び出しを通常の呼び出しのまま出力し、演算ごとの報告を保つ（`tests/overflow_report.rs` の `wrapped_self_calls_stay_sites_under_the_report`）。浮動小数点の `1/n + f (n - 1)` は右結合の和 `0x1.df11f45f4e618p+2` と一致する（`harmonic`。左結合の和は末尾 3 ULP 異なる）。
 
 ## 設計判断
@@ -127,7 +127,7 @@
 | 2（所有リストの `v :: rest`） | 41.94 M | 41.42 M | 159.28 M | 158.54 M |
 | 4（`ref-pattern`） | トラップ | 42.40 M | トラップ | 138.49 M |
 
-- `ref-pattern` は `-O3` で 1 要素あたり約 14.8 命令（所有リストのパターンは約 13.8、`for` は約 1.0）である。残る費用は反復ごとにチャンクの位置を求める処理で、FP-H03（[PS21](../PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)）の対象である。記述子を 24 B の値にして位置を持ち回る案は、親 PW34 の D3 に従い採用しなかった。
+- `ref-pattern` は `-O3` で 1 要素あたり約 14.8 命令（所有リストのパターンは約 13.8、`for` は約 1.0）である。残る費用は反復ごとにチャンクの位置を求める処理で、FP-H03（[PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)）の対象である。記述子を 24 B の値にして位置を持ち回る案は、親 PW34 の D3 に従い採用しなかった。
 
 作業用プログラム（深さ 1,000,000。木は 2,000 キーの昇順挿入）:
 

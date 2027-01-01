@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md) |
 | 後続 | – |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の改善案 2）・[PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)・[PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の改善案 2）・[PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)・[PS21](_completed/PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の実装報告の起票候補 2 と、PS02 のチケットの「残る課題」。基点は `origin/main` の `bc6d547fc`） |
 | 承認 | 要承認（Phase 2 は、再帰の深さに比例するヒープ確保を新しく追加する。`Alloc` で観測できる確保回数が変わるため、対象と上限を計測値とともに確認する） |

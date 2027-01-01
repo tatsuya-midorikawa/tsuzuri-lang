@@ -413,7 +413,7 @@ def main :: unit -> i32 = \\() ->
     let enter = run
         .find("call ptr @tsuzuri_tz_callback_scope_enter()")
         .unwrap();
-    let call = run.find("call i8 %code(").unwrap();
+    let call = run.find("call fastcc i8 %code(").unwrap();
     let drop = run.find("call void @tz.closure.drop(").unwrap();
     let scope_leave = run
         .find("call void @tsuzuri_tz_callback_scope_leave(")

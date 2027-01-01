@@ -177,7 +177,7 @@ private def convolve_raw :: Numeric<'a> => own ConvolveMode -> own i64 -> ref ['
     let m = a.length
     let n = v.length
     assert (m > 0 && n > 0)
-    let full_len = m + n - 1
+    let full_len = m + (n - 1)
     let zero: 'a = 0 as 'a
     let full_arr = new ['a](full_len, \k ->
         let i_lo = if k - (n - 1) > 0 then k - (n - 1) else 0

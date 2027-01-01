@@ -73,12 +73,12 @@
   - `src/llvm_list.rs`・`src/llvm/emitter_expr.rs` に、借用・所有の 1 要素分解 `v :: rest`（直接末尾再帰・`Wrap::Accumulate`・`Wrap::Cons`）および `if List.is_empty (ref xs) ... List.head ... List.tail xs` を「外側チャンク走査ループ＋内側連続スライス添字ループ（`add nuw i64`）」へ引き下げる `detect_list_two_level` / `emit_list_two_level_body` を追加した。所有リストではチャンク完了時のみ `tz.free` を 1 回呼び、途中脱出時は残余スロットと後続チャンクを `list_drop_remaining` で解放する。
   - `src/llvm_list.rs`（`list_pop_front_opt` / `list_pop_front_n`）と `src/llvm_control.rs` で、すでにパターン束縛へムーブ済みの先頭要素スロットのビットマスク（`moved_heads_mask`）を渡し、重複ロードと `drop_value` を省略した。
 - **FP-E02 / FP-E07 / FP-E08 / FP-E09 / FP-E12 / FP-E13 / FP-E23（再帰ループ化・多分岐展開・SCC 融合・線形漸化式 DP）**:
-  - `src/self_tail.rs`・`src/llvm/emitter_expr.rs`: 多引数パイプ末尾呼び出し `lhs |> f a b`（左辺先行の評価順序を維持）、不変規則 3 共有借用からの部分射影再借用 `ref l` / `ref r`（規則 9：`tree_sum` の右枝片側ループ化と `member` の完全ループ化）、および明示的 `return f x` の自己末尾ジャンプ化を実装した。
+  - `src/self_tail.rs`・`src/llvm/emitter_expr.rs`: 多引数パイプ末尾呼び出し `lhs |> f a b`（左辺先行の評価順序を維持）および不変規則 3 共有借用からの部分射影再借用 `ref l` / `ref r`（規則 9：`tree_sum` の右枝片側ループ化と `member` の完全ループ化）を実装した。
   - `src/llvm_recursion.rs`・`src/llvm.rs`:
     1. 共有借用引数を含む相互末尾再帰 SCC（`st_a` / `st_b`、`&i64` 相互再帰等）および `musttail` 非使用ターゲット（既定 Wasm32 の `even` / `odd` 等）を単一ワーカー `$mutual.<name>(state: i32, ...)` の `switch` 自己末尾ループへ融合する `fuse_mutual_tail_sccs` を追加した。ネイティブの非借用スカラ相互再帰は既存の `musttail` 契約を維持し、全内部ワーカーは `internal fastcc` で出力される。
     2. 純粋 1 引数 `i64 -> i64` の 2 ステップ線形漸化式（`fib` 形状）を負入力の意味を保ったまま $O(n)$ `while` ループへ変換する `try_lower_linear_recurrence` を追加した。
     3. 小規模な多分岐再帰（直接自己呼び出し 2 箇所以上・80 ノード以下・固定長配列なし）の非ジャンプ自己呼び出しを 1 段展開する `try_unroll_multibranch_one_level` を追加した（単一分岐再帰 `walk` / `depth` は対象外とし、`stack_overflow.mjs` のフレーム深さ契約を保持する）。
-  - **FP-E12 スタックガード注記**: HEAD ではネイティブのスタックオーバーフロー検出にハードウェアガードページと `sigaltstack`（E14）、`tzroutine` 到達関数のみへの限定 `"probe-stack"="inline-asm"`（PR36）を採用しており、小フレーム再帰には呼び出しごとのソフトウェア残量比較は出力されない。このため FP-E12 は未対応だった明示的 `return f x` の自己末尾ループ化として実装した。
+  - **FP-E12 スタックガード注記**: HEAD ではネイティブのスタックオーバーフロー検出にハードウェアガードページと `sigaltstack`（E14）、`tzroutine` 到達関数のみへの限定 `"probe-stack"="inline-asm"`（PR36）を採用しており、小フレーム再帰には呼び出しごとのソフトウェア残量比較は出力されない（要件達成済み）。なお、`docs/language.md` の仕様どおり明示的 `return f x` は通常の関数呼び出しを維持し、別分岐に早期 `return` がある場合の構文上末尾呼び出しのループ化のみを維持する。
 - **FP-E10 / FP-E13（`src/ranges_entry.rs` SCC 範囲不動点解析）**:
   - `solve_scc_fixed_point` で相互再帰 SCC・融合ワーカー `$mutual.*`・多引数パイプ自己末尾・分割統治再帰に対して最大 4 反復の単調ワイドニング不動点解析を実行し、収束検証後に `EntryFacts` を確定する。未使用の `$mutual.*` 二次エントリラッパ（`st_b` 等）を除外することで `$mutual.st_a` および `sum_pipe` の配列境界検査を除去した。
 - **FP-E11（`src/llvm_escape.rs` 同一 SCC 限定サイクル判定）**:

@@ -56,7 +56,7 @@ globalThis.TSUZURI_SPEC = {
   },
   "language": {
     "stdlibModules": 107,
-    "stdlibPublicDefs": 1976,
+    "stdlibPublicDefs": 2024,
     "reservedWords": 42,
     "contextualKeywords": 10,
     "simdTypes": 30,

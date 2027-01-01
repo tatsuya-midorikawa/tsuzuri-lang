@@ -4646,7 +4646,7 @@ pub(super) fn defer_moved_field_null_clears(
                     }
                     // If jumping unconditionally from a block dominated by `b_l` into a shared
                     // merge block NOT dominated by `b_l`, flush the deferred null-clear on this
-                    // cold edge before entering the merge block!
+                    // cold edge before entering the merge block.
                     if slot_live && live_aliases.is_empty() && dom[b_idx][b_l] && !dom[t_idx][b_l] {
                         if let Some(term_line) = blocks[b_idx].term_line {
                             targets.push(DeferredInsertPoint::BeforeJump {

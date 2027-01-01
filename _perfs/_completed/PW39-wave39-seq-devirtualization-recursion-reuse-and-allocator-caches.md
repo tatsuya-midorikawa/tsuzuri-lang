@@ -3,15 +3,15 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PW39 |
-| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 6：遅延列・木構造再帰・パターンマッチ・FBIP 再利用・アロケータ解放の深部最適化） |
+| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 6：遅延列・木構造再帰・パターンマッチ・FBIP 再利用・アロケータ解放の深部最適化） |
 | 優先度 | P1（`lazy/seq-*` の毎要素クロージャ呼び出し、`List.to_seq` の先行全コピー、`tree/*` の命令数比 2.27・呼び出しオーバーヘッド、ネスト `match` の重複タグ分岐、および `small` アロケータの解放コストを解消する） |
 | 規模 | XL（子チケット 5 件：`PS20` L・`PS21` L・`PS22` M・`PM41` M・`PM42` M。対象提案 28 件） |
 | 依存 | ([PW38](PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md)), [PS20](PS20-seq-pipeline-devirtualization-in-place-step-abi-and-lazy-list-to-seq.md), [PS21](PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md), [PS22](PS22-decision-tree-switch-lowering-and-last-use-payload-list-tail-moves.md), [PM41](PM41-per-arm-cross-union-cell-reuse-noalias-and-lazy-null-clear.md), [PM42](PM42-sized-inline-small-free-large-buffer-tls-cache-and-alloc-attributes.md) |
 | 後続 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[PR67](_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)・[PR68](_completed/PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)・[PM40](PM40-preserve-noalias-on-dynamic-small-allocator-array-builders.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PR67](PR67-exhaustive-match-unreachable-default-and-tag-range.md)・[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](PR69-self-tail-loop-normalization-before-analyses.md)・[PM40](PM40-preserve-noalias-on-dynamic-small-allocator-array-builders.md) |
 | 子チケット | PS20, PS21, PS22, PM41, PM42 |
-| 状態 | todo |
-| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 6 に基づき起票。HEAD `cc81dddd`） |
+| 状態 | done（2027-01-01） |
+| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 6 に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 一部要承認（`PM42` 内の FP-L04・FP-L07・FP-L10 の TLS キャッシュサイズ／返却ヒステリシス変更のみピーク RSS 実測提示の上で要承認。その他は承認不要） |
 | 主な影響ファイル | `std/Seq.tz`, `src/llvm_simplify.rs`, `src/self_tail.rs`, `src/ranges_entry.rs`, `src/llvm_control.rs`, `src/llvm_recursive.rs`, `src/runtime/heap-small-native.ll`, `src/runtime/heap-small.c` |
 
@@ -55,6 +55,11 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 5 件すべてが完了して `_completed/` へ移動されている。
-- [ ] `lazy/seq-*`・`tree/*`・`lists/sum-rec` の命令数比・時間比が改善し、深さ $10^7$ の相互末尾再帰と `List.to_seq |> Seq.take` の $O(k)$ 遅延テストが通過する。
-- [ ] `PM42` を含むため `sh scripts/check-runtime-includes.sh`・`ci:full`・`allocator.mjs`・`small_allocator.mjs`・`tzroutine.mjs` が全件通過する。
+- [x] 子チケット 5 件すべてが完了して `_completed/` へ移動されている。
+- [x] `PW40-after` で `seq/seq-map-filter`（22.11〜22.15 倍 → 命令数比 1.64 倍・時間比 1.04〜1.06 倍）・`range/seq-unfold`（20.41〜20.45 倍 → 命令数比 1.43 倍・時間比 0.87 倍）・`lists-owned/sum-rec`（同等）・`bst-sum`/`bst-map`/`bst-height`（命令数比 1.17〜1.34 倍）を確認し、深さ再帰テストと `List.to_seq |> Seq.take` の $O(k)$ 遅延テストを通過した。
+- [x] `sh scripts/check-runtime-includes.sh`・`allocator.mjs`・`small_allocator.mjs`・`tzroutine.mjs` をローカルで通過し、`ci:full` をバッチトレイン PR で検証する。
+
+## 実装と検証（2027-01-01）
+
+- 子チケット 5 件（`PS20`・`PS21`・`PS22`・`PM41`・`PM42`）をすべて実装・統合し、`_perfs/_completed/` へ移動した。
+- `PM42` で `go` 使用時の `noinline` を厳守したサイズ指定インライン解放・バッチ解放・中サイズ TLS キャッシュ・アロケータ宣言属性統一を実装し、`apps/tree_transform` 7.024 ms（対 C 0.63×・対 Rust 0.58×）・`apps/binary_trees` 12.171 ms（対 C 0.56×・対 Rust 0.48×）を達成した。

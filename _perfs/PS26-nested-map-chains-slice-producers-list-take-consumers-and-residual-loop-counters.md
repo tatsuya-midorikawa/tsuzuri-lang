@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
 | 後続 | – |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A06、FP-D05、FP-D09、FP-H21）・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS07](PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)・[PS12](PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[PB59](PB59-long-let-chain-fusion-codegen-time.md)・[PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)・[GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A06、FP-D05、FP-D09、FP-H21）・[PS08](_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS07](_completed/PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)・[PS12](_completed/PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[PB59](PB59-long-let-chain-fusion-codegen-time.md)・[PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)・[GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04・GE19 の実装報告の起票候補 1〜4。候補 1 は `origin/main` の `bc6d547fc` でも同じ IR になる既存の制限で、候補 2〜4 は PS04 の決定事項 9 と実測の残り） |
 | 承認 | 不要（トラップの種別・位置・順序と WebAssembly のヒープ上限の検査を保つ内部最適化） |

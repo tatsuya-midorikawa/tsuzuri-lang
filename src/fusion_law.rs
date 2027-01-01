@@ -5409,7 +5409,12 @@ impl<'a> FusionCtx<'a> {
             FUSION_FORBIDDEN_SILENT_CONSUMER
         } else if p_is_silent
             && !owns_capture
-            && matches!(plan.consumer, Consumer::MapToList { .. })
+            && (matches!(plan.consumer, Consumer::MapToList { .. })
+                || (!self.options.wasm_limited_heap
+                    && matches!(
+                        plan.consumer,
+                        Consumer::NewArray { .. } | Consumer::StringJoin { .. }
+                    )))
         {
             FUSION_FORBIDDEN_NO_TRAP_PURE
         } else if p_is_silent && !owns_capture {

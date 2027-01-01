@@ -942,7 +942,9 @@ impl Inference {
         check: impl FnOnce(&Self) -> bool,
     ) -> bool {
         let outer = self.trial.replace(Vec::new());
+        let was_quiet = std::mem::replace(&mut self.quiet, true);
         let unified = self.unify(actual, expected, types, Span::default()).is_ok();
+        self.quiet = was_quiet;
         let solved = std::mem::replace(&mut self.trial, outer).unwrap_or_default();
         let accepted = unified && check(self);
         for id in solved {
@@ -3104,14 +3106,16 @@ impl Checker<'_> {
                 span,
             ));
         }
-        if matches!(
+        if (matches!(
             builtin,
             Builtin::Utf8StringFromValidSlice
                 | Builtin::Utf8StringFromValidBytes
                 | Builtin::Utf8StringValidateDetail
-                | Builtin::Utf8StringBorrowValidBytes
         ) && !(self.module == "Utf8String"
-            && self.names.origin(self.module) == ModuleOrigin::Std)
+            && self.names.origin(self.module) == ModuleOrigin::Std))
+            || (builtin == Builtin::Utf8StringBorrowValidBytes
+                && !(matches!(self.module, "Utf8String" | "IO")
+                    && self.names.origin(self.module) == ModuleOrigin::Std))
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,

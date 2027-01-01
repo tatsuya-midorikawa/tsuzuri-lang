@@ -7,9 +7,9 @@
 | 優先度 | P2（`Vec.pop` 逆順取り出し代用や `Array.fold_monoid` の事前ラップ配列確保を解消し、モジュール間の基本集計 API の欠落を埋める） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
+| 後続 | [PW38](../../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-I25、FP-K15、FP-G14）・[C14](_completed/C14-vec-bulk-extend-and-slice-views.md)・[C19](_completed/C19-zero-alloc-value-iterator-protocol.md) |
-| 親 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
+| 親 | [PW38](../../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-I25, FP-K15, FP-G14（`List`・`Map`・`Set` 条件集計部） |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

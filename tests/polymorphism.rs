@@ -1332,6 +1332,7 @@ fn definitions(ir: &str, prefix: &str) -> usize {
 const EQUAL_GENERATED_FUNCTIONS: &str = "record Meters { value: i64 }\n\
     record Seconds { value: i64 }\n\
     \n\
+    @inline(never)\n\
     def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
     \n\
     export def run :: i64 -> i64 = \\seed ->\n    \

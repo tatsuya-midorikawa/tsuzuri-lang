@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [PS04](../_perfs/_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md)（「統合時の修正」の 1、決定事項 7）・[PS15](../_perfs/PS15-vec-early-return-fusion-bulk-slice-ops-and-vec-string-bounds-proofs.md)（FP-I23）・[PS16](../_perfs/PS16-hashmap-replace-in-fingerprints-and-map-set-chunk-producer-merges.md)（FP-J11・FP-J12）・[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（D4: `Vec.__push_within`）・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
+| 関連 | [PS04](../_perfs/_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md)（「統合時の修正」の 1、決定事項 7）・[PS15](../_perfs/_completed/PS15-vec-early-return-fusion-bulk-slice-ops-and-vec-string-bounds-proofs.md)（FP-I23）・[PS16](../_perfs/_completed/PS16-hashmap-replace-in-fingerprints-and-map-set-chunk-producer-merges.md)（FP-J11・FP-J12）・[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（D4: `Vec.__push_within`）・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 4 と、PS04 の「統合時の修正」の 1） |
 | 承認 | 不要（`@no_trap` が受理する関数を増やす方向の修正。トラップが起こる入力が見つかった場合は登録を変えず、その入力をチケットに記録して閉じる） |

@@ -6,6 +6,11 @@
 def rec fib :: i64 -> i64
 fn rec fib n = if n < 2 then n else fib (n - 1) + fib (n - 2)
 
+// Two-parameter recursion stays recursive at -O3 (unlike 1-arg `fib`, which PS21 lowers to a loop),
+// exercising Phase 1 cooperative preemption polls in `busy`.
+def rec fib_rec :: i64 -> i64 -> i64
+fn rec fib_rec n acc = if n < 2 then acc + n else fib_rec (n - 1) (fib_rec (n - 2) acc)
+
 def step :: i64 -> i64
 fn step x = (x * 31 + 7) % 1000003
 
@@ -35,9 +40,9 @@ fn busy _ =
     let busy_stop = Arc.share (ref stop)
     let busy_calls = Arc.share (ref calls)
     tzroutine {
-        let mut total = fib 25
+        let mut total = fib_rec 25 0
         while Atomic.load (Arc.get (ref busy_stop)) == 0i64 do
-            total = total + fib 25
+            total = total + fib_rec 25 0
         let _n = Atomic.fetch_add (Arc.get (ref busy_calls)) (total / 75025)
     }
     tick50 (Arc.share (ref stop)) (Arc.share (ref received))

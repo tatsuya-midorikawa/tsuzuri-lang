@@ -302,7 +302,7 @@ fn pool_builtin_pins_only_where_the_scheduler_runs() {
     assert!(
         lines[push + 1..drop]
             .iter()
-            .any(|line| line.contains(" = call i64 %")),
+            .any(|line| line.contains(" = call fastcc i64 %")),
         "{}",
         lines.join("\n")
     );

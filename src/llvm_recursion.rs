@@ -53,13 +53,20 @@ pub(super) fn fuse_mutual_tail_sccs<'a>(
     }
 
     let types = module.types();
+    let consuming_calls = !io_direct::watches(&module);
     let mut plans: Vec<Plan> = Vec::new();
     for members in by_group.into_values() {
         if members.len() < 2 || members.len() > MAX_SCC_MEMBERS {
             continue;
         }
-        let Some(plan) = check_scc_fusion(&module, &types, &members, tail_calls, multiversion)
-        else {
+        let Some(plan) = check_scc_fusion(
+            &module,
+            &types,
+            &members,
+            tail_calls,
+            multiversion,
+            consuming_calls,
+        ) else {
             continue;
         };
         plans.push(Plan {
@@ -248,6 +255,7 @@ fn check_scc_fusion(
     members: &[usize],
     tail_calls: bool,
     multiversion: bool,
+    consuming_calls: bool,
 ) -> Option<Vec<bool>> {
     let first = &module.functions[members[0]];
     let result_ty = &first.signature.result;
@@ -266,6 +274,7 @@ fn check_scc_fusion(
             || f.owned_captures
             || f.precompiled.is_some()
             || f.origin.module == ModuleOrigin::Std
+            || f.origin.inline.is_some()
             || (multiversion && f.origin.cpu != 0)
             || super::is_tzapi_boundary_fn(f)
             || matches!(
@@ -275,7 +284,7 @@ fn check_scc_fusion(
             || f.parameters.len() != param_count
             || f.signature.parameters != first.signature.parameters
             || f.signature.result != *result_ty
-            || contains_return(&f.body)
+            || !io_direct::may_jump_wrapped(f, types, consuming_calls)
         {
             return None;
         }
@@ -339,17 +348,6 @@ fn check_scc_fusion(
         }
     }
     (cross_tail_calls > 0).then_some(mutable_params)
-}
-
-fn contains_return(expr: &TypedExpr) -> bool {
-    let mut stack = vec![expr];
-    while let Some(cur) = stack.pop() {
-        if matches!(cur.kind, TypedExprKind::Return(_)) {
-            return true;
-        }
-        stack.extend(cur.children());
-    }
-    false
 }
 
 fn extract_user_call<'a>(expr: &'a TypedExpr) -> Option<(usize, Vec<&'a TypedExpr>, bool)> {
@@ -444,12 +442,11 @@ fn rewrite_tail_calls_to_worker(
     tail: bool,
 ) {
     if tail
-        && let Some((callee_id, owned_args, is_pipe)) =
+        && let Some((callee_id, owned_args, is_pipe, result_ty)) =
             take_matching_user_call(expr, member_state, param_count)
     {
         let state_idx = member_state[&callee_id];
         let span = expr.span;
-        let result_ty = expr.ty.clone();
         let mut worker_param_tys = Vec::with_capacity(param_count + 1);
         worker_param_tys.push(Type::I32);
         for arg in &owned_args {
@@ -589,7 +586,7 @@ fn take_matching_user_call(
     expr: &mut TypedExpr,
     member_state: &BTreeMap<usize, usize>,
     param_count: usize,
-) -> Option<(usize, Vec<TypedExpr>, bool)> {
+) -> Option<(usize, Vec<TypedExpr>, bool, Type)> {
     let (callee_id, arg_len, is_pipe) = {
         let (id, args, is_pipe) = extract_user_call(expr)?;
         (id, args.len(), is_pipe)
@@ -603,11 +600,12 @@ fn take_matching_user_call(
         span: expr.span,
     };
     let taken = std::mem::replace(expr, placeholder);
+    let result_ty = taken.ty;
     match taken.kind {
-        TypedExprKind::Call(_, args) => Some((callee_id, args, false)),
+        TypedExprKind::Call(_, args) => Some((callee_id, args, false, result_ty)),
         TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
             if matches!(rhs.kind, TypedExprKind::Function(FunctionRef::User(_))) {
-                return Some((callee_id, vec![*lhs], true));
+                return Some((callee_id, vec![*lhs], true, result_ty));
             }
             let mut groups: Vec<Vec<TypedExpr>> = Vec::new();
             let mut cur = *rhs;
@@ -620,7 +618,7 @@ fn take_matching_user_call(
                 args.extend(group);
             }
             args.push(*lhs);
-            Some((callee_id, args, is_pipe))
+            Some((callee_id, args, is_pipe, result_ty))
         }
         _ => unreachable!(),
     }

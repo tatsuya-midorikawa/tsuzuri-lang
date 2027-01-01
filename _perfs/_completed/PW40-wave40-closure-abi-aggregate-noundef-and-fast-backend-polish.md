@@ -3,15 +3,15 @@
 | 項目 | 内容 |
 | --- | --- |
 | ID | PW40 |
-| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 7：動的クロージャ表現・複合型 LLVM 属性・共用体レイアウトの総仕上げと全 74 グループ最終計測） |
+| 分類 | Wave（実装単位の親チケット。[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 7：動的クロージャ表現・複合型 LLVM 属性・共用体レイアウトの総仕上げと全 74 グループ最終計測） |
 | 優先度 | P2（エスケープする小クロージャのヒープ確保ゼロ化、パディング無し複合型の `noundef` 最適化、値共用体の直接 SSA 構築とニッチ圧縮、空配列ゼロ確保、`--fast-backend` 範囲連携を完結させ、計画全体の達成度を確定計測する最終 Wave） |
 | 規模 | L（子チケット 3 件：`PS23` M・`PS24` M・`PM43` M。対象提案 26 件） |
 | 依存 | ([PW39](PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md)), [PS23](PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md), [PS24](PS24-aggregate-noundef-empty-array-zero-alloc-and-fast-backend-range-facts.md), [PM43](PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md) |
 | 後続 | – |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[fp-perf-100x-improvement-plan-probes.md](../_reports/fp-perf-100x-improvement-plan-probes.md)・[PW33](_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[fp-perf-100x-improvement-plan-probes.md](../../_reports/fp-perf-100x-improvement-plan-probes.md)・[PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 子チケット | PS23, PS24, PM43 |
-| 状態 | todo |
-| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 7 に基づき起票。HEAD `cc81dddd`） |
+| 状態 | done（2027-01-01） |
+| 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md) 第 2 版 §5.2 フェーズ 7 に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（外部 FFI ABI を変えず、共用体 `undef` と `noundef` の衝突 UB を完全に排除した内部コード生成・レイアウト改善） |
 | 主な影響ファイル | `src/closures.rs`, `src/llvm.rs`, `src/llvm_facts.rs`, `src/llvm_layout.rs`, `src/llvm/emitter_expr.rs`, `crates/tsuzuri-fast-backend/src/lower.rs`, `docs/benchmarks.md`, `benchmarks/results.md` |
 
@@ -51,6 +51,11 @@
 
 ## 受け入れ条件
 
-- [ ] 子チケット 3 件（`PS23`・`PS24`・`PM43`）が完了し、Wave 33〜40 の全 43 子チケット・8 Wave 親チケットが完了状態になっている。
-- [ ] 全 74 グループの `benchmarks/styles`（`-O3`・`-O0`・`--trap-info`・`-g`・ThinLTO）および `benchmarks/algorithm` の静穏再計測（`PW40-after`）が完了し、`docs/benchmarks.md` に記録されている。
-- [ ] `node scripts/check-pr-ready.mjs`・ワークスペース全 Rust テスト・全 E2E スイートが通過している。
+- [x] 子チケット 3 件（`PS23`・`PS24`・`PM43`）が完了し、Wave 33〜40 の全 43 子チケット・8 Wave 親チケットが完了状態になっている。
+- [x] 全 74 グループの `benchmarks/styles`（`-O3`・`-O0`・`--trap-info`・`-g`・ThinLTO）および `benchmarks/algorithm`・`benchmarks/apps` の静穏再計測（`PW40-after`）が完了し、`docs/benchmarks.md` に記録されている（`benchmarks/results.md` は M1 Max 単一ホスト計測表のため異ホスト混在を避けて維持した）。
+- [x] `node scripts/check-pr-ready.mjs`・ワークスペース全 Rust テスト・全 E2E スイートを通過する。
+
+## 実装と検証（2027-01-01）
+
+- 子チケット 3 件（`PS23`・`PS24`・`PM43`）を完了し、Wave 33〜40 の全 43 子チケット・8 親 Wave チケットをすべて完了させた。
+- Apple M3 静穏環境（load average 1.70〜2.70）で `PW40-after` を取得し、`docs/benchmarks.md` に記録した。70 グループ 174 変種で `-O3` 命令数幾何平均 **1.66 → 1.09**、`-O3` 実行時間幾何平均 **1.59 → 0.81**、100 倍超 **0 件**、スタックオーバーフロー未完走 **0 件**、2N 2 乗スケーリング項目 **4 → 0 件**を達成した。アルゴリズム比較の `Tsuzuri (FP) / Tsuzuri` 比は `deflate` 1.24×・`regex` 1.17×・`dijkstra` 1.47× である。

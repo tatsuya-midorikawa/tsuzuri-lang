@@ -3446,6 +3446,7 @@ impl Checker<'_> {
                 continue;
             };
             let mut inference = self.inference.clone();
+            inference.set_quiet(true);
             let substitutions = scheme
                 .variables
                 .iter()

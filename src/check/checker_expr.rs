@@ -2102,16 +2102,15 @@ impl<'a> Checker<'a> {
             unreachable!("binary expressions only")
         };
         let mark = self.begin_watermark();
+        self.inference.set_quiet(true);
         let normal_res =
             self.binary_expression_same_type_with_soft(expression, expected, outer_soft);
+        let has_recovered_shift_err = self.recovered[mark.recovered_len..]
+            .iter()
+            .any(|e| matches!(e.code, "E1003" | "E1005" | "E1009"));
         let failed_shift_same_type = match &normal_res {
-            Err(e) => matches!(e.code, "E1003" | "E1005" | "E1009"),
-            Ok(_) => {
-                self.recovered.len() > mark.recovered_len
-                    && self.recovered[mark.recovered_len..]
-                        .iter()
-                        .any(|e| matches!(e.code, "E1003" | "E1005" | "E1009"))
-            }
+            Err(e) => matches!(e.code, "E1003" | "E1005" | "E1009") || has_recovered_shift_err,
+            Ok(_) => has_recovered_shift_err,
         };
         let dead_ref = normal_res.is_ok()
             && self.recovered.len() == mark.recovered_len
@@ -4200,6 +4199,7 @@ impl<'a> Checker<'a> {
         let was_rec = std::mem::replace(&mut self.recovering, false);
         let trial_result = (|| -> Option<TypedExpr> {
             let mark = self.begin_watermark();
+            self.inference.set_quiet(true);
             let direct = (|| -> Result<TypedExpr, Diagnostic> {
                 let sib = self.sibling_hint(&left.ty, None);
                 let marked = self.operand_results(value_expr);
@@ -4229,6 +4229,7 @@ impl<'a> Checker<'a> {
 
             if is_e1003_or_e1005 {
                 let mark_a40 = self.begin_watermark();
+                self.inference.set_quiet(true);
                 let a40_try = (|| -> Result<TypedExpr, Diagnostic> {
                     let prev_trial = std::mem::replace(&mut self.in_a40_trial, true);
                     let res = self.a40_check_operand(value_expr, Some(&left.ty), true, None);
@@ -4311,6 +4312,7 @@ impl<'a> Checker<'a> {
 
             if is_e1003_or_e1005 && (place_ty.is_fixed_point() || place_ty.is_rational()) {
                 let mark_oei = self.begin_watermark();
+                self.inference.set_quiet(true);
                 let oei_try = (|| -> Result<Option<TypedExpr>, Diagnostic> {
                     let Some(cid) = Self::is_oei_binary_op(op)
                         .then(|| self.classes.class_id(polymorph::binary_class(op)).unwrap())
@@ -4423,6 +4425,8 @@ impl<'a> Checker<'a> {
 
         let rhs = if let Some(ref h) = hint {
             let mark = self.begin_watermark();
+            self.recovering = false;
+            self.inference.set_quiet(true);
             let hinted_res = if rhs_is_lit {
                 self.check_oei_literal(value_expr, h)
             } else {
@@ -4430,14 +4434,18 @@ impl<'a> Checker<'a> {
             };
             match hinted_res {
                 Ok(ok) if !self.has_dead_ref_constraint(mark.constraints_len) => {
+                    self.recovering = mark.recovering;
                     self.commit_watermark(mark);
                     ok
                 }
                 Err(ref e) if matches!(e.code, "E1003" | "E1005") && !rhs_is_lit => {
                     self.rollback_watermark(mark);
                     let unhinted_mark = self.begin_watermark();
+                    self.recovering = false;
+                    self.inference.set_quiet(true);
                     match self.expression(value_expr, None) {
                         Ok(unhinted) if self.reference_operand(&unhinted.ty).is_some() => {
+                            self.recovering = unhinted_mark.recovering;
                             self.commit_watermark(unhinted_mark);
                             unhinted
                         }
@@ -6781,6 +6789,7 @@ impl<'a> Checker<'a> {
             return false;
         }
         let mut exact = self.inference.clone();
+        exact.set_quiet(true);
         exact.unify(&result, &hint, &self.types, span).is_err() || !self.keeps_candidates(&exact)
     }
 
@@ -12070,6 +12079,7 @@ impl<'a> Checker<'a> {
         outer_soft: Option<usize>,
     ) -> Result<TypedExpr, Diagnostic> {
         let mark = self.begin_watermark();
+        self.inference.set_quiet(true);
         self.in_a40_tree = true;
         let today_res = if is_binary {
             self.binary_expression_today_with_soft(expression, expected, outer_soft)
@@ -12092,14 +12102,16 @@ impl<'a> Checker<'a> {
                 expression.kind,
                 ExprKind::Binary(BinaryOp::ShiftLeft | BinaryOp::ShiftRight, ..)
             );
+        let has_recovered_e1003_e1005 = self.recovered[mark.recovered_len..]
+            .iter()
+            .any(|e| matches!(e.code, "E1003" | "E1005") || (is_shift && e.code == "E1009"));
         let failed_e1003_e1005 = match &today_res {
-            Err(e) => matches!(e.code, "E1003" | "E1005") || (is_shift && e.code == "E1009"),
-            Ok(_) => {
-                self.recovered.len() > mark.recovered_len
-                    && self.recovered[mark.recovered_len..].iter().any(|e| {
-                        matches!(e.code, "E1003" | "E1005") || (is_shift && e.code == "E1009")
-                    })
+            Err(e) => {
+                matches!(e.code, "E1003" | "E1005")
+                    || (is_shift && e.code == "E1009")
+                    || has_recovered_e1003_e1005
             }
+            Ok(_) => has_recovered_e1003_e1005,
         };
         let dead_ref = today_res.is_ok()
             && self.recovered.len() == mark.recovered_len
@@ -12269,9 +12281,12 @@ impl<'a> Checker<'a> {
             && !(hint_is_sibling && self.reference_operand(h).is_some())
         {
             let sub = self.begin_watermark();
+            self.recovering = false;
+            self.inference.set_quiet(true);
             self.soft_hint_class = soft_class;
             match self.expression(expr, Some(h)) {
                 Ok(ok) if !self.has_dead_ref_constraint(sub.constraints_len) => {
+                    self.recovering = sub.recovering;
                     self.commit_watermark(sub);
                     return Ok((ok, false, false));
                 }

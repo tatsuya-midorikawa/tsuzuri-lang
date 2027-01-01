@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | [GE18](_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md), [PS05](../_perfs/_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md) |
 | 後続 | – |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-N14）・[PS06](../_perfs/PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)（FP-C05: 分岐で選ぶ関数値）・[PS23](../_perfs/PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-N14）・[PS06](../_perfs/_completed/PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)（FP-C05: 分岐で選ぶ関数値）・[PS23](../_perfs/_completed/PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE18・PS05 の実装報告の起票候補 1・2 と、GE18 の決定事項 D2・D3。直接呼び出し側の検査漏れは `origin/main` の `bc6d547fc` にもある既存の不具合） |
 | 承認 | 要承認（検査漏れを直すと、これまで受理されていた `@no_alloc` の関数が `E1031` になる。`std/`・`tests/`・`benchmarks/` で新たに `E1031` になる件数を添えて、判定の規則を確認する） |

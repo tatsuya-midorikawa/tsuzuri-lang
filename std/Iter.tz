@@ -719,7 +719,7 @@ def slice { r } :: ref { r } ['a] -> SliceIter<'a> { r } = \items -> SliceIter {
 
 /// A zero-allocation iterator yielding overlapping sub-slices of length `size` over `items`; traps when `size <= 0`.
 ///
-/// ```tsuzuri run=10
+/// ```tsuzuri run=15
 /// let xs = [1, 2, 3, 4]
 /// Iter.windows 2 xs |> Iter.fold (\acc w -> acc + w[0] + w[1]) 0
 /// ```

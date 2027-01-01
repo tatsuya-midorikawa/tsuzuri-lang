@@ -7,9 +7,9 @@
 | 優先度 | P2（二重ハッシュ探索、検索時の文字列キークローン、1 要素ずつの `fold` 挿入、およびエラー発生後の全件走査を解消する） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
+| 後続 | [PW38](../../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-J01、FP-J10、FP-J15、FP-J16）・[C09](_completed/C09-hash-collections.md)・[C23](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)・[C25](_completed/C25-array-slice-in-place-element-replace.md) |
-| 親 | [PW38](../_perfs/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
+| 親 | [PW38](../../_perfs/_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) |
 | 担当提案 ID | FP-J01, FP-J10, FP-J15, FP-J16 |
 | 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |

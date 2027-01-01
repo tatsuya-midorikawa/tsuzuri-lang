@@ -995,7 +995,9 @@ def rec fib :: i64 -> i64 = \n ->
             if is_of {
                 let round = llvm_function_body(&opt_ir, "tz.fn.Bench.round");
                 assert!(
-                    (round.contains("call i64 %") || round.contains("tz.fn.Main.fib"))
+                    (round.contains("call i64 %")
+                        || round.contains("call fastcc i64 %")
+                        || round.contains("tz.fn.Main.fib"))
                         && round.contains("asm sideeffect"),
                     "{tag} {opt}: expected Bench.round to invoke callback and asm sideeffect:\n{round}"
                 );

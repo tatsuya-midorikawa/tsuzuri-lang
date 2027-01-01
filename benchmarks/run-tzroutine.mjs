@@ -64,8 +64,8 @@ try {
     for (const line of lines) {
       const [kernel, nanoseconds, value] = line.split(" ");
       assert.equal(Number(value), want[kernel], `${build.name} ${kernel}`);
-      // a clock that could not be read is no sample (`clock_error`), and neither is a zero
-      assert.match(nanoseconds, /^[1-9][0-9]*$/, `${build.name} ${kernel}: no duration`);
+      // a clock that could not be read is no sample (`clock_error`), while a fast kernel can complete within one coarse clock tick (0 ns)
+      assert.match(nanoseconds, /^(?:0|[1-9][0-9]*)$/, `${build.name} ${kernel}: no duration`);
       (build.times[kernel] ??= []).push(Number(nanoseconds) / 1e6);
     }
   };

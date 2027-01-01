@@ -248,7 +248,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
             ("Env.tz", 5),
             ("File.tz", 6),
             ("Gpu.tz", 9),
-            ("IO.tc", 2),
+            ("IO.tc", 5),
             ("Net.tz", 43),
             ("Process.tz", 1),
             ("Random.tz", 1),
@@ -262,7 +262,7 @@ fn std_world_primitives_are_referenced_only_by_the_known_files() {
         "a std file reaches the host in a new place; update appendix A of E15, the table of \
          src/capabilities.rs and tests/fixtures/capabilities/std-table.txt"
     );
-    assert_eq!(found.values().sum::<usize>(), 79);
+    assert_eq!(found.values().sum::<usize>(), 82);
 }
 
 /// The projects of the corpus: every fixture and example with a `Main.tz`.

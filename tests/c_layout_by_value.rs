@@ -960,7 +960,7 @@ export def run :: own i32 -> i32 = \\n ->
     let third = position("call fastcc i32 @tz.fn.Main.mark(i32 3)", second);
     position("call fastcc i32 @tz.fn.Main.two(", third);
     // The function of the extern, up to its closing brace.
-    let begin = position("@tz.fn.Main.two(%tz.record.Main.Point %arg0", 0);
+    let begin = position("@tz.fn.Main.two(%tz.record.Main.Point noundef %arg0", 0);
     let body: Vec<&str> = lines[begin..]
         .iter()
         .copied()

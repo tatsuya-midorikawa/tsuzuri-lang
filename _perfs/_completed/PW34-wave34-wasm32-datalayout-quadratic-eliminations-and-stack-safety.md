@@ -7,7 +7,7 @@
 | 優先度 | P0（`wasm32` の不正 `align 8` UB を修正するとともに、`table/read-capture` 14,000 倍・`push-append` 1,400 倍・`fuse-pick` 760 倍・`format-fold` 74 倍・`callback/param-direct` 13 倍・素朴再帰のスタック枯渇を一挙に解消する最優先 Wave） |
 | 規模 | XL（子チケット 7 件：`GE17` S・`PS01` L・`PS02` L・`PS03` M・`PS04` L・`PS05` L・`PM36` M。対象提案 18 件） |
 | 依存 | ([PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)), [GE17](../../_features/_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md), [PS01](PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md), [PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md), [PM36](PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md) |
-| 後続 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md), [PW36](../PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
+| 後続 | [PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md), [PW36](PW36-wave36-closure-specialization-and-in-place-state-handoff.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[GA28](../../_features/_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md)・[PR68](PR68-owned-list-cons-pattern-tail-consumes-at-last-use.md)・[PR69](PR69-self-tail-loop-normalization-before-analyses.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) |
 | 子チケット | GE17, PS01, PS02, PS03, PS04, PS05, PM36 |
 | 状態 | done（2026-12-31） |
