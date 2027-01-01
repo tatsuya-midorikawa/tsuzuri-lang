@@ -975,16 +975,13 @@
 
   function initTheme() {
     const saved = readStorage(STORAGE_THEME_KEY);
-    if (saved === 'light' || saved === 'dark') {
-      document.documentElement.setAttribute('data-theme', saved);
-    }
+    const initial = saved === 'dark' ? 'dark' : 'light';
+    document.documentElement.setAttribute('data-theme', initial);
     const btn = document.getElementById('theme-toggle');
     if (btn) {
       btn.addEventListener('click', () => {
         const current = document.documentElement.getAttribute('data-theme');
-        const prefersDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)').matches;
-        const effectiveDark = current ? current === 'dark' : Boolean(prefersDark);
-        const next = effectiveDark ? 'light' : 'dark';
+        const next = current === 'dark' ? 'light' : 'dark';
         document.documentElement.setAttribute('data-theme', next);
         writeStorage(STORAGE_THEME_KEY, next);
       });
