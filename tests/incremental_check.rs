@@ -650,4 +650,100 @@ def main :: own unit -> i32 = \\() ->
     let (lc, _, le) = run_check(&lay_proj, Some(&lay_cache), &[], false);
     assert_eq!(lc, 0, "generic layout edit failed: {le}");
     assert_kg_matches_cold(&lay_proj, &lay_cache, "generic-layout-changed");
+
+    // 11. Unchanged partially elided module declaring private types used only by elided
+    //     monomorphic functions alongside an un-elided generic function must not emit false
+    //     W1002 warnings, while an unchanged 0-function module with an unused private record
+    //     must still report W1002.
+    let part_proj = dir.path().join("partial_elide_w1002_proj");
+    let part_cache = dir.path().join("partial_elide_w1002_cache");
+    let dep_src = concat!(
+        "private record Pair { left: i64, right: i64 }\n",
+        "private union Shape =\n",
+        "    | Dot of i64\n",
+        "    | Empty\n",
+        "private def twice :: Add<'a> -> 'a = \\v -> v + v\n",
+        "private def use_pair :: i64 -> i64 = \\x ->\n",
+        "    let p = Pair { left: x, right: x + 1 }\n",
+        "    p.left + p.right\n",
+        "private def use_shape :: i64 -> i64 = \\x ->\n",
+        "    let s = if x == 0 then Empty else Dot x\n",
+        "    match s with\n",
+        "    | Dot v -> v\n",
+        "    | Empty -> 0\n",
+        "def run :: i64 -> i64 = \\x -> twice (use_pair x + use_shape x)\n",
+    );
+    write_files(
+        &part_proj,
+        &[
+            ("Dep.tz", dep_src),
+            (
+                "Main.tz",
+                "def total :: i64 -> i64 = \\x -> Dep.run x + 1\ndef main :: own unit -> i32 = \\() -> (total 5) as i32\n",
+            ),
+        ],
+    );
+    let (pc0, _, pe0) = run_check(&part_proj, Some(&part_cache), &["--deny-warnings"], false);
+    assert_eq!(pc0, 0, "partial-elide cold check failed: {pe0}");
+    assert!(pe0.is_empty(), "expected clean cold stderr, got: {pe0}");
+    write_files(
+        &part_proj,
+        &[(
+            "Main.tz",
+            "def total :: i64 -> i64 = \\x -> Dep.run x + 2\ndef main :: own unit -> i32 = \\() -> (total 5) as i32\n",
+        )],
+    );
+    let (pc1, _, pe1) = run_check(&part_proj, Some(&part_cache), &["--deny-warnings"], true);
+    assert_eq!(pc1, 0, "partial-elide incremental check failed: {pe1}");
+    assert!(
+        phase_names(&pe1)
+            .iter()
+            .any(|p| p == "disk-root-incremental"),
+        "expected disk-root-incremental hit, got: {pe1}"
+    );
+    let (pc2, _, pe2) = run_check(
+        &part_proj,
+        Some(&part_cache),
+        &["--no-kg", "--deny-warnings"],
+        false,
+    );
+    assert_eq!(pc2, 0, "partial-elide --no-kg check failed: {pe2}");
+    assert!(pe2.is_empty(), "expected clean --no-kg stderr, got: {pe2}");
+
+    let zero_fn_proj = dir.path().join("zero_fn_w1002_proj");
+    let zero_fn_cache = dir.path().join("zero_fn_w1002_cache");
+    write_files(
+        &zero_fn_proj,
+        &[
+            ("TypesOnly.tz", "private record Lonely { x: i64 }\n"),
+            (
+                "Main.tz",
+                "def total :: i64 -> i64 = \\x -> x + 1\ndef main :: own unit -> i32 = \\() -> (total 5) as i32\n",
+            ),
+        ],
+    );
+    let (zc0, _, ze0) = run_check(&zero_fn_proj, Some(&zero_fn_cache), &[], false);
+    assert_eq!(zc0, 0, "zero-fn cold check failed: {ze0}");
+    assert!(
+        ze0.contains("Lonely"),
+        "expected cold W1002 for Lonely: {ze0}"
+    );
+    write_files(
+        &zero_fn_proj,
+        &[(
+            "Main.tz",
+            "def total :: i64 -> i64 = \\x -> x + 2\ndef main :: own unit -> i32 = \\() -> (total 5) as i32\n",
+        )],
+    );
+    let (zc1, _, ze1) = run_check(
+        &zero_fn_proj,
+        Some(&zero_fn_cache),
+        &["--deny-warnings"],
+        false,
+    );
+    assert_ne!(zc1, 0, "expected --deny-warnings failure for Lonely");
+    assert!(
+        ze1.contains("Lonely"),
+        "expected incremental W1002 for Lonely: {ze1}"
+    );
 }
