@@ -1764,15 +1764,86 @@ impl FunctionEmitter<'_, '_> {
         true
     }
 
+    fn is_param_place(mut expr: &TypedExpr, param_id: usize) -> bool {
+        loop {
+            match &expr.kind {
+                TypedExprKind::Local(id) => return *id == param_id,
+                TypedExprKind::Dereference(inner)
+                | TypedExprKind::ReferenceOperand(inner)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::Borrow(inner, false) => expr = inner,
+                _ => return false,
+            }
+        }
+    }
+
+    fn is_structural_list_head_fn(&self, func: &CheckedFunction) -> bool {
+        if func.parameters.len() != 1 {
+            return false;
+        }
+        let param_id = func.parameters[0].id;
+        let is_param_index_zero = |e: &TypedExpr| {
+            matches!(
+                &e.kind,
+                TypedExprKind::Index(target, index)
+                    if matches!(index.kind, TypedExprKind::Int(0))
+                        && Self::is_param_place(target, param_id)
+            )
+        };
+        let mut cur = &func.body;
+        loop {
+            match &cur.kind {
+                TypedExprKind::Block { bindings, result } => {
+                    let all_assert = bindings.iter().all(|(_, init)| {
+                        matches!(
+                            &init.kind,
+                            TypedExprKind::Call(callee, args)
+                                if args.len() == 1
+                                    && crate::kg::sites::called_builtin(self.module, callee)
+                                        == Some(Builtin::Assert)
+                        )
+                    });
+                    if !all_assert {
+                        return false;
+                    }
+                    cur = result;
+                }
+                _ => return is_param_index_zero(cur),
+            }
+        }
+    }
+
+    fn is_structural_list_empty_fn(func: &CheckedFunction) -> bool {
+        if func.parameters.len() != 1 {
+            return false;
+        }
+        let param_id = func.parameters[0].id;
+        let mut cur = &func.body;
+        while let TypedExprKind::Block { bindings, result } = &cur.kind
+            && bindings.is_empty()
+        {
+            cur = result;
+        }
+        let TypedExprKind::Binary(BinaryOp::Equal, left, right) = &cur.kind else {
+            return false;
+        };
+        let is_param_len = |e: &TypedExpr| {
+            matches!(
+                &e.kind,
+                TypedExprKind::Length(target) if Self::is_param_place(target, param_id)
+            )
+        };
+        (is_param_len(left) && matches!(right.kind, TypedExprKind::Int(0)))
+            || (matches!(left.kind, TypedExprKind::Int(0)) && is_param_len(right))
+    }
+
     pub(super) fn is_list_head_call_on(&self, expr: &TypedExpr, xs_id: usize) -> bool {
         match &expr.kind {
             TypedExprKind::Call(callee, args) if args.len() == 1 => {
                 let is_head = matches!(
                     callee.kind,
                     TypedExprKind::Function(FunctionRef::User(id))
-                        if self.module.functions[id].origin.module == ModuleOrigin::Std
-                            && self.module.functions[id].module == "List"
-                            && self.module.functions[id].name.starts_with("head")
+                        if self.is_structural_list_head_fn(&self.module.functions[id])
                 );
                 is_head && Self::is_ref_of_local(&args[0], xs_id)
             }
@@ -1809,9 +1880,7 @@ impl FunctionEmitter<'_, '_> {
                 let is_empty = matches!(
                     callee.kind,
                     TypedExprKind::Function(FunctionRef::User(id))
-                        if self.module.functions[id].origin.module == ModuleOrigin::Std
-                            && self.module.functions[id].module == "List"
-                            && self.module.functions[id].name.starts_with("is_empty")
+                        if Self::is_structural_list_empty_fn(&self.module.functions[id])
                 );
                 if !is_empty {
                     return None;

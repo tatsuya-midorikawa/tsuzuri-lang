@@ -11,7 +11,7 @@
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-E17、FP-E18、FP-E19、FP-K22） |
 | 親 | [PW40](PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) |
 | 担当提案 ID | FP-E17, FP-E18, FP-E19, FP-K22 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-30（[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) 第 2 版に基づき起票。HEAD `cc81dddd`） |
 | 承認 | 不要（内部値レイアウトと LLVM IR 構築方法の改善であり、公開 FFI 型レイアウトは変更しない） |
 | 主な影響ファイル | `src/llvm_layout.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `tests/suite_codegen.rs`, `tests/wasm_heap.mjs` |
@@ -57,6 +57,35 @@
 
 ## 受け入れ条件
 
-- [ ] `Maybe<i64>`・`Result<i64, i32>` 等のコンストラクタ生成 IR から不要な一時 `alloca` が消え、`undef` 値が一切含まれない。
-- [ ] ポインタ格納共用体の生成 IR に `ptrtoint`／`inttoptr` が残らない。
-- [ ] ニッチ圧縮対象のネスト共用体の `sizeof` が縮小し、ネイティブ・`wasm32`・`wasm64`・`-g` すべてでテストが通過する。
+- [x] `Maybe<i64>`・`Result<i64, i32>`・`Result<f64, i16>` 等のコンストラクタ生成 IR から不要な一時 `alloca` が消え、`undef` 値が一切含まれない。
+- [x] ポインタ格納共用体の生成 IR に `ptrtoint`／`inttoptr` が残らない（64-bit の単一ポインタワード汎用共用体は `[1 x ptr]` を用いて直接 SSA で構築・抽出する）。
+- [x] ニッチ圧縮対象のネスト共用体（`Maybe<Vec<T>>`・`Maybe<Maybe<Vec<T>>>`・`Maybe<List<T>>`・`Maybe<ref [T]>`・`Maybe<dyn Display>`・`Result<T, EmptyRecord>`）の `sizeof` が縮小し、ネイティブ・`wasm32`・`wasm64`・`-g` すべてでテストが通過する。
+
+## 実装と検証（2027-01-01）
+
+### 実装内容
+- **Phase 1（一時 `alloca` を介さない直接 SSA 共用体構築とポインタ provenance 維持：FP-E17、FP-E18）**:
+  - `src/llvm_layout.rs` の `UnionLayout::General` へ `ptr_slot: bool` を追加し、非再帰かつ単一ポインタ幅ワード（64-bit で 8B、32-bit で 4B）でポインタペイロードを持つ汎用共用体（`Result<Tree, i64>`・`PtrOrInt` 等）のペイロード領域を `[1 x ptr]` で表現するようにした（`wasm32` で `i64` と共存する場合は `[1 x i64]` を維持し、`ptrtoint`／`inttoptr` を一切出力しない）。
+  - `construct_value` と `payload_value` で `UnionLayout::General` のスカラペイロード（`i1`〜`i128`、`half`/`float`/`double`）および `[1 x ptr]` ポインタペイロードを `zeroinitializer` 基点の `insertvalue`／`extractvalue`（＋必要最小限の `zext`／`trunc`／`bitcast`）で直接 SSA 構築・抽出し、不要な一時 `alloca` 往復と `undef` を排除した。
+  - `payload_value` の `bool` 拡張ニッチ（`niche.needs_widened_type()`）にも `narrow_bool_value` を追加し、スタック退避なしの直接 SSA 抽出とした。
+- **Phase 2（`Vec`・`List`・記述子参照・`dyn`・空レコード `Result` へのニッチレイアウト拡張：FP-E19、FP-K22）**:
+  - `src/llvm_layout.rs` の `type_niche_inner` に `Type::Vec`・`Type::List`・全記述子参照（`ref [T]`／`ref mut [T..]`／`ref [|T|]`／`ref string`／`ref utf8string`：`NegativeLength`）および `Type::Dyn`（vtable フィールド 1 の `NullDescriptor`）を追加し、`Maybe<Vec<T>>`・`Maybe<Maybe<Vec<T>>>`・`Maybe<List<T>>`・`Maybe<ref [T]>`・`Maybe<dyn Display>` の外側タグを除去した。
+  - `niche_layout`・`payload_value`・`payload_pointer_for_case` で空レコード（フィールド 0 個・非 `Drop`・非不透明）を 0 ビット単一値ペイロードとして扱い、`Result<string, NotFound>`・`Result<Vec<T>, NotFound>`・`Result<bool, NotFound>` の外側タグを除去した（2 バリアント以上の列挙型エラーは `match ref mut` でのインプレース代入安全性を保つため対象外とした）。
+  - `src/llvm_return_slot.rs`・`src/llvm_debug.rs`・`src/llvm_recursive.rs` を `UnionLayout::General { unit, units, ptr_slot }` へ整合させた。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+- `node scripts/slot.mjs -- cargo test --locked --lib -- llvm::layout`: 7 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen -- value_layout debug_info closure_representation drop_plan`: 81 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- param_facts alloc_contracts`: 26 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test fast_backend`: 20 passed, 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types -- deriving recursive_types`: 33 passed, 0 failed
+- `node scripts/slot.mjs -- node tests/fast_backend.mjs target/debug/tsuzuri`: 18/18 passed
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/slot.mjs -- node tests/wasm_heap.mjs both`: wasm32 + wasm64 passed at O0/O3
+- `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri value_layout`: 969 cases passed (native/WASM at O0/O3)
+
+### 変更ファイル
+- `src/llvm_layout.rs`, `src/llvm_return_slot.rs`, `src/llvm_debug.rs`, `src/llvm_recursive.rs`
+- `tests/value_layout.rs`
+- `_perfs/_completed/PM43-direct-ssa-union-construction-pointer-provenance-and-niche-packing.md`

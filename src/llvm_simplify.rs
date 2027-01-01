@@ -3419,6 +3419,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         }
         let mut path = Vec::new();
         let forbidden = BTreeSet::new();
+        let before_len = saved_fields.len();
         walk(
             self,
             root_local,
@@ -3428,6 +3429,37 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             state,
             saved_fields,
         );
+        // If `root_local` is mutated (e.g. a state-machine iterator record mutated in place), its
+        // closure field cannot be dead-eliminated by Rule F; propagating a closure that captures a
+        // `needs_drop` value (such as a heap array) into the loop body would break last-use moving
+        // into the surviving closure environment and force an extra copy.
+        if state.mutated.contains(&root_local) && saved_fields.len() > before_len {
+            let types = self.types();
+            let added: Vec<_> = saved_fields.drain(before_len..).collect();
+            let mut drop_keys = Vec::new();
+            for (key, prev) in added {
+                let clones_owned = state.env_fields.get(&key).is_some_and(|known| {
+                    let mut leaves = Vec::new();
+                    known.collect_local_leaves(&mut leaves);
+                    leaves.iter().any(|(_, ty, _)| ty.needs_drop(&types))
+                });
+                if clones_owned {
+                    drop_keys.push((key, prev));
+                } else {
+                    saved_fields.push((key, prev));
+                }
+            }
+            for (key, prev) in drop_keys.into_iter().rev() {
+                match prev {
+                    Some(k) => {
+                        state.env_fields.insert(key, k);
+                    }
+                    None => {
+                        state.env_fields.remove(&key);
+                    }
+                }
+            }
+        }
     }
 
     /// Rule E: embeds known function captures into a cloned `$lambda` function.

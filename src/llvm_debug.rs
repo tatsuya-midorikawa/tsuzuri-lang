@@ -950,7 +950,7 @@ impl DebugContext {
         let (storage_size, storage_alignment) = match &shape {
             UnionLayout::Enum => (1, 1),
             UnionLayout::Common(payload) => layout(payload, module, self.wasm),
-            UnionLayout::General { unit, units } => (unit * units, *unit),
+            UnionLayout::General { unit, units, .. } => (unit * units, *unit),
             UnionLayout::Niche { .. } | UnionLayout::TagInPadding { .. } => {
                 unreachable!("handled above")
             }
@@ -1462,7 +1462,7 @@ fn layout(ty: &Type, module: &CheckedModule, wasm: bool) -> (usize, usize) {
                     module,
                     wasm,
                 ),
-                UnionLayout::General { unit, units } => {
+                UnionLayout::General { unit, units, .. } => {
                     let flag = usize::from(drop_flag(ty, module).is_some());
                     let alignment = tag.max(unit);
                     (

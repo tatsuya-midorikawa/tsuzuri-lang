@@ -422,7 +422,7 @@ pub(super) fn node_exact_size_align(
             }
             full
         }
-        UnionLayout::General { unit, units } => (unit.checked_mul(units)?, unit),
+        UnionLayout::General { unit, units, .. } => (unit.checked_mul(units)?, unit),
         UnionLayout::Niche { .. } | UnionLayout::TagInPadding { .. } => return None,
     };
     if region_size == 0 {

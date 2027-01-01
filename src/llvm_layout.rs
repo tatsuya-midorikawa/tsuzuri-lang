@@ -224,10 +224,16 @@ pub(crate) enum UnionLayout {
     /// Every payload has the LLVM type of this one: `{ iT, T }`.
     Common(Type),
     /// Payloads of different LLVM types share an area of `units` integers of `unit` bytes,
-    /// `{ iT, [units x i{8*unit}] }`. `unit` is the largest alignment of a payload, at most 16 (the
-    /// one an `i128` has), so every payload stores at the area's own alignment, and `units`
-    /// make the area hold the largest payload.
-    General { unit: usize, units: usize },
+    /// `{ iT, [units x i{8*unit}] }`, or `{ iT, [1 x ptr] }` when `ptr_slot` is true so single-word
+    /// pointer payloads preserve LLVM pointer provenance without `ptrtoint`/`inttoptr` (PM43).
+    /// `unit` is the largest alignment of a payload, at most 16 (the one an `i128` has), so every
+    /// payload stores at the area's own alignment, and `units` make the area hold the largest
+    /// payload.
+    General {
+        unit: usize,
+        units: usize,
+        ptr_slot: bool,
+    },
     /// One non-trivial payload case `some` and `K >= 1` nullary (or `unit`-payload) cases encoded
     /// into a provably invalid bit pattern inside `payload` (`niche`), with zero outer tag bytes
     /// (PM01 + PM28 Phase 1).
@@ -285,6 +291,17 @@ impl UnionLayout {
     /// The LLVM type of the payload area of a `General` or word-backed `TagInPadding` layout.
     pub(crate) fn area(unit: usize, units: usize) -> String {
         format!("[{units} x i{}]", 8 * unit)
+    }
+
+    /// The LLVM type of the payload area of a `General` layout, using `[1 x ptr]` when `ptr_slot`
+    /// preserves pointer provenance on a single-pointer-word union (PM43 / FP-E18).
+    pub(crate) fn general_area(unit: usize, units: usize, ptr_slot: bool) -> String {
+        if ptr_slot {
+            debug_assert_eq!(units, 1);
+            "[1 x ptr]".into()
+        } else {
+            Self::area(unit, units)
+        }
     }
 }
 
@@ -475,7 +492,7 @@ pub(crate) fn opaque_abi_repr_of(ty: &Type, module: &CheckedModule) -> crate::tz
                         }
                         OpaqueAbiType::Struct(fields)
                     }
-                    UnionLayout::General { unit, units } => {
+                    UnionLayout::General { unit, units, .. } => {
                         let mut fields = vec![
                             tag,
                             OpaqueAbiType::FixedArray(Box::new(int_for_bytes(unit)), units as u64),
@@ -710,7 +727,7 @@ fn compute_layout(
                 ),
                 // The area aligns like its integers: exactly `unit` up to 8 bytes, and 16 for an
                 // `i128`, which older x86-64 LLVM aligns to 8.
-                UnionLayout::General { unit, units } => aggregate(
+                UnionLayout::General { unit, units, .. } => aggregate(
                     &mut [
                         tag,
                         (
@@ -783,7 +800,11 @@ fn work_out_union_layout(id: usize, arguments: &[Type], module: &CheckedModule) 
     if let Some(layout) = &module.unions[id].opaque_layout {
         return match &layout.abi_repr {
             crate::tzapi::OpaqueAbiRepr::Direct(_) => UnionLayout::Enum,
-            crate::tzapi::OpaqueAbiRepr::Struct(_) => UnionLayout::General { unit: 1, units: 1 },
+            crate::tzapi::OpaqueAbiRepr::Struct(_) => UnionLayout::General {
+                unit: 1,
+                units: 1,
+                ptr_slot: false,
+            },
         };
     }
     let cases = module.types().union_payloads(id, arguments);
@@ -794,7 +815,11 @@ fn work_out_union_layout(id: usize, arguments: &[Type], module: &CheckedModule) 
     let Some(first) = payloads.first() else {
         // A Drop union keeps its live flag after the tag, so it is never a bare tag.
         return if module.unions[id].user_drop {
-            UnionLayout::General { unit: 1, units: 0 }
+            UnionLayout::General {
+                unit: 1,
+                units: 0,
+                ptr_slot: false,
+            }
         } else {
             UnionLayout::Enum
         };
@@ -813,9 +838,16 @@ fn work_out_union_layout(id: usize, arguments: &[Type], module: &CheckedModule) 
         |(bytes, alignment): (usize, usize), (size, align)| (bytes.max(size), alignment.max(align)),
     );
     let unit = alignment.min(16);
+    let units = bytes.div_ceil(unit);
+    let ptr_size = if ptr32_target() { 4usize } else { 8 };
+    let ptr_slot = !module.types().recursive(&Type::Union(id, arguments.into()))
+        && units == 1
+        && unit == ptr_size
+        && payloads.iter().any(|ty| llvm_type(ty, module) == "ptr");
     UnionLayout::General {
         unit,
-        units: bytes.div_ceil(unit),
+        units,
+        ptr_slot,
     }
 }
 
@@ -861,20 +893,21 @@ fn type_niche_inner(
                 is_bool: true,
             },
         }),
-        Type::String | Type::Utf8String | Type::Array(_) => Some(NicheInfo {
+        Type::String | Type::Utf8String | Type::Array(_) | Type::List(_) | Type::Vec(_) => {
+            Some(NicheInfo {
+                byte_offset: ptr_size.next_multiple_of(8),
+                field_path: vec![1],
+                kind: NicheKind::NegativeLength { base: -1 },
+            })
+        }
+        Type::Reference(..) if ty.is_descriptor_ref() => Some(NicheInfo {
             byte_offset: ptr_size.next_multiple_of(8),
             field_path: vec![1],
             kind: NicheKind::NegativeLength { base: -1 },
         }),
-        Type::Reference(inner, false) if **inner == Type::Utf8String => Some(NicheInfo {
-            byte_offset: ptr_size.next_multiple_of(8),
-            field_path: vec![1],
-            kind: NicheKind::NegativeLength { base: -1 },
-        }),
-        // A reference to a slice is a pointer and a length, which is not a null-pointer niche.
         // Disable NullPointer niches on all WebAssembly targets (both wasm32 and wasm64), where
         // linear memory address 0 can be valid.
-        Type::Reference(..) if !ty.is_descriptor_ref() && !webassembly() => Some(NicheInfo {
+        Type::Reference(..) if !webassembly() => Some(NicheInfo {
             byte_offset: 0,
             field_path: Vec::new(),
             kind: NicheKind::NullPointer,
@@ -888,6 +921,14 @@ fn type_niche_inner(
         Type::Function(..) | Type::Once(_) => Some(NicheInfo {
             byte_offset: 0,
             field_path: vec![0],
+            kind: NicheKind::NullDescriptor,
+        }),
+        // PM43 (FP-E19): `%tz.dyn = { data: ptr, vtable: ptr }` always carries a non-null vtable
+        // pointer in field 1 when live (and `@tz.dyn.drop`/`clone` already treat `vtable == null`
+        // as empty).
+        Type::Dyn(_) => Some(NicheInfo {
+            byte_offset: ptr_size,
+            field_path: vec![1],
             kind: NicheKind::NullDescriptor,
         }),
         Type::Union(id, _) if module.unions[*id].is_layout_opaque() => None,
@@ -1098,10 +1139,26 @@ fn pick_better_niche(best: &mut Option<NicheInfo>, candidate: NicheInfo) {
     }
 }
 
-/// The niche layout of union `id` at `arguments`, if it has one (PM01 + PM28 Phase 1):
+/// Whether `ty` is a zero-bit single-inhabitant payload (`unit` or an empty non-`user_drop`
+/// non-opaque record) that can be encoded purely in a niche sentinel without mutable-aliasing risk.
+fn is_zero_bit_payload(ty: &Type, module: &CheckedModule) -> bool {
+    match ty {
+        Type::Unit => true,
+        Type::Record(id, _) => {
+            let record = &module.records[*id];
+            record.fields.is_empty()
+                && !record.user_drop
+                && !record.is_layout_opaque()
+                && record.packed.is_none()
+        }
+        _ => false,
+    }
+}
+
+/// The niche layout of union `id` at `arguments`, if it has one (PM01 + PM28 Phase 1 + PM43):
 /// non-recursive, non-`user_drop`, exactly 1 non-trivial payload case and `K >= 1` nullary (or
-/// `unit`-payload) cases, where the payload exposes a provably invalid bit pattern with capacity
-/// `>= K`.
+/// zero-bit `unit` / empty-record payload) cases, where the payload exposes a provably invalid bit
+/// pattern with capacity `>= K`.
 fn niche_layout(
     id: usize,
     arguments: &[Type],
@@ -1116,7 +1173,7 @@ fn niche_layout(
     for (case_id, payload) in cases.iter().enumerate() {
         match payload {
             None => nullary.push((case_id, false)),
-            Some(Type::Unit) => nullary.push((case_id, true)),
+            Some(ty) if is_zero_bit_payload(ty, module) => nullary.push((case_id, true)),
             Some(ty) => {
                 if payload_case.is_some() {
                     return None;
@@ -1541,12 +1598,20 @@ fn niche_constant_at_path(
     }
     let (first, rest) = (path[0], &path[1..]);
     match ty {
-        Type::String | Type::Utf8String | Type::Array(_) => {
+        Type::String | Type::Utf8String | Type::Array(_) | Type::List(_) => {
             debug_assert_eq!(first, 1);
             debug_assert!(rest.is_empty());
             format!("{{ ptr null, i64 {} }}", niche.scalar_nullary_const(slot))
         }
-        Type::Reference(inner, false) if **inner == Type::Utf8String => {
+        Type::Vec(_) => {
+            debug_assert_eq!(first, 1);
+            debug_assert!(rest.is_empty());
+            format!(
+                "{{ ptr null, i64 {}, i64 0 }}",
+                niche.scalar_nullary_const(slot)
+            )
+        }
+        Type::Reference(..) if ty.is_descriptor_ref() => {
             debug_assert_eq!(first, 1);
             debug_assert!(rest.is_empty());
             format!("{{ ptr null, i64 {} }}", niche.scalar_nullary_const(slot))
@@ -1613,14 +1678,18 @@ fn niche_constant_at_path(
                         llvm_type(&inner_payload, module)
                     )
                 }
-                UnionLayout::General { unit, units } => {
+                UnionLayout::General {
+                    unit,
+                    units,
+                    ptr_slot,
+                } => {
                     debug_assert_eq!(first, 0);
                     debug_assert!(rest.is_empty());
                     format!(
                         "{{ {} {}, {} zeroinitializer }}",
                         tag_type(ty, module),
                         niche.scalar_nullary_const(slot),
-                        UnionLayout::area(unit, units)
+                        UnionLayout::general_area(unit, units, ptr_slot)
                     )
                 }
                 UnionLayout::TagInPadding {
@@ -1698,8 +1767,15 @@ pub(super) fn union_body(ty: &Type, module: &CheckedModule) -> String {
         UnionLayout::Common(payload) => {
             format!("{{ {tag}, {}{flag} }}", llvm_type(&payload, module))
         }
-        UnionLayout::General { unit, units } => {
-            format!("{{ {tag}, {}{flag} }}", UnionLayout::area(unit, units))
+        UnionLayout::General {
+            unit,
+            units,
+            ptr_slot,
+        } => {
+            format!(
+                "{{ {tag}, {}{flag} }}",
+                UnionLayout::general_area(unit, units, ptr_slot)
+            )
         }
         UnionLayout::Niche { niche, payload, .. } if niche.needs_widened_type() => {
             widened_bool_llvm_type(&payload, &niche.field_path, module)
@@ -1740,7 +1816,7 @@ pub(super) fn node_region(ty: &Type, module: &CheckedModule) -> String {
     match union_layout(*id, arguments, module) {
         UnionLayout::Enum => "i8".into(),
         UnionLayout::Common(payload) => llvm_type(&payload, module),
-        UnionLayout::General { unit, units } => UnionLayout::area(unit, units),
+        UnionLayout::General { unit, units, .. } => UnionLayout::area(unit, units),
         UnionLayout::Niche { .. } | UnionLayout::TagInPadding { .. } => {
             unreachable!("a recursive union uses neither niche nor tag-in-padding")
         }
@@ -2039,9 +2115,27 @@ impl FunctionEmitter<'_, '_> {
     ) -> String {
         if !self.module.types().recursive(ty)
             && let UnionLayout::Niche { nullary, .. } = self.union_layout(ty)
-            && nullary.iter().any(|&(c, is_unit)| c == case_id && is_unit)
+            && nullary
+                .iter()
+                .any(|&(c, is_zero_bit)| c == case_id && is_zero_bit)
         {
-            return self.spill(&Type::Unit, "0");
+            let Type::Union(id, arguments) = ty else {
+                unreachable!()
+            };
+            let payload_ty = self
+                .module
+                .types()
+                .union_payloads(*id, arguments)
+                .into_iter()
+                .nth(case_id)
+                .flatten()
+                .unwrap_or(Type::Unit);
+            let zero = if payload_ty == Type::Unit {
+                "0"
+            } else {
+                "zeroinitializer"
+            };
+            return self.spill(&payload_ty, zero);
         }
         self.payload_pointer(ty, slot)
     }
@@ -2129,6 +2223,70 @@ impl FunctionEmitter<'_, '_> {
                         self.value(format!("extractvalue {orig_llvm} {value}, {flag_slot}"));
                     acc = self.value(format!(
                         "insertvalue {widened_llvm} {acc}, i8 {flag_val}, {flag_slot}"
+                    ));
+                }
+                acc
+            }
+            _ => unreachable!("only Tuple and Record propagate an inner bool niche"),
+        }
+    }
+
+    /// Inverse of `widen_bool_value`: narrows the `i8` leaf along `path` back to `i1` directly in
+    /// SSA without spilling to a stack `alloca` (PM43 / FP-E17).
+    fn narrow_bool_value(
+        &mut self,
+        ty: &Type,
+        value: &str,
+        path: &[usize],
+        widened_llvm: &str,
+    ) -> String {
+        if path.is_empty() {
+            debug_assert_eq!(*ty, Type::Bool);
+            return self.value(format!("trunc i8 {value} to i1"));
+        }
+        let orig_llvm = self.ty(ty);
+        let (first, rest) = (path[0], &path[1..]);
+        match ty {
+            Type::Tuple(elements) => {
+                let mut acc = String::from("zeroinitializer");
+                for (index, elem) in elements.iter().enumerate() {
+                    let field_val =
+                        self.value(format!("extractvalue {widened_llvm} {value}, {index}"));
+                    let out_val = if index == first {
+                        let child_wide = widened_bool_llvm_type(elem, rest, self.module);
+                        self.narrow_bool_value(elem, &field_val, rest, &child_wide)
+                    } else {
+                        field_val
+                    };
+                    acc = self.value(format!(
+                        "insertvalue {orig_llvm} {acc}, {} {out_val}, {index}",
+                        self.ty(elem)
+                    ));
+                }
+                acc
+            }
+            Type::Record(..) => {
+                let fields = physical_fields(ty, self.module);
+                let mut acc = String::from("zeroinitializer");
+                for (slot_idx, (_, field_ty)) in fields.iter().enumerate() {
+                    let field_val =
+                        self.value(format!("extractvalue {widened_llvm} {value}, {slot_idx}"));
+                    let out_val = if slot_idx == first {
+                        let child_wide = widened_bool_llvm_type(field_ty, rest, self.module);
+                        self.narrow_bool_value(field_ty, &field_val, rest, &child_wide)
+                    } else {
+                        field_val
+                    };
+                    acc = self.value(format!(
+                        "insertvalue {orig_llvm} {acc}, {} {out_val}, {slot_idx}",
+                        self.ty(field_ty)
+                    ));
+                }
+                if let Some(flag_slot) = drop_flag(ty, self.module) {
+                    let flag_val =
+                        self.value(format!("extractvalue {widened_llvm} {value}, {flag_slot}"));
+                    acc = self.value(format!(
+                        "insertvalue {orig_llvm} {acc}, i8 {flag_val}, {flag_slot}"
                     ));
                 }
                 acc
@@ -2297,6 +2455,12 @@ impl FunctionEmitter<'_, '_> {
                 return "zeroinitializer".into();
             }
             if matches!(niche.kind, NicheKind::NegativeLength { .. }) && niche.field_path == [1] {
+                if self.ty(ty) == "%tz.vec" {
+                    return format!(
+                        "{{ ptr null, i64 {}, i64 0 }}",
+                        niche.scalar_nullary_const(slot_idx)
+                    );
+                }
                 return format!(
                     "{{ ptr null, i64 {} }}",
                     niche.scalar_nullary_const(slot_idx)
@@ -2389,6 +2553,40 @@ impl FunctionEmitter<'_, '_> {
             return self.value(format!(
                 "insertvalue {llvm} {tagged}, {payload_type} {value}, 1"
             ));
+        }
+        // PM43 (FP-E17 / FP-E18): construct scalar and single-pointer-slot `General` unions
+        // directly in SSA from `zeroinitializer` without temporary stack `alloca` round-trips,
+        // `undef`, or `ptrtoint`/`inttoptr`.
+        if let UnionLayout::General {
+            unit,
+            units,
+            ptr_slot,
+        } = layout
+            && units >= 1
+        {
+            if ptr_slot && payload_type == "ptr" {
+                return self.value(format!("insertvalue {llvm} {tagged}, ptr {value}, 1, 0"));
+            }
+            if !ptr_slot
+                && let Some((bits, is_float)) = scalar_general_bits(&payload_type)
+                && usize::from(bits) <= 8 * unit
+            {
+                let word_bits = 8 * unit;
+                let word_ty = format!("i{word_bits}");
+                let int_val = if is_float {
+                    self.value(format!("bitcast {payload_type} {value} to i{bits}"))
+                } else {
+                    value
+                };
+                let word = if usize::from(bits) < word_bits {
+                    self.value(format!("zext i{bits} {int_val} to {word_ty}"))
+                } else {
+                    int_val
+                };
+                return self.value(format!(
+                    "insertvalue {llvm} {tagged}, {word_ty} {word}, 1, 0"
+                ));
+            }
         }
         let slot = self.spill(ty, &tagged);
         let pointer = self.payload_pointer(ty, &slot);
@@ -2657,10 +2855,39 @@ impl FunctionEmitter<'_, '_> {
             UnionLayout::Common(_) => {
                 self.value(format!("extractvalue {} {union}, 1", self.ty(ty)))
             }
-            UnionLayout::General { .. } => {
+            UnionLayout::General {
+                unit,
+                units,
+                ptr_slot,
+            } => {
+                let payload_llvm = self.ty(payload);
+                if units >= 1 {
+                    if ptr_slot && payload_llvm == "ptr" {
+                        return self.value(format!("extractvalue {} {union}, 1, 0", self.ty(ty)));
+                    }
+                    if !ptr_slot
+                        && let Some((bits, is_float)) = scalar_general_bits(&payload_llvm)
+                        && usize::from(bits) <= 8 * unit
+                    {
+                        let word_bits = 8 * unit;
+                        let word_ty = format!("i{word_bits}");
+                        let word =
+                            self.value(format!("extractvalue {} {union}, 1, 0", self.ty(ty)));
+                        let narrow = if usize::from(bits) < word_bits {
+                            self.value(format!("trunc {word_ty} {word} to i{bits}"))
+                        } else {
+                            word
+                        };
+                        return if is_float {
+                            self.value(format!("bitcast i{bits} {narrow} to {payload_llvm}"))
+                        } else {
+                            narrow
+                        };
+                    }
+                }
                 let slot = self.spill(ty, union);
                 let pointer = self.payload_pointer(ty, &slot);
-                self.value(format!("load {}, ptr {pointer}", self.ty(payload)))
+                self.value(format!("load {payload_llvm}, ptr {pointer}"))
             }
             UnionLayout::TagInPadding {
                 flat_payload: Some((payload_ty, tag_field)),
@@ -2691,12 +2918,15 @@ impl FunctionEmitter<'_, '_> {
                 if *payload == Type::Unit {
                     return "0".into();
                 }
+                if is_zero_bit_payload(payload, self.module) {
+                    return "zeroinitializer".into();
+                }
                 if niche.is_bare_bool() {
                     return self.value(format!("trunc i8 {union} to i1"));
                 }
                 if niche.needs_widened_type() {
-                    let slot = self.spill(ty, union);
-                    return self.value(format!("load {}, ptr {slot}", self.ty(payload)));
+                    let union_llvm = self.ty(ty);
+                    return self.narrow_bool_value(payload, union, &niche.field_path, &union_llvm);
                 }
                 union.to_owned()
             }
@@ -2745,6 +2975,24 @@ impl FunctionEmitter<'_, '_> {
         );
         let empty = self.value(format!("icmp eq i64 {size}, 0"));
         self.value(format!("select i1 {empty}, i64 1, i64 {size}"))
+    }
+}
+
+/// Bit width and float flag for scalar LLVM types that can be inserted/extracted directly into
+/// word 0 of a `UnionLayout::General` `[units x i{8*unit}]` payload area without `alloca` or
+/// `ptrtoint`/`inttoptr` (PM43 / FP-E17).
+fn scalar_general_bits(llvm_ty: &str) -> Option<(u16, bool)> {
+    match llvm_ty {
+        "i1" => Some((1, false)),
+        "i8" => Some((8, false)),
+        "i16" => Some((16, false)),
+        "i32" => Some((32, false)),
+        "i64" => Some((64, false)),
+        "i128" => Some((128, false)),
+        "half" => Some((16, true)),
+        "float" => Some((32, true)),
+        "double" => Some((64, true)),
+        _ => None,
     }
 }
 

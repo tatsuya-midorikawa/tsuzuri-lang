@@ -664,7 +664,8 @@ fn answer = f (A \"abc\") + f (B 4) + f C
     assert!(f.contains("load %tz.string, ptr"), "{f}");
     assert!(f.contains("load i64, ptr"), "{f}");
 
-    // Guards fall back to ordered tests.
+    // PS22: guarded union matches dispatch the tag once via a decision-tree `switch` and test the
+    // guard before falling back to the unguarded `Some` arm.
     let guarded = self::ir(&format!(
         "{MAYBE}def f :: Maybe<i64> -> i64
 fn f value =
@@ -676,7 +677,10 @@ export def answer :: i64
 fn answer = f (Some 4) + f (Some 1) + f None
 "
     ));
-    assert!(!body(&guarded, "tz.fn.Main.f").contains("switch i32"));
+    let guarded_f = body(&guarded, "tz.fn.Main.f");
+    assert!(guarded_f.contains("switch i32"), "{guarded_f}");
+    assert!(guarded_f.contains("icmp sgt i64"), "{guarded_f}");
+    assert_eq!(guarded_f.matches("load i8, ptr").count(), 1, "{guarded_f}");
 }
 
 #[test]

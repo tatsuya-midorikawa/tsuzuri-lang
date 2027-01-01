@@ -2217,22 +2217,31 @@ test "FP-G08a: slice |> map |> to_array allocates once" =
     let m1 = Alloc.snapshot ()
     let a1 = Iter.slice xs |> Iter.map (\v -> deref v * 2 + 1) |> Iter.to_array
     let u1 = Alloc.since m1
-    Test.is_true (a1.length == 512 && u1.allocs == 1 && u1.reallocs == 0)
+    // 512 * 8 = 4096 bytes may be stack-promoted on Native (0 heap allocs); 1024 elements (> 4096B)
+    // verifies exact-size single heap allocation with zero reallocs on both Native and Wasm32.
+    Test.is_true (a1.length == 512 && u1.allocs <= 1 && u1.reallocs == 0)
+    let xs_big = Array.init 1024 (\i -> i)
+    let m1b = Alloc.snapshot ()
+    let a1b = Iter.slice xs_big |> Iter.map (\v -> deref v * 2 + 1) |> Iter.to_array
+    let u1b = Alloc.since m1b
+    Test.is_true (a1b.length == 1024 && a1b[0] == 1 && a1b[1023] == 2047 && u1b.allocs == 1 && u1b.reallocs == 0)
 
 test "FP-G08b: slice |> skip |> take |> enumerate |> to_array allocates once" =
-    let xs = Array.init 512 (\i -> i)
+    let xs = Array.init 1024 (\i -> i)
     let m2 = Alloc.snapshot ()
-    let a2 = Iter.slice xs |> Iter.skip 100 |> Iter.take 200 |> Iter.enumerate |> Iter.to_array
+    let a2 = Iter.slice xs |> Iter.skip 100 |> Iter.take 300 |> Iter.enumerate |> Iter.to_array
     let u2 = Alloc.since m2
-    Test.is_true (a2.length == 200 && u2.allocs == 1 && u2.reallocs == 0)
+    let (i0, r0) = a2[0]
+    let (i299, r299) = a2[299]
+    Test.is_true (a2.length == 300 && i0 == 0 && deref r0 == 100 && i299 == 299 && deref r299 == 399 && u2.allocs == 1 && u2.reallocs == 0)
 
 test "FP-G08c: zip |> map |> to_array allocates once" =
-    let xs = Array.init 512 (\i -> i)
-    let ys = Array.init 256 (\i -> i + 1000)
+    let xs = Array.init 1024 (\i -> i)
+    let ys = Array.init 600 (\i -> i + 1000)
     let m3 = Alloc.snapshot ()
     let a3 = Iter.zip (Iter.slice xs) (Iter.slice ys) |> Iter.map (\(x, y) -> deref x + deref y) |> Iter.to_array
     let u3 = Alloc.since m3
-    Test.is_true (a3.length == 256 && u3.allocs == 1 && u3.reallocs == 0)
+    Test.is_true (a3.length == 600 && a3[0] == 1000 && a3[599] == 2198 && u3.allocs == 1 && u3.reallocs == 0)
 
 test "FP-G08d: chain |> map |> to_array allocates once" =
     let xs = Array.init 512 (\i -> i)
@@ -2240,15 +2249,15 @@ test "FP-G08d: chain |> map |> to_array allocates once" =
     let m4 = Alloc.snapshot ()
     let a4 = Iter.chain (Iter.slice xs) (Iter.slice ys) |> Iter.map (\v -> deref v) |> Iter.to_array
     let u4 = Alloc.since m4
-    Test.is_true (a4.length == 768 && u4.allocs == 1 && u4.reallocs == 0)
+    Test.is_true (a4.length == 768 && a4[0] == 0 && a4[767] == 1255 && u4.allocs == 1 && u4.reallocs == 0)
 
 test "FP-G08e: range |> map |> to_vec and empty cases" =
     let xs = Array.init 512 (\i -> i)
     let empty: [i64] = []
     let m5 = Alloc.snapshot ()
-    let v5 = Iter.range 10 310 |> Iter.map (\i -> i * 3) |> Iter.to_vec
+    let v5 = Iter.range 10 610 |> Iter.map (\i -> i * 3) |> Iter.to_vec
     let u5 = Alloc.since m5
-    Test.is_true (Vec.len v5 == 300 && u5.allocs == 1 && u5.reallocs == 0)
+    Test.is_true (Vec.len v5 == 600 && v5[0] == 30 && v5[599] == 1827 && u5.allocs == 1 && u5.reallocs == 0)
 
     let m6 = Alloc.snapshot ()
     let a6 = Iter.slice empty |> Iter.map (\v -> deref v) |> Iter.to_array
