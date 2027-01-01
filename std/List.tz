@@ -553,6 +553,38 @@ def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref [|'a|]
     for value in values do state = folder state value
     state
 
+/// Projects each element with `projection` and folds the resulting monoid values from left to right with
+/// `Monoid.combine`, starting from `Monoid.empty ()`, without allocating an intermediate list.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see List.fold
+/// @see List.fold_mapr
+///
+/// ```tsuzuri run=6
+/// let total = List.fold_map (\x -> Monoids.Sum { value: x }) [|1, 2, 3|]
+/// total.value
+/// ```
+def fold_map :: (Monoid<'m>, Copy<'a>) => own ('a -> 'm) -> ref [|'a|] -> 'm = \projection values ->
+    let mut state = Monoid.empty ()
+    for value in values do state = Monoid.combine state (projection value)
+    state
+
+/// Like `fold_map`, but `projection` borrows each element, so the elements need not be `Copy`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see List.fold_map
+///
+/// ```tsuzuri run=5
+/// let total = List.fold_mapr (\word -> Monoids.Sum { value: word.length }) [|"ab", "cde"|]
+/// total.value
+/// ```
+def fold_mapr :: Monoid<'m> => own (ref 'a -> 'm) -> ref [|'a|] -> 'm = \projection values ->
+    let mut state = Monoid.empty ()
+    for value in values do state = Monoid.combine state (projection (ref value))
+    state
+
 /// Like `fold`, over the elements at the same index of `left` and `right`; lists of different lengths trap.
 ///
 /// @complexity O(n)
@@ -772,6 +804,36 @@ def forall2 :: (Copy<'a>, Copy<'b>) => own ('a -> 'b -> bool) -> ref [|'a|] -> r
             break
     assert (!all || left.length == right.length)
     all
+
+/// The number of elements for which `predicate` is true (not in F#).
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see List.countr
+///
+/// ```tsuzuri run=2
+/// List.count (\x -> x % 2 == 0) [|1, 2, 3, 4|]
+/// ```
+def count :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate values ->
+    let mut found = 0
+    for value in values do
+        if predicate value then found = found + 1
+    found
+
+/// Like `count`, but `predicate` borrows each element, so the elements need not be `Copy`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see List.count
+///
+/// ```tsuzuri run=2
+/// List.countr (\word -> word.length > 1) [|"ab", "c", "de"|]
+/// ```
+def countr :: own (ref 'a -> bool) -> ref [|'a|] -> i64 = \predicate values ->
+    let mut found = 0
+    for value in values do
+        if predicate (ref value) then found = found + 1
+    found
 
 /// The position of the first element for which `predicate` is true, or the length of `values` when there is none.
 private def position :: Copy<'a> => own ('a -> bool) -> ref [|'a|] -> i64 = \predicate values ->

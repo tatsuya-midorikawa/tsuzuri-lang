@@ -36,6 +36,28 @@ instance Iterator<Iter<'a>, ref 'a> {
 /// ```
 def iter { r } :: ref { r } Vec<'a> -> Iter<'a> { r } = \values -> Iter { values, index: 0 }
 
+record IntoIter<'a> {
+    values: Vec<'a>
+}
+
+instance Iterator<IntoIter<'a>, 'a> {
+    fn next self = Vec.pop_mut self.values
+}
+
+/// Consumes `values` and yields its owned elements in index order without copying them.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Vec.iter
+///
+/// ```tsuzuri run=abbccc
+/// let words = Vec.of_array ["a", "bb", "ccc"]
+/// let mut out = ""
+/// for word in Vec.into_iter words do out = out + word
+/// out
+/// ```
+def into_iter :: own Vec<'a> -> IntoIter<'a> = \values -> IntoIter { values: reverse values }
+
 // ---- Construction ----
 
 /// A `Vec` of the elements of a sequence, as `new List<T>(IEnumerable<T>)`.
@@ -1260,6 +1282,34 @@ def eachr :: own (ref 'a -> unit) -> ref Vec<'a> -> unit = \action values ->
 /// ```
 def each :: Copy<'a> => own ('a -> unit) -> ref Vec<'a> -> unit = \action values ->
     for value in values do action value
+
+/// Combines `initial` with each element from left to right through `folder`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Vec.foldr
+///
+/// ```tsuzuri run=123
+/// Vec.fold (\acc x -> acc * 10 + x) 0 (Vec.of_array [1, 2, 3])
+/// ```
+def fold :: Copy<'a> => own ('state -> 'a -> 'state) -> own 'state -> ref Vec<'a> -> 'state = \folder initial values ->
+    let mut state = initial
+    for value in values do state = folder state value
+    state
+
+/// Like `fold`, but `folder` borrows each element, so the elements need not be `Copy`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Vec.fold
+///
+/// ```tsuzuri run=6
+/// Vec.foldr (\total word -> total + word.length) 0 (Vec.of_array ["a", "bb", "ccc"])
+/// ```
+def foldr :: own ('state -> ref 'a -> 'state) -> own 'state -> ref Vec<'a> -> 'state = \folder initial values ->
+    let mut state = initial
+    for value in values do state = folder state (ref value)
+    state
 
 /// A `Vec` of the values that `converter` makes from references to the elements, with a capacity of its length.
 ///

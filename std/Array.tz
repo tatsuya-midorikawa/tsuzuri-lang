@@ -607,6 +607,38 @@ def fold_monoid :: (Monoid<'m>, Copy<'m>) => ref ['m] -> 'm = \values ->
     for value in values do state = Monoid.combine state value
     state
 
+/// Projects each element with `projection` and folds the resulting monoid values from left to right with
+/// `Monoid.combine`, starting from `Monoid.empty ()`, without allocating an intermediate array.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Array.fold_monoid
+/// @see Array.fold_mapr
+///
+/// ```tsuzuri run=6
+/// let total = Array.fold_map (\x -> Monoids.Sum { value: x }) [1, 2, 3]
+/// total.value
+/// ```
+def fold_map :: (Monoid<'m>, Copy<'a>) => own ('a -> 'm) -> ref ['a] -> 'm = \projection values ->
+    let mut state = Monoid.empty ()
+    for value in values do state = Monoid.combine state (projection value)
+    state
+
+/// Like `fold_map`, but `projection` borrows each element, so the elements need not be `Copy`.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Array.fold_map
+///
+/// ```tsuzuri run=5
+/// let total = Array.fold_mapr (\word -> Monoids.Sum { value: word.length }) ["ab", "cde"]
+/// total.value
+/// ```
+def fold_mapr :: Monoid<'m> => own (ref 'a -> 'm) -> ref ['a] -> 'm = \projection values ->
+    let mut state = Monoid.empty ()
+    for value in values do state = Monoid.combine state (projection (ref value))
+    state
+
 /// Like `fold`, but `folder` borrows each element, so the elements need not be `Copy`.
 ///
 /// @complexity O(n)

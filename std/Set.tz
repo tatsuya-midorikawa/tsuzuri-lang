@@ -472,6 +472,62 @@ def try_fold :: own ('state -> ref 'key -> Result<'state, 'error>) -> own 'state
             | Result.Error error -> return Result.Error error
     Result.Ok state
 
+/// Whether `predicate` is true for at least one key, visited in ascending order; stops at the first match.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Set.forall
+///
+/// ```tsuzuri run=true
+/// let set = Set.of_array [1, 2, 3]
+/// Set.exists (\key -> deref key > 2) set
+/// ```
+def exists :: own (ref 'key -> bool) -> ref Set<'key> -> bool = \predicate set ->
+    for key in Vec.as_slice set.head do
+        if predicate (ref key) then return true
+    for chunk in Vec.as_slice set.rest do
+        for key in Vec.as_slice chunk do
+            if predicate (ref key) then return true
+    false
+
+/// Whether `predicate` is true for every key, visited in ascending order; true when the set is empty, and stops at
+/// the first false result.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Set.exists
+///
+/// ```tsuzuri run=true
+/// let set = Set.of_array [1, 2, 3]
+/// Set.forall (\key -> deref key > 0) set
+/// ```
+def forall :: own (ref 'key -> bool) -> ref Set<'key> -> bool = \predicate set ->
+    for key in Vec.as_slice set.head do
+        if !(predicate (ref key)) then return false
+    for chunk in Vec.as_slice set.rest do
+        for key in Vec.as_slice chunk do
+            if !(predicate (ref key)) then return false
+    true
+
+/// The number of keys for which `predicate` is true, visited in ascending order.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Set.exists
+///
+/// ```tsuzuri run=2
+/// let set = Set.of_array [1, 2, 3, 4]
+/// Set.count (\key -> deref key % 2 == 0) set
+/// ```
+def count :: own (ref 'key -> bool) -> ref Set<'key> -> i64 = \predicate set ->
+    let mut found = 0
+    for key in Vec.as_slice set.head do
+        if predicate (ref key) then found = found + 1
+    for chunk in Vec.as_slice set.rest do
+        for key in Vec.as_slice chunk do
+            if predicate (ref key) then found = found + 1
+    found
+
 /// The set whose chunks are `chunks`, in key order, with `total` keys.
 private def from_chunks :: own Vec<Vec<'key>> -> i64 -> Set<'key> = \chunks total ->
     if total == 0 then Set { head: Vec.empty(), rest: Vec.empty(), length: 0 }

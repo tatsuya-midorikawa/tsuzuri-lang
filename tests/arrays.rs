@@ -3328,3 +3328,71 @@ test "Array.sum_pairwise preserves -0.0, +0.0, Inf, and NaN bit-identically" =
         }
     }
 }
+
+#[test]
+fn c29_array_fold_map_zero_alloc_and_matches_map_fold_monoid() {
+    let source = r#"
+test "Array.fold_map matches Array.map |> Array.fold_monoid with zero heap allocations" =
+    let xs = [3il, -5, 12, 0, 7]
+    let empty: [i64] = []
+
+    let expected_sum = Array.map (\x -> Monoids.Sum { value: x }) xs |> Array.fold_monoid
+    let expected_prod = Array.map (\x -> Monoids.Product { value: x + 10il }) xs |> Array.fold_monoid
+    let expected_max = Array.map (\x -> Monoids.MaxOf { value: Maybe.Some x }) xs |> Array.fold_monoid
+    let expected_min = Array.map (\x -> Monoids.MinOf { value: Maybe.Some x }) xs |> Array.fold_monoid
+    let expected_empty_max = Array.map (\x -> Monoids.MaxOf { value: Maybe.Some x }) empty |> Array.fold_monoid
+
+    let s0 = Alloc.snapshot ()
+    let actual_sum = Array.fold_map (\x -> Monoids.Sum { value: x }) xs
+    let actual_prod = Array.fold_map (\x -> Monoids.Product { value: x + 10il }) xs
+    let actual_max = Array.fold_map (\x -> Monoids.MaxOf { value: Maybe.Some x }) xs
+    let actual_min = Array.fold_map (\x -> Monoids.MinOf { value: Maybe.Some x }) xs
+    let actual_empty_max = Array.fold_map (\x -> Monoids.MaxOf { value: Maybe.Some x }) empty
+    let actual_all = Array.fold_map (\x -> Monoids.All { value: x > -10il }) xs
+    let actual_any = Array.fold_map (\x -> Monoids.Any { value: x == 12il }) xs
+    let u0 = Alloc.since s0
+
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref expected_sum.value) (ref actual_sum.value)
+    Test.equal (ref expected_prod.value) (ref actual_prod.value)
+    Test.equal (ref (Maybe.or (-999il) expected_max.value)) (ref (Maybe.or (-999il) actual_max.value))
+    Test.equal (ref (Maybe.or (-999il) expected_min.value)) (ref (Maybe.or (-999il) actual_min.value))
+    Test.is_true (Maybe.is_none expected_empty_max.value && Maybe.is_none actual_empty_max.value)
+    Test.is_true actual_all.value
+    Test.is_true actual_any.value
+
+test "Array.fold_mapr borrows non-Copy elements with zero heap allocations" =
+    let words = ["fig", "banana", "kiwi"]
+    let s0 = Alloc.snapshot ()
+    let sum_len = Array.fold_mapr (\w -> Monoids.Sum { value: w.length }) words
+    let max_len = Array.fold_mapr (\w -> Monoids.MaxOf { value: Maybe.Some w.length }) words
+    let u0 = Alloc.since s0
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref 13il) (ref sum_len.value)
+    Test.equal (ref 6il) (ref (Maybe.or 0il max_len.value))
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

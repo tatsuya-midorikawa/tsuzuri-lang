@@ -1198,3 +1198,69 @@ test "fused List.zip |> List.fold and List.indexed |> List.fold allocate zero ti
         );
     }
 }
+
+#[test]
+fn c29_list_count_and_fold_map_zero_alloc() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let source = r#"
+test "List.count and List.countr traverse multi-chunk lists with zero heap allocations" =
+    let mut nums: [|i64|] = [||]
+    for i in 1il ..= 100il do nums = List.cons i nums
+    let words = [|"a", "bb", "ccc", "dddd"|]
+    let empty: [|i64|] = [||]
+
+    let s0 = Alloc.snapshot ()
+    let evens = List.count (\x -> x % 2il == 0il) nums
+    let empty_count = List.count (\_ -> true) empty
+    let long_words = List.countr (\w -> w.length >= 3il) words
+    let u0 = Alloc.since s0
+
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref 50il) (ref evens)
+    Test.equal (ref 0il) (ref empty_count)
+    Test.equal (ref 2il) (ref long_words)
+
+test "List.fold_map and List.fold_mapr fold with Monoid and zero heap allocations" =
+    let mut nums: [|i64|] = [||]
+    for i in 1il ..= 20il do nums = List.cons i nums
+    let words = [|"ab", "cde", "fghi"|]
+    let empty: [|i64|] = [||]
+
+    let s0 = Alloc.snapshot ()
+    let total = List.fold_map (\x -> Monoids.Sum { value: x }) nums
+    let peak = List.fold_map (\x -> Monoids.MaxOf { value: Maybe.Some x }) nums
+    let empty_min = List.fold_map (\x -> Monoids.MinOf { value: Maybe.Some x }) empty
+    let chars = List.fold_mapr (\w -> Monoids.Sum { value: w.length }) words
+    let u0 = Alloc.since s0
+
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref 210il) (ref total.value)
+    Test.equal (ref 20il) (ref (Maybe.or 0il peak.value))
+    Test.is_true (Maybe.is_none empty_min.value)
+    Test.equal (ref 9il) (ref chars.value)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

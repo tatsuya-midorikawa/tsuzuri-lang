@@ -1936,3 +1936,161 @@ test "PS15 FP-I24 slice-backed linear and binary search preserve exact results" 
         }
     }
 }
+
+#[test]
+fn c29_vec_into_iter_and_fold_semantics_and_cleanup() {
+    let source = r#"
+record DropTracker {
+    id: i64,
+    counter: Arc<Atomic<i64>>,
+    sum: Arc<Atomic<i64>>
+}
+
+instance Drop<DropTracker> {
+    fn drop self =
+        ignore (Atomic.fetch_add (Arc.get self.counter) 1il)
+        ignore (Atomic.fetch_add (Arc.get self.sum) self.id)
+}
+
+def make_words :: unit -> Vec<string> = \() ->
+    let mut words: Vec<string> = Vec.with_cap 6
+    for i in 0il ..< 6il do
+        Vec.push_mut ($"item-{i}-payload-long-enough-to-heap-allocate") words
+    words
+
+def consume_early :: own Vec<string> -> i64 = \words ->
+    let mut seen = 0il
+    for word in Vec.into_iter words do
+        if seen == 0il then Test.equal (ref "item-0-payload-long-enough-to-heap-allocate") (ref word)
+        elif seen == 1il then Test.equal (ref "item-1-payload-long-enough-to-heap-allocate") (ref word)
+        seen = seen + 1il
+        if seen == 2il then break
+    seen
+
+def consume_return :: own Vec<string> -> string = \words ->
+    for word in Vec.into_iter words do
+        if word == "item-2-payload-long-enough-to-heap-allocate" then return word
+    ""
+
+test "Vec.into_iter moves non-Copy strings in forward order with zero leaks" =
+    let start = Alloc.snapshot ()
+    let joined =
+        let words = Vec.of_array ["alpha-long-string-0", "beta-long-string-1", "gamma-long-string-2"]
+        let mut out = ""
+        for word in Vec.into_iter words do
+            out = if out.length == 0 then word else out + "|" + word
+        out
+    Test.equal (ref "alpha-long-string-0|beta-long-string-1|gamma-long-string-2") (ref joined)
+    let kept_len = joined.length
+    Test.equal (ref 58il) (ref kept_len)
+    let _ = joined
+    let empty_words: Vec<string> = Vec.empty()
+    let mut count = 0il
+    for _w in Vec.into_iter empty_words do count = count + 1il
+    Test.equal (ref 0il) (ref count)
+    // Re-run in a nested scope so every string and Vec buffer is freed before measuring live blocks.
+    let s1 = Alloc.snapshot ()
+    let total_len =
+        let words = make_words ()
+        let mut len_sum = 0il
+        for word in Vec.into_iter words do len_sum = len_sum + word.length
+        len_sum
+    let u1 = Alloc.since s1
+    Test.is_true (total_len > 0il)
+    Test.equal (ref u1.allocs) (ref u1.frees)
+    let _ = start
+
+test "Vec.into_iter early break and early return free remaining elements exactly once" =
+    let s_break = Alloc.snapshot ()
+    let seen = consume_early (make_words ())
+    let u_break = Alloc.since s_break
+    Test.equal (ref 2il) (ref seen)
+    Test.equal (ref u_break.allocs) (ref u_break.frees)
+
+    let s_ret = Alloc.snapshot ()
+    let hit_len =
+        let found = consume_return (make_words ())
+        Test.equal (ref "item-2-payload-long-enough-to-heap-allocate") (ref found)
+        found.length
+    let u_ret = Alloc.since s_ret
+    Test.is_true (hit_len > 0il)
+    Test.equal (ref u_ret.allocs) (ref u_ret.frees)
+
+    let drops = Arc.new (Atomic.create 0il)
+    let drop_sum = Arc.new (Atomic.create 0il)
+    let dropped_before_break =
+        let mut tracked: Vec<DropTracker> = Vec.with_cap 5
+        for i in 1il ..= 5il do
+            Vec.push_mut (DropTracker { id: i, counter: Arc.share drops, sum: Arc.share drop_sum }) tracked
+        let mut taken = 0il
+        for item in Vec.into_iter tracked do
+            Test.equal (ref (taken + 1il)) (ref item.id)
+            taken = taken + 1il
+            if taken == 2il then break
+        taken
+    Test.equal (ref 2il) (ref dropped_before_break)
+    Test.equal (ref 5il) (ref (Atomic.load (Arc.get drops)))
+    Test.equal (ref 15il) (ref (Atomic.load (Arc.get drop_sum)))
+
+test "Vec.into_iter composes with Iter.take and Iter.fold" =
+    let s0 = Alloc.snapshot ()
+    let folded =
+        let words = Vec.of_array ["a", "bb", "ccc", "dddd"]
+        Vec.into_iter words
+            |> Iter.take 3
+            |> Iter.fold (\acc w -> acc * 10il + w.length) 0il
+    let u0 = Alloc.since s0
+    Test.equal (ref 123il) (ref folded)
+    Test.equal (ref u0.allocs) (ref u0.frees)
+
+test "Vec.fold and Vec.foldr fold in forward order without heap allocations" =
+    let nums = Vec.of_array [1il, 2, 3, 4]
+    let words = Vec.of_array ["ab", "cde", "f"]
+    let empty_nums: Vec<i64> = Vec.empty()
+    let s0 = Alloc.snapshot ()
+    let digits = Vec.fold (\acc x -> acc * 10il + x) 0il nums
+    let empty_res = Vec.fold (\acc x -> acc + x) 42il empty_nums
+    let total_chars = Vec.foldr (\acc w -> acc * 10il + w.length) 0il words
+    let u0 = Alloc.since s0
+    Test.equal (ref 1234il) (ref digits)
+    Test.equal (ref 42il) (ref empty_res)
+    Test.equal (ref 231il) (ref total_chars)
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref 4il) (ref (Vec.len nums))
+    Test.equal (ref 3il) (ref (Vec.len words))
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // `Vec.IntoIter` must be sealed (`E1022`) outside `std/Vec.tz`.
+    let sealed_error = analyze(
+        r#"let it = Vec.into_iter (Vec.of_array [1il, 2])
+let _v = it.values
+0"#,
+    )
+    .expect_err("Vec.IntoIter field access outside std/Vec.tz must be rejected");
+    assert_eq!(sealed_error.code, "E1022", "{}", sealed_error.message);
+}
