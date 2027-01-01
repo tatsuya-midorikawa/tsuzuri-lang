@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tsuzuri (綴り) — A Functional Programming Language That Writes Like Thought and Runs at Native Speed</title>
+  <meta name="description" content="Tsuzuri is a functional programming language that lets you write the way you think, run at C and Rust-class native &amp; WebAssembly speed, and cut AI coding token burn with a built-in Knowledge Graph.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Tsuzuri (綴り) — A Functional Programming Language That Writes Like Thought and Runs at Native Speed">
+  <meta property="og:description" content="Tsuzuri is a functional programming language that lets you write the way you think, run at C and Rust-class native &amp; WebAssembly speed, and cut AI coding token burn with a built-in Knowledge Graph.">
+  <meta property="og:url" content="https://tatsuya-midorikawa.github.io/tsuzuri-lang/">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./">
+        <svg class="brand-mark" viewBox="0 0 512 512" fill="none" aria-hidden="true">
+          <defs>
+            <mask id="hdr-lower" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+              <rect width="512" height="512" fill="white"/>
+              <path d="M208 312 304 360" stroke="black" stroke-width="80"/>
+            </mask>
+            <mask id="hdr-upper" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+              <rect width="512" height="512" fill="white"/>
+              <path d="M208 152 304 200" stroke="black" stroke-width="80"/>
+            </mask>
+          </defs>
+          <rect x="16" y="16" width="480" height="480" rx="108" fill="#FBFDFF"/>
+          <rect x="17" y="17" width="478" height="478" rx="107" stroke="#DCE6F5" stroke-width="6"/>
+          <path d="M160 128 384 240Q408 256 384 272L160 384" stroke="#2459D5" stroke-width="56" stroke-linecap="round" stroke-linejoin="round" mask="url(#hdr-lower)"/>
+          <path d="M352 128 128 240Q104 256 128 272L352 384" stroke="#69B8F5" stroke-width="56" stroke-linecap="round" stroke-linejoin="round" mask="url(#hdr-upper)"/>
+        </svg>
+        <span>Tsuzuri <span class="brand-native">綴り</span></span>
+        <span class="version-pill" data-spec="tag">v2027.1.1+stable.2</span>
+      </a>
+
+      <nav class="main-nav" aria-label="Primary">
+        <a href="#about" data-i18n="nav.about">Why Tsuzuri</a>
+        <a href="#functional" data-i18n="nav.functional">Functional Style</a>
+        <a href="#algorithms" data-i18n="nav.algorithms">Code &amp; Speed</a>
+        <a href="#kg" data-i18n="nav.kg">Knowledge Graph</a>
+        <a href="#tour" data-i18n="nav.tour">Code Tour</a>
+        <a href="#toolchain" data-i18n="nav.toolchain">Try It</a>
+        <a href="https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/index.md" target="_blank" rel="noopener" data-i18n="nav.docs">Docs</a>
+      </nav>
+
+      <div class="header-controls">
+        <div class="lang-switcher">
+          <svg class="lang-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <path d="M2 12h20"/>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+          </svg>
+          <select id="lang-select" class="lang-select" aria-label="Select display language" data-i18n-aria-label="a11y.langSelect">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh">简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="es">Español</option>
+          </select>
+        </div>
+
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="Toggle color theme" data-i18n-aria-label="a11y.themeToggle">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z"/>
+          </svg>
+        </button>
+
+        <a class="icon-btn" href="https://github.com/tatsuya-midorikawa/tsuzuri-lang" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/>
+          </svg>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow" data-i18n="hero.eyebrow">v2027.1.1+stable.2 · Functional Language · Native &amp; WebAssembly</div>
+          <h1 data-i18n="hero.title">Write the way you think. A functional language that runs at full native speed.</h1>
+          <p class="hero-lead" data-i18n="hero.lead">Tsuzuri (綴り, "to compose in writing") unites expressive functional pipelines with the raw speed of compiled native binaries. Equipped with a built-in Knowledge Graph for AI coding, one clean codebase builds standalone desktop &amp; server apps and WebAssembly.</p>
+
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#toolchain" data-i18n="hero.ctaStart">Try Tsuzuri in 30 Seconds</a>
+            <a class="btn btn-secondary" href="#algorithms" data-i18n="hero.ctaAlgo">Compare Code &amp; Speed</a>
+            <a class="btn btn-secondary" href="https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/index.md" target="_blank" rel="noopener" data-i18n="hero.ctaDocs">Language Reference</a>
+          </div>
+
+          <div class="stat-strip">
+            <div class="stat-item">
+              <span class="stat-value" data-i18n="stat.fpValue">|&gt;</span>
+              <span class="stat-label" data-i18n="stat.fpLabel">Pipelines that match your thoughts</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-value" data-i18n="stat.speedValue">C / Rust</span>
+              <span class="stat-label" data-i18n="stat.speedLabel">Class native execution speed</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-value" data-spec="kgRatioStat">1 / 29.4</span>
+              <span class="stat-label" data-i18n="stat.kgLabel">AI tokens via Knowledge Graph</span>
+            </div>
+            <div class="stat-item">
+              <span class="stat-value" data-i18n="stat.wasmValue">Native + Web</span>
+              <span class="stat-label" data-i18n="stat.wasmLabel">5 OS targets &amp; WebAssembly</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <span class="window-dots" aria-hidden="true">
+              <span class="window-dot"></span>
+              <span class="window-dot"></span>
+              <span class="window-dot"></span>
+            </span>
+            <span>Main.tz</span>
+            <button class="copy-btn" type="button" data-copy-target="hero-code" data-i18n="ui.copy">Copy</button>
+          </div>
+          <pre class="code-pre"><code id="hero-code">record Item { name: string, price: i64, qty: i64 }
+
+union Coupon = | NoCoupon | PercentOff of i64
+
+pure def apply_coupon :: Coupon -> i64 -> i64 = \coupon total ->
+    match coupon with
+    | NoCoupon -> total
+    | PercentOff rate -> total * (100 - rate) / 100
+
+pure def checkout :: Coupon -> ref [Item] -> i64 = \coupon cart ->
+    cart
+    |> Array.fold (\sum item -> sum + item.price * item.qty) 0
+    |> apply_coupon coupon
+
+test "10% off coupon" =
+    let cart = [Item { name: "Book", price: 2000, qty: 1 }]
+    assert (checkout (PercentOff 10) cart == 1800)</code></pre>
+          <div class="code-output">
+            <span data-i18n="ui.verifiedOutput">Output (tsuzuri run &amp; test)</span>
+            <span class="output-badge">Total: 2970 yen · 1 passed</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 1: Meet Tsuzuri -->
+    <section id="about" class="section section-alt">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-i18n="about.kicker">Meet Tsuzuri</span>
+          <h2 data-i18n="about.title">A language designed to stay clear as your ideas grow</h2>
+          <p data-i18n="about.lead">Many languages force you to choose between pleasant, expressive code and serious runtime speed. Tsuzuri is built so you never have to trade one for the other.</p>
+        </div>
+
+        <div class="cards-grid-3">
+          <article class="card">
+            <span class="story-number" data-i18n="about.c1Num">01 · Clarity First</span>
+            <h3 data-i18n="about.c1Title">Reads like a story, with no hidden traps</h3>
+            <p data-i18n="about.c1Body">Connect small functions from top to bottom and model your data directly. With no null surprises, no silent conversions, and no unexpected exceptions, code means what it says — for you, your team, and AI.</p>
+          </article>
+
+          <article class="card">
+            <span class="story-number" data-i18n="about.c2Num">02 · Effortless Speed</span>
+            <h3 data-i18n="about.c2Title">Scripting-level comfort, systems-level speed</h3>
+            <p data-i18n="about.c2Body">Write concise functional code without worrying about runtime bloat. Your program compiles into a single compact executable that starts instantly, uses minimal memory, and never stalls on garbage collection.</p>
+          </article>
+
+          <article class="card">
+            <span class="story-number" data-i18n="about.c3Num">03 · Batteries &amp; AI Ready</span>
+            <h3 data-i18n="about.c3Title">Everything you need is ready on day one</h3>
+            <p data-i18n="about.c3Body">JSON, regex, multi-core parallelism, exact decimals, formatter, unit test runner, VS Code debugger, and an AI Knowledge Graph (tsuzuri kg / mcp) all ship built in.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Functional Style -->
+    <section id="functional" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-i18n="fp.kicker">Functional Style</span>
+          <h2 data-i18n="fp.title">Simple to write, powerful when combined</h2>
+          <p data-i18n="fp.lead">Functional programming in Tsuzuri is practical rather than academic: immutable data by default, expressive types, and small building blocks that snap together naturally.</p>
+        </div>
+
+        <div class="contrast-panel">
+          <div class="contrast-col">
+            <span class="contrast-badge" data-i18n="fp.beforeBadge">Typical nested error checks</span>
+            <h3 data-i18n="fp.beforeTitle">Logic buried inside indentation</h3>
+            <p data-i18n="fp.beforeBody">Checking every step by hand pushes what your code actually does deeper and deeper to the right.</p>
+            <pre class="mini-code"><code id="contrast-code-left">pure def quarter_nested :: i64 -> Result&lt;i64, string&gt; = \n ->
+    match half n with
+    | Error err -> Error err
+    | Ok h ->
+        match half h with
+        | Error err -> Error err
+        | Ok q -> Ok q</code></pre>
+          </div>
+
+          <div class="contrast-col contrast-col-highlight">
+            <span class="contrast-badge contrast-badge-good" data-i18n="fp.afterBadge">With Tsuzuri</span>
+            <h3 data-i18n="fp.afterTitle">Straight-line code that stays readable</h3>
+            <p data-i18n="fp.afterBody">let! handles early error returns automatically, leaving a clean top-to-bottom flow.</p>
+            <pre class="mini-code"><code id="contrast-code-right">pure def quarter_flat :: i64 -> Result&lt;i64, string&gt; = \n ->
+    let! h = half n
+    let! q = half h
+    return q</code></pre>
+          </div>
+        </div>
+
+        <div class="cards-grid">
+          <article class="card">
+            <span class="card-tag" data-i18n="fp.card1Tag">|&gt; &amp; &gt;&gt;</span>
+            <h3 data-i18n="fp.card1Title">Pipelines that match your train of thought</h3>
+            <p data-i18n="fp.card1Body">Filter, transform, and summarize data in the exact order you think about it. All 107 standard modules share the same argument convention, so |&gt; connects everything smoothly.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="fp.card2Tag">record &amp; union</span>
+            <h3 data-i18n="fp.card2Title">Types that prevent forgotten edge cases</h3>
+            <p data-i18n="fp.card2Body">Represent states like "NoCoupon" or "PercentOff" explicitly with union types. Forget a branch in match and Tsuzuri points it out immediately before running.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="fp.card3Tag">Result &amp; let!</span>
+            <h3 data-i18n="fp.card3Title">Explicit, crash-free error handling</h3>
+            <p data-i18n="fp.card3Body">You can tell from a function signature whether it might fail. Chain fallible steps with let! just like ordinary bindings — no try/catch pyramids and no surprise runtime crashes.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="fp.card4Tag">pure def &amp; test</span>
+            <h3 data-i18n="fp.card4Title">One-line unit tests right below your code</h3>
+            <p data-i18n="fp.card4Body">Mark calculation logic with pure def to keep it free from accidental file or network calls, then drop a one-line test block right below it and run tsuzuri test.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Real-World Algorithm Side-by-Side Code & Benchmark Comparison -->
+    <section id="algorithms" class="section section-alt">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-i18n="algo.kicker">Code &amp; Speed Comparison</span>
+          <h2 data-i18n="algo.title">Everyday functional code that runs shoulder to shoulder with C and Rust</h2>
+          <p data-i18n="algo.lead">No toy loops and no low-level contortions — explore full, zero-dependency implementations of road-network routing, a regex engine, and DEFLATE compression on 1 MiB data, with actual code and benchmarks side by side.</p>
+        </div>
+
+        <div class="tabs-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" aria-selected="true" data-algo-tab="dijkstra" data-i18n="algo.tab.dijkstra">1. Shortest Path (Dijkstra)</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-algo-tab="regex" data-i18n="algo.tab.regex">2. Regex Engine</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-algo-tab="deflate" data-i18n="algo.tab.deflate">3. DEFLATE Compression</button>
+        </div>
+
+        <div class="algo-desc-banner">
+          <p id="algo-summary-text" class="algo-desc-text">1 MiB city road network CSV (9,131 nodes, 22,629 directed edges): graph build + 16 single-source &amp; 64 bidirectional shortest-path queries.</p>
+        </div>
+
+        <div class="algo-side-grid">
+          <!-- Left: Tsuzuri Functional Implementation -->
+          <div class="code-window algo-pane algo-pane-tz">
+            <div class="code-bar">
+              <div class="algo-bar-left">
+                <span class="window-dots" aria-hidden="true">
+                  <span class="window-dot"></span>
+                  <span class="window-dot"></span>
+                </span>
+                <span data-i18n="algo.tzBadge">Tsuzuri (Pure Functional — 0 loops, 0 mut)</span>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="algo-tz-code" data-i18n="ui.copy">Copy</button>
+            </div>
+            <pre class="code-pre algo-code-pre"><code id="algo-tz-code">private def relax_sssp_edge :: own i64 -&gt; own i32 -&gt; own i32 -&gt; own (Vec&lt;i64&gt; * Vec&lt;i32&gt; * PriorityQueue&lt;i32, i32&gt;) -&gt; ref Edge -&gt; (Vec&lt;i64&gt; * Vec&lt;i32&gt; * PriorityQueue&lt;i32, i32&gt;) =
+    \ep_shift u d st edge -&gt;
+        let (dist, prev, q) = st
+        let to_i = edge.dst as i64
+        let cur = unpack_dist ep_shift dist[to_i]
+        let nd = d + edge.weight
+        if nd &lt; cur then
+            (
+                Vec.set to_i (pack_dist ep_shift nd) dist,
+                Vec.set to_i u prev,
+                PriorityQueue.push edge.dst nd q
+            )
+        else (dist, prev, q)
+
+private def rec sssp_loop :: ref Graph -&gt; own i64 -&gt; own Vec&lt;i64&gt; -&gt; own Vec&lt;i32&gt; -&gt; own PriorityQueue&lt;i32, i32&gt; -&gt; own i64 -&gt; (Vec&lt;i64&gt; * Vec&lt;i32&gt; * PriorityQueue&lt;i32, i32&gt; * i64) =
+    \g ep_shift dist prev pq visited -&gt;
+        match PriorityQueue.pop pq with
+        | (pq0, Maybe.None) -&gt; (dist, prev, pq0, visited)
+        | (pq1, Maybe.Some (u, d)) -&gt;
+            let ui = u as i64
+            if d &gt; unpack_dist ep_shift dist[ui] then
+                sssp_loop g ep_shift dist prev pq1 visited
+            else
+                let beg = g.fwd_head[ui] as i64
+                let fin = g.fwd_head[ui + 1] as i64
+                let (dist2, prev2, pq2) =
+                    ref g.fwd_edges[beg ..&lt; fin]
+                    |&gt; Array.foldr (relax_sssp_edge ep_shift u d) (dist, prev, pq1)
+                sssp_loop g ep_shift dist2 prev2 pq2 (visited + 1)</code></pre>
+            <div class="algo-metrics-strip">
+              <span id="algo-tz-metrics" class="algo-metric-highlight">4.65 ms · 4.61 MiB · 384 lines</span>
+              <a id="algo-tz-link" href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/blob/main/benchmarks/algorithm/dijkstra/tsuzuri_fp/Dijkstra.tz" target="_blank" rel="noopener" data-i18n="ui.fullSource">Full source on GitHub</a>
+            </div>
+          </div>
+
+          <!-- Right: Peer Language Switchable Implementation -->
+          <div class="code-window algo-pane">
+            <div class="code-bar">
+              <div class="algo-lang-pills" role="tablist">
+                <button class="algo-lang-btn" type="button" role="tab" aria-selected="true" data-peer-tab="rust">Rust</button>
+                <button class="algo-lang-btn" type="button" role="tab" aria-selected="false" data-peer-tab="go">Go</button>
+                <button class="algo-lang-btn" type="button" role="tab" aria-selected="false" data-peer-tab="python">Python</button>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="algo-peer-code" data-i18n="ui.copy">Copy</button>
+            </div>
+            <pre class="code-pre algo-code-pre"><code id="algo-peer-code">fn sssp_core(
+    head: &amp;[u32], edges: &amp;[u64], dist: &amp;mut [i32],
+    prev: &amp;mut [i32], heap: &amp;mut [u64], src: usize,
+) -&gt; i32 {
+    dist.fill(DIST_INF);
+    dist[src] = 0;
+    prev[src] = -1;
+    heap[0] = pack_key(0, src);
+    let mut hlen = 1usize;
+    let mut visited = 0i32;
+
+    while hlen &gt; 0 {
+        hlen -= 1;
+        let top = sift_down(heap, hlen);
+        let d = (top &gt;&gt; 32) as i32;
+        let u = (top &amp; 0xffff_ffff) as usize;
+        if d &gt; dist[u] { continue; }
+        visited += 1;
+        let (beg, fin) = (head[u] as usize, head[u + 1] as usize);
+        for &amp;e in &amp;edges[beg..fin] {
+            let to = (e &amp; 0xffff_ffff) as usize;
+            let nd = d + (e &gt;&gt; 32) as i32;
+            if nd &lt; dist[to] {
+                dist[to] = nd;
+                prev[to] = u as i32;
+                sift_up(heap, hlen, pack_key(nd, to));
+                hlen += 1;
+            }
+        }
+    }
+    visited
+}</code></pre>
+            <div class="algo-metrics-strip">
+              <span id="algo-peer-metrics">Rust: 3.38 ms · 4.77 MiB · 585 lines</span>
+              <a id="algo-peer-link" href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/blob/main/benchmarks/algorithm/dijkstra/rust/dijkstra.rs" target="_blank" rel="noopener" data-i18n="ui.fullSource">Full source on GitHub</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="bench-panel">
+          <div class="bench-top">
+            <div>
+              <h3 data-i18n="algo.tableTitle">9-language benchmark on 1 MiB corpus (lower is better)</h3>
+              <p class="bench-meta" data-i18n="algo.tableMeta">Apple M1 Max (2026-12-29) · 3 independent trials × 9 samples</p>
+            </div>
+          </div>
+
+          <div class="bench-table-wrap">
+            <table class="bench-table">
+              <thead>
+                <tr>
+                  <th data-i18n="algo.colLang">Implementation</th>
+                  <th class="speed-bar-cell" data-i18n="algo.colTime">Time (ms, geomean)</th>
+                  <th data-i18n="algo.colMem">Peak Memory (MiB)</th>
+                  <th data-i18n="algo.colSloc">Core Code (SLOC)</th>
+                </tr>
+              </thead>
+              <tbody id="algo-tbody">
+                <tr class="bench-row-tz">
+                  <td class="bench-tz">Tsuzuri</td>
+                  <td class="speed-bar-cell"><span class="bench-tz">3.43 ms</span></td>
+                  <td class="bench-num">4.47 MiB</td>
+                  <td class="bench-num">589</td>
+                </tr>
+                <tr class="bench-row-tz">
+                  <td class="bench-tz">Tsuzuri (FP)</td>
+                  <td class="speed-bar-cell"><span class="bench-tz">4.65 ms</span></td>
+                  <td class="bench-num">4.61 MiB</td>
+                  <td class="bench-num">384</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p class="bench-note">
+            <span data-i18n="algo.note">Tsuzuri (FP) uses pure immutable data, pipelines, and recursion with zero mutable variables or loops; Tsuzuri uses in-place arrays where helpful. All implementations produce identical checksums on the same 1 MiB corpus (note: in Regex DFA lookup, C and C++ index tables without masking while Tsuzuri, Rust, Zig, Go, C#, JS, and Python apply mask bounds). Full methodology and all suites:</span>
+            (<a href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/blob/main/benchmarks/results.md" target="_blank" rel="noopener">benchmarks/results.md</a>)
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Knowledge Graph for AI Coding -->
+    <section id="kg" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-i18n="kg.kicker">Knowledge Graph · Built for AI Coding</span>
+          <h2 data-i18n="kg.title">Cut AI credit burn and boost AI coding accuracy with Knowledge Graph</h2>
+          <p data-i18n="kg.lead">AI agents should not burn thousands of tokens guessing through blind grep loops. Tsuzuri automatically builds a compiler-verified Knowledge Graph, giving AI exact types, callers, and impacted tests in roughly a hundred tokens.</p>
+        </div>
+
+        <div class="kg-grid">
+          <!-- Left: Measured AI Token & Call Reduction -->
+          <div class="kg-savings-card">
+            <div class="kg-savings-head">
+              <h3 data-i18n="kg.meterTitle">Measured AI token &amp; tool-call savings</h3>
+              <span class="bench-badge" data-i18n="kg.meterBadge">37-task benchmark</span>
+            </div>
+
+            <div class="kg-task-group">
+              <div class="kg-task-title">
+                <span data-i18n="kg.taskCallers">Find every caller of a function</span>
+                <span class="kg-saving-pill" data-i18n="kg.callersPill">1 / 29.4 tokens</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label">grep (full files)</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-muted" style="width:100%"></div></div>
+                <span class="kg-bar-val" data-i18n="kg.callersFullVal">72,737 tok · 6 calls</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label">grep (±40 lines)</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-muted" style="width:48%"></div></div>
+                <span class="kg-bar-val" data-i18n="kg.callersWinVal">3,151 tok · 4 calls</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label kg-bar-label-strong">tsuzuri kg callers</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-kg" style="width:4%"></div></div>
+                <span class="kg-bar-val kg-bar-val-strong" data-i18n="kg.callersKgVal">107 tok · 1 call</span>
+              </div>
+            </div>
+
+            <div class="kg-task-group">
+              <div class="kg-task-title">
+                <span data-i18n="kg.taskImpact">Find affected tests after an edit</span>
+                <span class="kg-saving-pill" data-i18n="kg.impactPill">1 / 11.5 tokens</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label">grep (±40 lines)</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-muted" style="width:66%"></div></div>
+                <span class="kg-bar-val" data-i18n="kg.impactWinVal">964 tok · 6 calls</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label kg-bar-label-strong">tsuzuri kg tests-for</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-kg" style="width:6%"></div></div>
+                <span class="kg-bar-val kg-bar-val-strong" data-i18n="kg.impactKgVal">84 tok · 1 call</span>
+              </div>
+            </div>
+
+            <div class="kg-task-group">
+              <div class="kg-task-title">
+                <span data-i18n="kg.taskBrief">Project map &amp; full symbol specification</span>
+                <span class="kg-saving-pill" data-i18n="kg.briefPill">1 query · 0 guesswork</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label kg-bar-label-strong">tsuzuri kg brief</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-kg" style="width:16%"></div></div>
+                <span class="kg-bar-val kg-bar-val-strong" data-i18n="kg.briefVal">284 tok · 6 modules</span>
+              </div>
+              <div class="kg-bar-row">
+                <span class="kg-bar-label kg-bar-label-strong">tsuzuri kg show</span>
+                <div class="kg-bar-track" aria-hidden="true"><div class="kg-bar-fill-kg" style="width:6%"></div></div>
+                <span class="kg-bar-val kg-bar-val-strong" data-i18n="kg.showVal">95 tok · full facts</span>
+              </div>
+            </div>
+
+            <p class="kg-footnote">
+              <span data-i18n="kg.meterNote">Deterministic lower-median counts across 37 coding tasks compared against ±40-line grep windows.</span>
+              (<a href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/blob/main/docs/ai-cost.md" target="_blank" rel="noopener">docs/ai-cost.md</a>)
+            </p>
+          </div>
+
+          <!-- Right: Interactive Knowledge Graph CLI / MCP Output -->
+          <div class="code-window algo-pane">
+            <div class="code-bar">
+              <div class="algo-lang-pills" role="tablist">
+                <button class="algo-lang-btn" type="button" role="tab" aria-selected="true" data-kg-tab="show" data-i18n="kg.tabShow">1. Symbol Facts (kg show)</button>
+                <button class="algo-lang-btn" type="button" role="tab" aria-selected="false" data-kg-tab="callers" data-i18n="kg.tabCallers">2. Callers &amp; Tests</button>
+                <button class="algo-lang-btn" type="button" role="tab" aria-selected="false" data-kg-tab="brief" data-i18n="kg.tabBrief">3. Project Map (kg brief)</button>
+              </div>
+              <button class="copy-btn" type="button" data-copy-target="kg-demo-code" data-i18n="ui.copy">Copy</button>
+            </div>
+            <pre class="code-pre algo-code-pre"><code id="kg-demo-code">$ tsuzuri kg show Shop::Money.with_tax
+Shop::Money.with_tax
+def | public | Money.tz:4:5
+signature: def with_tax :: i64 -&gt; i64 -&gt; i64
+params:
+  cents  copy  i64
+  percent  copy  i64
+result: i64
+effects: none
+sites: trap 0, alloc 0, copy 0
+callees (1):
+  Shop::Money.percent_of  Money.tz:4:63  args copy,copy
+callers (2):
+  Shop::Catalog.gross  Catalog.tz:7:41  args copy,copy
+  test:Shop::Money.with_tax adds the percentage  Money.tz:13:47  args copy,copy
+tests (8):
+  test:Shop::Catalog.gross includes tax  Catalog.tz:19:6
+  test:Shop::Catalog.price_of an unknown id is zero  Catalog.tz:23:6
+  test:Shop::Money.with_tax adds the percentage  Money.tz:13:6
+  test:Shop::Orders.line_total multiplies the gross price  Orders.tz:21:6
+  test:Shop::Orders.order_total adds the lines  Orders.tz:24:6
+  test:Shop::Orders.total_with_discount takes the percentage off  Orders.tz:27:6
+  test:Shop::Report.discounted shows the reduced total  Report.tz:10:6
+  test:Shop::Report.summary shows the order total  Report.tz:7:6</code></pre>
+            <div class="code-output">
+              <span id="kg-demo-caption">Exact types, ownership, effects, callers &amp; tests in one query</span>
+              <span id="kg-demo-badge" class="output-badge">95 tokens · 1 call</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cards-grid">
+          <article class="card">
+            <span class="card-tag" data-i18n="kg.card1Tag">target/tz/kg</span>
+            <h3 data-i18n="kg.card1Title">Built automatically as you code</h3>
+            <p data-i18n="kg.card1Body">Every tsuzuri check or tsuzuri test refreshes the Knowledge Graph automatically. No external indexer, vector DB, or extra setup required.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="kg.card2Tag">Compiler Facts</span>
+            <h3 data-i18n="kg.card2Title">Exact compiler truth, zero AI guesswork</h3>
+            <p data-i18n="kg.card2Body">AI receives verified signatures, parameter ownership (copy / ref / own), effects, and allocation counts — preventing hallucinated edits before they happen.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="kg.card3Tag">kg impact &amp; --affected</span>
+            <h3 data-i18n="kg.card3Title">Instant blast-radius &amp; test targeting</h3>
+            <p data-i18n="kg.card3Body">Trace transitive impact from a Git diff with tsuzuri kg impact --git and run only the tests that matter via tsuzuri test --affected.</p>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="kg.card4Tag">tsuzuri mcp</span>
+            <h3 data-i18n="kg.card4Title">Plug-and-play MCP server built in</h3>
+            <p data-i18n="kg.card4Body">Launch tsuzuri mcp to expose 12 read-only Knowledge Graph and language-spec tools directly to Claude Code, Cursor, VS Code, and any MCP agent.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Everyday Quick Recipes -->
+    <section id="tour" class="section section-alt">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-i18n="tour.kicker">Code Tour</span>
+          <h2 data-i18n="tour.title">What writing Tsuzuri feels like</h2>
+          <p data-i18n="tour.lead">Switch tabs to explore four practical snippets — each verified and run with Tsuzuri v2027.1.1+stable.2.</p>
+        </div>
+
+        <div class="tabs-bar" role="tablist">
+          <button class="tab-btn" type="button" role="tab" aria-selected="true" data-sample-tab="cart" data-i18n="tour.tab1">1. Cart &amp; Unit Test</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-sample-tab="json" data-i18n="tour.tab2">2. One-Line JSON</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-sample-tab="parallel" data-i18n="tour.tab3">3. Multi-Core Parallel</button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-sample-tab="numerics" data-i18n="tour.tab4">4. Exact Money &amp; Fractions</button>
+        </div>
+
+        <div class="tour-layout">
+          <div class="tour-info">
+            <h3 id="tour-sample-title">Pipeline pricing + one-line unit test</h3>
+            <p id="tour-sample-desc">Model items and coupons, compute the total in a pipeline, and test it in the same file.</p>
+            <ul id="tour-sample-points" class="tour-points">
+              <li>union Coupon ensures every discount rule is handled.</li>
+              <li>|&gt; flows cleanly from cart items to final price.</li>
+              <li>Run tsuzuri test to verify the inline test instantly.</li>
+            </ul>
+          </div>
+
+          <div class="code-window">
+            <div class="code-bar">
+              <span class="window-dots" aria-hidden="true">
+                <span class="window-dot"></span>
+                <span class="window-dot"></span>
+                <span class="window-dot"></span>
+              </span>
+              <span id="tour-filename">Main.tz</span>
+              <button class="copy-btn" type="button" data-copy-target="tour-code" data-i18n="ui.copy">Copy</button>
+            </div>
+            <pre class="code-pre"><code id="tour-code">record Item { name: string, price: i64, qty: i64 }
+
+union Coupon =
+    | NoCoupon
+    | PercentOff of i64</code></pre>
+            <div class="code-output">
+              <span data-i18n="ui.verifiedOutput">Output (tsuzuri run &amp; test)</span>
+              <span id="tour-output" class="output-badge">Total: 2970 yen  ·  ok 1 - 10% off coupon</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 6: Try Tsuzuri in 30 Seconds -->
+    <section id="toolchain" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-kicker" data-i18n="tool.kicker">Try Tsuzuri</span>
+          <h2 data-i18n="tool.title">Start coding in 30 seconds — zero setup required</h2>
+          <p data-i18n="tool.lead">Whether you prefer VS Code or the command line, everything ships in one self-contained download with Knowledge Graph and MCP support built in.</p>
+        </div>
+
+        <div class="download-grid">
+          <article class="card">
+            <span class="card-tag" data-i18n="tool.vscTag">VS Code Extension v2027.101.2</span>
+            <h3 data-i18n="tool.vscTitle">One-click install in Visual Studio Code</h3>
+            <p data-i18n="tool.vscBody">Install tmidorikawa.tsuzuri from Visual Studio Marketplace and start writing immediately. Compiler, autocomplete, formatter, test runner, debugger, and AI tools (tsuzuri kg / mcp) are all bundled inside.</p>
+            <div style="margin-top: auto; padding-top: 12px;">
+              <a class="btn btn-primary" href="https://marketplace.visualstudio.com/items?itemName=tmidorikawa.tsuzuri" target="_blank" rel="noopener" data-i18n="tool.vscBtn">Install from VS Code Marketplace</a>
+            </div>
+          </article>
+
+          <article class="card">
+            <span class="card-tag" data-i18n="tool.cliTag">Standalone CLI v2027.1.1+stable.2</span>
+            <h3 data-i18n="tool.cliTitle">Unpack and run on 5 platforms</h3>
+            <p data-i18n="tool.cliBody">Download the archive for your OS — no extra SDK needed. Build native apps for 9 target environments or compile straight to WebAssembly.</p>
+
+            <div class="host-selector" role="tablist">
+              <button class="host-btn" type="button" role="tab" aria-selected="true" data-host-tab="darwin-arm64">darwin-arm64</button>
+              <button class="host-btn" type="button" role="tab" aria-selected="false" data-host-tab="linux-x64">linux-x64</button>
+              <button class="host-btn" type="button" role="tab" aria-selected="false" data-host-tab="linux-arm64">linux-arm64</button>
+              <button class="host-btn" type="button" role="tab" aria-selected="false" data-host-tab="win32-x64">win32-x64</button>
+              <button class="host-btn" type="button" role="tab" aria-selected="false" data-host-tab="win32-arm64">win32-arm64</button>
+            </div>
+
+            <div class="download-box">
+              <div id="dl-filename" class="download-file">macOS (Apple Silicon) — tsuzuri-2027.1.1+stable.2-darwin-arm64.tar.gz</div>
+              <div class="download-links">
+                <a id="dl-archive-link" class="btn btn-primary" href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/releases/download/v2027.1.1%2Bstable.2/tsuzuri-2027.1.1%2Bstable.2-darwin-arm64.tar.gz" data-i18n="tool.dlBtn">Download CLI Archive</a>
+                <a id="dl-sha-link" class="btn btn-secondary" href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/releases/download/v2027.1.1%2Bstable.2/tsuzuri-2027.1.1%2Bstable.2-darwin-arm64.tar.gz.sha256" data-i18n="tool.shaBtn">SHA-256</a>
+                <a href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/releases/tag/v2027.1.1%2Bstable.2" data-release-tag-link target="_blank" rel="noopener" data-i18n="tool.allReleases">All 11 release downloads &amp; SHA256SUMS</a>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <span class="window-dots" aria-hidden="true">
+              <span class="window-dot"></span>
+              <span class="window-dot"></span>
+              <span class="window-dot"></span>
+            </span>
+            <span>Quickstart</span>
+            <button class="copy-btn" type="button" data-copy-target="quickstart-code" data-i18n="ui.copy">Copy</button>
+          </div>
+          <pre class="code-pre"><code id="quickstart-code">tar -xzf tsuzuri-2027.1.1+stable.2-darwin-arm64.tar.gz
+./tsuzuri-2027.1.1+stable.2-darwin-arm64/bin/tsuzuri new hello-tsuzuri
+cd hello-tsuzuri
+../tsuzuri-2027.1.1+stable.2-darwin-arm64/bin/tsuzuri run Main.tz
+../tsuzuri-2027.1.1+stable.2-darwin-arm64/bin/tsuzuri build Main.tz --target wasm32 -o hello.wasm</code></pre>
+        </div>
+
+        <div class="file-ext-grid">
+          <div class="ext-card">
+            <div class="ext-badge" data-i18n="ext.tzTitle">.tz — Your Code &amp; Tests</div>
+            <p data-i18n="ext.tzDesc">Write functions, data types, applications, and inline unit tests in clean, module-per-file .tz files.</p>
+          </div>
+          <div class="ext-card">
+            <div class="ext-badge" data-i18n="ext.ttTitle">.tt — Shared Interfaces</div>
+            <p data-i18n="ext.ttDesc">Declare type classes for reusable behavior across types without sacrificing execution speed.</p>
+          </div>
+          <div class="ext-card">
+            <div class="ext-badge" data-i18n="ext.tcTitle">.tc — Custom Workflows</div>
+            <p data-i18n="ext.tcDesc">Extend let! and return blocks with custom domain-specific computation builders.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div data-i18n="footer.summary">Apache-2.0 License · Tsuzuri Compiler v2027.1.1+stable.2 / VS Code Extension v2027.101.2</div>
+      <div class="footer-links">
+        <a href="https://github.com/tatsuya-midorikawa/tsuzuri-lang" target="_blank" rel="noopener" data-i18n="footer.repo">GitHub Repository</a>
+        <a href="https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/index.md" target="_blank" rel="noopener" data-i18n="footer.docs">Language Reference</a>
+        <a href="https://github.com/tatsuya-midorikawa/tsuzuri-lang/blob/main/benchmarks/results.md" target="_blank" rel="noopener" data-i18n="footer.bench">Benchmarks</a>
+        <a href="https://marketplace.visualstudio.com/items?itemName=tmidorikawa.tsuzuri" target="_blank" rel="noopener" data-i18n="footer.vscode">VS Code Marketplace</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./spec-data.js"></script>
+  <script src="./translations.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

@@ -2,13 +2,23 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertCompilerVersion } from '../../../../scripts/toolchain/bundle.mjs';
-import { verifyReleaseBundleDir } from '../../compiler-release/scripts/verify-compiler-release.mjs';
+import {
+  checkPages,
+  collectCompilerAttributes,
+  deriveSimdTypes,
+  hasPagesDirectory,
+  listExpectedStdlibCompletionKeys,
+  syncPages,
+  verifyReleaseBundleDir,
+} from '../../compiler-release/scripts/verify-compiler-release.mjs';
 import { extractStdlibCompletions } from '../../../../vsc/scripts/toolchain.mjs';
+
+export { collectCompilerAttributes, deriveSimdTypes };
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const require = createRequire(path.join(repository, 'vsc', 'package.json'));
@@ -270,7 +280,9 @@ function checkVersionFiles(texts, version) {
 
 export async function checkReleaseVersion(version, root = repository) {
   const texts = await readFiles(root, versionFiles);
-  return checkVersionFiles(texts, version ?? JSON.parse(texts['vsc/package.json']).version);
+  const result = checkVersionFiles(texts, version ?? JSON.parse(texts['vsc/package.json']).version);
+  if (await hasPagesDirectory(root)) await checkPages(result.compilerVersion, root);
+  return result;
 }
 
 export async function setReleaseVersion(version, root = repository) {
@@ -296,6 +308,7 @@ export async function setReleaseVersion(version, root = repository) {
   next['vsc/CHANGELOG.md'] = updateChangelog(next['vsc/CHANGELOG.md'], release, compiler);
   const result = checkVersionFiles(next, version);
   for (const file of Object.keys(next)) if (next[file] !== texts[file]) await writeFile(path.join(root, file), next[file]);
+  if (await hasPagesDirectory(root)) await syncPages(compiler, root);
   return result;
 }
 
@@ -518,43 +531,6 @@ async function collectReleasedVersions() {
   return found;
 }
 
-export async function collectCompilerAttributes(root) {
-  const syntax = await readFile(path.join(root, 'src/syntax.rs'), 'utf8');
-  const attrs = new Set();
-  const effectBlock = /impl EffectKind \{[\s\S]*?\n\}/.exec(syntax)?.[0] ?? '';
-  for (const match of effectBlock.matchAll(/EffectKind::\w+\s*=>\s*"([a-z_]+)"/g)) {
-    attrs.add(match[1]);
-  }
-  for (const file of ['src/parser.rs', 'src/parse_control.rs']) {
-    const src = await readFile(path.join(root, file), 'utf8');
-    const lines = src.split(/\r?\n/);
-    for (let i = 0; i < lines.length; i += 1) {
-      if (!lines[i].includes('TokenKind::At')) continue;
-      // Match attribute-name checks right after a `TokenKind::At` guard or lookahead (`@cold` sits in the same `match` arm block).
-      const windowEnd = Math.min(lines.length, i + 45);
-      for (let j = i; j < windowEnd; j += 1) {
-        if (j > i + 2 && /^\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+/.test(lines[j])) break;
-        const match = /Some\(TokenKind::Ident\(name\)\) if (name == "[a-z_]+"(?:\s*\|\|\s*name == "[a-z_]+")*)/.exec(lines[j]);
-        if (!match) continue;
-        for (const quoted of match[1].matchAll(/"([a-z_]+)"/g)) attrs.add(quoted[1]);
-      }
-    }
-  }
-  return [...attrs].sort();
-}
-
-export function deriveSimdTypes() {
-  const types = [];
-  for (const width of [128, 256]) {
-    for (const bits of [8, 16, 32, 64]) {
-      const lanes = width / bits;
-      types.push(`i${bits}x${lanes}`, `i${bits}ux${lanes}`, `mask${bits}x${lanes}`);
-      if (bits >= 16) types.push(`f${bits}x${lanes}`);
-    }
-  }
-  return types;
-}
-
 function extractJsStringSet(source, name) {
   const escaped = escapeRegExp(name);
   const setLiteral = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\s*=\\s*new\\s+Set\\(\\[([\\s\\S]*?)\\]\\)`).exec(source);
@@ -564,26 +540,6 @@ function extractJsStringSet(source, name) {
   const plainString = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\s*=\\s*'([^']+)'`).exec(source);
   if (plainString) return new Set(plainString[1].split(' ').filter(Boolean));
   return null;
-}
-
-async function listExpectedStdlibCompletionKeys(stdDir) {
-  const keys = new Set();
-  for (const name of (await readdir(stdDir)).sort()) {
-    if (!/\.(tz|tc|tt)$/.test(name)) continue;
-    const source = await readFile(path.join(stdDir, name), 'utf8');
-    const module = path.basename(name, path.extname(name));
-    const lines = source.split(/\r?\n/);
-    for (const line of lines) {
-      if (name.endsWith('.tt')) {
-        const match = /^[ \t]+(?:(?:pure|const|io)\s+)*def\s+([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
-        if (match && !match[1].startsWith('__')) keys.add(`${module}.${match[1]}`);
-      } else {
-        const match = /^(?:(?:export|pure|const|io)\s+)*def\s+(?:rec\s+)?([A-Za-z_][A-Za-z_0-9]*)\s*(?:\{[^}]*\}\s*)?::/.exec(line);
-        if (match && !match[1].startsWith('__')) keys.add(`${module}.${match[1]}`);
-      }
-    }
-  }
-  return keys;
 }
 
 let cachedOniguruma;
@@ -825,6 +781,15 @@ export async function checkExtensionParity(root = repository) {
     }
   }
 
+  // 9. GitHub Pages (_pages/) live spec and multilingual parity when _pages/ is present
+  if (await hasPagesDirectory(root)) {
+    try {
+      await checkPages(undefined, root);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   assert.equal(errors.length, 0, `Extension language-feature parity check failed (${errors.length} issue(s)):\n- ${errors.join('\n- ')}`);
   return {
     ok: true,
@@ -846,7 +811,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const [command, ...rest] = process.argv.slice(2);
     let result;
-    const usage = 'Usage: verify-release.mjs next-version [--date YYYY-MM-DD] | set-version VERSION | check-version [VERSION] | check-parity | vsix VERSION HOST FILE | verify-pair [--write-sha256sums] [--execute-host] VERSION VSIX_DIR CLI_DIR | marketplace VERSION';
+    const usage = 'Usage: verify-release.mjs next-version [--date YYYY-MM-DD] | set-version VERSION | check-version [VERSION] | sync-pages [VERSION] | check-pages [VERSION] | check-parity | vsix VERSION HOST FILE | verify-pair [--write-sha256sums] [--execute-host] VERSION VSIX_DIR CLI_DIR | marketplace VERSION';
     if (command === 'next-version') {
       let dateArg;
       for (let i = 0; i < rest.length; i += 1) {
@@ -862,6 +827,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       result = await setReleaseVersion(rest[0]);
     } else if (command === 'check-version' && rest.length <= 1) {
       result = await checkReleaseVersion(rest[0]);
+    } else if (command === 'sync-pages' && rest.length <= 1) {
+      result = await syncPages(rest[0] ? compilerVersion(rest[0]) : undefined);
+    } else if (command === 'check-pages' && rest.length <= 1) {
+      result = await checkPages(rest[0] ? compilerVersion(rest[0]) : undefined);
     } else if (command === 'check-parity' && rest.length === 0) {
       result = await checkExtensionParity();
     } else if (command === 'vsix' && rest.length === 3) {
