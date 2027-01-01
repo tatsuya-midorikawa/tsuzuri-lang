@@ -707,14 +707,19 @@ async function collectLiveAiCost(root, fallbackAiCost) {
   };
 }
 
+// A Windows checkout has CRLF line endings (`core.autocrlf`); the expected texts are built with LF.
+async function readPagesText(pagesDir, name) {
+  return (await readFile(path.join(pagesDir, name), 'utf8')).replaceAll('\r\n', '\n');
+}
+
 async function buildExpectedPagesArtifacts(inputVersion, root = repository) {
   const targetVersion = inputVersion ?? cargoVersion(await readFile(path.join(root, 'Cargo.toml'), 'utf8'), 'Cargo.toml');
   const release = parseCompilerVersion(normalizeCompilerVersion(targetVersion));
   const pagesDir = path.join(root, '_pages');
   const [existingSpecText, translationsText, currentHtml] = await Promise.all([
-    readFile(path.join(pagesDir, 'spec-data.js'), 'utf8'),
-    readFile(path.join(pagesDir, 'translations.js'), 'utf8'),
-    readFile(path.join(pagesDir, 'index.html'), 'utf8'),
+    readPagesText(pagesDir, 'spec-data.js'),
+    readPagesText(pagesDir, 'translations.js'),
+    readPagesText(pagesDir, 'index.html'),
   ]);
   const existingSpec = parsePagesSpecSource(existingSpecText);
   const i18n = parsePagesTranslationsSource(translationsText);
@@ -954,8 +959,8 @@ export async function checkPages(inputVersion, root = repository) {
   }
   const [built, stylesCss, appJs] = await Promise.all([
     buildExpectedPagesArtifacts(inputVersion, root),
-    readFile(path.join(pagesDir, 'styles.css'), 'utf8'),
-    readFile(path.join(pagesDir, 'app.js'), 'utf8'),
+    readPagesText(pagesDir, 'styles.css'),
+    readPagesText(pagesDir, 'app.js'),
   ]);
   validatePagesTranslationsAndAssets({
     i18n: built.i18n,
