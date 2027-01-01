@@ -85,8 +85,15 @@
       <div class="container hero-grid">
         <div>
           <div class="eyebrow" data-i18n="hero.eyebrow">v2027.1.1+stable.2 · Functional + Ownership · Native &amp; WebAssembly</div>
-          <h1 data-i18n="hero.title">A functional language where humans and AI write rock-solid, fast code without guesswork.</h1>
-          <p class="hero-lead" data-i18n="hero.lead">Tsuzuri (綴り, "to compose in writing") combines minimal implicit rules, expressive functional pipelines, and compile-time ownership. Humans and AI read the exact same intent, a built-in Knowledge Graph slashes AI token burn, and one codebase builds standalone binaries across 5 platforms plus WebAssembly.</p>
+          <h1 class="hero-heading">
+            <span class="hero-brand-line">
+              <span class="hero-brand-name">Tsuzuri</span>
+              <span class="hero-brand-kanji" aria-hidden="true">綴り</span>
+            </span>
+            <span class="sr-only"> — </span>
+            <span class="hero-tagline" data-i18n="hero.title">A functional language where humans and AI write rock-solid, fast code without guesswork.</span>
+          </h1>
+          <p class="hero-lead" data-i18n="hero.lead">Minimal implicit rules and GC-free ownership meet a built-in Knowledge Graph that slashes AI token burn — compiling one codebase to standalone binaries across 5 platforms and WebAssembly.</p>
 
           <div class="cta-row">
             <a class="btn btn-primary" href="#toolchain" data-i18n="hero.ctaStart">Try Tsuzuri in 30 Seconds</a>
@@ -614,7 +621,7 @@ union Coupon =
             <span class="card-tag" data-i18n="tool.vscTag">VS Code Extension v2027.101.2</span>
             <h3 data-i18n="tool.vscTitle">One-click install in Visual Studio Code</h3>
             <p data-i18n="tool.vscBody">Install tmidorikawa.tsuzuri from Visual Studio Marketplace and start immediately. Compiler, autocomplete, formatter, test runner, debugger, and AI tools (tsuzuri kg / mcp / guide) are all bundled inside.</p>
-            <div style="margin-top: auto; padding-top: 12px;">
+            <div style="padding-top: 6px;">
               <a class="btn btn-primary" href="https://marketplace.visualstudio.com/items?itemName=tmidorikawa.tsuzuri" target="_blank" rel="noopener" data-i18n="tool.vscBtn">Install from VS Code Marketplace</a>
             </div>
           </article>
