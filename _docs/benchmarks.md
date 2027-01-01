@@ -6,7 +6,7 @@
 LLVM バックエンドの採用自体が自動的に高速性を保証するわけではなく、生成される LLVM IR の構造、不要なディープコピーやアロケーションの有無、境界検査およびプリエンプション検査の配置、SIMD 自動ベクトル化の成立条件、WebAssembly エンジンの特性、ならびにホスト ABI 境界の呼び出し粒度に強く依存します。
 
 対応プラットフォームは `darwin-arm64`、`linux-x64`、`linux-arm64`、`win32-x64`、`win32-arm64` の 5 ホストおよび WebAssembly ターゲット（`wasm32` / `wasm64`）です（[対応プラットフォーム](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/platforms.md)）。
-本ドキュメントの基準スナップショットは `tsuzuri 2026.12.22+stable.1`（`origin/main` コミット `21fc5ed07a61`、`2026-12-29`）時点で同一計測機にて一括再実測した記録です。各 Wave や個別チケットの前後比較節（Wave 7・Wave 29・PR36・PR42・PR47 等）には計測時点の環境と出所を明記しています。最新の全体ダッシュボードは [../benchmarks/results.md](../benchmarks/results.md) を参照してください。共有 CI ランナーには恣意的な速度合否閾値を設定せず、等価性検証・境界条件テスト・決定論的出力検証のみを実行します。
+本ドキュメントの基準スナップショットは `tsuzuri 2027.1.1+stable.2`（コミット `694ee285d13f`、`2027-01-01`）時点で同一計測機にて一括再実測した記録です。各 Wave や個別チケットの前後比較節（Wave 7・Wave 29・Wave 40・PR36・PR42・PR47 等）には計測時点の環境と出所を明記しています。最新の全体ダッシュボードは [../benchmarks/results.md](../benchmarks/results.md) を参照してください。共有 CI ランナーには恣意的な速度合否閾値を設定せず、等価性検証・境界条件テスト・決定論的出力検証のみを実行します。
 
 ### 性能設計の原則と不変条件
 
@@ -51,72 +51,71 @@ LLVM バックエンドの採用自体が自動的に高速性を保証するわ
 
 **Tsuzuri 相対性能は大きいほど良好です。** 最速を `1.00000` とし、最速の処理時間を Tsuzuri の処理時間で割ります。`0.50000` は最速の半分の性能（処理時間は2倍）、`0.80000` は最速の80%の性能です。小数第5位に丸めるため、ごく僅かな差は `1.00000` になります。比較できない行は `-` です。
 
-- 最終測定: `2026-12-29T13:19:23.056Z`
-- CPU: Apple M1 Max / arm64 / generic
-- Tsuzuri: `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`
+- 最終測定: `2027-01-01T13:13:22.209Z`
+- CPU: Apple M3 / arm64 / generic
+- Tsuzuri: `328b65de8011f7e3e1d3800288df0b33cd34a3c3effb9a6681c76d09edc6ec11`
 - Go: go1.27.5 / C#: .NET 11.0.1 / JavaScript: v26.15.1
 
 **38種目 / generic / scale 0.1 / 3回の中央値**
 
 | 種目 | 仕事量 | Tsuzuri (ms) | C (ms) | C++ (ms) | Rust (ms) | Go (ms) | C# (ms) | JavaScript (ms) | 観測最速 | Tsuzuri 相対性能 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
-| `control/while_mix` | 800000 | 1.251382 | 1.251643 | **1.249719** | 1.252067 | 1.504215 | 1.500996 | 40.127709 | C++ | 0.99867 |
-| `control/for_mix` | 800000 | 1.997136 | 1.248912 | **1.248176** | 1.249118 | 1.502891 | 1.502079 | 40.013708 | C++ | 0.62498 |
-| `control/tail_mix` | 800000 | 1.250853 | 1.249735 | 1.251618 | **1.248941** | 1.504045 | 1.505629 | 39.144083 | Rust | 0.99847 |
-| `control/tail_if_mix` | 800000 | 1.249941 | 1.250265 | 1.250618 | **1.247937** | 1.503405 | 1.498431 | 39.074187 | Rust | 0.99840 |
-| `control/tail_builtin_mix` | 800000 | **1.246000** | 1.249437 | 1.251706 | 1.247794 | 1.506522 | 1.497886 | 39.005479 | Tsuzuri | 1.00000 |
-| `control/match_dispatch` | 800000 | **0.250019** | 0.406663 | 0.407790 | 0.251642 | 1.239275 | 1.466268 | 46.452249 | Tsuzuri | 1.00000 |
-| `control/array_sum` | 400000 | **0.135456** | 0.352465 | 0.351610 | 0.352475 | 0.625629 | 0.748824 | 14.688334 | Tsuzuri | 1.00000 |
-| `control/array_index_sum` | 400000 | 0.348474 | 0.347627 | 0.351278 | **0.341276** | 0.625455 | 0.745291 | 14.639937 | Rust | 0.97934 |
-| `control/array_copy` | 200000 | 0.306882 | **0.303454** | 0.308085 | 0.308529 | 0.484368 | 0.570947 | 11.935563 | C | 0.98883 |
-| `control/list_sum` | 10000 | **0.003379** | 0.193461 | 0.193633 | 0.193923 | 0.099702 | 0.234323 | 0.586519 | Tsuzuri | 1.00000 |
-| `control/closure_capture` | 100000 | 0.187611 | 0.187407 | **0.187187** | 0.187215 | 0.223651 | 0.190754 | 5.001745 | C++ | 0.99774 |
-| `control/closure_churn` | 100000 | 0.627281 | 0.623203 | **0.623197** | 0.892295 | 0.798450 | 2.248411 | 11.726062 | C++ | 0.99349 |
-| `control/record_pipeline` | 800000 | 1.250938 | **1.249382** | 1.250441 | 1.249794 | 1.501555 | 1.501657 | 38.550417 | C | 0.99876 |
-| `control/integer128_mix` | 200000 | 0.570444 | **0.509939** | 0.511171 | 0.510890 | 0.619304 | 0.694533 | 12.156417 | C | 0.89393 |
-| `control/float32_mix` | 400000 | 0.875938 | 0.875152 | 0.875458 | **0.874065** | 0.877539 | 0.874852 | 6.645052 | Rust | 0.99786 |
-| `control/float64_mix` | 400000 | 0.873977 | 0.874354 | 0.875208 | 0.873812 | 0.875902 | **0.873407** | 3.605722 | C# | 0.99935 |
-| `cpp/integer_mix` | 2000000 | 3.122277 | - | 3.123473 | **3.121220** | 3.749035 | 3.124379 | 68.945000 | Rust | 0.99966 |
-| `cpp/mandelbrot` | 243 x 243 | 12.930177 | - | 12.943250 | **12.912916** | 13.095625 | 14.788750 | 13.980177 | Rust | 0.99867 |
-| `cpp/array_sum` | 800000 | **0.269720** | - | 0.722857 | 0.726379 | 1.206146 | 1.526988 | 28.745208 | Tsuzuri | 1.00000 |
-| `cpp/utf16_scan` | 26215 | **0.017944** | - | 0.031769 | 0.024203 | 0.031317 | 0.028034 | 0.066460 | Tsuzuri | 1.00000 |
-| `cpp/utf16_compare` | 26215 | 0.016450 | - | 0.079749 | 0.047921 | 0.062311 | 0.018103 | **0.008132** | JavaScript | 0.49435 |
-| `cpp/utf16_validate` | 26215 | **0.057883** | - | 0.081919 | 0.116767 | 0.090842 | 0.074495 | 0.316528 | Tsuzuri | 1.00000 |
-| `cpp/utf8_roundtrip` | 26215 | **0.083245** | - | 0.126693 | 0.131437 | 0.279040 | 0.095865 | 0.366846 | Tsuzuri | 1.00000 |
-| `cpp/format_parse` | 5000 | **0.129344** | - | 0.321450 | 1.092861 | 0.260578 | 0.267564 | 0.701948 | Tsuzuri | 1.00000 |
-| `cpp/math_intrinsics` | 50000 | 0.500747 | - | 0.501408 | 0.500793 | 0.516433 | **0.500343** | 0.501049 | C# | 0.99919 |
-| `cpp/task_sequence` | 50000 | **0.077969** | - | 0.078058 | 0.078048 | 0.133730 | 0.752727 | 1.788729 | Tsuzuri | 1.00000 |
-| `cpp/task_sequential` | 50000 | 1.249379 | - | 1.249843 | 1.251241 | 1.506100 | **1.248541** | 27.707292 | C# | 0.99933 |
-| `cpp/task_parallel` | 50000 | **0.228853** | - | 0.263642 | 0.275477 | 0.327921 | 0.269722 | 23.282771 | Tsuzuri | 1.00000 |
-| `computations/bind` | 200000 | 0.312696 | - | 0.312987 | 0.312854 | 0.376254 | **0.312251** | 9.756937 | C# | 0.99858 |
-| `computations/checked` | 200000 | 0.509176 | - | 0.500904 | **0.499685** | 0.819384 | 0.803379 | 13.814552 | Rust | 0.98136 |
-| `computations/delayed` | 50000 | 0.126760 | - | **0.125838** | 0.127172 | 0.175831 | 0.180206 | 7.576535 | C++ | 0.99273 |
-| `computations/array_for` | 820 | 0.001991 | - | 0.001993 | 0.001990 | **0.001521** | 0.002533 | 0.079291 | Go | 0.76394 |
-| `computations/array_bind` | 820 | 0.001954 | - | 0.001976 | 0.001984 | **0.001517** | 0.002526 | 0.078954 | Go | 0.77636 |
-| `computations/owned_capture` | 820 | 0.002603 | - | **0.002579** | 0.002658 | 0.002943 | 0.003049 | 0.064124 | C++ | 0.99078 |
-| `computations/std_option` | 200000 | 0.438512 | - | **0.437522** | 0.437994 | 0.547984 | 0.521333 | 12.951281 | C++ | 0.99774 |
-| `computations/std_result` | 200000 | 0.508551 | - | **0.500113** | 0.500186 | 0.804351 | 0.742206 | 14.679500 | C++ | 0.98341 |
-| `computations/std_option_owned` | 820 | **0.001508** | - | 0.032451 | 0.001531 | 0.027568 | 0.021846 | 0.057647 | Tsuzuri | 1.00000 |
-| `computations/std_option_length` | 200000 | 0.375004 | - | **0.374962** | 0.438075 | 0.590616 | 0.567269 | 13.561604 | C++ | 0.99989 |
+| `control/while_mix` | 800000 | 0.987471 | 0.987219 | **0.987139** | 0.987409 | 1.189658 | 1.184168 | 30.804062 | C++ | 0.99966 |
+| `control/for_mix` | 800000 | 1.382100 | 0.987048 | **0.986952** | 0.987048 | 1.185556 | 1.184668 | 31.020771 | C++ | 0.71410 |
+| `control/tail_mix` | 800000 | 0.987024 | **0.986929** | 0.987071 | 0.986952 | 1.184839 | 1.184609 | 30.147354 | C | 0.99990 |
+| `control/tail_if_mix` | 800000 | 0.987452 | 0.987119 | **0.986929** | 0.987071 | 1.184825 | 1.184744 | 29.866333 | C++ | 0.99947 |
+| `control/tail_builtin_mix` | 800000 | 0.987095 | 0.987095 | **0.987024** | 0.987119 | 1.185020 | 1.184344 | 30.339833 | C++ | 0.99993 |
+| `control/match_dispatch` | 800000 | **0.211848** | 0.212451 | 0.212475 | 0.215240 | 1.046394 | 1.159742 | 36.865687 | Tsuzuri | 1.00000 |
+| `control/array_sum` | 400000 | **0.102986** | 0.139392 | 0.141167 | 0.141102 | 0.463037 | 0.423950 | 11.028260 | Tsuzuri | 1.00000 |
+| `control/array_index_sum` | 400000 | **0.103324** | 0.139320 | 0.141021 | 0.140918 | 0.461638 | 0.424174 | 10.908177 | Tsuzuri | 1.00000 |
+| `control/array_copy` | 200000 | 0.103028 | 0.101972 | 0.101687 | **0.101377** | 0.345413 | 0.294817 | 9.057299 | Rust | 0.98398 |
+| `control/list_sum` | 10000 | **0.002741** | 0.113684 | 0.113879 | 0.114481 | 0.069939 | 0.160594 | 0.444504 | Tsuzuri | 1.00000 |
+| `control/closure_capture` | 100000 | **0.123427** | 0.148064 | 0.148071 | 0.149286 | 0.195016 | 0.160610 | 3.751149 | Tsuzuri | 1.00000 |
+| `control/closure_churn` | 100000 | 0.502354 | 0.500500 | **0.499888** | 0.651985 | 0.673856 | 1.347247 | 9.288236 | C++ | 0.99509 |
+| `control/record_pipeline` | 800000 | 0.987071 | 0.987000 | **0.986833** | 0.987167 | 1.184958 | 1.184300 | 30.133708 | C++ | 0.99976 |
+| `control/integer128_mix` | 200000 | 0.398588 | 0.398980 | **0.398578** | 0.399069 | 0.494039 | 0.543901 | 9.066031 | C++ | 0.99997 |
+| `control/float32_mix` | 400000 | 0.690948 | 0.690879 | 0.690793 | **0.690776** | 0.725797 | 0.690853 | 5.942068 | Rust | 0.99975 |
+| `control/float64_mix` | 400000 | **0.690759** | 0.690793 | 0.690793 | 0.690828 | 0.739694 | 0.690816 | 3.288336 | Tsuzuri | 1.00000 |
+| `cpp/integer_mix` | 2000000 | 2.467771 | - | 2.469000 | 2.468170 | 2.962768 | **2.467267** | 53.549084 | C# | 0.99980 |
+| `cpp/mandelbrot` | 243 x 243 | **9.619243** | - | 9.712785 | 9.710632 | 9.957090 | 11.112625 | 11.182094 | Tsuzuri | 1.00000 |
+| `cpp/array_sum` | 800000 | **0.205229** | - | 0.277341 | 0.281188 | 0.905886 | 0.848510 | 21.281813 | Tsuzuri | 1.00000 |
+| `cpp/utf16_scan` | 26215 | **0.004758** | - | 0.006131 | 0.005876 | 0.020078 | 0.014592 | 0.055460 | Tsuzuri | 1.00000 |
+| `cpp/utf16_compare` | 26215 | **0.002540** | - | 0.029216 | 0.015982 | 0.044626 | 0.013784 | 0.006757 | Tsuzuri | 1.00000 |
+| `cpp/utf16_validate` | 26215 | **0.023994** | - | 0.039393 | 0.079033 | 0.066077 | 0.052725 | 0.266308 | Tsuzuri | 1.00000 |
+| `cpp/utf8_roundtrip` | 26215 | **0.050292** | - | 0.073735 | 0.085129 | 0.216547 | 0.062117 | 0.304761 | Tsuzuri | 1.00000 |
+| `cpp/format_parse` | 5000 | **0.105399** | - | 0.205803 | 0.671257 | 0.207168 | 0.208368 | 0.553566 | Tsuzuri | 1.00000 |
+| `cpp/math_intrinsics` | 50000 | 0.394648 | - | 0.394668 | **0.394640** | 0.407316 | 0.394700 | 0.407136 | Rust | 0.99998 |
+| `cpp/task_sequence` | 50000 | 0.061669 | - | **0.061665** | 0.061671 | 0.123397 | 0.451062 | 1.343497 | C++ | 0.99994 |
+| `cpp/task_sequential` | 50000 | **0.986565** | - | 0.986651 | 0.986787 | 1.185283 | 0.986584 | 21.008374 | Tsuzuri | 1.00000 |
+| `cpp/task_parallel` | 50000 | 0.242863 | - | 0.253456 | 0.285161 | 0.270918 | **0.235862** | 23.576438 | C# | 0.97117 |
+| `computations/bind` | 200000 | 0.246738 | - | 0.246906 | **0.246728** | 0.317876 | 0.264794 | 7.453312 | Rust | 0.99996 |
+| `computations/checked` | 200000 | 0.395021 | - | 0.394906 | **0.394766** | 0.644603 | 0.643856 | 10.543708 | Rust | 0.99935 |
+| `computations/delayed` | 50000 | 0.098829 | - | **0.098762** | 0.099034 | 0.143676 | 0.146345 | 5.867797 | C++ | 0.99932 |
+| `computations/array_for` | 820 | **0.000408** | - | 0.000452 | 0.000458 | 0.000893 | 0.000925 | 0.059724 | Tsuzuri | 1.00000 |
+| `computations/array_bind` | 820 | **0.000409** | - | 0.000452 | 0.000457 | 0.000905 | 0.000925 | 0.059666 | Tsuzuri | 1.00000 |
+| `computations/owned_capture` | 820 | 0.002183 | - | **0.002174** | 0.002233 | 0.002484 | 0.002505 | 0.047878 | C++ | 0.99588 |
+| `computations/std_option` | 200000 | 0.345471 | - | **0.345436** | 0.345445 | 0.460756 | 0.420695 | 10.037472 | C++ | 0.99990 |
+| `computations/std_result` | 200000 | **0.394589** | - | 0.394734 | 0.394809 | 0.635708 | 0.604441 | 11.234250 | Tsuzuri | 1.00000 |
+| `computations/std_option_owned` | 820 | 0.001194 | - | 0.014516 | **0.001193** | 0.022611 | 0.017781 | 0.043630 | Rust | 0.99916 |
+| `computations/std_option_length` | 200000 | 0.296115 | - | **0.296039** | 0.345479 | 0.467839 | 0.436104 | 10.297646 | C++ | 0.99974 |
 
 `-` は未測定です。すべて wall time（ms/呼び出し）で、起動時間は含みません。C#/JavaScript は別プロセス、管理メモリの回収条件は言語ごとに異なります。詳細な比較条件は後述します。
 <!-- /generated:benchmark-summary -->
 
-### 横断サマリーの分析（`tsuzuri 2026.12.22+stable.1` / `21fc5ed07a61`）
+### 横断サマリーの分析（`tsuzuri 2027.1.1+stable.2` / `694ee285d13f`）
 
 上記 38 種目（`control` 16 種目・`cpp` 12 種目・`computations` 10 種目、Tsuzuri・C・C++・Rust・Go・C#・JavaScript の 7 言語比較、`generic` `-O3`、`scale 0.1`、独立 3 トライアル × 各 12〜15 サンプルの中央値）における Tsuzuri の到達水準は以下のとおりです。
 
-- **観測最速または誤差範囲同等（相対性能 `0.990` 以上）**: **38 種目中 29 種目**（C / C++ / Rust の最適化機械語と同等以上）。
-- **相対性能 `0.960` 以上**: **38 種目中 33 種目**。
-- **対 Go（`go1.27.5`）比較**: 38 種目中 **35 種目で Tsuzuri が高速**。特に SIMD 自動ベクトル化・分岐テーブル・ゼロコスト抽象化が効く `control/match_dispatch`（4.96 倍）、`control/array_sum`（4.62 倍）、`cpp/array_sum`（4.47 倍）、`cpp/utf8_roundtrip`（3.35 倍）、`cpp/format_parse`（2.01 倍）、および `Routine.scope` 対 16 `goroutine` の `cpp/task_parallel`（0.229 ms vs Go 0.328 ms）で優位です。
+- **観測最速または誤差範囲同等（相対性能 `0.990` 以上）**: **38 種目中 35 種目**（C / C++ / Rust の最適化機械語と同等以上）。
+- **相対性能 `0.960` 以上**: **38 種目中 37 種目**。
+- **対 Go（`go1.27.5`）比較**: 38 種目中 **37 種目で Tsuzuri が高速**。特に SIMD 自動ベクトル化・分岐テーブル・ゼロコスト抽象化が効く `control/match_dispatch`（4.94 倍）、`control/array_sum`（4.50 倍）、`cpp/array_sum`（4.41 倍）、`cpp/utf8_roundtrip`（4.31 倍）、`cpp/format_parse`（1.97 倍）、および `Routine.scope` 対 16 `goroutine` の `cpp/task_parallel`（0.243 ms vs Go 0.271 ms）で優位です。
 - **主な到達点**:
-  - **単一ループ融合と配列走査**: `control/array_sum`（0.135 ms）および `cpp/array_sum`（0.270 ms）は C / C++ / Rust の約 2.6〜2.7 倍高速です。
-  - **UTF-16 / UTF-8 SIMD と SSO / SWAR（PR05・PR30・PM16・PR44）**: `cpp/utf8_roundtrip`（0.083 ms）・`cpp/utf16_validate`（0.058 ms）・`cpp/utf16_scan`（0.018 ms）・`cpp/format_parse`（0.129 ms、Go 0.261 ms・C++ 0.321 ms・Rust 1.093 ms を上回る）・`computations/std_option_owned`（0.00151 ms、ヒープ確保 0 回）のすべてで全 7 言語最速です。
-  - **チャンク連続連結リスト（PM04）**: `control/list_sum`（0.0034 ms）は要素単位ノード確保を行う Go（0.100 ms）の約 29.5 倍、C / C++ / Rust（0.193〜0.194 ms）の約 57 倍高速です（データ構造表現の差異によるものであり、連続配列同士の比較は `array_sum` を参照）。
-- **相対性能 `0.960` 未満の 5 種目と要因**:
-  1. `cpp/utf16_compare`（相対性能 `0.49435`、Tsuzuri 0.0165 ms / JavaScript 0.0081 ms / C# 0.0181 ms / Rust 0.0479 ms / Go 0.0623 ms / C++ 0.0797 ms）: ネイティブ勢では最速ですが、JavaScript（V8）は文字列連結 `text + "a"` を遅延ロープ構造（`ConsString`）および 1-byte Latin-1 表現で保持し実体コピーを省略するためメモリモデルが異なります。
-  2. `control/for_mix`（相対性能 `0.62498`、Tsuzuri 1.997 ms vs C/C++/Rust 1.248〜1.249 ms）および `control/integer128_mix`（相対性能 `0.89393`、Tsuzuri 0.570 ms vs C/C++/Rust 0.510〜0.511 ms）: 現行版では C / C++ / Rust より遅いコード列となっています。
-  3. `computations/array_for`（0.00199 ms vs Go 0.00152 ms）・`computations/array_bind`（0.00195 ms vs Go 0.00152 ms）: 820 要素の極小配列ワークロードで、C++（0.00198〜0.00199 ms）・Rust（0.00198〜0.00199 ms）とは同速である一方、GC ヒープ上に確保する Go がわずかに高速です。
+  - **単一ループ融合と配列走査**: `control/array_sum`（0.103 ms）・`control/array_index_sum`（0.103 ms）および `cpp/array_sum`（0.205 ms）は C / C++ / Rust の約 1.35 倍高速で、全 7 言語最速です。
+  - **UTF-16 / UTF-8 SIMD と SSO / SWAR（PR05・PR30・PM16・PR44）**: `cpp/utf16_scan`（0.0048 ms）・`cpp/utf16_compare`（0.0025 ms、JavaScript V8 0.0068 ms も上回る）・`cpp/utf16_validate`（0.0240 ms）・`cpp/utf8_roundtrip`（0.0503 ms）・`cpp/format_parse`（0.1054 ms、C++ 0.2058 ms・Go 0.2072 ms・Rust 0.6713 ms を上回る）のすべてで全 7 言語最速です。
+  - **コンピュテーション式と 128-bit 整数**: `computations/array_for`・`array_bind`（0.00041 ms、全 7 言語最速）、`computations/std_option_owned`（0.00119 ms、ヒープ確保 0 回）、`control/integer128_mix`（0.399 ms、相対性能 `1.000`）のいずれも C++ / Rust と同等以上の速度を達成しています。
+  - **チャンク連続連結リスト（PM04）**: `control/list_sum`（0.0027 ms）は要素単位ノード確保を行う Go（0.0699 ms）の約 25.5 倍、C / C++ / Rust（0.1137〜0.1145 ms）の約 41.5 倍高速です（データ構造表現の差異によるものであり、連続配列同士の比較は `array_sum` を参照）。
+- **相対性能 `0.960` 未満の 1 種目と要因**:
+  1. `control/for_mix`（相対性能 `0.71410`、Tsuzuri 1.382 ms vs C / C++ / Rust 0.987 ms）: 現行版では C / C++ / Rust より遅いコード列となっています。
 
 ## C/C++・Rust・Go・C#・JavaScript の横断比較
 
@@ -131,11 +130,11 @@ node benchmarks/report.mjs target/perf/managed-1/result.json
 
 `run-managed.mjs` は `control`（16 種目）・`cpp`（12 種目）・`computations`（10 種目）の計 38 種目を同一入力シードと 25 件ずつの境界条件テスト付きで実行し、全言語のチェックサム完全一致を検証します。ネイティブ言語群（Tsuzuri・C・C++・Rust）は同一プロセス内で実行順序をローテーションして計測し、Go（`go build` 事前コンパイルバイナリ、明示的 `float64(...)` / `float32(...)` 変換で暗黙 FMA 融合を抑止）・C#（`DOTNET_TieredCompilation=0` Release ビルド）・JavaScript（V8 `--expose-gc`、整数等価性のため `BigInt` 使用）はウォームアップ済み別プロセスで単調時計（monotonic wall time）を計測します。サマリー表は [summary.json](benchmarks-data/summary.json) から `node scripts/gen-docs.mjs` によって決定論的にレンダリングされます。
 
-### 測定環境（基準ラン `21fc5ed07a61`、`2026-12-29`）
+### 測定環境（基準ラン `694ee285d13f`、`2027-01-01`）
 
-- **ハードウェア / OS**: Apple M1 Max（10 論理コア、`arm64`）、64 GiB RAM、macOS 27.3（Darwin 27.3.0）
-- **ツールチェーン**: `tsuzuri 2026.12.22+stable.1`（`origin/main` コミット `21fc5ed07a61`、SHA-256: `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`、ソース識別 `src` `4cd767d2` / `crates` `a66804e1` / `std` `a5a03e26` / `guide` `7ac1a854` / `Cargo.toml` `d53b61be` / `Cargo.lock` `29b70802`）、Apple Clang 21.0.0（`clang-2100.5.3.3`）、`rustc 1.100.1`、Go `go1.27.5`、.NET SDK `11.0.101`（ランタイム `.NET 11.0.1`、`DOTNET_ROLL_FORWARD=Major`）、Node.js `v26.15.1`、Zig `0.16.0`、Python `3.14.11`、MoltenVK `1.4.2`（`vulkan-loader 1.4.370.0`）
-- **負荷条件**: 開発マシン上で計測スイートを直列実行（ロードアベレージ 3.7〜8.2、初期ウォームアップ直前のみ 26.05）。すべての PX01 JSONL レコードは未コミット変更なし（`dirty: false`）で採取しています。生データ保存先: `target/perf/v2026-12-29-{core,apps,compiler,packages,managed-1..3,algorithm}`。
+- **ハードウェア / OS**: Apple M3（8 論理コア、`arm64`）、24 GiB RAM、macOS 27.2.1（Darwin 27.2.0）
+- **ツールチェーン**: `tsuzuri 2027.1.1+stable.2`（コミット `694ee285d13f`、SHA-256: `328b65de8011f7e3e1d3800288df0b33cd34a3c3effb9a6681c76d09edc6ec11`、ソース識別 `src` `5c4f9e5e` / `crates` `d7d7e7fe` / `std` `0d95540f` / `guide` `6469eb49` / `Cargo.toml` `73b76873` / `Cargo.lock` `eb7f8672`。`build` スイートは `benchmarks/run-build.mjs` のサーバ/KG 分離修正コミット `fbacfb295` 上、`ai-cost` はタスク期待値同期コミット `94b468e27` 上で同一コンパイラバイナリを使用）、Apple Clang 21.0.0（`clang-2100.5.3.3`）、`rustc 1.100.1`、Go `go1.27.5`、.NET SDK `11.0.101`（ランタイム `.NET 11.0.1`、`DOTNET_ROLL_FORWARD=Major`）、Node.js `v26.15.1`、Zig `0.16.0`、Python `3.14.11`、MoltenVK `1.4.2`（`vulkan-loader 1.4.370.0`）
+- **負荷条件**: 開発マシン上で計測スイートを直列実行（ロードアベレージ `2.25〜5.67`）。すべての PX01 JSONL レコードは未コミット変更なし（`dirty: false`）で採取しています。生データ保存先: `target/perf/v2027-01-01-{managed-1..3,core,apps,algorithm,algorithm-t2,algorithm-t3,compiler,packages,build,build-200,build-1000,lsp,statics,decimal,fixed,rational,dyn,blas,fft,ai-cost}`。
 
 <a id="境界検査の残り方f12"></a>
 <a id="展開ヒントの対象f16"></a>
@@ -150,12 +149,12 @@ node benchmarks/run-control.mjs target/release/tsuzuri --metrics target/perf/con
 
 `benchmarks/control`（16 種目）は、`while`・`for ... downto`・自己末尾再帰（`match` / `if` / 型クラス経由）・16 分岐 `match` ディスパッチ・配列走査 / 添字アクセス / 複製・連結リスト走査・クロージャ捕捉 / 反復生成・ジェネリックレコード更新・128-bit 整数・`f32` / `f64` 演算を C11・C++20・Rust と同一プロセス内で比較します。
 
-- **ループ化と分岐テーブル**: 借用パラメータを持たない自己末尾再帰および不変の共有参照仮引数 `ref T` を無変更転送する自己末尾再帰（PR35）はフロントエンド後のコード生成で直接 SSA ループへ変換され、`while_mix`・`for_mix`・`tail_mix`・`tail_if_mix`・`tail_builtin_mix` のすべてが 1.316〜1.340 ms と C / C++ と同一命令列に収束します（Rust の `for_mix` が 2.119 ms と遅いのは `(1..=count as i32).rev()` の `RangeInclusive` 終端フラグ判定がループ内に残るためです）。`match_dispatch`（0.263 ms）は Rust（0.264 ms）と同等で、C / C++（0.427 ms）より約 1.62 倍高速です。
-- **境界検査除去と範囲事実（F12・PR02・PR09・PR10・PR14・PR24）**: コレクション長の非負不変条件（`llvm.assume`）、`for i in 0 ..= values.length - 1` の誘導変数証明、`assert` / `@requires` ガード、定数・動的ビットマスク、`else` 分岐の補集合証明、`const` 配列の直接静的添字化により、`array_index_sum`（0.175 ms）はイテレータ走査 `array_sum`（0.176 ms）および C の無検査ポインタ走査（0.176 ms）と完全に同速です。一方、汎用的な整数範囲証明による算術 `nsw` / `nuw` フラグ付与（PR02）は、PB44 から既定（`TSUZURI_RANGE_FLAGS=proven`）で有効です。またループ展開ヒント（F16）は LLVM が自力で展開できない小規模定数反復ループに限定して付与し、ベクトル化阻害を回避しています。
+- **ループ化と分岐テーブル**: 借用パラメータを持たない自己末尾再帰および不変の共有参照仮引数 `ref T` を無変更転送する自己末尾再帰（PR35）はフロントエンド後のコード生成で直接 SSA ループへ変換され、`while_mix`・`tail_mix`・`tail_if_mix`・`tail_builtin_mix` のすべてが 0.987 ms と C / C++ / Rust と同一命令列に収束します（`for_mix` は 1.382 ms）。`match_dispatch`（0.212 ms）は C / C++（0.212 ms）・Rust（0.215 ms）と同等で、Go（1.046 ms）の約 4.94 倍高速です。
+- **境界検査除去と範囲事実（F12・PR02・PR09・PR10・PR14・PR24）**: コレクション長の非負不変条件（`llvm.assume`）、`for i in 0 ..= values.length - 1` の誘導変数証明、`assert` / `@requires` ガード、定数・動的ビットマスク、`else` 分岐の補集合証明、`const` 配列の直接静的添字化により、`array_index_sum`（0.103 ms）はイテレータ走査 `array_sum`（0.103 ms）と完全に同速で、C / C++ / Rust（0.139〜0.141 ms）を上回ります。一方、汎用的な整数範囲証明による算術 `nsw` / `nuw` フラグ付与（PR02）は、PB44 から既定（`TSUZURI_RANGE_FLAGS=proven`）で有効です。またループ展開ヒント（F16）は LLVM が自力で展開できない小規模定数反復ループに限定して付与し、ベクトル化阻害を回避しています。
 - **チャンク連続連結リスト（PM04、`benchmarks/run-list-memory.mjs`）**: `[|T|]` リストは要素ごとの個別ノード確保ではなく倍増チャンク配列（最大チャンク長に上限あり）で表現されます。1,000,000 要素の `i64` リストにおける実測値は、`bulk_new` がアロケーション **1 回（8,000,024 B）・処理時間 0.467 ms・ピーク RSS 9.31 MiB**、先頭 `cons_build` がアロケーション **261 回・処理時間 0.993 ms・ピーク RSS 9.44 MiB** であり、100 万回の個別 `malloc` を行う従来の単方向リスト表現と比較して約 18〜40 倍高速かつメモリフットプリントを半減させています。なお、関数内で逃避しない極小定数要素リストの生成・即時破棄ではチャンク管理分岐により数 ns〜数 µs の固定オーバーヘッドが生じるトレードオフがあります。
 - **明示的 SIMD と自動ベクトル化・CPU ディスパッチ（`run-simd.mjs`・`run-dispatch.mjs`）**:
-  - `simd/sum`（1,048,577 要素）では、自動ベクトル化された `scalar_sum` が **0.114 ms**（C 参照 0.109 ms）であるのに対し、単一 `i64x2` アキュムレータで 2 要素ずつ加算する手書き `vector_sum` は **0.343 ms** となります。LLVM の自動ベクトル化が 4 本の独立アキュムレータ（8 要素/反復）へアンロールしてレイテンシを隠蔽するのに対し、単一アキュムレータの手書きループは加算のデータ依存連鎖と `Simd.load` の境界検査が残るためであり、明示的 SIMD 記述では複数アキュムレータ分割が不可欠であることを示しています。
-  - `dispatch/sum` では `dispatch` 版（0.123 ms）・`scalar` 版（0.121 ms）・C 版（0.124 ms）が一致します（Apple Silicon ではベースライン NEON 経路を選択）。
+  - `simd/sum`（1,048,577 要素）では、自動ベクトル化された `scalar_sum` が **0.077 ms**（C 参照 0.077 ms）であるのに対し、単一 `i64x2` アキュムレータで 2 要素ずつ加算する手書き `vector_sum` は **0.278 ms** となります。LLVM の自動ベクトル化が 4 本の独立アキュムレータ（8 要素/反復）へアンロールしてレイテンシを隠蔽するのに対し、単一アキュムレータの手書きループは加算のデータ依存連鎖と `Simd.load` の境界検査が残るためであり、明示的 SIMD 記述では複数アキュムレータ分割が不可欠であることを示しています。
+  - `dispatch/sum` では `dispatch` 版（0.077 ms）・`scalar` 版（0.077 ms）・C 版（0.077 ms）が一致します（Apple Silicon ではベースライン NEON 経路を選択）。
 
 ## C++20 とのネイティブ比較
 
@@ -167,8 +166,8 @@ node benchmarks/run.mjs target/release/tsuzuri --metrics target/perf/mix-run
 
 `benchmarks/cpp`（12 種目）および単体 `benchmarks/run.mjs`（`Mix.tz`）は、64-bit 整数ミキサー、Mandelbrot 集合（`f64`）、64 MB 配列生成・総和、UTF-16 走査 / 比較 / 妥当性検証、UTF-8 往復変換、十進フォーマット / パース、数学関数 intrinsic、および `Routine.scope` 並列実行を検証します。
 
-- **単体ネイティブ / WebAssembly 基準（`run.mjs`、5,000,000 反復）**: ネイティブ `-O3` で Tsuzuri **8.143 ms**（CPU）/ **8.178 ms**（wall）に対し C **8.122 ms**（CPU）/ **8.146 ms**（wall）、WebAssembly（`wasm32 -O3`、モジュールサイズ **318 bytes**、インポート 0）で **8.169 ms** と、ネイティブ C および WASM 間で完全に同等のループ性能を達成しています。
-- **直接数値変換と浮動小数点**: 整数↔浮動小数点変換および飽和キャスト intrinsic の直接 lowering により、`mandelbrot`（13.860 ms vs C++ 13.891 ms / Rust 14.042 ms）および `math_intrinsics`（0.518 ms vs C++ 0.520 ms）は C++ / Rust と同速です。
+- **単体ネイティブ / WebAssembly 基準（`run.mjs`、5,000,000 反復）**: ネイティブ `-O3` で Tsuzuri **6.877 ms**（CPU / wall）に対し C **6.660 ms**（CPU）/ **6.664 ms**（wall）、WebAssembly（`wasm32 -O3`、モジュールサイズ **318 bytes**、インポート 0）で **6.169 ms** と、ネイティブ C および WASM 間で同等のループ性能を達成しています。
+- **直接数値変換と浮動小数点**: 整数↔浮動小数点変換および飽和キャスト intrinsic の直接 lowering により、`mandelbrot`（9.619 ms vs C++ 9.713 ms / Rust 9.711 ms）および `math_intrinsics`（0.395 ms vs C++ 0.395 ms）は C++ / Rust と同等以上の速度です。
 - **再検討で判明した `tzroutine` プリエンプションと再帰ループの相互作用（PR35・PR36）**: `benchmarks/cpp/Kernels.tz` は `task_parallel` 内で `Routine.scope` を使用するため、従来はモジュール全体に協調的プリエンプション検査（TZ10）およびスコープ境界が一律適用されていました。初期再計測時点では `Kernels.tz` の `array_sum` が借用引数付き再帰関数 `def rec sum :: ref [i64] -> ...` として記述されており、再帰 `call` 直前に `_tsuzuri_tz_preempt_pending` のポーリング分岐が挿入される結果、LLVM の SIMD ベクトル化が阻害されて **0.567 ms**（C++ / Rust 0.357 ms 比 1.59 倍低速）となっていました。現行コードでは C++ / Rust / C# / JS と同じ反復 `for value in values` ループへ統一して **0.354 ms（全言語最速）** としたほか、不変共有参照仮引数を無変更転送する自己末尾再帰を直接 SSA ループ化する改善（[PR35](../_perfs/_completed/PR35-self-tail-recursion-unchanged-shared-borrow.md)）により再帰版のままでも **0.364 ms**（CPU 時間、8,000,000 要素では **3.886 ms**）へ回復しています。さらに [PR36](../_perfs/_completed/PR36-callgraph-scoped-tzroutine-boundaries-and-preemption.md) の保守的コールグラフ到達可能性解析により、`benchmarks/cpp/Kernels.tz` の 11 個の `export def` のうち `@tsuzuri_tz_scope_enter` / `@tsuzuri_tz_boundary_leave` を発行するラッパーは `tz_task_parallel` の **1 個のみ**（残り 10 個の単一スレッド C ABI エクスポートは直接呼出し）となり、不要な `@tz.preempt.poll()` 発行も **0 件**へ削減されました。
 
 <a id="抽象化コストの除去pr032026-10-16"></a>
@@ -182,7 +181,7 @@ node benchmarks/run-computations.mjs target/release/tsuzuri --metrics target/per
 
 `benchmarks/computations`（10 種目）は、カスタムビルダー（`Identity`・`Checked`・`Delayed`・`Fold`）および標準モナド（`Maybe`・`Result`）を用いたコンピュテーション式（`tz_ce_*`）と、手書きの直接制御フロー（`tz_direct_*`）・C++20・Rust を比較し、さらに最適化後 IR 上の生存ヒープ確保回数（`tracked_alloc`）と WebAssembly 出力を検証します。
 
-- **特殊化と戻り値スロット最適化（PR03）**: ローカル継続のインライン特殊化および予算順の連鎖完結により、`bind`（0.331 ms vs C++ 0.331 ms）、`checked`（0.533 ms vs C++ 0.528 ms）、`delayed`（0.134 ms vs C++ 0.132 ms）、`std_option`（0.458 ms vs C++ 0.458 ms / Rust 0.461 ms）、`std_result`（0.535 ms vs C++ 0.524 ms）のすべてにおいて、コンピュテーション式と手書き直接コードの差はゼロ（誤差範囲内）であり、余分なクロージャ確保も **0 回** です。
+- **特殊化と戻り値スロット最適化（PR03）**: ローカル継続のインライン特殊化および予算順の連鎖完結により、`bind`（0.247 ms vs C++ 0.247 ms）、`checked`（0.395 ms vs C++ 0.395 ms）、`delayed`（0.099 ms vs C++ 0.099 ms）、`std_option`（0.345 ms vs C++ 0.345 ms / Rust 0.345 ms）、`std_result`（0.395 ms vs C++ 0.395 ms）のすべてにおいて、コンピュテーション式と手書き直接コードの差はゼロ（誤差範囲内）であり、余分なクロージャ確保も **0 回** です。
 - **コンパクト文字列とインライン SSO（PM03・PM15・PM16・PB44）**: PB44 で旧来の UTF-16 単独モードおよび `TSUZURI_STRINGS` 切替は廃止され、すべてのビルドで Latin-1 / UTF-16 適応のコンパクト文字列（64-bit ターゲットでは短文字列のインライン SSO を併用）が常時有効です。ASCII 主体の文字列ワークロードで確保バイト数およびピーク RSS を約 28〜50% 削減し、単一パス UTF-8 デコード（PR30）との組み合わせで `Os.decode` / `Cbor.decode` を高速化します。
 
 <a id="実測2026-10-23"></a>
@@ -193,23 +192,23 @@ npx --yes --package=node@24 TSUZURI_ZIG=target/toolchain/zig/zig \
   node benchmarks/run-apps.mjs target/release/tsuzuri --metrics target/perf/apps-run
 ```
 
-`benchmarks/apps`（11 種目）は、文字列トークナイズ、十進フォーマット結合・再パース、CSV 16 カテゴリ集計、順序付き `Map` / `Set` 頻度集計、レコード安定ソート、数式 AST 構築・簡約・評価、完全二分木構築・走査、クロージャ配列パイプライン、3 段融合フィルタパイプライン、CSR グラフ構築 + BFS、および Spectral Norm（厳密順序 `f64` 行列反復）を Tsuzuri・C11・C++20・Rust 1.100.1・Go 1.27.5・Zig 0.16.0（`ReleaseSafe`）の全 6 言語で同一実行にて比較します（`2026-12-29`、`target/perf/v2026-12-29-apps`、15 サンプル中央値、単位 ms）。
+`benchmarks/apps`（11 種目）は、文字列トークナイズ、十進フォーマット結合・再パース、CSV 16 カテゴリ集計、順序付き `Map` / `Set` 頻度集計、レコード安定ソート、数式 AST 構築・簡約・評価、完全二分木構築・走査、クロージャ配列パイプライン、3 段融合フィルタパイプライン、CSR グラフ構築 + BFS、および Spectral Norm（厳密順序 `f64` 行列反復）を Tsuzuri・C11・C++20・Rust 1.100.1・Go 1.27.5・Zig 0.16.0（`ReleaseSafe`）の全 6 言語で同一実行にて比較します（`2027-01-01`、`target/perf/v2027-01-01-apps`、15 サンプル中央値、単位 ms）。
 
 | ワークロード（サイズ） | Tsuzuri | C | C++ | Rust | Go 1.27 | Zig 0.16 | ピーク RSS（Tsuzuri / Go） | 分析・構造条件 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `tokenize`（200,000） | **3.181** | 12.181 | 4.363 | 11.837 | 8.728 | 15.628 | **4.56** / 13.44 MiB | コンパクト文字列 + 16B SSO + `PM30`/`PM31`（3 allocs）で全言語最速・最小 RSS |
-| `format_join`（100,000） | **1.966** | 17.143 | 6.367 | 9.702 | 8.911 | 24.075 | **3.25** / 12.98 MiB | 1 alloc / 2.10 MB（`PM30`/`PM31`/`PR98`）で全言語最速・最小 RSS |
-| `csv_aggregate`（100,000） | **2.210** | 30.451 | 9.623 | 19.364 | 15.179 | 32.803 | **2.14** / 13.33 MiB | 4 allocs / 1.72 MB（`PM30`/`PM31`/`PM34`/`PR98`）で全言語最速・最小 RSS |
-| `map_count`（200,000） | **2.898** | 4.877 | 4.734 | 3.474 | 10.879 | 7.630 | 1.42 / 3.91 MiB | 単層表現（$\le 1,024$ 要素、16 allocs、`PR54`）で全言語最速 |
-| `record_sort`（200,000） | **3.441** | 4.705 | 4.757 | 6.157 | 5.735 | 9.127 | **7.45** / 13.69 MiB | 2 allocs（`PM33`・`PR37`）で全言語最速・最小 RSS |
-| `tree_transform`（256） | 11.731 | 20.791 | 26.657 | 20.782 | **10.501** | 20.895 | 1.47 / 10.06 MiB | FBIP セル再利用（PM21）で C / C++ / Rust / Zig より高速、Go 比 RSS 1/6.8 |
-| `binary_trees`（2,000） | 22.834 | 40.654 | 56.900 | 44.111 | **19.666** | 40.982 | **1.41** / 10.33 MiB | C / Rust / Zig / C++ 比 1.78〜2.49 倍高速、Go 比 RSS 1/7.3 |
-| `closure_pipeline`（1,000,000） | **2.149** | 3.464 | 4.111 | 3.457 | 2.826 | 9.137 | **8.95** / 19.81 MiB | エフェクト証明 `map->fold` 融合（PR43）で全言語最速・最小 RSS |
-| `filter_pipeline`（1,000,000） | **0.352** | 2.253 | 2.605 | 2.236 | 2.905 | 8.353 | **1.36** / 23.86 MiB | 3 段融合（`PR52`・`PR71`、0 allocs）。参照実装は正格な段ごと中間配列を実体化 |
-| `graph_bfs`（100,000） | 4.571 | 4.473 | 4.582 | 4.567 | **4.314** | 8.854 | **12.05** / 17.83 MiB | C / C++ / Rust と同等、`PM34` 早期解放で最小 RSS |
-| `spectral_norm`（500） | 9.094 | **8.727** | 8.744 | 8.816 | 9.124 | 9.629 | **1.41** / 3.95 MiB | 厳密 IEEE 754 昇順加算で同等、RSS は Go の約 1/2.8 |
+| `tokenize`（200,000） | **1.500** | 7.918 | 3.051 | 7.506 | 7.292 | 10.574 | **4.86** / 13.61 MiB | コンパクト文字列 + 16B SSO + `PM30`/`PM31`（3 allocs）で全言語最速・最小 RSS |
+| `format_join`（100,000） | **1.289** | 12.402 | 4.640 | 5.935 | 6.816 | 15.352 | **3.59** / 12.92 MiB | 1 alloc / 2.10 MB（`PM30`/`PM31`/`PR98`）で全言語最速・最小 RSS |
+| `csv_aggregate`（100,000） | **1.672** | 20.085 | 7.065 | 12.128 | 12.478 | 21.769 | **2.44** / 13.34 MiB | 4 allocs / 1.72 MB（`PM30`/`PM31`/`PM34`/`PR98`）で全言語最速・最小 RSS |
+| `map_count`（200,000） | **2.583** | 3.780 | 3.903 | 2.960 | 9.869 | 6.504 | 1.69 / 4.13 MiB | 単層表現（$\le 1,024$ 要素、16 allocs、`PR54`）で全言語最速 |
+| `record_sort`（200,000） | **2.616** | 3.261 | 3.314 | 4.492 | 5.104 | 6.888 | **7.80** / 13.89 MiB | 2 allocs（`PM33`・`PR37`）で全言語最速・最小 RSS |
+| `tree_transform`（256） | **7.025** | 11.166 | 17.542 | 12.687 | 7.354 | 11.527 | **1.77** / 10.25 MiB | FBIP セル再利用（PM21）＋`PW36`〜`PW40` 最適化で Go を含め全 6 言語最速・最小 RSS（Go 比 RSS 1/5.8） |
+| `binary_trees`（2,000） | **12.151** | 21.959 | 37.397 | 26.715 | 14.733 | 22.508 | 1.73 / 10.47 MiB | Go を含め全 6 言語最速（C / Zig / Rust / C++ 比 1.81〜3.08 倍高速、Go 比 RSS 1/6.1） |
+| `closure_pipeline`（1,000,000） | **1.102** | 2.011 | 2.830 | 2.022 | 2.638 | 6.841 | **1.64** / 20.25 MiB | エフェクト証明 `map->fold` 融合（PR43・`PW37`）で全言語最速・最小 RSS（4 allocs / 64 B） |
+| `filter_pipeline`（1,000,000） | **0.254** | 0.818 | 0.935 | 0.736 | 2.060 | 5.582 | **1.64** / 30.30 MiB | 3 段融合（`PR52`・`PR71`、0 allocs）。参照実装は正格な段ごと中間配列を実体化 |
+| `graph_bfs`（100,000） | 3.128 | **2.973** | 2.999 | 3.027 | 3.440 | 6.693 | **13.13** / 18.03 MiB | C / C++ / Rust と同等、`PM34` 早期解放で最小 RSS |
+| `spectral_norm`（500） | 7.349 | 6.120 | 6.123 | **6.036** | 6.521 | 8.669 | 1.69 / 4.22 MiB | 厳密 IEEE 754 昇順加算、RSS は Go の約 1/2.5 |
 
-全 6 言語同一実行における 11 種目幾何平均は **Tsuzuri 3.559 ms / 2.94 MiB**（C++ 7.449 ms / 5.46 MiB・Go 7.604 ms / 11.42 MiB・Rust 8.339 ms / 6.47 MiB・C 9.148 ms / 5.59 MiB・Zig 14.215 ms / 6.42 MiB）、`filter_pipeline` を除く 10 種目幾何平均は **Tsuzuri 4.486 ms / 3.18 MiB**（C++ 8.274 ms / 4.78 MiB・Go 8.372 ms / 10.61 MiB・Rust 9.513 ms / 5.82 MiB・C 10.525 ms / 4.96 MiB・Zig 14.991 ms / 5.76 MiB）です。詳細は [../benchmarks/results.md §4](../benchmarks/results.md#4-実アプリケーションベンチマークapps-11-ワークロード--6-言語) を参照してください。
+全 6 言語同一実行における 11 種目幾何平均は **Tsuzuri 2.349 ms / 2.85 MiB**（C++ 4.927 ms / 5.94 MiB・Rust 5.140 ms / 6.98 MiB・C 5.625 ms / 6.07 MiB・Go 6.071 ms / 11.89 MiB・Zig 9.915 ms / 6.94 MiB）、`filter_pipeline` を除く 10 種目幾何平均は **Tsuzuri 2.934 ms / 3.02 MiB**（C++ 5.814 ms / 5.24 MiB・Rust 6.243 ms / 6.32 MiB・Go 6.763 ms / 10.83 MiB・C 6.821 ms / 5.42 MiB・Zig 10.501 ms / 6.27 MiB）です。詳細は [../benchmarks/results.md §4](../benchmarks/results.md#4-実アプリケーションベンチマークapps-11-ワークロード--6-言語) を参照してください。
 
 <a id="pr08-言語間-lto-と-bitcode-出力"></a>
 <a id="pr07-プロファイル誘導最適化pgo"></a>
@@ -227,12 +226,13 @@ node benchmarks/run-lto.mjs target/release/tsuzuri --metrics target/perf/lto-run
 
 1. **値レイアウトの最小化（PM01・PM02、`benchmarks/layout/sizes.mjs`）**: `darwin-arm64`・`x86_64-unknown-linux-gnu`・`wasm32` の全ターゲットで決定論的な最小レイアウトを生成します。列挙型共用体 `Color` は **1 byte**（align 1）、小規模共用体 `Small` および `Maybe<bool>` は **2 bytes**、`Maybe<i64>`・`Point`・`Tagged`・関数値クロージャは **16 bytes**（`wasm32` の `Maybe<ref Point>` は **8 bytes**）、`Result<i64, string>`・`Shape`・`Mixed` は **24 bytes** です。
 2. **保証付き末尾呼び出し・`fastcc`・スタックフレーム縮小（PM09・PR17・M16）**: スカラー値を返す末尾呼び出しは相互再帰を含めて `musttail` により定数スタック空間（深さ 10,000,000 でも `-O0` / `-O3` でスタック消費が増大しない）で実行されます。また内部関数の `fastcc` 呼び出し規約化と小規模集成体の SSA レジスタ受け渡し（PR17）により、スライスやタプルを受け渡す非インライン関数の `alloca` 数が約 57% 削減され、スタックリテラルの `llvm.lifetime.start/end` 付与と合わせて関数フレームサイズを最小化しています。なお、生成 IR のスタック配列書き込みは境界検査で保護されており、LLVM の `ssp` 属性を付与しても対象関数は 1 プログラムあたり 1〜4 個で実行時間差は誤差範囲内である一方、`--freestanding` オブジェクトに `__stack_chk_guard` 依存が生じるため、生成コードには `ssp` を付与せず C ランタイム側のみ既定のスタック保護を維持しています（M16）。
-3. **読み取り専用静的データ（D11、`benchmarks/run-statics.mjs`、4 MiB 走査）**: 静的データテーブルの直接参照は `bound` **11.123 ms**・`in_place` **11.230 ms** であり、C の `static const` 配列（**11.140 ms**）と完全に一致し、実行時ヒープ複製経路（56.782 ms）と比較して **5.10 倍高速**です。
+3. **読み取り専用静的データ（D11、`benchmarks/run-statics.mjs`、4 MiB 走査）**: 静的データテーブルの直接参照は `bound` **9.41 ms**・`in_place` **9.41 ms** であり、C の `static const` 配列（**9.41 ms**）と完全に一致し、実行時ヒープ複製経路（46.71 ms）と比較して **4.97 倍高速**です。
 4. **バイナリ・WebAssembly 成果物サイズとスラブ省メモリ化（PM08・PM17・PM20・PM22・PM24・PM25・PB46・GA16、`benchmarks/size.mjs`）**:
+   - 最新基準スナップショット（`2027-01-01`、`tsuzuri 2027.1.1+stable.2`、`694ee285d13f`、Apple `ld` 開発構成、`target/perf/v2027-01-01-core/{size,process}.jsonl`）における `examples/hello` のサイズは、Native `-O3` **33,912 bytes**（`__text` **484 bytes**、`--strip -Oz` **33,880 bytes**、`-O0` **34,488 bytes**）、`wasm32 -O3` / `-Oz` **194 bytes**（`CODE` **82 bytes**）、実行時ピーク RSS（`-O3`）**1.56 MiB**（1,638,400 bytes）です（Rust **471,736 bytes** の約 1/13.9、Go **2,429,698 bytes** の約 1/72）。以下は Wave 2 / Wave 3 時点の履歴内訳です。
    - `examples/hello` ネイティブ実行ファイル（Apple の `ld` でリンクする開発構成、Wave 2 `PW02-after`、`tsuzuri 2026.12.14+stable.1`、SHA-256 `83993005...`、2026-12-15 再計測、`dirty: false`、生データ `target/perf/PW02-after`）: `-O3` **33,768 bytes**（`__text` **404 bytes**［Wave 1 `9,552 bytes` から PM24 により −95.8%］、`__const/__cstring` **0 bytes**、`writable_data_bytes` **0 bytes**、`--strip` **33,736 bytes**）、`-O0` **34,328 bytes**（`__text` **2,096 bytes**、Wave 1 `53,848 bytes` から −19,520 bytes）、`-Os` **33,800 bytes**（`__text` 380 bytes）、`-Oz` **33,800 bytes**、`--strip -Oz` **33,736 bytes**（`__text` **380 bytes**）、`--emit object -O3` **3,328 bytes** / `-Oz` **3,128 bytes**。PM17・PM22・PM24 により、同じ数値を出力する C 実行ファイル（33,432 bytes、macOS 最小 Mach-O 16 KiB × 2 + 署名）とほぼ同一サイズ（Rust **434,168 bytes** の **約 1/12.9**、Go **2,429,698 bytes** の **約 1/72**）に到達しています。また macOS 同梱ツールチェーン（VSIX）構成でも [GA16](../_features/_completed/GA16-macos-bundled-toolchain-executables-keep-extra-data-page.md)（同梱 LLD `-fixup_chains`）により `examples/hello -O3` が **34,704 bytes**（Wave 1 実測、`__DATA filesize=0`）となっています（構成差は「[ベンチマークの構成と VSIX の構成の違い](#ベンチマークの構成と-vsix-の構成の違い)」を参照）。実行時ピーク RSS（`-O3`）は **1.64 MiB**（1,720,320 bytes、Wave 1 `1,835,008 bytes` から −114,688 bytes）です。
    - 中規模ネイティブ実行ファイル（同上 Apple `ld` 開発構成・`target/perf/PW02-after`、全プロジェクトで `writable_data_bytes = 0`、[PM25](../_perfs/_completed/PM25-static-format-spec-entry-points-and-exact-fixed-formatter.md) による静的書式エントリポイント分割＋厳密 `u128` 固定小数フォーマッタ適用後）: `examples/io` `-O3` **53,160 bytes**（`__text` 27,588 bytes、`--strip` **51,400 bytes**）、`deflate` `-O3` **124,360 bytes**（`--strip` **118,328 bytes**［7→6 ページ、Wave 1 比 −16,528 B］、`__text` **71,316 bytes**、`rodata` 13,357 bytes、`--strip -Oz` **85,336 bytes**）、`regex` `-O3` **142,344 bytes**（`--strip` **135,336 bytes**［9→7 ページ、Wave 1 比 −33,040 B］、`__text` **103,380 bytes**、`rodata` 2,349 bytes、`--strip -Oz` **102,360 bytes**）、`dijkstra` `-O3` **108,088 bytes**（`--strip` **101,784 bytes**［6→5 ページ・99.4 KiB、Wave 1 比 −16,528 B］、`__text` **67,348 bytes**、`rodata` 1,365 bytes、`--strip -Oz` **85,288 bytes**）。単体固定小数 `{x:.6f}` プログラムは `PM25` 計測で native `--strip -O3` **66,984 → 33,896 bytes**（3→1 ページ）、`wasm32 -O3` **43,942 → 7,069 bytes**（−83.9%）へ縮小しました（※ Linux ELF・Windows PE・VSIX 同梱構成の `PM25` サイズは未計測のため削減幅を主張しません）。
    - `examples/hello` WebAssembly（`wasm32`、同上開発構成・Wave 3 `target/perf/PW03-after`、[PM24](../_perfs/_completed/PM24-literal-and-integer-io-puts-direct-utf8-write.md) + [PM26](../_perfs/_completed/PM26-wasm-write-only-module-allocator-exports.md) 適用後）: `-O0` **2,102 bytes**（`CODE` 1,727 bytes、Wave 2 `7,986 bytes` から −73.7%）、**`-O3` 194 bytes**（`CODE` **82 bytes**、`DATA` **0 bytes**、Wave 2 `4,547 bytes` から −95.7%・Wave 1 `8,146 bytes` から −97.6%）、**`-Oz` 194 bytes**（`CODE` **82 bytes**、Wave 2 `3,455 bytes` から −94.4%）。ランタイム不要の純粋エクスポートモジュール（`Mix.tz`）は `-O3` で **318 bytes** です。また PM20（16〜64 B 用 4 KiB ヘッダレススラブページ層＋遅延 2 段ページビットマップ）により、16 B オブジェクト 10 万個保持時の総線形メモリ（64 KiB スタック）は 50 ページ（3,276,800 bytes）から `wasm32` で **26 ページ（1,703,936 bytes、−48.0%）**、`wasm64` で **27 ページ（1,769,472 bytes、−46.0%）** へ半減しています。
-5. **言語間 ThinLTO と PGO（PR07・PR08・PB25、`benchmarks/run-lto.mjs`）**: `--emit bitcode` による C ホストとの ThinLTO リンクでは、Tsuzuri の小規模公開関数が C 側ループへインライン展開され、`lto/small_call` が `--emit object` 時の **997.8 ms** から **`--emit bitcode` 時 550.3 ms** へと短縮され、C 単体実装（**543.3 ms**）と完全に同速となります。また `--profile-generate` / `--profile-use`（PR07）およびリリース配布用コンパイラバイナリ自身の PGO ビルドスクリプト（`scripts/build-pgo.mjs`、PB25）をサポートしています。
+5. **言語間 ThinLTO と PGO（PR07・PR08・PB25、`benchmarks/run-lto.mjs`）**: `--emit bitcode` による C ホストとの ThinLTO リンクでは、Tsuzuri の小規模公開関数が C 側ループへインライン展開され、`lto/small_call` が `--emit object` 時の **749.0 ms** から **`--emit bitcode` 時 289.8 ms** へと短縮され、C 単体実装（**289.4 ms**）と完全に同速となります。また `--profile-generate` / `--profile-use`（PR07）およびリリース配布用コンパイラバイナリ自身の PGO ビルドスクリプト（`scripts/build-pgo.mjs`、PB25）をサポートしています。
 
 <a id="async-の中断と継続のコストb08"></a>
 <a id="vulkan-と-gpuautof09-phase-3"></a>
@@ -263,15 +263,15 @@ node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9
 | 非並行 `fib(34)`（非末尾再帰） | 40.42 ms | **24.82 ms** | **1.63× 高速**（-38.6%） | `@tz.preempt.poll` 1 → 0（IR 30 → 21 行） |
 | 非並行 `slice_sum`（262,144 要素 × 8 回、分割統治再帰） | 8.35 ms | **6.37 ms** | **1.31× 高速**（-23.8%） | `@tz.preempt.poll` 2 → 0（IR 57 → 39 行） |
 | `benchmarks/cpp/Kernels.tz` 生成 IR | `scope_enter` 11 関数 | **`scope_enter` 1 関数**（`tz_task_parallel` のみ） | -90.9% | `@tz.preempt.poll` 0 件 |
-- **`Parallel.*` 対 `Array.*` 実測（`run-tasks.mjs --data-parallel`、`tzroutine` スケジューラ上のウォーム p50 中央値、単位 ms）**:
+- **`Parallel.*` 対 `Array.*` 実測（`run-tasks.mjs --data-parallel`、`2027-01-01`、`tzroutine` スケジューラ上のウォーム中央値、単位 ms）**:
 
 | ワークロード（要素数 / 反復） | `Parallel.init` | `Array.init` | `Parallel.map` | `Array.map` | `Parallel.sum` | `Array.sum` |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `small`（64 / 8） | 0.0106 | **0.0003** | 0.0117 | **0.0003** | 0.0118 | **0.0003** |
-| `chunk-boundary`（8,193 / 16） | **0.0473** | 0.0620 | **0.0523** | 0.0628 | 0.0926 | **0.0620** |
-| `bulk`（262,144 / 32） | **1.0341** | 5.2173 | **1.1457** | 5.2236 | 5.2878 | **5.2037** |
+| `small`（64 / 8） | 0.0002 | 0.0002 | 0.0002 | 0.0002 | 0.0002 | 0.0002 |
+| `chunk-boundary`（8,193 / 16） | **0.0398** | 0.0531 | **0.0408** | 0.0530 | 0.0757 | **0.0533** |
+| `bulk`（262,144 / 32） | **0.9403** | 4.7329 | **0.9694** | 4.7053 | 4.7372 | **4.6776** |
 
-262,144 要素のバルク処理では `Parallel.init` が **5.05 倍高速**、`Parallel.map` が **4.56 倍高速**であり、8,193 要素のチャンク境界でも既に並列版が逐次版を上回ります（`sum` スイートは計測区間に入力配列の逐次生成時間を含むため合計が約 5.2 ms で揃います）。
+262,144 要素のバルク処理では `Parallel.init` が **5.03 倍高速**、`Parallel.map` が **4.85 倍高速**であり、8,193 要素のチャンク境界でも既に並列版が逐次版を上回ります（`sum` スイートは計測区間に入力配列の逐次生成時間を含むため合計が約 4.7 ms で揃います）。
 - **チャンク内 SSA アキュムレータ化と純粋コールバック小規模逐次カットオフ（PR42、2026-12-12、Windows x64・AMD Ryzen AI 7 PRO 350・Clang `-O3`・9 サンプル中央値、単位 ms）**: `ParallelReduce` の `Copy` アキュムレータを `alloca` スピルから SSA `phi` レジスタへ引き上げ（浮動小数点は fast-math 不使用で IEEE-754 左結合順序を維持）、副作用・同期・待機を含まないことが静的に証明されたネイティブ `Parallel.init` / `map` / `map_ref` / `reduce` コールバックに対して要素数 `<= 512` のインライン逐次カットオフを導入した実測値は以下のとおりです。
 
 | ワークロード（要素数 / 反復） | 指標 | `Parallel.init`（前 → 後） | `Array.init` | `Parallel.map`（前 → 後） | `Array.map` | `Parallel.sum`（前 → 後） | `Parallel.sum` 純粋加算（前 → 後） | `Array.sum` 純粋加算 |
@@ -282,21 +282,21 @@ node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9
 
 ### 高精度数値型・動的ディスパッチ・線形代数・FFT・GPU
 
-- **10進浮動小数点 `d64`（D17）・固定小数点 `fix64<S>`（D15）・有理数 `r64`（D16）・`f16`（D10）**:
-  - `d64` BID 専用ファストパス（$N = 10^6$）: 同一量子加算 **8.996 ms**（旧ソフトウェア経路 2,448.6 ms に対し **272 倍高速**）、台帳乗加算 **8.265 ms**、指数移動平均 **35.062 ms**（旧経路比 **204 倍高速**）。
-  - `fix64<4>` 固定小数点（$N = 10^6$）: SIMD 総和 **0.085 ms**（`f64` 0.977 ms の **11.5 倍高速**かつ十進誤差ゼロ）、配列総和 **0.431 ms**。
-  - `r64` 遅延約分有理数（$N = 10^6$、Wave 2 [PR50](../_perfs/_completed/PR50-rational-exact-overflow-fast-path.md)・`target/perf/PW02-after`）: 6 演算連鎖 **0.560 ms**（即時 Euclid 互除法 23.257 ms の **41.5 倍高速**、`f64` 0.939 ms よりも高速。`PW01-compiler` 対 `PW02-compiler` の同一セッション 3 ラウンド交互 A/B は `0.492 vs 0.516`・`0.517 vs 0.517`・`0.496 vs 0.498 ms` で全 3 試行 `差なし`、`_tz_chain_r64` の生成 ARM64 機械語 75 命令も完全一致）、混合累積 **7.794 ms**（Wave 1 `30.410 ms` から **3.90 倍高速化**、`r128-lazy` **14.793 ms**）。
+- **10進浮動小数点 `d64`（D17）・固定小数点 `fix64<S>`（D15）・有理数 `r64`（D16）・`f16`（D10）**（`2027-01-01`、`target/perf/v2027-01-01-{decimal,fixed,rational}`）:
+  - `d64` BID 専用ファストパス（$N = 10^6$）: 同一量子加算 **5.446 ms**（旧ソフトウェア経路 2,101.3 ms に対し **386 倍高速**）、台帳乗加算 **5.452 ms**、指数移動平均 **22.899 ms**（旧経路 5,633.3 ms 比 **246 倍高速**）。
+  - `fix64<4>` 固定小数点（$N = 10^6$）: SIMD 総和 **0.104 ms**（`f64` 1.056 ms の **10.2 倍高速**かつ十進誤差ゼロ）、配列総和 **0.528 ms**（`f64` 0.886 ms の 1.68 倍高速）。
+  - `r64` 遅延約分有理数（$N = 10^6$、[PR50](../_perfs/_completed/PR50-rational-exact-overflow-fast-path.md) 適用後）: 6 演算連鎖 **0.457 ms**（即時 Euclid 互除法 19.719 ms の **43.1 倍高速**、`f64` 0.711 ms より高速）、混合累積 **6.244 ms**（即時 Euclid 互除法 28.186 ms の **4.51 倍高速**、`r128-lazy` **11.812 ms**）。
   - `f16` ハードウェア経路（D10）: ARMv8.2-A FP16 命令とカノニカル quiet NaN 正規化により、ソフトウェア変換経路の約 330〜1,480 倍で動作します。
-- **動的ディスパッチ（A14・[PR53](../_perfs/_completed/PR53-closed-world-dyn-devirtualization.md)、`run-dyn.mjs`、3,000 要素 × 2,000 周、Wave 3 `target/perf/PW03-after`）**: 閉世界脱仮想化（スロットごとに到達する異なる具象実装 4 件以下をアダプタ番地比較で直接呼び出し＋フォールバック間接呼び出し）により、静的単相化 `generic` **2.270 ms**（`__text` 1,956 B）、タグ付き共用体 `union` **3.948 ms**（468 B）、脱仮想化後の存在型 `dyn Shape` **4.600 ms**（672 B、Wave 2 `15.354 ms` から **3.34 倍高速化**）。不規則な型配列でも `dyn_random` **6.030 ms**（対 `union_random` **5.204 ms**、変更前 31.637 ms から **5.25 倍高速化**）となり、純粋な間接呼び出しの基準となる 6 実装版 `dyn_many`（上限 4 超過）は **15.639 ms** です（詳細: [../benchmarks/results.md §8.2](../benchmarks/results.md#82-高精度数値プリミティブ--ディスパッチ方式比較)）。
+- **動的ディスパッチ（A14・[PR53](../_perfs/_completed/PR53-closed-world-dyn-devirtualization.md)、`run-dyn.mjs`、3,000 要素 × 2,000 周、`2027-01-01`、`target/perf/v2027-01-01-dyn`）**: 閉世界脱仮想化（スロットごとに到達する異なる具象実装 4 件以下をアダプタ番地比較で直接呼び出し＋フォールバック間接呼び出し）により、静的単相化 `generic` **1.876 ms**（`__text` 2,412 B）、タグ付き共用体 `union` **3.728 ms**（772 B）、脱仮想化後の存在型 `dyn Shape` **7.465 ms**（1,176 B）、不規則並びの `dyn_random` **6.379 ms**（対 `union_random` **5.842 ms**）となり、純粋な間接呼び出しの基準となる 6 実装版 `dyn_many`（上限 4 超過）は **12.809 ms** です（詳細: [../benchmarks/results.md §8.2](../benchmarks/results.md#82-高精度数値プリミティブ--ディスパッチ方式比較)）。
 - **多次元配列・`Tensor`・`Linalg`・外部 `Blas`（C11・NC12・NC13）**:
-  - 純 Tsuzuri キャッシュタイル + 並列実行（`run-tensor.mjs`）: `512×512` 行列積が逐次 **20.71 ms → 並列 4.66 ms（4.44 倍）**、`Linalg.matmul` が逐次 **18.28 ms → 並列 4.62 ms（3.96 倍）**、`384×384` ブロック Cholesky 分解が **3.96 ms**、100 万要素 `Tensor.exp` が逐次 **3.03 ms → 並列 0.78 ms（3.87 倍）**。
-  - 外部 `Blas` バックエンド（`run-blas.mjs`、macOS `Accelerate` フレームワーク）: `f64` 行列積 `n = 1,024` で中央値 **6.39 ms（336.1 GFLOP/s）**（C 直接呼び出し 5.72 ms / 375.6 GFLOP/s、純 Tsuzuri 逐次 `Linalg` 144.86 ms との最大誤差 $3.9 	imes 10^{-14}$）、連立一次方程式 `solve n = 512` で **1.52 ms**（最大誤差 $5.6 	imes 10^{-18}$）。
-- **混合基数 FFT と並列バッチ（NC09、`run-fft.mjs`）**: 基数 4/2/3/5 カーネルにより `n = 1,024` 単発変換 **5.78 µs**、非 2 べき合成長 `n = 10,000` で **94.2 µs**（2 べき Bluestein のみの場合の 1,133.2 µs に対し **12.0 倍高速**）。並列バッチ変換では `[4096, 1024]` が **29.21 ms → 9.67 ms（3.02 倍）**、`[64, 65536]` が **69.28 ms → 17.99 ms（3.85 倍）**、`fft2 [2048, 2048]` が **148.06 ms → 38.69 ms（3.83 倍）** で全ケース結果一致を確認しています。
-- **GPU バックエンドと `Gpu.Auto` コストモデル（F09・NC13・PR49・[PR51](../_perfs/_completed/PR51-gpu-matmul-register-blocked-tiles.md)、`run-gpu-ops.mjs`、2026-12-16 Wave 3 `PW03-after`、Apple M1 Max・MoltenVK `1.4.2` / `vulkan-loader 1.4.363.0`、9 サンプル中央値、64×64 レジスタブロックタイル［16×16 ワークグループ・1 スレッド 4×4 出力］適用後、生データ `target/perf/PW03-after/gpu-ops.jsonl`）**:
-  - `gpu-matmul-f32-512`: `CpuReference` **9.245 ms**、`Linalg.matmul_parallel` **1.567 ms**、Vulkan 常駐 **0.859 ms**（Wave 2 `1.455 ms` から `0.590×`）、Vulkan ホスト往復込み **0.967 ms**（CPU 並列を上回る）。
-  - `gpu-matmul-f32-1024`: `Linalg.matmul_parallel` **9.997 ms** に対し、Vulkan 常駐 **3.068 ms**（Wave 2 `6.580 ms` から `0.466×`）・ホスト往復込み **4.134 ms**（Wave 2 `7.885 ms` から `0.524×`）、**`Gpu.Auto` 3.031 ms**（`backend: Vulkan`、Wave 2 `5.706 ms` から **1.88 倍高速化**）。純 GPU カーネル単体は `PR51` 計測で `3.765 → 0.916 ms`（**4.11 倍**・2,344 GFLOP/s）。
-  - `gpu-matmul-f32-2048`: Vulkan 常駐 **16.927 ms**・ホスト往復込み **18.059 ms**（純 GPU カーネル `28.007 → 5.795 ms`、**4.83 倍**・2,965 GFLOP/s）。`gpu-matmul-i32-1024`: Vulkan 常駐 **3.215 ms**・往復 **4.173 ms**。
-  - `gpu-reduce-f32-1m`: `CpuReference` **1.844 ms** に対し Vulkan **1.427 ms**；`gpu-map2-f32-1m`: `CpuReference` **0.346 ms** に対し Vulkan **1.825 ms**。
+  - 純 Tsuzuri キャッシュタイル + 並列実行（`run-tensor.mjs`、`2027-01-01`）: `Linalg.matmul` `512×512` が逐次 **11.64 ms → 並列 2.50 ms（4.66 倍）**、`matrix-mul-512` が逐次 **15.76 ms → 並列 4.69 ms（3.36 倍）**、`384×384` ブロック Cholesky 分解が **2.81 ms**、100 万要素 `Tensor.exp` が逐次 **2.15 ms → 並列 0.47 ms（4.53 倍）**。
+  - 外部 `Blas` バックエンド（`run-blas.mjs`、macOS `Accelerate` フレームワーク、`2027-01-01`）: `f64` 行列積 `n = 1,024` で中央値 **6.20 ms（346.2 GFLOP/s）**（C 直接呼び出し 5.50 ms / 390.5 GFLOP/s、純 Tsuzuri 逐次 `Linalg` 81.60 ms との最大誤差 $3.9 \times 10^{-14}$）、連立一次方程式 `solve n = 512` で **1.00 ms**（純 Tsuzuri `Linalg` 9.95 ms、C 直接呼び出し 1.53 ms）。
+- **混合基数 FFT と並列バッチ（NC09、`run-fft.mjs`、`2027-01-01`）**: 基数 4/2/3/5 カーネルにより `n = 1,024` 単発変換 **4.28 µs**、非 2 べき合成長 `n = 10,000` で **72.1 µs**（2 べき Bluestein のみの場合の 791.6 µs に対し **11.0 倍高速**）。並列バッチ変換では `[4096, 1024]` が **20.21 ms → 5.42 ms（3.73 倍）**、`[64, 65536]` が **45.28 ms → 12.28 ms（3.69 倍）**、`[200, 10007]` が **67.32 ms → 15.09 ms（4.46 倍）**、`fft2 [2048, 2048]` が **83.25 ms → 22.50 ms（3.70 倍）** で全ケース結果一致を確認しています。
+- **GPU バックエンドと `Gpu.Auto` コストモデル（F09・NC13・PR49・[PR51](../_perfs/_completed/PR51-gpu-matmul-register-blocked-tiles.md)、`run-gpu-ops.mjs`、`2027-01-01`、Apple M3・MoltenVK `1.4.2` / `vulkan-loader 1.4.370.0`、9 サンプル中央値、64×64 レジスタブロックタイル［16×16 ワークグループ・1 スレッド 4×4 出力］、生データ `target/perf/v2027-01-01-core/gpu-ops.jsonl`）**:
+  - `gpu-matmul-f32-512`: `CpuReference` **7.148 ms**、`Linalg.matmul_parallel` **2.302 ms**、Vulkan 常駐 **0.707 ms**、Vulkan ホスト往復込み **0.775 ms**（CPU 並列比 3.26 倍高速）。
+  - `gpu-matmul-f32-1024`: `Linalg.matmul_parallel` **18.024 ms** に対し、Vulkan 常駐 **2.958 ms**・ホスト往復込み **3.432 ms**、**`Gpu.Auto` 3.317 ms**（`backend: Vulkan`、CPU 並列比 **6.09 倍高速**）。
+  - `gpu-matmul-f32-2048`: Vulkan 常駐 **17.501 ms**・ホスト往復込み **19.048 ms**。`gpu-matmul-i32-1024`: Vulkan 常駐 **4.183 ms**・往復 **4.630 ms**。
+  - `gpu-reduce-f32-1m`: `CpuReference` **0.142 ms** に対し Vulkan **1.443 ms**；`gpu-map2-f32-1m`: `CpuReference` **0.234 ms** に対し Vulkan **1.865 ms**。
   - 履歴注記: [PB36](../_perfs/_completed/PB36-cli-frozen-stdlib-summary-and-body-skipping.md)（`6af722a9`）から [PR49](../_perfs/_completed/PR49-gpu-matmul-on-missing-from-std-summary-keep-list.md) までのウォームビルドでは `Gpu.matmul_on` が `std` 要約保持リストから漏れていたため、`Gpu.matmul`・`Gpu.matmul_relaxed` は CPU 参照実装（1024² 約 81.92 ms）で動作していました。PR49 で共有対応表とビルド同値テストを導入して修正済みです。
   - 小規模要素数や軽量 1-lane カーネル（`run-gpu.mjs`・`run-gpu-device.mjs`・`run-gpu-vulkan.mjs`）ではホスト↔デバイス転送と同期の固定費（約 0.3〜0.5 ms）が支配するため、`Gpu.Auto` は命令重み×要素数が初期化・転送コストを回収できる規模でのみ GPU を選択します。
 
@@ -603,10 +603,10 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
 
 ### 依存パッケージ縮小解析と LSP 応答レイテンシ（PB08・PB20・PB27・PB28・PB29・PB52）
 
-- **大規模依存パッケージの縮小解析（`run-packages.mjs`、500 モジュール SDK のうち 3 モジュールを使用するアプリを毎回編集）**:
-  - キャッシュなし全量解析（`check-uncached`）: **1,018.0 ms**（ピーク RSS **405.3 MiB**）
-  - 依存要約を利用した高速 `check --no-kg`: **237.8 ms（4.28 倍高速、ピーク RSS 96.4 MiB で約 76% 削減）**
-  - 知識グラフ生成込みの既定 `check` / `build -O0` / `build -O3`: それぞれ **2,193.1 ms** / **2,523.0 ms** / **2,788.8 ms**（ビルド時も未使用の 497 モジュールのコード生成を省略）。
+- **大規模依存パッケージの縮小解析（`run-packages.mjs`、`2027-01-01`、`target/perf/v2027-01-01-packages`、500 モジュール SDK のうち 3 モジュールを使用するアプリを毎回編集）**:
+  - キャッシュなし全量解析（`check-uncached`）: **557.7 ms**（ピーク RSS **247.4 MiB**）
+  - 依存要約を利用した高速 `check --no-kg`: **188.7 ms（2.96 倍高速、ピーク RSS 134.3 MiB で約 46% 削減）**
+  - 知識グラフ生成込みの既定 `check` / `build -O0` / `build -O3`: それぞれ **514.9 ms**（209.7 MiB） / **406.8 ms**（197.1 MiB） / **252.3 ms**（71.2 MiB、未使用の 497 モジュールのコード生成と KG を省略）。
 - **root 型名衝突時の縮小解析維持（PB52、Wave 9 / `run-packages.mjs --collide-pair`、9 サンプル中央値、2026-12-21）**:
   - 計測機: Apple M3 / Darwin 27.2.0 arm64 / `tsuzuri 2026.12.14+stable.1` / Apple clang 21.0.0（`distribution: none`）/ 生データ: `target/perf/{PW09-before,PW09-after,PB52-before-new,PW09-after-collide-pair}`。
   - ベースライン識別: `main` `afb85e9c`（SHA-256 `85c77dfb…`）。after 識別（train/pw09-all）: tree hash `src` `60143fea…` / `crates` `b861dc2c…` / `std` `48ad3cd1…` / `guide` `99f96874…` / `Cargo.toml` `34233528…` / `Cargo.lock` `cc9a51e3…`（ベンチマーク計測時は `f9776eab`、PB52 対象モジュールは同一）。
@@ -624,9 +624,9 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
 
   - 全衝突バリアントで `phase_time [parse]` が消失し（`summary-plan` のみで完結）、非衝突ワークロード比は `0.997×〜1.004×`（目標 ≤ 1.10×）、既存ワークロードの変化は `0.987×〜1.007×`（目標 ≤ +2%）。
   - 注記: 単一試行（9 サンプル）の前後比較であり、3 試行幅基準（規約 4）による順位主張は行わない。
-- **LSP インクリメンタル再解析レイテンシ（`run-lsp.mjs`、PB08、9 サンプル中央値）**:
-  - 編集後の `semanticTokens/full` 応答（`refresh-auto`）: `hello` **4.8 ms**、500 モジュール依存 `packages` **77.8 ms**、`big` **112.9 ms**、合成 200 モジュール `syn200` **115.9 ms**（未編集時のトークン取得は **0.2〜1.0 ms**）。
-  - 単一診断に対する Quick Fix コードアクション応答（`big`）: **51.9〜52.6 ms**。
+- **LSP インクリメンタル再解析レイテンシ（`run-lsp.mjs`、PB08、`2027-01-01`、`target/perf/v2027-01-01-lsp`、9 サンプル中央値）**:
+  - 編集後の `semanticTokens/full` 応答（`refresh-auto`）: `hello` **3.0 ms**、500 モジュール依存 `packages` **98.4 ms**、合成 200 モジュール `syn200` **102.2 ms**、`big` **1,246.5 ms**（未編集時のトークン取得は **0.1〜0.6 ms**）。
+  - 単一診断に対する Quick Fix コードアクション応答（`big`）: **767.5〜768.7 ms**（カーソルのみ **0.0 ms**、fixAll **816.5 ms**）。
 
 ## 性能指標の記録
 
@@ -1252,175 +1252,175 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 > 出所注記: 下の生成ブロックは `origin/main` コミット `21fc5ed07a61`（`tsuzuri 2026.12.22+stable.1`、SHA-256 `a4593597…`、`dirty: false`）で `2026-12-29` に採取した `v2026-12-29-{core,apps,compiler,packages}` の実測値です。なお `v2026-12-29-packages` は、キャッシュ利用時の `check` / `check-no-kg` で依存パッケージの非公開型に対し誤警告 `W1002` が発生する回帰を検出したため、完走する `check-uncached`・`build-o0`・`build-o3` を収録しています。
 
 <!-- generated:perf-metrics -->
-**run `v2026-12-29-core`** / 2026-12-29T13:15:19.616Z / commit `21fc5ed07a61`
+**run `v2027-01-01-core`** / 2027-01-01T13:09:36.811Z / commit `694ee285d13f`
 
-- CPU: Apple M1 Max / arm64 / 10 cores / darwin 27.3
-- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew) / Node: v26.15.1
-- Tsuzuri SHA-256: `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`
+- CPU: Apple M3 / arm64 / 8 cores / darwin 27.2.1
+- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) / Node: v26.15.1
+- Tsuzuri SHA-256: `328b65de8011f7e3e1d3800288df0b33cd34a3c3effb9a6681c76d09edc6ec11`
 
 **wall_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri direct | Tsuzuri computation | Tsuzuri | Tsuzuri dispatch | Tsuzuri scalar | Tsuzuri cpu-reference | Tsuzuri linalg-matmul-parallel | Tsuzuri vulkan-warm | Tsuzuri vulkan-roundtrip | Tsuzuri auto | Tsuzuri vulkan | Tsuzuri object | Tsuzuri bitcode | Tsuzuri build | Tsuzuri build-object | Tsuzuri execute | Tsuzuri vector | Tsuzuri parallel-init-cold | Tsuzuri parallel-init-warm | Tsuzuri parallel-init-warm-p50 | Tsuzuri array-init-cold | Tsuzuri array-init-warm | Tsuzuri array-init-warm-p50 | Tsuzuri parallel-map-cold | Tsuzuri parallel-map-warm | Tsuzuri parallel-map-warm-p50 | Tsuzuri array-map-cold | Tsuzuri array-map-warm | Tsuzuri array-map-warm-p50 | Tsuzuri parallel-sum-cold | Tsuzuri parallel-sum-warm | Tsuzuri parallel-sum-warm-p50 | Tsuzuri array-sum-cold | Tsuzuri array-sum-warm | Tsuzuri array-sum-warm-p50 | Tsuzuri parallel-sum-only-cold | Tsuzuri parallel-sum-only-warm | Tsuzuri parallel-sum-only-warm-p50 | Tsuzuri array-sum-only-cold | Tsuzuri array-sum-only-warm | Tsuzuri array-sum-only-warm-p50 | Tsuzuri pool-cold | Tsuzuri pool-warm | Tsuzuri pool-warm-p50 | Tsuzuri serial | Tsuzuri parallel | Tsuzuri blocked | C | C c-only | C++ | Rust | Go | C# | JavaScript |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `computations/bind` | 200000 | 0.313 | 0.312 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.313 | 0.313 | - | - | - |
-| `computations/checked` | 200000 | 0.499 | 0.508 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.501 | 0.500 | - | - | - |
-| `computations/delayed` | 50000 | 0.127 | 0.127 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.126 | 0.127 | - | - | - |
-| `computations/array_for` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.002 | - | - | - |
-| `computations/array_bind` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.002 | - | - | - |
-| `computations/owned_capture` | 820 | 0.003 | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.003 | 0.003 | - | - | - |
-| `computations/std_option` | 200000 | 0.438 | 0.437 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.437 | 0.437 | - | - | - |
-| `computations/std_result` | 200000 | 0.510 | 0.509 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.500 | 0.500 | - | - | - |
-| `computations/std_option_owned` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.032 | 0.002 | - | - | - |
-| `computations/std_option_length` | 200000 | 0.379 | 0.374 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.374 | 0.437 | - | - | - |
-| `control/while_mix` | 800000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.247 | - | 1.249 | 1.249 | - | - | - |
-| `control/for_mix` | 800000 | - | - | 1.994 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.246 | - | 1.247 | 1.245 | - | - | - |
-| `control/tail_mix` | 800000 | - | - | 1.246 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.247 | - | 1.247 | 1.247 | - | - | - |
-| `control/tail_if_mix` | 800000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.246 | - | 1.246 | 1.246 | - | - | - |
-| `control/tail_builtin_mix` | 800000 | - | - | 1.246 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.245 | - | 1.246 | 1.245 | - | - | - |
-| `control/match_dispatch` | 800000 | - | - | 0.249 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.406 | - | 0.406 | 0.251 | - | - | - |
-| `control/array_sum` | 400000 | - | - | 0.135 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.347 | - | 0.349 | 0.349 | - | - | - |
-| `control/array_index_sum` | 400000 | - | - | 0.347 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.346 | - | 0.351 | 0.341 | - | - | - |
-| `control/array_copy` | 200000 | - | - | 0.307 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.307 | - | 0.308 | 0.309 | - | - | - |
-| `control/list_sum` | 10000 | - | - | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.193 | - | 0.194 | 0.194 | - | - | - |
-| `control/closure_capture` | 100000 | - | - | 0.187 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.187 | - | 0.187 | 0.187 | - | - | - |
-| `control/closure_churn` | 100000 | - | - | 0.627 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.623 | - | 0.622 | 0.892 | - | - | - |
-| `control/record_pipeline` | 800000 | - | - | 1.250 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.249 | - | 1.248 | 1.249 | - | - | - |
-| `control/integer128_mix` | 200000 | - | - | 0.563 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.500 | - | 0.501 | 0.500 | - | - | - |
-| `control/float32_mix` | 400000 | - | - | 0.872 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.873 | - | 0.873 | 0.873 | - | - | - |
-| `control/float64_mix` | 400000 | - | - | 0.872 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.871 | - | 0.871 | 0.872 | - | - | - |
-| `cpp/integer_mix` | 2000000 | - | - | 3.121 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 3.123 | 3.116 | - | - | - |
-| `cpp/mandelbrot` | 243 | - | - | 12.888 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 12.897 | 12.903 | - | - | - |
-| `cpp/array_sum` | 800000 | - | - | 0.269 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.722 | 0.726 | - | - | - |
-| `cpp/utf16_scan` | 26215 | - | - | 0.018 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.032 | 0.024 | - | - | - |
-| `cpp/utf16_compare` | 26215 | - | - | 0.017 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.080 | 0.048 | - | - | - |
-| `cpp/utf16_validate` | 26215 | - | - | 0.058 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.082 | 0.117 | - | - | - |
-| `cpp/utf8_roundtrip` | 26215 | - | - | 0.084 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.128 | 0.132 | - | - | - |
-| `cpp/format_parse` | 5000 | - | - | 0.129 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.323 | 1.112 | - | - | - |
-| `cpp/math_intrinsics` | 50000 | - | - | 0.502 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.501 | 0.501 | - | - | - |
-| `cpp/task_sequence` | 50000 | - | - | 0.078 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.078 | 0.078 | - | - | - |
-| `cpp/task_sequential` | 50000 | - | - | 1.246 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.249 | 1.251 | - | - | - |
-| `cpp/task_parallel` | 50000 | - | - | 0.229 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.262 | 0.275 | - | - | - |
-| `dispatch/sum` | 1048577 | - | - | - | 0.110 | 0.108 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.109 | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-f32-512` | 134217728 | - | - | - | - | - | 9.298 | 1.393 | 0.962 | 1.184 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-f32-1024` | 1073741824 | - | - | - | - | - | - | 8.789 | 2.560 | 4.333 | 2.901 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-map2-f32-1m` | 1048576 | - | - | - | - | - | 0.904 | - | - | - | - | 2.370 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-reduce-f32-1m` | 1048576 | - | - | - | - | - | 0.151 | - | - | - | - | 1.456 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-f32-64` | 262144 | - | - | - | - | - | 0.039 | - | 0.403 | 0.387 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-f32-128` | 2097152 | - | - | - | - | - | 0.169 | - | 0.397 | 0.433 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-f32-256` | 16777216 | - | - | - | - | - | 1.205 | - | 0.496 | 0.662 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-f32-2048` | 8589934592 | - | - | - | - | - | - | - | 12.069 | 17.427 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-i32-512` | 134217728 | - | - | - | - | - | 8.967 | - | 1.699 | 1.325 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `gpu-ops/gpu-matmul-i32-1024` | 1073741824 | - | - | - | - | - | - | - | 2.830 | 4.628 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `lto/small_call` | 1000000000 | - | - | - | - | - | - | - | - | - | - | - | 944.556 | 502.206 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 502.299 | - | - | - | - | - |
-| `managed/control-while_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.511 | 1.498 | 39.984 |
-| `managed/control-for_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.499 | 1.495 | 39.899 |
-| `managed/control-tail_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.504 | 1.499 | 39.044 |
-| `managed/control-tail_if_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.500 | 1.498 | 39.026 |
-| `managed/control-tail_builtin_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.498 | 1.497 | 38.906 |
-| `managed/control-match_dispatch` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.238 | 1.465 | 45.928 |
-| `managed/control-array_sum` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.622 | 0.749 | 14.674 |
-| `managed/control-array_index_sum` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.623 | 0.745 | 14.625 |
-| `managed/control-array_copy` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.481 | 0.567 | 11.936 |
-| `managed/control-list_sum` | 10000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.098 | 0.234 | 0.587 |
-| `managed/control-closure_capture` | 100000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.223 | 0.191 | 5.003 |
-| `managed/control-closure_churn` | 100000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.799 | 2.224 | 11.726 |
-| `managed/control-record_pipeline` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.502 | 1.498 | 38.405 |
-| `managed/control-integer128_mix` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.619 | 0.692 | 12.268 |
-| `managed/control-float32_mix` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.878 | 0.875 | 6.678 |
-| `managed/control-float64_mix` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.876 | 0.873 | 3.603 |
-| `managed/cpp-integer_mix` | 2000000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 3.749 | 3.121 | 68.912 |
-| `managed/cpp-mandelbrot` | 243 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 13.056 | 14.767 | 13.919 |
-| `managed/cpp-array_sum` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.200 | 1.517 | 28.571 |
-| `managed/cpp-utf16_scan` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.031 | 0.028 | 0.066 |
-| `managed/cpp-utf16_compare` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.061 | 0.018 | 0.008 |
-| `managed/cpp-utf16_validate` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.090 | 0.074 | 0.317 |
-| `managed/cpp-utf8_roundtrip` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.277 | 0.095 | 0.370 |
-| `managed/cpp-format_parse` | 5000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.260 | 0.268 | 0.700 |
-| `managed/cpp-math_intrinsics` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.516 | 0.500 | 0.501 |
-| `managed/cpp-task_sequence` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.140 | 0.753 | 1.774 |
-| `managed/cpp-task_sequential` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.504 | 1.249 | 27.571 |
-| `managed/cpp-task_parallel` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.341 | 0.267 | 22.998 |
-| `managed/computations-bind` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.375 | 0.312 | 9.747 |
-| `managed/computations-checked` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.819 | 0.803 | 13.747 |
-| `managed/computations-delayed` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.176 | 0.180 | 7.577 |
-| `managed/computations-array_for` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.003 | 0.079 |
-| `managed/computations-array_bind` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.003 | 0.079 |
-| `managed/computations-owned_capture` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.003 | 0.003 | 0.063 |
-| `managed/computations-std_option` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.547 | 0.521 | 12.951 |
-| `managed/computations-std_result` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.804 | 0.742 | 14.522 |
-| `managed/computations-std_option_owned` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.028 | 0.022 | 0.057 |
-| `managed/computations-std_option_length` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.591 | 0.567 | 13.593 |
-| `mix/integer_mix` | 5000000 | - | - | 7.877 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 7.922 | - | - | - | - | - | - |
-| `process/examples/hello` | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 162.068 | 143.155 | 6.534 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `simd/sum` | 1048577 | - | - | - | - | 0.102 | - | - | - | - | - | - | - | - | - | - | - | 0.329 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.101 | - | - | - | - | - | - |
-| `tasks-data/small` | 64 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.011 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.013 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.011 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.011 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `tasks-data/chunk-boundary` | 8193 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.114 | 0.064 | 0.061 | 0.055 | 0.056 | 0.055 | 0.119 | 0.074 | 0.069 | 0.055 | 0.055 | 0.055 | 0.146 | 0.096 | 0.095 | 0.055 | 0.055 | 0.055 | 0.073 | 0.024 | 0.026 | 0.001 | 0.001 | 0.001 | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `tasks-data/bulk` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.047 | 0.870 | 0.873 | 5.141 | 5.085 | 5.092 | 1.146 | 1.117 | 1.105 | 5.024 | 5.079 | 5.107 | 5.339 | 5.245 | 5.234 | 5.094 | 5.077 | 5.112 | 0.187 | 0.094 | 0.086 | 0.033 | 0.024 | 0.025 | - | - | - | - | - | - | - | - | - | - | - | - | - |
-| `tasks/tiny` | 4 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.066 | 0.017 | 0.015 | - | - | - | - | - | - | - | - | - | - |
-| `tasks/small` | 32 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.202 | 0.061 | 0.057 | - | - | - | - | - | - | - | - | - | - |
-| `tasks/bulk` | 1024 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 2.138 | 0.735 | 0.719 | - | - | - | - | - | - | - | - | - | - |
-| `tasks/coarse` | 16 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.342 | 0.236 | 0.221 | - | - | - | - | - | - | - | - | - | - |
-| `tensor/matrix-mul-512` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 19.799 | 3.798 | - | - | - | - | - | - | - | - |
-| `tensor/linalg-matmul-bt-512` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 12.800 | 2.469 | - | - | - | - | - | - | - | - |
-| `tensor/linalg-cholesky-384` | 147456 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 3.996 | - | - | - | - | - | - | - |
-| `tensor/tensor-exp-1m` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 3.572 | 0.774 | - | - | - | - | - | - | - | - |
-| `tensor/tensor-add-into-1m` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.425 | 0.222 | - | - | - | - | - | - | - | - |
-| `tensor/tensor-sum-axis0-1024x1024` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.184 | 0.179 | - | - | - | - | - | - | - | - |
-| `tensor/linalg-matmul-512` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 12.797 | 2.548 | - | - | - | - | - | - | - | - |
-| `tensor/tensor-add-row-1024x1024` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.992 | 1.887 | - | - | - | - | - | - | - | - |
-| `tensor/tensor-add-scalar-1024x1024` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.938 | 1.862 | - | - | - | - | - | - | - | - |
+| `computations/bind` | 200000 | 0.247 | 0.247 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.247 | 0.247 | - | - | - |
+| `computations/checked` | 200000 | 0.395 | 0.395 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.395 | 0.395 | - | - | - |
+| `computations/delayed` | 50000 | 0.099 | 0.099 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.099 | 0.099 | - | - | - |
+| `computations/array_for` | 820 | 0.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.000 | 0.000 | - | - | - |
+| `computations/array_bind` | 820 | 0.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.000 | 0.000 | - | - | - |
+| `computations/owned_capture` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.002 | - | - | - |
+| `computations/std_option` | 200000 | 0.345 | 0.345 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.345 | 0.345 | - | - | - |
+| `computations/std_result` | 200000 | 0.394 | 0.395 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.395 | 0.395 | - | - | - |
+| `computations/std_option_owned` | 820 | 0.001 | 0.001 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.015 | 0.001 | - | - | - |
+| `computations/std_option_length` | 200000 | 0.296 | 0.296 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.296 | 0.345 | - | - | - |
+| `control/while_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.988 | - | 0.988 | 0.987 | - | - | - |
+| `control/for_mix` | 800000 | - | - | 1.382 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | - | 0.987 | 0.987 | - | - | - |
+| `control/tail_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | - | 0.987 | 0.987 | - | - | - |
+| `control/tail_if_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.988 | - | 0.987 | 0.987 | - | - | - |
+| `control/tail_builtin_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | - | 0.987 | 0.987 | - | - | - |
+| `control/match_dispatch` | 800000 | - | - | 0.207 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.212 | - | 0.212 | 0.210 | - | - | - |
+| `control/array_sum` | 400000 | - | - | 0.102 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.138 | - | 0.141 | 0.140 | - | - | - |
+| `control/array_index_sum` | 400000 | - | - | 0.102 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.139 | - | 0.141 | 0.141 | - | - | - |
+| `control/array_copy` | 200000 | - | - | 0.111 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.111 | - | 0.111 | 0.111 | - | - | - |
+| `control/list_sum` | 10000 | - | - | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.114 | - | 0.115 | 0.114 | - | - | - |
+| `control/closure_capture` | 100000 | - | - | 0.123 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.148 | - | 0.148 | 0.148 | - | - | - |
+| `control/closure_churn` | 100000 | - | - | 0.502 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.501 | - | 0.500 | 0.652 | - | - | - |
+| `control/record_pipeline` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | - | 0.987 | 0.987 | - | - | - |
+| `control/integer128_mix` | 200000 | - | - | 0.399 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.401 | - | 0.400 | 0.400 | - | - | - |
+| `control/float32_mix` | 400000 | - | - | 0.691 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.691 | - | 0.691 | 0.691 | - | - | - |
+| `control/float64_mix` | 400000 | - | - | 0.691 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.691 | - | 0.691 | 0.691 | - | - | - |
+| `cpp/integer_mix` | 2000000 | - | - | 2.467 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 2.469 | 2.468 | - | - | - |
+| `cpp/mandelbrot` | 243 | - | - | 9.619 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 9.713 | 9.711 | - | - | - |
+| `cpp/array_sum` | 800000 | - | - | 0.205 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.277 | 0.281 | - | - | - |
+| `cpp/utf16_scan` | 26215 | - | - | 0.005 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.006 | 0.006 | - | - | - |
+| `cpp/utf16_compare` | 26215 | - | - | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.029 | 0.016 | - | - | - |
+| `cpp/utf16_validate` | 26215 | - | - | 0.024 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.040 | 0.079 | - | - | - |
+| `cpp/utf8_roundtrip` | 26215 | - | - | 0.051 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.074 | 0.086 | - | - | - |
+| `cpp/format_parse` | 5000 | - | - | 0.105 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.205 | 0.671 | - | - | - |
+| `cpp/math_intrinsics` | 50000 | - | - | 0.395 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.395 | 0.395 | - | - | - |
+| `cpp/task_sequence` | 50000 | - | - | 0.062 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.062 | 0.062 | - | - | - |
+| `cpp/task_sequential` | 50000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | - | - | - |
+| `cpp/task_parallel` | 50000 | - | - | 0.238 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.253 | 0.291 | - | - | - |
+| `dispatch/sum` | 1048577 | - | - | - | 0.077 | 0.077 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.077 | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-f32-512` | 134217728 | - | - | - | - | - | 7.148 | 2.302 | 0.707 | 0.775 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-f32-1024` | 1073741824 | - | - | - | - | - | - | 18.024 | 2.958 | 3.432 | 3.317 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-map2-f32-1m` | 1048576 | - | - | - | - | - | 0.234 | - | - | - | - | 1.865 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-reduce-f32-1m` | 1048576 | - | - | - | - | - | 0.142 | - | - | - | - | 1.443 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-f32-64` | 262144 | - | - | - | - | - | 0.026 | - | 0.314 | 0.264 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-f32-128` | 2097152 | - | - | - | - | - | 0.128 | - | 0.319 | 0.332 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-f32-256` | 16777216 | - | - | - | - | - | 0.917 | - | 0.347 | 0.366 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-f32-2048` | 8589934592 | - | - | - | - | - | - | - | 17.501 | 19.048 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-i32-512` | 134217728 | - | - | - | - | - | 7.166 | - | 1.489 | 1.011 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `gpu-ops/gpu-matmul-i32-1024` | 1073741824 | - | - | - | - | - | - | - | 4.183 | 4.630 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `lto/small_call` | 1000000000 | - | - | - | - | - | - | - | - | - | - | - | 748.951 | 289.798 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 289.438 | - | - | - | - | - |
+| `managed/control-while_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.252 | 1.184 | 31.367 |
+| `managed/control-for_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.186 | 1.184 | 31.021 |
+| `managed/control-tail_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.185 | 1.185 | 30.303 |
+| `managed/control-tail_if_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.185 | 1.185 | 29.866 |
+| `managed/control-tail_builtin_mix` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.185 | 1.184 | 30.239 |
+| `managed/control-match_dispatch` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.046 | 1.160 | 36.866 |
+| `managed/control-array_sum` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.463 | 0.424 | 11.145 |
+| `managed/control-array_index_sum` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.460 | 0.424 | 11.139 |
+| `managed/control-array_copy` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.341 | 0.295 | 9.156 |
+| `managed/control-list_sum` | 10000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.070 | 0.166 | 0.445 |
+| `managed/control-closure_capture` | 100000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.195 | 0.161 | 3.751 |
+| `managed/control-closure_churn` | 100000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.674 | 1.347 | 9.259 |
+| `managed/control-record_pipeline` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.185 | 1.184 | 30.051 |
+| `managed/control-integer128_mix` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.494 | 0.544 | 8.979 |
+| `managed/control-float32_mix` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.722 | 0.691 | 4.995 |
+| `managed/control-float64_mix` | 400000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.740 | 0.691 | 3.305 |
+| `managed/cpp-integer_mix` | 2000000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 2.964 | 2.468 | 53.775 |
+| `managed/cpp-mandelbrot` | 243 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 9.991 | 11.108 | 11.185 |
+| `managed/cpp-array_sum` | 800000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.910 | 0.849 | 21.288 |
+| `managed/cpp-utf16_scan` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.020 | 0.015 | 0.056 |
+| `managed/cpp-utf16_compare` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.045 | 0.014 | 0.007 |
+| `managed/cpp-utf16_validate` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.067 | 0.053 | 0.266 |
+| `managed/cpp-utf8_roundtrip` | 26215 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.217 | 0.062 | 0.310 |
+| `managed/cpp-format_parse` | 5000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.207 | 0.208 | 0.559 |
+| `managed/cpp-math_intrinsics` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.407 | 0.395 | 0.421 |
+| `managed/cpp-task_sequence` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.123 | 0.454 | 1.343 |
+| `managed/cpp-task_sequential` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.185 | 0.987 | 21.085 |
+| `managed/cpp-task_parallel` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.271 | 0.237 | 23.576 |
+| `managed/computations-bind` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.318 | 0.265 | 7.455 |
+| `managed/computations-checked` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.645 | 0.654 | 10.560 |
+| `managed/computations-delayed` | 50000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.144 | 0.147 | 5.868 |
+| `managed/computations-array_for` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.001 | 0.001 | 0.060 |
+| `managed/computations-array_bind` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.001 | 0.001 | 0.060 |
+| `managed/computations-owned_capture` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.003 | 0.048 |
+| `managed/computations-std_option` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.461 | 0.421 | 10.080 |
+| `managed/computations-std_result` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.636 | 0.604 | 11.234 |
+| `managed/computations-std_option_owned` | 820 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.022 | 0.018 | 0.044 |
+| `managed/computations-std_option_length` | 200000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.467 | 0.436 | 10.298 |
+| `mix/integer_mix` | 5000000 | - | - | 6.877 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 6.664 | - | - | - | - | - | - |
+| `process/examples/hello` | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 131.597 | 116.483 | 4.367 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `simd/sum` | 1048577 | - | - | - | - | 0.077 | - | - | - | - | - | - | - | - | - | - | - | 0.278 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.077 | - | - | - | - | - | - |
+| `tasks-data/small` | 64 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.006 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.007 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.006 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.006 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `tasks-data/chunk-boundary` | 8193 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.067 | 0.040 | 0.039 | 0.053 | 0.053 | 0.053 | 0.072 | 0.041 | 0.041 | 0.053 | 0.053 | 0.053 | 0.094 | 0.076 | 0.077 | 0.053 | 0.053 | 0.053 | 0.036 | 0.017 | 0.016 | 0.001 | 0.001 | 0.001 | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `tasks-data/bulk` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.074 | 0.940 | 0.936 | 5.013 | 4.733 | 4.673 | 1.256 | 0.969 | 0.986 | 5.000 | 4.705 | 4.672 | 4.903 | 4.737 | 4.731 | 4.829 | 4.678 | 4.673 | 0.097 | 0.058 | 0.054 | 0.036 | 0.018 | 0.018 | - | - | - | - | - | - | - | - | - | - | - | - | - |
+| `tasks/tiny` | 4 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.036 | 0.012 | 0.012 | - | - | - | - | - | - | - | - | - | - |
+| `tasks/small` | 32 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.114 | 0.046 | 0.043 | - | - | - | - | - | - | - | - | - | - |
+| `tasks/bulk` | 1024 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.457 | 0.856 | 0.841 | - | - | - | - | - | - | - | - | - | - |
+| `tasks/coarse` | 16 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.314 | 0.234 | 0.224 | - | - | - | - | - | - | - | - | - | - |
+| `tensor/matrix-mul-512` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 15.758 | 4.690 | - | - | - | - | - | - | - | - |
+| `tensor/linalg-matmul-bt-512` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 11.616 | 2.536 | - | - | - | - | - | - | - | - |
+| `tensor/linalg-cholesky-384` | 147456 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 2.812 | - | - | - | - | - | - | - |
+| `tensor/tensor-exp-1m` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 2.147 | 0.474 | - | - | - | - | - | - | - | - |
+| `tensor/tensor-add-into-1m` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.305 | 0.251 | - | - | - | - | - | - | - | - |
+| `tensor/tensor-sum-axis0-1024x1024` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.160 | 0.159 | - | - | - | - | - | - | - | - |
+| `tensor/linalg-matmul-512` | 262144 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 11.644 | 2.499 | - | - | - | - | - | - | - | - |
+| `tensor/tensor-add-row-1024x1024` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.306 | 0.504 | - | - | - | - | - | - | - | - |
+| `tensor/tensor-add-scalar-1024x1024` | 1048576 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.289 | 0.475 | - | - | - | - | - | - | - | - |
 
 **cpu_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri direct | Tsuzuri computation | Tsuzuri | Tsuzuri build | Tsuzuri build-object | Tsuzuri execute | Tsuzuri parallel-init-warm | Tsuzuri array-init-warm | Tsuzuri parallel-map-warm | Tsuzuri array-map-warm | Tsuzuri parallel-sum-warm | Tsuzuri array-sum-warm | Tsuzuri parallel-sum-only-warm | Tsuzuri array-sum-only-warm | Tsuzuri pool-warm | C | C++ | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `computations/bind` | 200000 | 0.312 | 0.312 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.313 | 0.313 |
-| `computations/checked` | 200000 | 0.499 | 0.508 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.501 | 0.499 |
-| `computations/delayed` | 50000 | 0.127 | 0.127 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.126 | 0.127 |
-| `computations/array_for` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.002 |
-| `computations/array_bind` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.002 |
-| `computations/owned_capture` | 820 | 0.003 | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.003 | 0.003 |
-| `computations/std_option` | 200000 | 0.437 | 0.437 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.437 | 0.437 |
-| `computations/std_result` | 200000 | 0.509 | 0.508 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.500 | 0.500 |
-| `computations/std_option_owned` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.032 | 0.002 |
-| `computations/std_option_length` | 200000 | 0.379 | 0.374 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.374 | 0.437 |
-| `control/while_mix` | 800000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | 1.246 | 1.247 | 1.248 |
-| `control/for_mix` | 800000 | - | - | 1.992 | - | - | - | - | - | - | - | - | - | - | - | - | 1.246 | 1.246 | 1.244 |
-| `control/tail_mix` | 800000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | 1.246 | 1.247 | 1.246 |
-| `control/tail_if_mix` | 800000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | 1.246 | 1.245 | 1.245 |
-| `control/tail_builtin_mix` | 800000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | 1.244 | 1.246 | 1.244 |
-| `control/match_dispatch` | 800000 | - | - | 0.249 | - | - | - | - | - | - | - | - | - | - | - | - | 0.406 | 0.406 | 0.251 |
-| `control/array_sum` | 400000 | - | - | 0.135 | - | - | - | - | - | - | - | - | - | - | - | - | 0.347 | 0.349 | 0.349 |
-| `control/array_index_sum` | 400000 | - | - | 0.347 | - | - | - | - | - | - | - | - | - | - | - | - | 0.346 | 0.351 | 0.341 |
-| `control/array_copy` | 200000 | - | - | 0.307 | - | - | - | - | - | - | - | - | - | - | - | - | 0.307 | 0.308 | 0.309 |
-| `control/list_sum` | 10000 | - | - | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | 0.193 | 0.194 | 0.194 |
-| `control/closure_capture` | 100000 | - | - | 0.187 | - | - | - | - | - | - | - | - | - | - | - | - | 0.187 | 0.187 | 0.187 |
-| `control/closure_churn` | 100000 | - | - | 0.627 | - | - | - | - | - | - | - | - | - | - | - | - | 0.622 | 0.622 | 0.891 |
-| `control/record_pipeline` | 800000 | - | - | 1.249 | - | - | - | - | - | - | - | - | - | - | - | - | 1.248 | 1.247 | 1.248 |
-| `control/integer128_mix` | 200000 | - | - | 0.563 | - | - | - | - | - | - | - | - | - | - | - | - | 0.500 | 0.500 | 0.499 |
-| `control/float32_mix` | 400000 | - | - | 0.872 | - | - | - | - | - | - | - | - | - | - | - | - | 0.873 | 0.872 | 0.872 |
-| `control/float64_mix` | 400000 | - | - | 0.872 | - | - | - | - | - | - | - | - | - | - | - | - | 0.871 | 0.871 | 0.872 |
-| `cpp/integer_mix` | 2000000 | - | - | 3.120 | - | - | - | - | - | - | - | - | - | - | - | - | - | 3.121 | 3.115 |
-| `cpp/mandelbrot` | 243 | - | - | 12.878 | - | - | - | - | - | - | - | - | - | - | - | - | - | 12.896 | 12.891 |
-| `cpp/array_sum` | 800000 | - | - | 0.269 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.722 | 0.726 |
-| `cpp/utf16_scan` | 26215 | - | - | 0.018 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.032 | 0.024 |
-| `cpp/utf16_compare` | 26215 | - | - | 0.017 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.080 | 0.048 |
-| `cpp/utf16_validate` | 26215 | - | - | 0.058 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.082 | 0.117 |
-| `cpp/utf8_roundtrip` | 26215 | - | - | 0.084 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.128 | 0.132 |
-| `cpp/format_parse` | 5000 | - | - | 0.129 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.323 | 1.110 |
-| `cpp/math_intrinsics` | 50000 | - | - | 0.502 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.500 | 0.500 |
-| `cpp/task_sequence` | 50000 | - | - | 0.078 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.078 | 0.078 |
-| `cpp/task_sequential` | 50000 | - | - | 1.245 | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.248 | 1.249 |
-| `cpp/task_parallel` | 50000 | - | - | 1.532 | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.584 | 1.606 |
-| `mix/integer_mix` | 5000000 | - | - | 7.865 | - | - | - | - | - | - | - | - | - | - | - | - | 7.917 | - | - |
-| `process/examples/hello` | - | - | - | - | 360.000 | 290.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - |
+| `computations/bind` | 200000 | 0.247 | 0.247 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.247 | 0.247 |
+| `computations/checked` | 200000 | 0.395 | 0.395 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.395 | 0.395 |
+| `computations/delayed` | 50000 | 0.099 | 0.099 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.099 | 0.099 |
+| `computations/array_for` | 820 | 0.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.000 | 0.000 |
+| `computations/array_bind` | 820 | 0.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.000 | 0.000 |
+| `computations/owned_capture` | 820 | 0.002 | 0.002 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.002 | 0.002 |
+| `computations/std_option` | 200000 | 0.345 | 0.345 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.345 | 0.345 |
+| `computations/std_result` | 200000 | 0.394 | 0.395 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.395 | 0.395 |
+| `computations/std_option_owned` | 820 | 0.001 | 0.001 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.015 | 0.001 |
+| `computations/std_option_length` | 200000 | 0.296 | 0.296 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.296 | 0.345 |
+| `control/while_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | 0.987 |
+| `control/for_mix` | 800000 | - | - | 1.382 | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | 0.987 |
+| `control/tail_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | 0.987 |
+| `control/tail_if_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | 0.987 |
+| `control/tail_builtin_mix` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | 0.987 |
+| `control/match_dispatch` | 800000 | - | - | 0.207 | - | - | - | - | - | - | - | - | - | - | - | - | 0.212 | 0.212 | 0.210 |
+| `control/array_sum` | 400000 | - | - | 0.102 | - | - | - | - | - | - | - | - | - | - | - | - | 0.138 | 0.141 | 0.140 |
+| `control/array_index_sum` | 400000 | - | - | 0.102 | - | - | - | - | - | - | - | - | - | - | - | - | 0.139 | 0.141 | 0.141 |
+| `control/array_copy` | 200000 | - | - | 0.111 | - | - | - | - | - | - | - | - | - | - | - | - | 0.111 | 0.111 | 0.111 |
+| `control/list_sum` | 10000 | - | - | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | 0.114 | 0.115 | 0.114 |
+| `control/closure_capture` | 100000 | - | - | 0.123 | - | - | - | - | - | - | - | - | - | - | - | - | 0.148 | 0.148 | 0.148 |
+| `control/closure_churn` | 100000 | - | - | 0.502 | - | - | - | - | - | - | - | - | - | - | - | - | 0.501 | 0.500 | 0.652 |
+| `control/record_pipeline` | 800000 | - | - | 0.987 | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 | 0.987 |
+| `control/integer128_mix` | 200000 | - | - | 0.399 | - | - | - | - | - | - | - | - | - | - | - | - | 0.400 | 0.400 | 0.400 |
+| `control/float32_mix` | 400000 | - | - | 0.691 | - | - | - | - | - | - | - | - | - | - | - | - | 0.691 | 0.691 | 0.691 |
+| `control/float64_mix` | 400000 | - | - | 0.691 | - | - | - | - | - | - | - | - | - | - | - | - | 0.691 | 0.691 | 0.691 |
+| `cpp/integer_mix` | 2000000 | - | - | 2.467 | - | - | - | - | - | - | - | - | - | - | - | - | - | 2.469 | 2.468 |
+| `cpp/mandelbrot` | 243 | - | - | 9.618 | - | - | - | - | - | - | - | - | - | - | - | - | - | 9.712 | 9.710 |
+| `cpp/array_sum` | 800000 | - | - | 0.205 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.277 | 0.281 |
+| `cpp/utf16_scan` | 26215 | - | - | 0.005 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.006 | 0.006 |
+| `cpp/utf16_compare` | 26215 | - | - | 0.003 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.029 | 0.016 |
+| `cpp/utf16_validate` | 26215 | - | - | 0.024 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.040 | 0.079 |
+| `cpp/utf8_roundtrip` | 26215 | - | - | 0.051 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.074 | 0.086 |
+| `cpp/format_parse` | 5000 | - | - | 0.105 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.205 | 0.671 |
+| `cpp/math_intrinsics` | 50000 | - | - | 0.395 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.395 | 0.395 |
+| `cpp/task_sequence` | 50000 | - | - | 0.062 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.062 | 0.062 |
+| `cpp/task_sequential` | 50000 | - | - | 0.986 | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.987 | 0.987 |
+| `cpp/task_parallel` | 50000 | - | - | 1.346 | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.342 | 1.319 |
+| `mix/integer_mix` | 5000000 | - | - | 6.877 | - | - | - | - | - | - | - | - | - | - | - | - | 6.660 | - | - |
+| `process/examples/hello` | - | - | - | - | 300.000 | 250.000 | 0.000 | - | - | - | - | - | - | - | - | - | - | - | - |
 | `tasks-data/small` | 64 | - | - | - | - | - | - | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 | - | - | - | - |
-| `tasks-data/chunk-boundary` | 8193 | - | - | - | - | - | - | 0.121 | 0.056 | 0.127 | 0.055 | 0.110 | 0.055 | 0.035 | 0.001 | - | - | - | - |
-| `tasks-data/bulk` | 262144 | - | - | - | - | - | - | 6.443 | 5.083 | 6.689 | 5.077 | 5.573 | 5.074 | 0.336 | 0.025 | - | - | - | - |
-| `tasks/tiny` | 4 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.033 | - | - | - |
-| `tasks/small` | 32 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.265 | - | - | - |
-| `tasks/bulk` | 1024 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 5.342 | - | - | - |
-| `tasks/coarse` | 16 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.515 | - | - | - |
+| `tasks-data/chunk-boundary` | 8193 | - | - | - | - | - | - | 0.095 | 0.053 | 0.096 | 0.053 | 0.087 | 0.053 | 0.026 | 0.001 | - | - | - | - |
+| `tasks-data/bulk` | 262144 | - | - | - | - | - | - | 6.790 | 4.733 | 6.828 | 4.705 | 4.909 | 4.678 | 0.214 | 0.018 | - | - | - | - |
+| `tasks/tiny` | 4 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.025 | - | - | - |
+| `tasks/small` | 32 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 0.181 | - | - | - |
+| `tasks/bulk` | 1024 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 6.099 | - | - | - |
+| `tasks/coarse` | 16 | - | - | - | - | - | - | - | - | - | - | - | - | - | - | 1.291 | - | - | - |
 
 **alloc_calls (count) / native / O3 / generic / 中央値**
 
@@ -1429,8 +1429,8 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `computations/bind` | 64 | 0 | 0 | - |
 | `computations/checked` | 64 | 0 | 0 | - |
 | `computations/delayed` | 64 | 0 | 0 | - |
-| `computations/array_for` | 64 | 1 | 1 | - |
-| `computations/array_bind` | 64 | 1 | 1 | - |
+| `computations/array_for` | 64 | 0 | 0 | - |
+| `computations/array_bind` | 64 | 0 | 0 | - |
 | `computations/owned_capture` | 64 | 1 | 1 | - |
 | `computations/std_option` | 64 | 0 | 0 | - |
 | `computations/std_result` | 64 | 0 | 0 | - |
@@ -1443,7 +1443,7 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `control/tail_builtin_mix` | 800000 | - | - | 0 |
 | `control/match_dispatch` | 800000 | - | - | 0 |
 | `control/array_sum` | 400000 | - | - | 0 |
-| `control/array_index_sum` | 400000 | - | - | 1 |
+| `control/array_index_sum` | 400000 | - | - | 0 |
 | `control/array_copy` | 200000 | - | - | 2 |
 | `control/list_sum` | 10000 | - | - | 0 |
 | `control/closure_capture` | 100000 | - | - | 0 |
@@ -1472,8 +1472,8 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `computations/bind` | 64 | 0 | 0 | - |
 | `computations/checked` | 64 | 0 | 0 | - |
 | `computations/delayed` | 64 | 0 | 0 | - |
-| `computations/array_for` | 64 | 512 | 512 | - |
-| `computations/array_bind` | 64 | 512 | 512 | - |
+| `computations/array_for` | 64 | 0 | 0 | - |
+| `computations/array_bind` | 64 | 0 | 0 | - |
 | `computations/owned_capture` | 64 | 2048 | 2048 | - |
 | `computations/std_option` | 64 | 0 | 0 | - |
 | `computations/std_result` | 64 | 0 | 0 | - |
@@ -1486,7 +1486,7 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `control/tail_builtin_mix` | 800000 | - | - | 0 |
 | `control/match_dispatch` | 800000 | - | - | 0 |
 | `control/array_sum` | 400000 | - | - | 0 |
-| `control/array_index_sum` | 400000 | - | - | 3200000 |
+| `control/array_index_sum` | 400000 | - | - | 0 |
 | `control/array_copy` | 200000 | - | - | 3200000 |
 | `control/list_sum` | 10000 | - | - | 0 |
 | `control/closure_capture` | 100000 | - | - | 0 |
@@ -1514,36 +1514,36 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `computations/bind` | 1024 | 0.002 | 0.002 | - | - |
 | `computations/checked` | 1024 | 0.002 | 0.002 | - | - |
-| `computations/delayed` | 1024 | 0.003 | 0.003 | - | - |
-| `computations/array_for` | 820 | 0.001 | 0.001 | - | - |
-| `computations/array_bind` | 820 | 0.001 | 0.001 | - | - |
+| `computations/delayed` | 1024 | 0.002 | 0.002 | - | - |
+| `computations/array_for` | 820 | 0.000 | 0.000 | - | - |
+| `computations/array_bind` | 820 | 0.000 | 0.000 | - | - |
 | `computations/owned_capture` | 820 | 0.003 | 0.003 | - | - |
 | `computations/std_option` | 1024 | 0.002 | 0.002 | - | - |
 | `computations/std_result` | 1024 | 0.002 | 0.002 | - | - |
-| `computations/std_option_owned` | 820 | 0.006 | 0.002 | - | - |
+| `computations/std_option_owned` | 820 | 0.005 | 0.001 | - | - |
 | `computations/std_option_length` | 1024 | 0.002 | 0.002 | - | - |
-| `mix/integer_mix` | 5000000 | - | - | 8.168 | - |
-| `process/examples/hello` | - | - | - | - | 158.893 |
+| `mix/integer_mix` | 5000000 | - | - | 6.169 | - |
+| `process/examples/hello` | - | - | - | - | 127.494 |
 
 **wasm_bytes (bytes) / wasm32 / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri computation | Tsuzuri | Tsuzuri build-wasm | Tsuzuri nocache |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `computations/module` | - | 12603 | - | - | - |
-| `mix/module` | - | - | 329 | - | - |
+| `computations/module` | - | 11424 | - | - | - |
+| `mix/module` | - | - | 318 | - | - |
 | `process/examples/hello` | - | - | - | 194 | - |
 | `size/hello` | - | - | 194 | - | 194 |
-| `size/io` | - | - | 11130 | - | 11130 |
-| `size/point` | - | - | 85 | - | 85 |
-| `size/functional` | - | - | 6321 | - | 6321 |
+| `size/io` | - | - | 11944 | - | 11944 |
+| `size/point` | - | - | 74 | - | 74 |
+| `size/functional` | - | - | 6109 | - | 6109 |
 | `size/currying` | - | - | 169 | - | 169 |
 
 **user_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri object | Tsuzuri bitcode | Tsuzuri build | Tsuzuri build-object | Tsuzuri execute | C c-only |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `lto/small_call` | 1000000000 | 930.000 | 490.000 | - | - | - | 490.000 |
-| `process/examples/hello` | - | - | - | 300.000 | 240.000 | 0.000 | - |
+| `lto/small_call` | 1000000000 | 740.000 | 280.000 | - | - | - | 280.000 |
+| `process/examples/hello` | - | - | - | 260.000 | 220.000 | 0.000 | - |
 
 **executable_bytes (bytes) / native / O3 / generic / 中央値**
 
@@ -1551,104 +1551,104 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `lto/small_call` | 1000000000 | 33704 | 33656 | - | - | - | - | 33656 | - | - | - |
 | `process/examples/hello` | - | - | - | 33912 | - | - | - | - | - | - | - |
-| `size/hello` | - | - | - | - | 33912 | 33912 | 33880 | - | 33432 | 436312 | 2429698 |
-| `size/io` | - | - | - | - | 52696 | 52696 | 51400 | - | - | - | - |
+| `size/hello` | - | - | - | - | 33912 | 33912 | 33880 | - | 33432 | 471736 | 2429698 |
+| `size/io` | - | - | - | - | 53048 | 53048 | 51416 | - | - | - | - |
 | `size/point` | - | - | - | - | 50344 | 50344 | 50104 | - | - | - | - |
-| `size/functional` | - | - | - | - | 34488 | 34488 | 34040 | - | - | - | - |
+| `size/functional` | - | - | - | - | 33928 | 33928 | 33896 | - | - | - | - |
 | `size/computations` | - | - | - | - | 33432 | 33432 | 33432 | - | - | - | - |
-| `size/control` | - | - | - | - | 35096 | 35096 | 34472 | - | - | - | - |
+| `size/control` | - | - | - | - | 34856 | 34856 | 34456 | - | - | - | - |
 | `size/currying` | - | - | - | - | 33880 | 33880 | 33848 | - | - | - | - |
 | `size/polymorphism` | - | - | - | - | 33432 | 33432 | 33432 | - | - | - | - |
-| `size/tzroutines` | - | - | - | - | 110152 | 110152 | 103672 | - | - | - | - |
+| `size/tzroutines` | - | - | - | - | 109848 | 109848 | 103672 | - | - | - | - |
 
 **wall_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 63.671 |
+| `process/examples/hello` | - | 51.419 |
 
 **cpu_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 190.000 |
+| `process/examples/hello` | - | 150.000 |
 
 **user_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 180.000 |
+| `process/examples/hello` | - | 150.000 |
 
 **sys_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 10.000 |
+| `process/examples/hello` | - | 0.000 |
 
 **peak_rss (bytes) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 43040768 |
+| `process/examples/hello` | - | 45760512 |
 
 **phase_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `process/examples/hello [load]` | - | 0.437 |
-| `process/examples/hello [cache]` | - | 0.019 |
-| `process/examples/hello [parse]` | - | 5.051 |
-| `process/examples/hello [check]` | - | 44.046 |
-| `process/examples/hello [specialize]` | - | 6.431 |
-| `process/examples/hello [closures]` | - | 0.025 |
-| `process/examples/hello [ownership]` | - | 0.194 |
-| `process/examples/hello [total]` | - | 57.743 |
+| `process/examples/hello [load]` | - | 0.328 |
+| `process/examples/hello [cache]` | - | 0.014 |
+| `process/examples/hello [parse]` | - | 3.872 |
+| `process/examples/hello [check]` | - | 35.997 |
+| `process/examples/hello [specialize]` | - | 4.318 |
+| `process/examples/hello [closures]` | - | 0.040 |
+| `process/examples/hello [ownership]` | - | 0.542 |
+| `process/examples/hello [total]` | - | 46.168 |
 
 **wall_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri execute |
 | --- | ---: | ---: | ---: |
-| `process/examples/hello` | - | 145.083 | 5.319 |
+| `process/examples/hello` | - | 119.568 | 4.473 |
 
 **cpu_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri execute |
 | --- | ---: | ---: | ---: |
-| `process/examples/hello` | - | 310.000 | 0.000 |
+| `process/examples/hello` | - | 250.000 | 0.000 |
 
 **user_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri execute |
 | --- | ---: | ---: | ---: |
-| `process/examples/hello` | - | 260.000 | 0.000 |
+| `process/examples/hello` | - | 220.000 | 0.000 |
 
 **sys_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri execute |
 | --- | ---: | ---: | ---: |
-| `process/examples/hello` | - | 50.000 | 0.000 |
+| `process/examples/hello` | - | 30.000 | 0.000 |
 
 **peak_rss (bytes) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri execute |
 | --- | ---: | ---: | ---: |
-| `process/examples/hello` | - | 50577408 | 1343488 |
+| `process/examples/hello` | - | 54870016 | 1638400 |
 
 **phase_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build |
 | --- | ---: | ---: |
-| `process/examples/hello [load]` | - | 0.414 |
+| `process/examples/hello [load]` | - | 0.318 |
 | `process/examples/hello [cache]` | - | 0.001 |
-| `process/examples/hello [parse]` | - | 4.979 |
-| `process/examples/hello [check]` | - | 42.592 |
-| `process/examples/hello [specialize]` | - | 6.378 |
-| `process/examples/hello [closures]` | - | 0.026 |
-| `process/examples/hello [ownership]` | - | 0.207 |
-| `process/examples/hello [emit]` | - | 5.866 |
-| `process/examples/hello [tool.clang]` | - | 71.908 |
-| `process/examples/hello [tool.backend.fast]` | - | 2.200 |
-| `process/examples/hello [total]` | - | 139.014 |
+| `process/examples/hello [parse]` | - | 3.855 |
+| `process/examples/hello [check]` | - | 35.393 |
+| `process/examples/hello [specialize]` | - | 4.345 |
+| `process/examples/hello [closures]` | - | 0.040 |
+| `process/examples/hello [ownership]` | - | 0.541 |
+| `process/examples/hello [emit]` | - | 7.173 |
+| `process/examples/hello [tool.clang]` | - | 58.477 |
+| `process/examples/hello [tool.backend.fast]` | - | 1.460 |
+| `process/examples/hello [total]` | - | 114.900 |
 
 **executable_bytes (bytes) / native / O0 / generic / 中央値**
 
@@ -1656,12 +1656,12 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | --- | ---: | ---: | ---: | ---: |
 | `process/examples/hello` | - | 34488 | - | - |
 | `size/hello` | - | - | 34488 | 34488 |
-| `size/io` | - | - | 106152 | 106152 |
+| `size/io` | - | - | 107064 | 107064 |
 | `size/point` | - | - | 67096 | 50632 |
-| `size/functional` | - | - | 36056 | 36056 |
+| `size/functional` | - | - | 36152 | 36152 |
 | `size/computations` | - | - | 33736 | 33736 |
-| `size/control` | - | - | 35816 | 35816 |
-| `size/currying` | - | - | 34744 | 34744 |
+| `size/control` | - | - | 35864 | 35864 |
+| `size/currying` | - | - | 35176 | 35176 |
 | `size/polymorphism` | - | - | 33960 | 33960 |
 | `size/tzroutines` | - | - | 132104 | 132104 |
 
@@ -1669,28 +1669,28 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri build-object | Tsuzuri execute |
 | --- | ---: | ---: | ---: | ---: |
-| `process/examples/hello` | - | 60.000 | 50.000 | 0.000 |
+| `process/examples/hello` | - | 40.000 | 30.000 | 0.000 |
 
 **peak_rss (bytes) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri build-object | Tsuzuri execute |
 | --- | ---: | ---: | ---: | ---: |
-| `process/examples/hello` | - | 49135616 | 49528832 | 1343488 |
+| `process/examples/hello` | - | 53395456 | 53575680 | 1638400 |
 
 **phase_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build | Tsuzuri build-object |
 | --- | ---: | ---: | ---: |
-| `process/examples/hello [load]` | - | 0.410 | 0.426 |
-| `process/examples/hello [cache]` | - | 0.003 | 0.004 |
-| `process/examples/hello [parse]` | - | 5.076 | 5.040 |
-| `process/examples/hello [check]` | - | 42.664 | 42.660 |
-| `process/examples/hello [specialize]` | - | 6.419 | 6.421 |
-| `process/examples/hello [closures]` | - | 0.025 | 0.026 |
-| `process/examples/hello [ownership]` | - | 0.210 | 0.205 |
-| `process/examples/hello [emit]` | - | 7.096 | 5.594 |
-| `process/examples/hello [tool.clang]` | - | 90.928 | 73.439 |
-| `process/examples/hello [total]` | - | 156.440 | 137.776 |
+| `process/examples/hello [load]` | - | 0.318 | 0.317 |
+| `process/examples/hello [cache]` | - | 0.001 | 0.002 |
+| `process/examples/hello [parse]` | - | 3.865 | 3.855 |
+| `process/examples/hello [check]` | - | 35.636 | 35.634 |
+| `process/examples/hello [specialize]` | - | 4.405 | 4.426 |
+| `process/examples/hello [closures]` | - | 0.041 | 0.040 |
+| `process/examples/hello [ownership]` | - | 0.542 | 0.541 |
+| `process/examples/hello [emit]` | - | 11.069 | 7.099 |
+| `process/examples/hello [tool.clang]` | - | 68.978 | 57.707 |
+| `process/examples/hello [total]` | - | 126.863 | 111.799 |
 
 **object_bytes (bytes) / native / O3 / generic / 中央値**
 
@@ -1698,7 +1698,7 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | --- | ---: | ---: | ---: |
 | `process/examples/hello` | - | 3416 | - |
 | `size/hello` | - | - | 3416 |
-| `size/io` | - | - | 73184 |
+| `size/io` | - | - | 70128 |
 | `size/point` | - | - | 392 |
 | `size/functional` | - | - | 3432 |
 | `size/computations` | - | - | 336 |
@@ -1711,55 +1711,55 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 
 | 種目 | 仕事量 | Tsuzuri build-wasm |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 270.000 |
+| `process/examples/hello` | - | 230.000 |
 
 **user_time (ms) / wasm32 / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-wasm |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 240.000 |
+| `process/examples/hello` | - | 220.000 |
 
 **sys_time (ms) / wasm32 / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-wasm |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 30.000 |
+| `process/examples/hello` | - | 10.000 |
 
 **peak_rss (bytes) / wasm32 / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-wasm |
 | --- | ---: | ---: |
-| `process/examples/hello` | - | 48676864 |
+| `process/examples/hello` | - | 52723712 |
 
 **phase_time (ms) / wasm32 / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-wasm |
 | --- | ---: | ---: |
-| `process/examples/hello [load]` | - | 0.426 |
-| `process/examples/hello [cache]` | - | 0.003 |
-| `process/examples/hello [parse]` | - | 5.001 |
-| `process/examples/hello [check]` | - | 42.670 |
-| `process/examples/hello [specialize]` | - | 6.387 |
-| `process/examples/hello [closures]` | - | 0.025 |
-| `process/examples/hello [ownership]` | - | 0.200 |
-| `process/examples/hello [emit]` | - | 5.555 |
-| `process/examples/hello [tool.clang]` | - | 67.567 |
-| `process/examples/hello [tool.wasm-ld]` | - | 21.344 |
-| `process/examples/hello [total]` | - | 153.090 |
+| `process/examples/hello [load]` | - | 0.315 |
+| `process/examples/hello [cache]` | - | 0.001 |
+| `process/examples/hello [parse]` | - | 3.891 |
+| `process/examples/hello [check]` | - | 35.520 |
+| `process/examples/hello [specialize]` | - | 4.359 |
+| `process/examples/hello [closures]` | - | 0.040 |
+| `process/examples/hello [ownership]` | - | 0.541 |
+| `process/examples/hello [emit]` | - | 6.979 |
+| `process/examples/hello [tool.clang]` | - | 51.808 |
+| `process/examples/hello [tool.wasm-ld]` | - | 17.656 |
+| `process/examples/hello [total]` | - | 122.954 |
 
 **text_bytes (bytes) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 2148 | 2148 |
-| `size/io` | - | 62400 | 62400 |
+| `size/io` | - | 68352 | 68352 |
 | `size/point` | - | 22348 | 16308 |
-| `size/functional` | - | 7368 | 7368 |
+| `size/functional` | - | 7952 | 7952 |
 | `size/computations` | - | 1616 | 1616 |
-| `size/control` | - | 4232 | 4232 |
-| `size/currying` | - | 2556 | 2556 |
+| `size/control` | - | 4500 | 4500 |
+| `size/currying` | - | 3508 | 3508 |
 | `size/polymorphism` | - | 1384 | 1384 |
-| `size/tzroutines` | - | 71720 | 71720 |
+| `size/tzroutines` | - | 71996 | 71996 |
 
 **rodata_bytes (bytes) / native / O0 / generic / 中央値**
 
@@ -1768,12 +1768,12 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `size/hello` | - | 200 | 200 |
 | `size/io` | - | 1291 | 1291 |
 | `size/point` | - | 9880 | 9888 |
-| `size/functional` | - | 320 | 320 |
+| `size/functional` | - | 400 | 400 |
 | `size/computations` | - | 200 | 200 |
-| `size/control` | - | 335 | 335 |
-| `size/currying` | - | 248 | 248 |
+| `size/control` | - | 345 | 345 |
+| `size/currying` | - | 280 | 280 |
 | `size/polymorphism` | - | 200 | 200 |
-| `size/tzroutines` | - | 1129 | 1129 |
+| `size/tzroutines` | - | 1107 | 1107 |
 
 **writable_data_bytes (bytes) / native / O0 / generic / 中央値**
 
@@ -1793,29 +1793,29 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache | Tsuzuri strip | C | Rust | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `size/hello` | - | 484 | 484 | 484 | 48 | 218536 | 632452 |
-| `size/io` | - | 20548 | 20548 | 20548 | - | - | - |
+| `size/hello` | - | 484 | 484 | 484 | 48 | 218408 | 632452 |
+| `size/io` | - | 19460 | 19460 | 19460 | - | - | - |
 | `size/point` | - | 10680 | 11296 | 10680 | - | - | - |
-| `size/functional` | - | 1992 | 1992 | 1992 | - | - | - |
+| `size/functional` | - | 496 | 496 | 496 | - | - | - |
 | `size/computations` | - | 164 | 164 | 164 | - | - | - |
-| `size/control` | - | 1388 | 1388 | 1388 | - | - | - |
+| `size/control` | - | 1464 | 1464 | 1464 | - | - | - |
 | `size/currying` | - | 472 | 472 | 472 | - | - | - |
 | `size/polymorphism` | - | 164 | 164 | 164 | - | - | - |
-| `size/tzroutines` | - | 48064 | 48064 | 48064 | - | - | - |
+| `size/tzroutines` | - | 48024 | 48024 | 48024 | - | - | - |
 
 **rodata_bytes (bytes) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache | Tsuzuri strip | C | Rust | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `size/hello` | - | 0 | 0 | 0 | 4 | 24220 | 0 |
-| `size/io` | - | 357 | 357 | 357 | - | - | - |
+| `size/hello` | - | 0 | 0 | 0 | 4 | 24388 | 0 |
+| `size/io` | - | 284 | 284 | 284 | - | - | - |
 | `size/point` | - | 10064 | 10064 | 10064 | - | - | - |
 | `size/functional` | - | 0 | 0 | 0 | - | - | - |
 | `size/computations` | - | 0 | 0 | 0 | - | - | - |
-| `size/control` | - | 95 | 95 | 95 | - | - | - |
+| `size/control` | - | 73 | 73 | 73 | - | - | - |
 | `size/currying` | - | 0 | 0 | 0 | - | - | - |
 | `size/polymorphism` | - | 0 | 0 | 0 | - | - | - |
-| `size/tzroutines` | - | 1084 | 1084 | 1084 | - | - | - |
+| `size/tzroutines` | - | 1062 | 1062 | 1062 | - | - | - |
 
 **writable_data_bytes (bytes) / native / O3 / generic / 中央値**
 
@@ -1836,42 +1836,42 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 33944 | 33944 |
-| `size/io` | - | 53000 | 53000 |
+| `size/io` | - | 52968 | 52968 |
 | `size/point` | - | 50344 | 50344 |
-| `size/functional` | - | 34840 | 34840 |
+| `size/functional` | - | 34792 | 34792 |
 | `size/computations` | - | 33432 | 33432 |
-| `size/control` | - | 35240 | 35240 |
+| `size/control` | - | 35000 | 35000 |
 | `size/currying` | - | 33912 | 33912 |
 | `size/polymorphism` | - | 33432 | 33432 |
-| `size/tzroutines` | - | 94936 | 94936 |
+| `size/tzroutines` | - | 94696 | 94696 |
 
 **text_bytes (bytes) / native / Os / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 460 | 460 |
-| `size/io` | - | 15772 | 15772 |
+| `size/io` | - | 15196 | 15196 |
 | `size/point` | - | 9064 | 9064 |
-| `size/functional` | - | 2408 | 2408 |
+| `size/functional` | - | 2596 | 2596 |
 | `size/computations` | - | 164 | 164 |
-| `size/control` | - | 1436 | 1436 |
+| `size/control` | - | 1400 | 1400 |
 | `size/currying` | - | 448 | 448 |
 | `size/polymorphism` | - | 164 | 164 |
-| `size/tzroutines` | - | 37292 | 37292 |
+| `size/tzroutines` | - | 37252 | 37252 |
 
 **rodata_bytes (bytes) / native / Os / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 0 | 0 |
-| `size/io` | - | 421 | 421 |
+| `size/io` | - | 341 | 341 |
 | `size/point` | - | 10072 | 10072 |
 | `size/functional` | - | 288 | 288 |
 | `size/computations` | - | 0 | 0 |
-| `size/control` | - | 95 | 95 |
+| `size/control` | - | 73 | 73 |
 | `size/currying` | - | 0 | 0 |
 | `size/polymorphism` | - | 0 | 0 |
-| `size/tzroutines` | - | 1100 | 1100 |
+| `size/tzroutines` | - | 1078 | 1078 |
 
 **writable_data_bytes (bytes) / native / Os / generic / 中央値**
 
@@ -1891,43 +1891,43 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache | Tsuzuri strip | C | Rust | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `size/hello` | - | 33944 | 33944 | 33880 | 33432 | 436312 | 1587714 |
-| `size/io` | - | 54712 | 54712 | 51400 | - | - | - |
+| `size/hello` | - | 33944 | 33944 | 33880 | 33432 | 471736 | 1587714 |
+| `size/io` | - | 54472 | 54472 | 51496 | - | - | - |
 | `size/point` | - | 50648 | 50712 | 50104 | - | - | - |
-| `size/functional` | - | 34936 | 34936 | 34056 | - | - | - |
+| `size/functional` | - | 35048 | 35048 | 34056 | - | - | - |
 | `size/computations` | - | 33464 | 33464 | 33432 | - | - | - |
-| `size/control` | - | 35048 | 35048 | 34472 | - | - | - |
-| `size/currying` | - | 33912 | 33912 | 33848 | - | - | - |
+| `size/control` | - | 35032 | 35032 | 34472 | - | - | - |
+| `size/currying` | - | 34456 | 34456 | 33944 | - | - | - |
 | `size/polymorphism` | - | 33464 | 33464 | 33432 | - | - | - |
-| `size/tzroutines` | - | 98776 | 98776 | 87352 | - | - | - |
+| `size/tzroutines` | - | 98760 | 98760 | 87352 | - | - | - |
 
 **text_bytes (bytes) / native / Oz / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache | Tsuzuri strip | C | Rust | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `size/hello` | - | 468 | 468 | 468 | 48 | 218536 | 632452 |
-| `size/io` | - | 16476 | 16476 | 16476 | - | - | - |
+| `size/hello` | - | 468 | 468 | 468 | 48 | 218408 | 632452 |
+| `size/io` | - | 15644 | 15644 | 15644 | - | - | - |
 | `size/point` | - | 8700 | 8708 | 8700 | - | - | - |
-| `size/functional` | - | 2336 | 2336 | 2336 | - | - | - |
+| `size/functional` | - | 2720 | 2720 | 2720 | - | - | - |
 | `size/computations` | - | 164 | 164 | 164 | - | - | - |
-| `size/control` | - | 1632 | 1632 | 1632 | - | - | - |
-| `size/currying` | - | 456 | 456 | 456 | - | - | - |
+| `size/control` | - | 1688 | 1688 | 1688 | - | - | - |
+| `size/currying` | - | 1048 | 1048 | 1048 | - | - | - |
 | `size/polymorphism` | - | 164 | 164 | 164 | - | - | - |
-| `size/tzroutines` | - | 33852 | 33852 | 33852 | - | - | - |
+| `size/tzroutines` | - | 33972 | 33972 | 33972 | - | - | - |
 
 **rodata_bytes (bytes) / native / Oz / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache | Tsuzuri strip | C | Rust | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `size/hello` | - | 0 | 0 | 0 | 4 | 24220 | 0 |
-| `size/io` | - | 1461 | 1461 | 1461 | - | - | - |
+| `size/hello` | - | 0 | 0 | 0 | 4 | 24388 | 0 |
+| `size/io` | - | 1381 | 1381 | 1381 | - | - | - |
 | `size/point` | - | 10104 | 10104 | 10104 | - | - | - |
-| `size/functional` | - | 288 | 288 | 288 | - | - | - |
+| `size/functional` | - | 336 | 336 | 336 | - | - | - |
 | `size/computations` | - | 0 | 0 | 0 | - | - | - |
-| `size/control` | - | 327 | 327 | 327 | - | - | - |
-| `size/currying` | - | 0 | 0 | 0 | - | - | - |
+| `size/control` | - | 305 | 305 | 305 | - | - | - |
+| `size/currying` | - | 88 | 88 | 88 | - | - | - |
 | `size/polymorphism` | - | 0 | 0 | 0 | - | - | - |
-| `size/tzroutines` | - | 1108 | 1108 | 1108 | - | - | - |
+| `size/tzroutines` | - | 1086 | 1086 | 1086 | - | - | - |
 
 **writable_data_bytes (bytes) / native / Oz / generic / 中央値**
 
@@ -1948,12 +1948,12 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 種目 | 仕事量 | Tsuzuri object |
 | --- | ---: | ---: |
 | `size/hello` | - | 3408 |
-| `size/io` | - | 60608 |
+| `size/io` | - | 58096 |
 | `size/point` | - | 392 |
-| `size/functional` | - | 5296 |
+| `size/functional` | - | 5632 |
 | `size/computations` | - | 336 |
 | `size/control` | - | 336 |
-| `size/currying` | - | 3368 |
+| `size/currying` | - | 3968 |
 | `size/polymorphism` | - | 336 |
 | `size/tzroutines` | - | 142040 |
 
@@ -1962,20 +1962,20 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 1965 | 1965 |
-| `size/io` | - | 20318 | 20318 |
-| `size/point` | - | 230 | 230 |
-| `size/functional` | - | 12758 | 12758 |
-| `size/currying` | - | 2429 | 2429 |
+| `size/io` | - | 26415 | 26415 |
+| `size/point` | - | 219 | 219 |
+| `size/functional` | - | 12954 | 12954 |
+| `size/currying` | - | 5040 | 5040 |
 
 **wasm_code_bytes (bytes) / wasm32 / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 1596 | 1596 |
-| `size/io` | - | 19918 | 19918 |
+| `size/io` | - | 25978 | 25978 |
 | `size/point` | - | 151 | 151 |
-| `size/functional` | - | 12142 | 12142 |
-| `size/currying` | - | 2014 | 2014 |
+| `size/functional` | - | 12289 | 12289 |
+| `size/currying` | - | 4577 | 4577 |
 
 **wasm_data_bytes (bytes) / wasm32 / O0 / generic / 中央値**
 
@@ -1984,17 +1984,17 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `size/hello` | - | 210 | 210 |
 | `size/io` | - | 61 | 61 |
 | `size/point` | - | 0 | 0 |
-| `size/functional` | - | 302 | 302 |
-| `size/currying` | - | 234 | 234 |
+| `size/functional` | - | 342 | 342 |
+| `size/currying` | - | 274 | 274 |
 
 **wasm_code_bytes (bytes) / wasm32 / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 82 | 82 |
-| `size/io` | - | 10870 | 10870 |
+| `size/io` | - | 11677 | 11677 |
 | `size/point` | - | 16 | 16 |
-| `size/functional` | - | 6148 | 6148 |
+| `size/functional` | - | 5937 | 5937 |
 | `size/currying` | - | 74 | 74 |
 
 **wasm_data_bytes (bytes) / wasm32 / O3 / generic / 中央値**
@@ -2012,9 +2012,9 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 194 | 194 |
-| `size/io` | - | 8019 | 8019 |
-| `size/point` | - | 85 | 85 |
-| `size/functional` | - | 5527 | 5527 |
+| `size/io` | - | 9244 | 9244 |
+| `size/point` | - | 74 | 74 |
+| `size/functional` | - | 5388 | 5388 |
 | `size/currying` | - | 169 | 169 |
 
 **wasm_code_bytes (bytes) / wasm32 / Os / generic / 中央値**
@@ -2022,9 +2022,9 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 82 | 82 |
-| `size/io` | - | 7756 | 7756 |
+| `size/io` | - | 8979 | 8979 |
 | `size/point` | - | 16 | 16 |
-| `size/functional` | - | 5040 | 5040 |
+| `size/functional` | - | 4895 | 4895 |
 | `size/currying` | - | 74 | 74 |
 
 **wasm_data_bytes (bytes) / wasm32 / Os / generic / 中央値**
@@ -2034,7 +2034,7 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `size/hello` | - | 0 | 0 |
 | `size/io` | - | 41 | 41 |
 | `size/point` | - | 0 | 0 |
-| `size/functional` | - | 266 | 266 |
+| `size/functional` | - | 274 | 274 |
 | `size/currying` | - | 0 | 0 |
 
 **wasm_bytes (bytes) / wasm32 / Oz / generic / 中央値**
@@ -2042,20 +2042,20 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 194 | 194 |
-| `size/io` | - | 7741 | 7741 |
-| `size/point` | - | 85 | 85 |
-| `size/functional` | - | 5332 | 5332 |
-| `size/currying` | - | 169 | 169 |
+| `size/io` | - | 8555 | 8555 |
+| `size/point` | - | 74 | 74 |
+| `size/functional` | - | 5447 | 5447 |
+| `size/currying` | - | 1730 | 1730 |
 
 **wasm_code_bytes (bytes) / wasm32 / Oz / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | Tsuzuri nocache |
 | --- | ---: | ---: | ---: |
 | `size/hello` | - | 82 | 82 |
-| `size/io` | - | 7466 | 7466 |
+| `size/io` | - | 8272 | 8272 |
 | `size/point` | - | 16 | 16 |
-| `size/functional` | - | 4831 | 4831 |
-| `size/currying` | - | 74 | 74 |
+| `size/functional` | - | 4896 | 4896 |
+| `size/currying` | - | 1517 | 1517 |
 
 **wasm_data_bytes (bytes) / wasm32 / Oz / generic / 中央値**
 
@@ -2064,62 +2064,62 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `size/hello` | - | 0 | 0 |
 | `size/io` | - | 41 | 41 |
 | `size/point` | - | 0 | 0 |
-| `size/functional` | - | 266 | 266 |
-| `size/currying` | - | 0 | 0 |
+| `size/functional` | - | 306 | 306 |
+| `size/currying` | - | 73 | 73 |
 
-**run `v2026-12-29-apps`** / 2026-12-29T13:19:56.998Z / commit `21fc5ed07a61`
+**run `v2027-01-01-apps`** / 2027-01-01T13:15:41.479Z / commit `694ee285d13f`
 
-- CPU: Apple M1 Max / arm64 / 10 cores / darwin 27.3
-- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew) / Node: v26.15.1
-- Tsuzuri SHA-256: `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`
+- CPU: Apple M3 / arm64 / 8 cores / darwin 27.2.1
+- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) / Node: v26.15.1
+- Tsuzuri SHA-256: `328b65de8011f7e3e1d3800288df0b33cd34a3c3effb9a6681c76d09edc6ec11`
 
 **wall_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | C | C++ | Rust | Zig | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `apps/tokenize` | 200000 | 3.181 | 12.181 | 4.363 | 11.837 | 15.628 | 8.728 |
-| `apps/format_join` | 100000 | 1.966 | 17.143 | 6.367 | 9.702 | 24.075 | 8.911 |
-| `apps/csv_aggregate` | 100000 | 2.210 | 30.451 | 9.623 | 19.364 | 32.803 | 15.179 |
-| `apps/map_count` | 200000 | 2.898 | 4.877 | 4.734 | 3.474 | 7.630 | 10.879 |
-| `apps/record_sort` | 200000 | 3.441 | 4.705 | 4.757 | 6.157 | 9.127 | 5.735 |
-| `apps/tree_transform` | 256 | 11.731 | 20.791 | 26.657 | 20.782 | 20.895 | 10.501 |
-| `apps/binary_trees` | 2000 | 22.834 | 40.654 | 56.900 | 44.111 | 40.982 | 19.666 |
-| `apps/closure_pipeline` | 1000000 | 2.149 | 3.464 | 4.111 | 3.457 | 9.137 | 2.826 |
-| `apps/filter_pipeline` | 1000000 | 0.352 | 2.253 | 2.605 | 2.236 | 8.353 | 2.905 |
-| `apps/graph_bfs` | 100000 | 4.571 | 4.473 | 4.582 | 4.567 | 8.854 | 4.314 |
-| `apps/spectral_norm` | 500 | 9.094 | 8.727 | 8.744 | 8.816 | 9.629 | 9.124 |
+| `apps/tokenize` | 200000 | 1.500 | 7.918 | 3.051 | 7.506 | 10.574 | 7.292 |
+| `apps/format_join` | 100000 | 1.289 | 12.402 | 4.643 | 5.935 | 15.352 | 6.816 |
+| `apps/csv_aggregate` | 100000 | 1.672 | 20.085 | 7.071 | 12.128 | 21.769 | 12.478 |
+| `apps/map_count` | 200000 | 2.583 | 3.780 | 3.901 | 2.960 | 6.504 | 9.869 |
+| `apps/record_sort` | 200000 | 2.616 | 3.261 | 3.312 | 4.492 | 6.888 | 5.104 |
+| `apps/tree_transform` | 256 | 7.025 | 11.166 | 17.543 | 12.687 | 11.527 | 7.354 |
+| `apps/binary_trees` | 2000 | 12.151 | 21.959 | 37.397 | 26.715 | 22.508 | 14.733 |
+| `apps/closure_pipeline` | 1000000 | 1.102 | 2.011 | 2.833 | 2.022 | 6.841 | 2.638 |
+| `apps/filter_pipeline` | 1000000 | 0.254 | 0.818 | 0.940 | 0.736 | 5.582 | 2.060 |
+| `apps/graph_bfs` | 100000 | 3.128 | 2.973 | 3.000 | 3.027 | 6.693 | 3.440 |
+| `apps/spectral_norm` | 500 | 7.349 | 6.120 | 6.120 | 6.036 | 8.669 | 6.521 |
 
 **cpu_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | C | C++ | Rust | Zig | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `apps/tokenize` | 200000 | 3.181 | 12.188 | 4.360 | 11.826 | 15.645 | 10.630 |
-| `apps/format_join` | 100000 | 1.967 | 17.160 | 6.366 | 9.695 | 24.093 | 10.890 |
-| `apps/csv_aggregate` | 100000 | 2.208 | 30.452 | 9.620 | 19.358 | 32.794 | 17.680 |
-| `apps/map_count` | 200000 | 2.897 | 4.877 | 4.731 | 3.472 | 7.618 | 10.931 |
-| `apps/record_sort` | 200000 | 3.438 | 4.704 | 4.760 | 6.160 | 9.125 | 5.963 |
-| `apps/tree_transform` | 256 | 11.714 | 20.794 | 26.631 | 20.770 | 20.898 | 13.022 |
-| `apps/binary_trees` | 2000 | 22.806 | 40.630 | 56.831 | 44.057 | 40.939 | 22.370 |
-| `apps/closure_pipeline` | 1000000 | 2.145 | 3.463 | 4.105 | 3.451 | 9.129 | 3.059 |
-| `apps/filter_pipeline` | 1000000 | 0.351 | 2.253 | 2.604 | 2.234 | 8.346 | 3.396 |
-| `apps/graph_bfs` | 100000 | 4.567 | 4.482 | 4.579 | 4.562 | 8.872 | 4.645 |
-| `apps/spectral_norm` | 500 | 9.084 | 8.723 | 8.733 | 8.813 | 9.623 | 9.157 |
+| `apps/tokenize` | 200000 | 1.500 | 7.920 | 3.053 | 7.501 | 10.585 | 8.637 |
+| `apps/format_join` | 100000 | 1.289 | 12.404 | 4.644 | 5.934 | 15.354 | 8.186 |
+| `apps/csv_aggregate` | 100000 | 1.672 | 20.087 | 7.072 | 12.127 | 21.767 | 14.543 |
+| `apps/map_count` | 200000 | 2.583 | 3.781 | 3.902 | 2.960 | 6.504 | 9.907 |
+| `apps/record_sort` | 200000 | 2.616 | 3.264 | 3.312 | 4.491 | 6.888 | 5.297 |
+| `apps/tree_transform` | 256 | 7.024 | 11.166 | 17.542 | 12.686 | 11.540 | 8.843 |
+| `apps/binary_trees` | 2000 | 12.150 | 21.968 | 37.395 | 26.713 | 22.536 | 16.481 |
+| `apps/closure_pipeline` | 1000000 | 1.101 | 2.011 | 2.834 | 2.022 | 6.842 | 2.782 |
+| `apps/filter_pipeline` | 1000000 | 0.254 | 0.820 | 0.941 | 0.736 | 5.582 | 2.346 |
+| `apps/graph_bfs` | 100000 | 3.129 | 2.975 | 3.001 | 3.026 | 6.697 | 3.778 |
+| `apps/spectral_norm` | 500 | 7.348 | 6.121 | 6.120 | 6.036 | 8.669 | 6.541 |
 
 **peak_rss (bytes) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri | C | C++ | Rust | Zig | Go |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `apps/tokenize` | 200000 | 4784128 | 12222464 | 12173312 | 20381696 | 15499264 | 14090240 |
-| `apps/format_join` | 100000 | 3407872 | 11485184 | 8273920 | 16531456 | 29376512 | 13615104 |
-| `apps/csv_aggregate` | 100000 | 2244608 | 7094272 | 7077888 | 12124160 | 8814592 | 13975552 |
-| `apps/map_count` | 200000 | 1490944 | 1458176 | 1458176 | 1540096 | 1572864 | 4096000 |
-| `apps/record_sort` | 200000 | 7815168 | 11026432 | 11042816 | 11108352 | 11091968 | 14352384 |
-| `apps/tree_transform` | 256 | 1540096 | 1572864 | 1523712 | 1605632 | 1572864 | 10551296 |
-| `apps/binary_trees` | 2000 | 1474560 | 1490944 | 1490944 | 1556480 | 1523712 | 10829824 |
-| `apps/closure_pipeline` | 1000000 | 9388032 | 17399808 | 17416192 | 17498112 | 17448960 | 20774912 |
-| `apps/filter_pipeline` | 1000000 | 1425408 | 19529728 | 21544960 | 19644416 | 19611648 | 25018368 |
-| `apps/graph_bfs` | 100000 | 12632064 | 15007744 | 15024128 | 15089664 | 15089664 | 18694144 |
-| `apps/spectral_norm` | 500 | 1474560 | 1474560 | 1474560 | 1556480 | 1474560 | 4145152 |
+| `apps/tokenize` | 200000 | 5095424 | 12566528 | 12484608 | 20725760 | 15859712 | 14270464 |
+| `apps/format_join` | 100000 | 3768320 | 11829248 | 8585216 | 16875520 | 29720576 | 13549568 |
+| `apps/csv_aggregate` | 100000 | 2555904 | 7421952 | 7421952 | 12500992 | 9207808 | 13991936 |
+| `apps/map_count` | 200000 | 1769472 | 1753088 | 1720320 | 1818624 | 1851392 | 4325376 |
+| `apps/record_sort` | 200000 | 8175616 | 11386880 | 11370496 | 11436032 | 11419648 | 14565376 |
+| `apps/tree_transform` | 256 | 1851392 | 1867776 | 1884160 | 1933312 | 1884160 | 10747904 |
+| `apps/binary_trees` | 2000 | 1818624 | 1802240 | 1802240 | 1835008 | 1818624 | 10977280 |
+| `apps/closure_pipeline` | 1000000 | 1720320 | 17760256 | 17743872 | 17825792 | 17776640 | 21233664 |
+| `apps/filter_pipeline` | 1000000 | 1720320 | 19857408 | 21872640 | 19955712 | 19939328 | 31768576 |
+| `apps/graph_bfs` | 100000 | 13762560 | 15351808 | 15335424 | 15400960 | 15400960 | 18907136 |
+| `apps/spectral_norm` | 500 | 1769472 | 1736704 | 1753088 | 1835008 | 1753088 | 4423680 |
 
 **alloc_calls (count) / native / O3 / generic / 中央値**
 
@@ -2132,7 +2132,7 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `apps/record_sort` | 200000 | 2 |
 | `apps/tree_transform` | 256 | 397202 |
 | `apps/binary_trees` | 2000 | 1018000 |
-| `apps/closure_pipeline` | 1000000 | 5 |
+| `apps/closure_pipeline` | 1000000 | 4 |
 | `apps/filter_pipeline` | 1000000 | 0 |
 | `apps/graph_bfs` | 100000 | 7 |
 | `apps/spectral_norm` | 500 | 41 |
@@ -2148,299 +2148,305 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 | `apps/record_sort` | 200000 | 6400000 |
 | `apps/tree_transform` | 256 | 9532848 |
 | `apps/binary_trees` | 2000 | 16288000 |
-| `apps/closure_pipeline` | 1000000 | 8000064 |
+| `apps/closure_pipeline` | 1000000 | 64 |
 | `apps/filter_pipeline` | 1000000 | 0 |
 | `apps/graph_bfs` | 100000 | 13600008 |
 | `apps/spectral_norm` | 500 | 164000 |
 
-**run `v2026-12-29-compiler`** / 2026-12-29T13:41:13.546Z / commit `21fc5ed07a61`
+**run `v2027-01-01-compiler`** / 2027-01-01T13:41:00.763Z / commit `694ee285d13f`
 
-- CPU: Apple M1 Max / arm64 / 10 cores / darwin 27.3
-- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew) / Node: v26.15.1
-- Tsuzuri SHA-256: `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`
+- CPU: Apple M3 / arm64 / 8 cores / darwin 27.2.1
+- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) / Node: v26.15.1
+- Tsuzuri SHA-256: `328b65de8011f7e3e1d3800288df0b33cd34a3c3effb9a6681c76d09edc6ec11`
 
 **wall_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 63.686 |
-| `frontend/synthetic-200` | 200 | 326.327 |
-| `frontend/synthetic-1000` | 1000 | 1594.150 |
+| `frontend/hello` | - | 56.208 |
+| `frontend/synthetic-200` | 200 | 244.270 |
+| `frontend/synthetic-1000` | 1000 | 1225.840 |
 
 **cpu_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 180.000 |
-| `frontend/synthetic-200` | 200 | 870.000 |
-| `frontend/synthetic-1000` | 1000 | 3730.000 |
+| `frontend/hello` | - | 150.000 |
+| `frontend/synthetic-200` | 200 | 660.000 |
+| `frontend/synthetic-1000` | 1000 | 2880.000 |
 
 **user_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 170.000 |
-| `frontend/synthetic-200` | 200 | 770.000 |
-| `frontend/synthetic-1000` | 1000 | 3360.000 |
+| `frontend/hello` | - | 150.000 |
+| `frontend/synthetic-200` | 200 | 630.000 |
+| `frontend/synthetic-1000` | 1000 | 2750.000 |
 
 **sys_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 10.000 |
-| `frontend/synthetic-200` | 200 | 100.000 |
-| `frontend/synthetic-1000` | 1000 | 370.000 |
+| `frontend/hello` | - | 0.000 |
+| `frontend/synthetic-200` | 200 | 30.000 |
+| `frontend/synthetic-1000` | 1000 | 130.000 |
 
 **peak_rss (bytes) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 43614208 |
-| `frontend/synthetic-200` | 200 | 118112256 |
-| `frontend/synthetic-1000` | 1000 | 423952384 |
+| `frontend/hello` | - | 45645824 |
+| `frontend/synthetic-200` | 200 | 131121152 |
+| `frontend/synthetic-1000` | 1000 | 471433216 |
 
 **phase_time (ms) / native / none / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri check |
 | --- | ---: | ---: |
-| `frontend/hello [load]` | - | 0.401 |
-| `frontend/hello [cache]` | - | 0.012 |
-| `frontend/hello [parse]` | - | 5.327 |
-| `frontend/hello [check]` | - | 43.623 |
-| `frontend/hello [specialize]` | - | 6.410 |
-| `frontend/hello [closures]` | - | 0.024 |
-| `frontend/hello [ownership]` | - | 0.202 |
-| `frontend/hello [total]` | - | 57.651 |
-| `frontend/synthetic-200 [load]` | 200 | 30.415 |
-| `frontend/synthetic-200 [cache]` | 200 | 0.024 |
-| `frontend/synthetic-200 [parse]` | 200 | 12.921 |
-| `frontend/synthetic-200 [check]` | 200 | 188.922 |
-| `frontend/synthetic-200 [specialize]` | 200 | 23.683 |
-| `frontend/synthetic-200 [closures]` | 200 | 5.687 |
-| `frontend/synthetic-200 [ownership]` | 200 | 34.753 |
-| `frontend/synthetic-200 [total]` | 200 | 319.883 |
-| `frontend/synthetic-1000 [load]` | 1000 | 155.660 |
-| `frontend/synthetic-1000 [cache]` | 1000 | 0.041 |
-| `frontend/synthetic-1000 [parse]` | 1000 | 47.427 |
-| `frontend/synthetic-1000 [check]` | 1000 | 886.492 |
-| `frontend/synthetic-1000 [specialize]` | 1000 | 100.257 |
-| `frontend/synthetic-1000 [closures]` | 1000 | 31.685 |
-| `frontend/synthetic-1000 [ownership]` | 1000 | 242.613 |
-| `frontend/synthetic-1000 [total]` | 1000 | 1585.027 |
+| `frontend/hello [load]` | - | 0.332 |
+| `frontend/hello [cache]` | - | 0.010 |
+| `frontend/hello [parse]` | - | 4.356 |
+| `frontend/hello [check]` | - | 40.163 |
+| `frontend/hello [specialize]` | - | 4.751 |
+| `frontend/hello [closures]` | - | 0.049 |
+| `frontend/hello [ownership]` | - | 0.609 |
+| `frontend/hello [total]` | - | 51.183 |
+| `frontend/synthetic-200 [load]` | 200 | 22.396 |
+| `frontend/synthetic-200 [cache]` | 200 | 0.015 |
+| `frontend/synthetic-200 [parse]` | 200 | 10.912 |
+| `frontend/synthetic-200 [check]` | 200 | 139.701 |
+| `frontend/synthetic-200 [specialize]` | 200 | 17.904 |
+| `frontend/synthetic-200 [closures]` | 200 | 3.740 |
+| `frontend/synthetic-200 [ownership]` | 200 | 24.775 |
+| `frontend/synthetic-200 [total]` | 200 | 237.993 |
+| `frontend/synthetic-1000 [load]` | 1000 | 108.723 |
+| `frontend/synthetic-1000 [cache]` | 1000 | 0.021 |
+| `frontend/synthetic-1000 [parse]` | 1000 | 40.981 |
+| `frontend/synthetic-1000 [check]` | 1000 | 697.356 |
+| `frontend/synthetic-1000 [specialize]` | 1000 | 77.152 |
+| `frontend/synthetic-1000 [closures]` | 1000 | 21.587 |
+| `frontend/synthetic-1000 [ownership]` | 1000 | 185.589 |
+| `frontend/synthetic-1000 [total]` | 1000 | 1217.445 |
 
 **wall_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri emit-llvm |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 69.998 |
-| `frontend/synthetic-200` | 200 | 505.182 |
-| `frontend/synthetic-1000` | 1000 | 2759.927 |
+| `frontend/hello` | - | 58.721 |
+| `frontend/synthetic-200` | 200 | 386.851 |
+| `frontend/synthetic-1000` | 1000 | 2069.733 |
 
 **cpu_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri emit-llvm |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 190.000 |
-| `frontend/synthetic-200` | 200 | 1300.000 |
-| `frontend/synthetic-1000` | 1000 | 7240.000 |
+| `frontend/hello` | - | 160.000 |
+| `frontend/synthetic-200` | 200 | 1030.000 |
+| `frontend/synthetic-1000` | 1000 | 5320.000 |
 
 **user_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri emit-llvm |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 180.000 |
-| `frontend/synthetic-200` | 200 | 1190.000 |
-| `frontend/synthetic-1000` | 1000 | 6770.000 |
+| `frontend/hello` | - | 160.000 |
+| `frontend/synthetic-200` | 200 | 990.000 |
+| `frontend/synthetic-1000` | 1000 | 5150.000 |
 
 **sys_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri emit-llvm |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 10.000 |
-| `frontend/synthetic-200` | 200 | 110.000 |
-| `frontend/synthetic-1000` | 1000 | 480.000 |
+| `frontend/hello` | - | 0.000 |
+| `frontend/synthetic-200` | 200 | 40.000 |
+| `frontend/synthetic-1000` | 1000 | 170.000 |
 
 **peak_rss (bytes) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri emit-llvm |
 | --- | ---: | ---: |
-| `frontend/hello` | - | 48185344 |
-| `frontend/synthetic-200` | 200 | 142180352 |
-| `frontend/synthetic-1000` | 1000 | 496041984 |
+| `frontend/hello` | - | 52084736 |
+| `frontend/synthetic-200` | 200 | 158318592 |
+| `frontend/synthetic-1000` | 1000 | 552697856 |
 
 **phase_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri emit-llvm |
 | --- | ---: | ---: |
-| `frontend/hello [load]` | - | 0.436 |
+| `frontend/hello [load]` | - | 0.316 |
 | `frontend/hello [cache]` | - | 0.003 |
-| `frontend/hello [parse]` | - | 5.097 |
-| `frontend/hello [check]` | - | 42.995 |
-| `frontend/hello [specialize]` | - | 6.486 |
-| `frontend/hello [closures]` | - | 0.025 |
-| `frontend/hello [ownership]` | - | 0.199 |
-| `frontend/hello [emit]` | - | 5.296 |
-| `frontend/hello [total]` | - | 63.596 |
-| `frontend/synthetic-200 [load]` | 200 | 30.523 |
+| `frontend/hello [parse]` | - | 3.851 |
+| `frontend/hello [check]` | - | 36.268 |
+| `frontend/hello [specialize]` | - | 4.378 |
+| `frontend/hello [closures]` | - | 0.041 |
+| `frontend/hello [ownership]` | - | 0.545 |
+| `frontend/hello [emit]` | - | 6.064 |
+| `frontend/hello [total]` | - | 53.556 |
+| `frontend/synthetic-200 [load]` | 200 | 22.330 |
 | `frontend/synthetic-200 [cache]` | 200 | 0.002 |
-| `frontend/synthetic-200 [parse]` | 200 | 13.012 |
-| `frontend/synthetic-200 [check]` | 200 | 186.544 |
-| `frontend/synthetic-200 [specialize]` | 200 | 23.939 |
-| `frontend/synthetic-200 [closures]` | 200 | 5.614 |
-| `frontend/synthetic-200 [ownership]` | 200 | 35.733 |
-| `frontend/synthetic-200 [emit]` | 200 | 167.739 |
-| `frontend/synthetic-200 [total]` | 200 | 498.425 |
-| `frontend/synthetic-1000 [load]` | 1000 | 154.619 |
+| `frontend/synthetic-200 [parse]` | 200 | 11.064 |
+| `frontend/synthetic-200 [check]` | 200 | 149.432 |
+| `frontend/synthetic-200 [specialize]` | 200 | 17.709 |
+| `frontend/synthetic-200 [closures]` | 200 | 3.638 |
+| `frontend/synthetic-200 [ownership]` | 200 | 24.466 |
+| `frontend/synthetic-200 [emit]` | 200 | 128.748 |
+| `frontend/synthetic-200 [total]` | 200 | 380.974 |
+| `frontend/synthetic-1000 [load]` | 1000 | 109.179 |
 | `frontend/synthetic-1000 [cache]` | 1000 | 0.002 |
-| `frontend/synthetic-1000 [parse]` | 1000 | 48.336 |
-| `frontend/synthetic-1000 [check]` | 1000 | 884.316 |
-| `frontend/synthetic-1000 [specialize]` | 1000 | 99.937 |
-| `frontend/synthetic-1000 [closures]` | 1000 | 31.951 |
-| `frontend/synthetic-1000 [ownership]` | 1000 | 239.977 |
-| `frontend/synthetic-1000 [emit]` | 1000 | 1103.685 |
-| `frontend/synthetic-1000 [total]` | 1000 | 2749.585 |
+| `frontend/synthetic-1000 [parse]` | 1000 | 38.671 |
+| `frontend/synthetic-1000 [check]` | 1000 | 671.907 |
+| `frontend/synthetic-1000 [specialize]` | 1000 | 76.330 |
+| `frontend/synthetic-1000 [closures]` | 1000 | 20.828 |
+| `frontend/synthetic-1000 [ownership]` | 1000 | 173.424 |
+| `frontend/synthetic-1000 [emit]` | 1000 | 844.659 |
+| `frontend/synthetic-1000 [total]` | 1000 | 2061.649 |
 
-**run `v2026-12-29-packages`** / 2026-12-29T13:43:36.217Z / commit `21fc5ed07a61`
+**run `v2027-01-01-packages`** / 2027-01-01T13:41:43.474Z / commit `694ee285d13f`
 
-- CPU: Apple M1 Max / arm64 / 10 cores / darwin 27.3
-- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) (Homebrew) / Node: v26.15.1
-- Tsuzuri SHA-256: `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`
+- CPU: Apple M3 / arm64 / 8 cores / darwin 27.2.1
+- Clang: Apple clang version 21.0.0 (clang-2100.5.3.3) / rustc: rustc 1.100.1 (20ddd0171 2026-11-25) / Node: v26.15.1
+- Tsuzuri SHA-256: `328b65de8011f7e3e1d3800288df0b33cd34a3c3effb9a6681c76d09edc6ec11`
 
 **wall_time (ms) / native / none / generic / 中央値**
 
-| 種目 | 仕事量 | Tsuzuri check-uncached |
-| --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 794.945 |
+| 種目 | 仕事量 | Tsuzuri check | Tsuzuri check-no-kg | Tsuzuri check-uncached |
+| --- | ---: | ---: | ---: | ---: |
+| `packages/sdk-500-used-3` | 500 | 514.875 | 188.735 | 557.727 |
 
 **cpu_time (ms) / native / none / generic / 中央値**
 
-| 種目 | 仕事量 | Tsuzuri check-uncached |
-| --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 1950.000 |
+| 種目 | 仕事量 | Tsuzuri check | Tsuzuri check-no-kg | Tsuzuri check-uncached |
+| --- | ---: | ---: | ---: | ---: |
+| `packages/sdk-500-used-3` | 500 | 830.000 | 290.000 | 1410.000 |
 
 **user_time (ms) / native / none / generic / 中央値**
 
-| 種目 | 仕事量 | Tsuzuri check-uncached |
-| --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 1750.000 |
+| 種目 | 仕事量 | Tsuzuri check | Tsuzuri check-no-kg | Tsuzuri check-uncached |
+| --- | ---: | ---: | ---: | ---: |
+| `packages/sdk-500-used-3` | 500 | 700.000 | 240.000 | 1340.000 |
 
 **sys_time (ms) / native / none / generic / 中央値**
 
-| 種目 | 仕事量 | Tsuzuri check-uncached |
-| --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 200.000 |
+| 種目 | 仕事量 | Tsuzuri check | Tsuzuri check-no-kg | Tsuzuri check-uncached |
+| --- | ---: | ---: | ---: | ---: |
+| `packages/sdk-500-used-3` | 500 | 130.000 | 50.000 | 70.000 |
 
 **peak_rss (bytes) / native / none / generic / 中央値**
 
-| 種目 | 仕事量 | Tsuzuri check-uncached |
-| --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 230424576 |
+| 種目 | 仕事量 | Tsuzuri check | Tsuzuri check-no-kg | Tsuzuri check-uncached |
+| --- | ---: | ---: | ---: | ---: |
+| `packages/sdk-500-used-3` | 500 | 219889664 | 140853248 | 259440640 |
 
 **phase_time (ms) / native / none / generic / 中央値**
 
-| 種目 | 仕事量 | Tsuzuri check-uncached |
-| --- | ---: | ---: |
-| `packages/sdk-500-used-3 [load]` | 500 | 76.355 |
-| `packages/sdk-500-used-3 [cache]` | 500 | 0.046 |
-| `packages/sdk-500-used-3 [parse]` | 500 | 27.234 |
-| `packages/sdk-500-used-3 [check]` | 500 | 450.835 |
-| `packages/sdk-500-used-3 [specialize]` | 500 | 50.778 |
-| `packages/sdk-500-used-3 [closures]` | 500 | 15.891 |
-| `packages/sdk-500-used-3 [ownership]` | 500 | 114.596 |
-| `packages/sdk-500-used-3 [total]` | 500 | 787.399 |
+| 種目 | 仕事量 | Tsuzuri check | Tsuzuri check-no-kg | Tsuzuri check-uncached |
+| --- | ---: | ---: | ---: | ---: |
+| `packages/sdk-500-used-3 [load]` | 500 | 55.229 | 55.139 | 54.479 |
+| `packages/sdk-500-used-3 [cache]` | 500 | 3.198 | 3.274 | 0.023 |
+| `packages/sdk-500-used-3 [parse]` | 500 | 12.199 | 12.186 | 21.464 |
+| `packages/sdk-500-used-3 [check]` | 500 | 72.598 | 69.339 | 316.205 |
+| `packages/sdk-500-used-3 [kg-capture]` | 500 | 22.635 | - | - |
+| `packages/sdk-500-used-3 [specialize]` | 500 | 12.097 | 11.796 | 43.758 |
+| `packages/sdk-500-used-3 [closures]` | 500 | 0.758 | 0.717 | 9.650 |
+| `packages/sdk-500-used-3 [ownership]` | 500 | 3.268 | 2.525 | 69.824 |
+| `packages/sdk-500-used-3 [disk-root-incremental]` | 500 | 0.000 | 0.000 | - |
+| `packages/sdk-500-used-3 [kg-model]` | 500 | 27.480 | - | - |
+| `packages/sdk-500-used-3 [kg-brief]` | 500 | 110.693 | - | - |
+| `packages/sdk-500-used-3 [kg-views]` | 500 | 22.340 | - | - |
+| `packages/sdk-500-used-3 [kg-publish]` | 500 | 8.949 | - | - |
+| `packages/sdk-500-used-3 [total]` | 500 | 508.456 | 183.458 | 551.323 |
 
 **wall_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o0 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 603.699 |
+| `packages/sdk-500-used-3` | 500 | 406.762 |
 
 **cpu_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o0 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 1190.000 |
+| `packages/sdk-500-used-3` | 500 | 810.000 |
 
 **user_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o0 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 1000.000 |
+| `packages/sdk-500-used-3` | 500 | 720.000 |
 
 **sys_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o0 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 170.000 |
+| `packages/sdk-500-used-3` | 500 | 90.000 |
 
 **peak_rss (bytes) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o0 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 186597376 |
+| `packages/sdk-500-used-3` | 500 | 206700544 |
 
 **phase_time (ms) / native / O0 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o0 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3 [load]` | 500 | 76.174 |
-| `packages/sdk-500-used-3 [cache]` | 500 | 27.070 |
-| `packages/sdk-500-used-3 [summary-plan]` | 500 | 143.840 |
-| `packages/sdk-500-used-3 [check]` | 500 | 28.868 |
-| `packages/sdk-500-used-3 [kg-capture]` | 500 | 8.600 |
-| `packages/sdk-500-used-3 [specialize]` | 500 | 1.895 |
-| `packages/sdk-500-used-3 [closures]` | 500 | 0.108 |
+| `packages/sdk-500-used-3 [load]` | 500 | 55.669 |
+| `packages/sdk-500-used-3 [cache]` | 500 | 16.247 |
+| `packages/sdk-500-used-3 [summary-plan]` | 500 | 83.990 |
+| `packages/sdk-500-used-3 [check]` | 500 | 21.943 |
+| `packages/sdk-500-used-3 [kg-capture]` | 500 | 5.884 |
+| `packages/sdk-500-used-3 [specialize]` | 500 | 1.433 |
+| `packages/sdk-500-used-3 [closures]` | 500 | 0.090 |
 | `packages/sdk-500-used-3 [ownership]` | 500 | 1.336 |
-| `packages/sdk-500-used-3 [kg-model]` | 500 | 12.308 |
-| `packages/sdk-500-used-3 [emit]` | 500 | 11.708 |
-| `packages/sdk-500-used-3 [tool.backend.fast]` | 500 | 12.553 |
-| `packages/sdk-500-used-3 [tool.clang]` | 500 | 42.207 |
-| `packages/sdk-500-used-3 [total]` | 500 | 596.910 |
+| `packages/sdk-500-used-3 [kg-model]` | 500 | 8.904 |
+| `packages/sdk-500-used-3 [emit]` | 500 | 12.511 |
+| `packages/sdk-500-used-3 [tool.backend.fast]` | 500 | 10.399 |
+| `packages/sdk-500-used-3 [tool.clang]` | 500 | 33.134 |
+| `packages/sdk-500-used-3 [total]` | 500 | 401.057 |
 
 **wall_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o3 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 307.699 |
+| `packages/sdk-500-used-3` | 500 | 252.340 |
 
 **cpu_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o3 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 530.000 |
+| `packages/sdk-500-used-3` | 500 | 420.000 |
 
 **user_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o3 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 400.000 |
+| `packages/sdk-500-used-3` | 500 | 340.000 |
 
 **sys_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o3 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 130.000 |
+| `packages/sdk-500-used-3` | 500 | 70.000 |
 
 **peak_rss (bytes) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o3 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3` | 500 | 65339392 |
+| `packages/sdk-500-used-3` | 500 | 74612736 |
 
 **phase_time (ms) / native / O3 / generic / 中央値**
 
 | 種目 | 仕事量 | Tsuzuri build-o3 |
 | --- | ---: | ---: |
-| `packages/sdk-500-used-3 [load]` | 500 | 77.453 |
-| `packages/sdk-500-used-3 [cache]` | 500 | 24.484 |
-| `packages/sdk-500-used-3 [summary-plan]` | 500 | 31.323 |
-| `packages/sdk-500-used-3 [check]` | 500 | 28.022 |
-| `packages/sdk-500-used-3 [specialize]` | 500 | 1.919 |
-| `packages/sdk-500-used-3 [closures]` | 500 | 0.111 |
-| `packages/sdk-500-used-3 [ownership]` | 500 | 1.399 |
-| `packages/sdk-500-used-3 [emit]` | 500 | 18.065 |
-| `packages/sdk-500-used-3 [split]` | 500 | 2.093 |
-| `packages/sdk-500-used-3 [units]` | 500 | 1.995 |
-| `packages/sdk-500-used-3 [tool.clang]` | 500 | 93.695 |
-| `packages/sdk-500-used-3 [total]` | 500 | 301.129 |
+| `packages/sdk-500-used-3 [load]` | 500 | 56.591 |
+| `packages/sdk-500-used-3 [cache]` | 500 | 15.355 |
+| `packages/sdk-500-used-3 [summary-plan]` | 500 | 21.289 |
+| `packages/sdk-500-used-3 [check]` | 500 | 21.363 |
+| `packages/sdk-500-used-3 [specialize]` | 500 | 1.417 |
+| `packages/sdk-500-used-3 [closures]` | 500 | 0.091 |
+| `packages/sdk-500-used-3 [ownership]` | 500 | 1.374 |
+| `packages/sdk-500-used-3 [emit]` | 500 | 21.022 |
+| `packages/sdk-500-used-3 [split]` | 500 | 1.569 |
+| `packages/sdk-500-used-3 [units]` | 500 | 1.640 |
+| `packages/sdk-500-used-3 [tool.clang]` | 500 | 91.625 |
+| `packages/sdk-500-used-3 [total]` | 500 | 247.160 |
 <!-- /generated:perf-metrics -->

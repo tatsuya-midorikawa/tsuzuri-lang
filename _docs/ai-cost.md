@@ -31,45 +31,45 @@ Tsuzuri の AI エージェント向けツール群が、コードベース探�
 
 **削減効果の評価は、最も厳しい下限ベースラインである `baseline-grep-window` との比較を基準とします。** コンパイラ機能（`related` スパン、`tsuzuri fix`、`tsuzuri kg`、`tsuzuri mcp`、`tsuzuri guide`）は実行対象バイナリに対して動的プローブを行い、利用可能な全戦略を自動計測します。`--strategies` で未対応の戦略を明示指定した場合はエラー終了します。
 
-現行バージョン（`tsuzuri 2026.12.22+stable.1`、コミット `21fc5ed07a61`）では全オプション戦略が有効です:
+現行バージョン（`tsuzuri 2027.1.1+stable.2`、コミット `94b468e272a1`）では全オプション戦略が有効です:
 
 - **変更影響範囲（`impact`）**: `baseline-grep-window`（中央値 3,853 文字・6 回・964 トークン）に対し、`kb`（`tsuzuri kg tests-for`）は **336 文字・1 回・84 トークン（6/6 完了、トークン量約 1/11.5・呼び出し回数 1/6）** で影響テストを特定します。
 - **定義参照（`definition`）**: `kb`（`tsuzuri kg show`）は **380 文字・1 回・95 トークン（6/6 完了）** でレコードフィールド・共用体バリアント・関数シグネチャを返却します。
 - **診断修復（`diagnostic`）**: 関連スパンを活用する `diag-v2` および `certain` 修正の有無を事前判定する `diag-fix` は、`diag-v1`（中央値 1,897 文字・475 トークン）に対して **1,296 文字・324 トークン（7/7 完了、約 32% 削減）** となります。
-- **呼び出し元探索（`callers`）**: `baseline-grep-window`（中央値 12,604 文字・4 回・3,151 トークン）に対し、`kb`（`tsuzuri kg callers`）はプロジェクト内シンボル（`B-05`・`B-06`）および `std` 組込み関数（`B-01`〜`B-04`、関数値としての参照を含む）を **427 文字・1 回・107 トークン（6/6 完了、トークン量約 1/29.4・呼び出し回数 1/4）** で特定します。
+- **呼び出し元探索（`callers`）**: `baseline-grep-window`（中央値 8,184 文字・3 回・2,046 トークン）に対し、`kb`（`tsuzuri kg callers`）はプロジェクト内シンボル（`B-05`・`B-06`）および `std` 組込み関数（`B-01`〜`B-04`、関数値としての参照を含む）を **287 文字・1 回・72 トークン（6/6 完了、トークン量約 1/28.4・呼び出し回数 1/3）** で特定します。
 
 ## 計測結果
 
 <!-- generated:ai-cost -->
-測定: tsuzuri 2026.12.22+stable.1、コミット 21fc5ed07a61、タスク 37 件、行 162
+測定: tsuzuri 2027.1.1+stable.2、コミット 94b468e272a1、タスク 37 件、行 166
 
 ### 型ごとの値（下位の中央値）
 
 | 型 | 戦略 | 件数 | chars | calls | est_tokens | complete |
 | --- | --- | --- | --- | --- | --- | --- |
-| definition | baseline-grep | 6 | 15133 | 3 | 3784 | 6/6 |
+| definition | baseline-grep | 6 | 15115 | 3 | 3779 | 6/6 |
 | definition | baseline-grep-chunk | 6 | 504 | 1 | 126 | 6/6 |
 | definition | baseline-grep-window | 6 | 504 | 1 | 126 | 6/6 |
-| definition | baseline-docs | 1 | 251682 | 3 | 177075 | 1/1 |
+| definition | baseline-docs | 1 | 255877 | 3 | 180022 | 1/1 |
 | definition | kb | 6 | 380 | 1 | 95 | 6/6 |
 | definition | kb-oriented | 6 | 1516 | 2 | 379 | 6/6 |
-| callers | baseline-grep | 6 | 290874 | 6 | 72737 | 6/6 |
-| callers | baseline-grep-chunk | 6 | 58836 | 4 | 14750 | 6/6 |
-| callers | baseline-grep-window | 6 | 12604 | 4 | 3151 | 6/6 |
-| callers | kb | 6 | 427 | 1 | 107 | 6/6 |
-| callers | kb-oriented | 6 | 1563 | 2 | 391 | 6/6 |
+| callers | baseline-grep | 6 | 274731 | 5 | 68701 | 6/6 |
+| callers | baseline-grep-chunk | 6 | 61309 | 4 | 15369 | 6/6 |
+| callers | baseline-grep-window | 6 | 8184 | 3 | 2046 | 6/6 |
+| callers | kb | 6 | 287 | 1 | 72 | 6/6 |
+| callers | kb-oriented | 6 | 1423 | 2 | 356 | 6/6 |
 | diagnostic | diag-v1 | 7 | 1897 | 6 | 475 | 7/7 |
 | diagnostic | diag-v2 | 7 | 1296 | 6 | 324 | 7/7 |
 | diagnostic | diag-fix | 7 | 1296 | 6 | 324 | 7/7 |
-| type-search | baseline-grep | 6 | 17106 | 2 | 4277 | 6/6 |
+| type-search | baseline-grep | 6 | 16250 | 2 | 4063 | 6/6 |
 | type-search | baseline-grep-chunk | 6 | 188 | 1 | 47 | 6/6 |
 | type-search | baseline-grep-window | 6 | 188 | 1 | 47 | 6/6 |
 | type-search | kb | 6 | 384 | 1 | 96 | 6/6 |
 | type-search | kb-oriented | 6 | 1520 | 2 | 380 | 6/6 |
-| spec | baseline-grep | 5 | 926437 | 2 | 667646 | 5/5 |
-| spec | baseline-grep-chunk | 5 | 249 | 1 | 194 | 5/5 |
-| spec | baseline-grep-window | 5 | 249 | 1 | 194 | 5/5 |
-| spec | baseline-docs | 5 | 955928 | 14 | 684841 | 5/5 |
+| spec | baseline-grep | 6 | 961635 | 2 | 693078 | 6/6 |
+| spec | baseline-grep-chunk | 6 | 179 | 1 | 172 | 6/6 |
+| spec | baseline-grep-window | 6 | 179 | 1 | 172 | 6/6 |
+| spec | baseline-docs | 6 | 966386 | 14 | 692208 | 6/6 |
 | impact | baseline-grep | 6 | 4292 | 8 | 1073 | 6/6 |
 | impact | baseline-grep-chunk | 6 | 3853 | 6 | 964 | 6/6 |
 | impact | baseline-grep-window | 6 | 3853 | 6 | 964 | 6/6 |
@@ -106,20 +106,16 @@ Tsuzuri の AI エージェント向けツール群が、コードベース探�
 
 | 成果物 | chars | est_tokens | 上限 |
 | --- | --- | --- | --- |
-| guide-l0 | 5982 | 1496 | 6000 |
-| guide-l1 | 19510 | 4878 | 20000 |
-| guide-std-array | 5951 | 1488 | 6000 |
-| guide-std-all | 42727 | 10682 | 45000 |
-| agents-md | 3486 | 872 | 3500 |
-| llms-txt | 956 | 239 | 1500 |
+| guide-l0 | 5991 | 1498 | 6000 |
+| guide-l1 | 19626 | 4907 | 20000 |
+| guide-std-array | 5984 | 1496 | 6000 |
+| guide-std-all | 43397 | 10850 | 45000 |
+| agents-md | 3442 | 861 | 3500 |
+| llms-txt | 1246 | 312 | 1500 |
 | kb-brief-l0 | 1136 | 284 | 2400 |
 | kb-brief-l1 | 668 | 167 | 1600 |
 | kb-brief-l2 | 555 | 139 | 700 |
 | mcp-tools-list | 16075 | 4019 | - |
-
-### 測らなかったもの
-
-- タスク E-04: need _docs/language.md "デフォルトの整数型は `i32` となります": 0 matching lines
 <!-- /generated:ai-cost -->
 
 ## 再現コマンド
