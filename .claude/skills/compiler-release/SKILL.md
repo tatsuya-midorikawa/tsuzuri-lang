@@ -49,15 +49,17 @@ node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs next-ve
 対象版への更新コミットがまだ `origin/main` に存在しない場合は、以下の手順でバージョン更新 PR を作成して検証する。
 
 1. `git fetch origin main` を実行し、`origin/main` から専用ブランチ `release/compiler-<COMPILER_VERSION>` を作成する。`main` へ直接コミット・push しない。
-2. 同梱チェッカーでワークスペース 4 クレートの `Cargo.toml`・`Cargo.lock`、`vsc/package.json`・`vsc/package-lock.json`・`vsc/CHANGELOG.md`、現行版を記載するドキュメント（`README.md`・`docs/language/01-overview-and-declarations.md`・`docs/language.md`・`docs/stability.md`）、および KG ゴールデンマニフェスト（`tests/golden/kg/shop/manifest.json`）を一括同期して検証する。
+2. 前回のリリースタグからの言語仕様・標準ライブラリ・CLI・ターゲットの変更点（`git log <PREV_TAG>..HEAD -- src/ crates/ std/ docs/language/`）を確認する。主要機能の追加や仕様変更がある場合は、GitHub Pages 紹介ページ（`_pages/index.html`・`_pages/translations.js` の 5 言語 `en` / `ja` / `zh` / `ko` / `es`・`_pages/app.js`）の説明文やサンプルコードを最新仕様に合わせて更新する（素の HTML / CSS / JS のみを使用し、外部ライブラリは追加しない。サンプルコードを変更した場合は `./target/debug/tsuzuri check` と `./target/debug/tsuzuri fmt --check` で検証する）。
+3. 同梱チェッカーでワークスペース 4 クレートの `Cargo.toml`・`Cargo.lock`、`vsc/package.json`・`vsc/package-lock.json`・`vsc/CHANGELOG.md`、現行版を記載するドキュメント（`README.md`・`docs/language/01-overview-and-declarations.md`・`docs/language.md`・`docs/stability.md`）、KG ゴールデンマニフェスト（`tests/golden/kg/shop/manifest.json`）、および GitHub Pages 紹介ページ（`_pages/spec-data.js`・`_pages/index.html` のバージョン・ダウンロード URL・ライブ言語仕様メトリクス・アルゴリズムベンチマーク比較値 `benchmarks/results.md`・Knowledge Graph AI コスト計測値 `docs/ai-cost.md`・5 言語翻訳整合）を一括同期して検証する。
 
 ```sh
 node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs set-version "${COMPILER_VERSION:?}"
 node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs check-version "$COMPILER_VERSION"
+node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs check-pages "$COMPILER_VERSION"
 ```
 
-3. `git diff --stat` と `git diff` でバージョン記載箇所のみが意図どおり更新されていることを確認する。別リポジトリ `tsuzuri-docs` の現行版の記載も同じコンパイラ版へ更新し、変更ページを `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/tsuzuri-lang> node scripts/check-docs.mjs <changed pages>` で検証する（過去の履歴の版は書き換えない）。
-4. 作業規約の T2 検証および PR 前ゲートを実行する。`Cargo.toml` とドキュメントを更新するため、以下をすべて通過させる。
+4. `git diff --stat` と `git diff` でバージョン記載箇所と `_pages/` の仕様データが意図どおり更新されていることを確認する。別リポジトリ `tsuzuri-docs` の現行版の記載も同じコンパイラ版へ更新し、変更ページを `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/tsuzuri-lang> node scripts/check-docs.mjs <changed pages>` で検証する（過去の履歴の版は書き換えない）。
+5. 作業規約の T2 検証および PR 前ゲートを実行する。`Cargo.toml` とドキュメントを更新するため、以下をすべて通過させる。
 
 ```sh
 node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -70,8 +72,8 @@ node tests/platforms.mjs
 node scripts/check-pr-ready.mjs
 ```
 
-5. 変更を `release/compiler-<COMPILER_VERSION>` ブランチにコミットする。PR レビュー反復中のコミットには `[skip ci]` を使用し、レビュー収束後のトリガーコミット・PR タイトル・PR 本文には **`[skip ci]` を残さない**（`main` のマージコミットやタグ対象コミットに `[skip ci]` が含まれると GitHub Actions の push / tag ワークフローがスキップされる。G54）。
-6. `prepare-only` の場合はこの節（PR 作成前のローカル検証完了、または明示依頼があった場合のブランチ検証まで）で停止する。公開まで進める場合は PR の CI 通過後に通常の squash マージ（`gh pr merge <number> --squash`）で `main` に反映し、`git fetch origin main` でマージコミットの 40 桁 SHA（`SOURCE_SHA`）を取得する。OS・ツールチェーン・バンドル処理のコード変更を含むリリースでは、不変の `v*` タグを作成する前に PR の `ci:vscode`（または `ci:full`）で 5 環境ビルドが通ることを先に確認する。
+6. 変更を `release/compiler-<COMPILER_VERSION>` ブランチにコミットする。PR レビュー反復中のコミットには `[skip ci]` を使用し、レビュー収束後のトリガーコミット・PR タイトル・PR 本文には **`[skip ci]` を残さない**（`main` のマージコミットやタグ対象コミットに `[skip ci]` が含まれると GitHub Actions の push / tag ワークフローがスキップされる。G54）。
+7. `prepare-only` の場合はこの節（PR 作成前のローカル検証完了、または明示依頼があった場合のブランチ検証まで）で停止する。公開まで進める場合は PR の CI 通過後に通常の squash マージ（`gh pr merge <number> --squash`）で `main` に反映し、`git fetch origin main` でマージコミットの 40 桁 SHA（`SOURCE_SHA`）を取得する。OS・ツールチェーン・バンドル処理のコード変更を含むリリースでは、不変の `v*` タグを作成する前に PR の `ci:vscode`（または `ci:full`）で 5 環境ビルドが通ることを先に確認する。
 
 ## 3. リリースタグの作成と 5 環境の PGO 付き CI ビルド
 

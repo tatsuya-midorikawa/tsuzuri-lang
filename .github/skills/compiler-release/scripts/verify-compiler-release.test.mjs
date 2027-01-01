@@ -9,6 +9,7 @@ import { deflateRawSync } from 'node:zlib';
 import {
   archiveFilename,
   checkCompilerReleaseVersion,
+  checkPages,
   checkSkillMirrors,
   compilerVersionFromExtension,
   expectedReleaseAssetNames,
@@ -22,6 +23,7 @@ import {
   renderReleaseNotes,
   resolveNextCompilerVersion,
   setCompilerReleaseVersion,
+  syncPages,
   validateArchiveEntryPaths,
   verifyArtifactZip,
   verifyCliArchive,
@@ -673,5 +675,54 @@ test('check-mirrors enforces byte-identical skill files across .claude, .agents,
     );
   } finally {
     await rm(copyRoot, { recursive: true, force: true });
+  }
+});
+
+test('sync-pages and check-pages keep _pages versions, live spec metrics, 5-language dictionary, and zero-external-dep rules verified', async () => {
+  const livePages = await checkPages(undefined, repository);
+  assert.equal(livePages.ok, true);
+  assert.deepEqual(livePages.languages, ['en', 'ja', 'zh', 'ko', 'es']);
+  assert.ok(livePages.stdlibModules >= 100);
+
+  const scratch = path.join(repository, 'target', 'scratch');
+  await mkdir(scratch, { recursive: true });
+  const directory = await mkdtemp(path.join(scratch, 'compiler-release-pages-'));
+  try {
+    await createVersionTreeFixture(directory);
+    await mkdir(path.join(directory, '_pages'), { recursive: true });
+    for (const name of ['index.html', 'styles.css', 'spec-data.js', 'translations.js', 'app.js', 'favicon.svg']) {
+      await writeFile(path.join(directory, '_pages', name), await readFile(path.join(repository, '_pages', name), 'utf8'));
+    }
+    await syncPages('2026.12.30+stable.2', directory);
+    const bumped = await setCompilerReleaseVersion('2026.12.31+stable.3', directory);
+    assert.equal(bumped.extensionVersion, '2026.1231.3');
+
+    const specJs = await readFile(path.join(directory, '_pages/spec-data.js'), 'utf8');
+    const html = await readFile(path.join(directory, '_pages/index.html'), 'utf8');
+    assert.match(specJs, /"compilerVersion": "2026\.12\.31\+stable\.3"/);
+    assert.match(specJs, /"extensionVersion": "2026\.1231\.3"/);
+    assert.match(specJs, /"callersKgTokens": \d+/);
+    assert.match(specJs, /"dijkstra": \[/);
+    assert.match(html, /v2026\.12\.31\+stable\.3/);
+    assert.match(html, /VS Code Extension v2026\.1231\.3/);
+    assert.match(html, /id="kg"/);
+
+    // Missing translation key or LLVM mention in one of the 5 languages must fail check-pages.
+    const translationsPath = path.join(directory, '_pages/translations.js');
+    const origTranslations = await readFile(translationsPath, 'utf8');
+    await writeFile(translationsPath, origTranslations.replace("'nav.docs': 'Referencia',", ''));
+    await assert.rejects(checkPages('2026.12.31+stable.3', directory), /Translation 'es' is missing key 'nav\.docs'/);
+    await writeFile(translationsPath, origTranslations.replace("'nav.docs': 'Referencia',", "'nav.docs': 'LLVM Referencia',"));
+    await assert.rejects(checkPages('2026.12.31+stable.3', directory), /must not mention LLVM/);
+    await writeFile(translationsPath, origTranslations);
+
+    // External library script tag or root-relative asset path must fail check-pages.
+    const htmlPath = path.join(directory, '_pages/index.html');
+    await writeFile(htmlPath, html.replace('<script src="./app.js"></script>', '<script src="https://cdn.example.com/lib.js"></script>'));
+    await assert.rejects(checkPages('2026.12.31+stable.3', directory), /must not load external library/);
+    await writeFile(htmlPath, html.replace('href="./styles.css"', 'href="/styles.css"'));
+    await assert.rejects(checkPages('2026.12.31+stable.3', directory), /must use a relative '\.\/' path/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

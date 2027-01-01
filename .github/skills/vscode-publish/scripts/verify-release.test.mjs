@@ -321,6 +321,26 @@ test('set-version synchronizes compiler, extension, documents and tests without 
   }
 });
 
+test('vscode-publish set-version and check-version synchronize _pages versions and downloads when _pages exists', async () => {
+  const scratch = path.join(repository, 'target', 'scratch');
+  await mkdir(scratch, { recursive: true });
+  const directory = await mkdtemp(path.join(scratch, 'vscode-publish-pages-'));
+  try {
+    await versionFixture(directory);
+    await cp(path.join(repository, '_pages'), path.join(directory, '_pages'), { recursive: true });
+    const updated = await setReleaseVersion('2026.1220.2', directory);
+    assert.deepEqual(updated, { version: '2026.1220.2', compilerVersion: '2026.12.20+stable.2' });
+    assert.deepEqual(await checkReleaseVersion('2026.1220.2', directory), updated);
+    const specJs = await readFile(path.join(directory, '_pages/spec-data.js'), 'utf8');
+    assert.match(specJs, /"extensionVersion": "2026\.1220\.2"/);
+    assert.match(specJs, /"compilerVersion": "2026\.12\.20\+stable\.2"/);
+    await writeFile(path.join(directory, '_pages/spec-data.js'), specJs.replace('2026.1220.2', '2026.1220.1'));
+    await assert.rejects(checkReleaseVersion('2026.1220.2', directory), /_pages\/spec-data\.js is out of sync/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('VSIX checks cover all five hosts and reject mismatched or tampered packages', async () => {
   const scratch = path.join(repository, 'target', 'scratch');
   await mkdir(scratch, { recursive: true });
