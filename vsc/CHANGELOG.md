@@ -1,5 +1,16 @@
 # Changelog
 
+## 2027.101.3 - 2027-01-01
+
+- Bundled compiler: `2027.1.1+stable.3`.
+
+- First Marketplace release since `2026.1230.2`; it also contains the changes listed under `2027.101.2`.
+- Refresh the bundled compiler, standard library, completions, and offline handbook with the closure, allocator, fusion, and collection waves (`PW36`–`PW40`) since `2027.101.2`:
+  - New standard-library functions (2,024 public functions in 107 modules): `Seq.take` / `fold` / `each` / `any` / `find` and `Iter.windows` / `chunks` / `take_while` / `skip_while` / `flat_map` / `scan` / `sum` / `min` / `max` / `reduce` (`C27`); `HashMap.change` / `change_mut`, `of_array` and `try_fold` for `HashMap`, `HashSet`, `Map`, and `Set`, `Map.map` / `filter` / `union`, and the key-borrowing lookups `Map.has_ref` / `get_ref` / `at_ref` / `try_at_ref` and `Set.contains_ref` (`C28`); `Vec.into_iter` / `fold` / `foldr`, `fold_map` / `fold_mapr` for `Array` and `List`, `List.count` / `countr`, and `exists` / `forall` / `count` for `Map` and `Set` (`C29`).
+  - Closures and `IO`: stack promotion of nested, recursive, once, and runtime-sized closures, compact capture packing, a faster closure calling convention, and specialization of wrapped, composed, and higher-order `IO` closures (`PM37`, `PS06`, `PS19`, `PS23`).
+  - Fusion and recursion: broader `Array`, `List`, `Vec`, `Iter`, and `Seq` pipeline fusion, lazy `List.to_seq`, loop conversion for mutual tail recursion, and decision-tree lowering of nested `match` (`PS07`–`PS15`, `PS20`–`PS22`).
+  - Memory and library internals: in-place reuse across union cells, sized and batched small-object frees, direct SSA values for general unions, and faster `HashMap`, `Map`, `Set`, `PriorityQueue`, sorting, and string transforms (`PM38`–`PM43`, `PS16`–`PS18`, `PS24`).
+
 ## 2027.101.2 - 2027-01-01
 
 - Bundled compiler: `2027.1.1+stable.2`.
