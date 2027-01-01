@@ -6040,3 +6040,68 @@ test "PS11 FP-K11 String.join and String.concat fuse Array, filter, Iter, and Li
     }
     run_all_modes(source);
 }
+
+#[test]
+fn ps15_vec_early_return_fusion_exists_all_find() {
+    let source = r#"
+@inline(never)
+def convert_exists :: ref Vec<i64> -> bool = \v ->
+    Vec.convert_all (\x -> x * 3 + 1) v |> Vec.exists (\y -> y > 20)
+
+@inline(never)
+def convert_all_pos :: ref Vec<i64> -> bool = \v ->
+    Vec.convert_all (\x -> x * 2) v |> Vec.all (\y -> y > 0)
+
+@inline(never)
+def convert_find :: ref Vec<i64> -> i64 = \v ->
+    Vec.convert_all (\x -> x * 10) v |> Vec.find (\y -> y >= 30) |> Maybe.or (-1)
+
+@inline(never)
+def convert_existsr_words :: ref Vec<string> -> bool = \v ->
+    Vec.convert_allr (\w -> w.length) v |> Vec.existsr (\n -> deref n > 4)
+
+@inline(never)
+def convert_allr_words :: ref Vec<string> -> bool = \v ->
+    Vec.convert_allr (\w -> w.length) v |> Vec.allr (\n -> deref n >= 2)
+
+test "PS15 FP-I05 Vec.exists, Vec.all, Vec.find fuse with Vec.convert_all" =
+    let v = Vec.of_array [1i64, 5, 8, 2]
+    let small = Vec.of_array [1i64, 2, 3]
+    let empty: Vec<i64> = Vec.empty()
+
+    Test.equal (ref true) (ref (convert_exists (ref v)))
+    Test.equal (ref false) (ref (convert_exists (ref small)))
+    Test.equal (ref false) (ref (convert_exists (ref empty)))
+
+    Test.equal (ref true) (ref (convert_all_pos (ref v)))
+    let with_neg = Vec.of_array [1i64, -2, 3]
+    Test.equal (ref false) (ref (convert_all_pos (ref with_neg)))
+    Test.equal (ref true) (ref (convert_all_pos (ref empty)))
+
+    Test.equal (ref 50i64) (ref (convert_find (ref v)))
+    Test.equal (ref 30i64) (ref (convert_find (ref small)))
+    Test.equal (ref (-1i64)) (ref (convert_find (ref empty)))
+
+    let words = Vec.of_array ["hi", "pear", "banana"]
+    let short_words = Vec.of_array ["hi", "fig"]
+    Test.equal (ref true) (ref (convert_existsr_words (ref words)))
+    Test.equal (ref false) (ref (convert_existsr_words (ref short_words)))
+    Test.equal (ref true) (ref (convert_allr_words (ref words)))
+    Test.equal (ref true) (ref (convert_allr_words (ref short_words)))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in [
+        "convert_exists",
+        "convert_all_pos",
+        "convert_find",
+        "convert_existsr_words",
+        "convert_allr_words",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "PS15 {name} must fuse without allocating an intermediate Vec:\n{body}"
+        );
+    }
+    run_all_modes(source);
+}

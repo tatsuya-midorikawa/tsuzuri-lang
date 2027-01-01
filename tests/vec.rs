@@ -1801,3 +1801,138 @@ test "push_n negative count traps" =
         }
     }
 }
+
+#[test]
+fn ps15_vec_bulk_ops_copy_compact_search_and_exact_to_array() {
+    let source = r#"
+test "PS15 FP-I21 Vec.resize, push_n, and empty append avoid redundant allocations" =
+    let mut v0: Vec<i64> = Vec.with_cap 16
+    Vec.push_mut 1 v0
+    Vec.push_mut 2 v0
+    let snap0 = Alloc.snapshot ()
+    let v1 = Vec.resize 6 9 v0
+    let v2 = Vec.push_n 4 5 v1
+    let v3 = Vec.append (Vec.empty()) v2
+    let used0 = Alloc.since snap0
+    Test.is_true (
+        used0.allocs == 0 && used0.reallocs == 0
+        && Vec.to_array v3 == [1, 2, 9, 9, 9, 9, 5, 5, 5, 5]
+    )
+
+test "PS15 FP-I22 Copy compact_values and non-Copy compact preserve drop safety and order" =
+    // Flat Copy: unidirectional write.
+    let (kept_i, rem_i) = Vec.remove_all (\x -> x % 2 == 0) (Vec.of_array [1, 2, 3, 4, 5, 6, 7])
+    Test.equal (ref 3i64) (ref rem_i)
+    Test.equal (ref [1, 3, 5, 7]) (ref (Vec.to_array kept_i))
+
+    // Heap-owning Copy (`[i64]`): zero leaks and zero double drops.
+    let s_arr = Alloc.snapshot ()
+    let arr_ok = {
+        let nested = Vec.of_array [[1, 2], [3], [4, 5, 6], [7], [8, 9]];
+        let (kept_a, rem_a) = Vec.remove_all (\xs -> xs.length == 1) nested;
+        let out = Vec.to_array kept_a;
+        rem_a == 2 && out.length == 3 && out[0] == [1, 2] && out[1] == [4, 5, 6] && out[2] == [8, 9]
+    }
+    let u_arr = Alloc.since s_arr
+    Test.is_true (arr_ok && u_arr.allocs == u_arr.frees)
+
+    // Non-Copy (`Arc<i64>` and `string`) via `remove_allr`: exact refcounts and zero leaks.
+    let a0 = Arc.new 10il
+    let a1 = Arc.new 20il
+    let a2 = Arc.new 30il
+    let s_nc = Alloc.snapshot ()
+    let nc_ok = {
+        let items = Vec.of_array [Arc.share (ref a0), Arc.share (ref a1), Arc.share (ref a2)];
+        let (kept_nc, rem_nc) = Vec.remove_allr (\p -> deref (Arc.get p) == 20) items;
+        let mid_count = Arc.strong_count (ref a1);
+        let out = Vec.to_array kept_nc;
+        rem_nc == 1 && mid_count == 1 && out.length == 2
+            && deref (Arc.get (ref out[0])) == 10 && deref (Arc.get (ref out[1])) == 30
+    }
+    let u_nc = Alloc.since s_nc
+    Test.is_true (
+        nc_ok && u_nc.allocs == u_nc.frees
+        && Arc.strong_count (ref a0) == 1 && Arc.strong_count (ref a1) == 1 && Arc.strong_count (ref a2) == 1
+    )
+
+test "PS15 FP-I23 get_range, copy_to_range bulk blit, and len == cap zero-alloc to_array" =
+    let src = Vec.of_array [10, 20, 30, 40, 50]
+    let s_empty = Alloc.snapshot ()
+    let empty_r = Vec.get_range 2 0 (ref src)
+    let u_empty = Alloc.since s_empty
+    Test.is_true (u_empty.allocs == 0 && Vec.len (ref empty_r) == 0)
+
+    let s_sub = Alloc.snapshot ()
+    let sub = Vec.get_range 1 3 (ref src)
+    let u_sub = Alloc.since s_sub
+    Test.is_true (u_sub.allocs == 1 && u_sub.reallocs == 0 && Vec.cap (ref sub) == 3)
+    // len == cap finalization via Vec.to_array performs 0 allocs and 0 reallocs.
+    let s_fin = Alloc.snapshot ()
+    let arr = Vec.to_array sub
+    let u_fin = Alloc.since s_fin
+    Test.is_true (u_fin.allocs == 0 && u_fin.reallocs == 0 && arr == [20, 30, 40])
+
+    let mut dst = [0, 0, 0, 0, 0]
+    Vec.copy_to_range 1 dst 2 3 (ref src)
+    Test.equal (ref [0, 0, 20, 30, 40]) (ref dst)
+
+    // Heap-owning Copy copy_to_range has zero leaks.
+    let s_blit = Alloc.snapshot ()
+    let blit_ok = {
+        let nested_src = Vec.of_array [[1], [2, 3], [4, 5, 6]];
+        let mut nested_dst = [[9], [9], [9]];
+        Vec.copy_to_range 1 nested_dst 0 2 (ref nested_src);
+        nested_dst[0] == [2, 3] && nested_dst[1] == [4, 5, 6] && nested_dst[2] == [9]
+    }
+    let u_blit = Alloc.since s_blit
+    Test.is_true (blit_ok && u_blit.allocs == u_blit.frees)
+
+test "PS15 FP-I24 slice-backed linear and binary search preserve exact results" =
+    let nums = Vec.of_array [1, 3, 5, 7, 9]
+    Test.equal (ref 2i64) (ref (Vec.index_of 5 (ref nums)))
+    Test.equal (ref (-1i64)) (ref (Vec.index_of 4 (ref nums)))
+    Test.equal (ref 3i64) (ref (Vec.find_index_range 1 3 (\x -> x > 5) (ref nums)))
+    Test.equal (ref 1i64) (ref (Vec.find_last_index_range 2 2 (\x -> x < 5) (ref nums)))
+    Test.equal (ref 2i64) (ref (Vec.bsearch 5 (ref nums)))
+    Test.equal (ref (-4i64)) (ref (Vec.bsearch 6 (ref nums)))
+    Test.equal (ref 4i64) (ref (Vec.bsearch_range 2 3 9 (\a b -> a - b) (ref nums)))
+    Test.equal (ref (-4i64)) (ref (Vec.bsearch_range 2 3 6 (\a b -> a - b) (ref nums)))
+
+    let words = Vec.of_array ["fig", "kiwi", "pear", "banana"]
+    let needle = "pear"
+    Test.equal (ref 2i64) (ref (Vec.index_ofr (ref needle) (ref words)))
+    Test.equal (ref 1i64) (ref (Vec.find_indexr (\w -> w.length == 4) (ref words)))
+    Test.equal (ref 2i64) (ref (Vec.find_last_indexr (\w -> w.length == 4) (ref words)))
+    Test.equal (ref 1i64) (ref (Vec.bsearch_withr (ref needle) (\a b -> a.length - b.length) (ref words)))
+
+    let nan = 0.0 / 0.0
+    let floats = Vec.of_array [nan, -1.0, 2.5, 4.0]
+    Test.equal (ref 0i64) (ref (Vec.bsearch nan (ref floats)))
+    Test.equal (ref 2i64) (ref (Vec.bsearch 2.5 (ref floats)))
+"#;
+    let module =
+        analyze(source).unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+            assert_eq!(report.results.len(), 4);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

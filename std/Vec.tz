@@ -213,10 +213,8 @@ def resize :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \length 
     elif length > current then
         let extra = length - current
         Vec.grow_mut length owned
-        let mut remaining = extra
-        while remaining > 0 do
-            Vec.push_mut value owned
-            remaining = remaining - 1
+        for _ in 0 ..< extra do
+            Vec.__push_within value owned
         owned
     else
         owned
@@ -331,10 +329,8 @@ def push_n :: Copy<'a> => own i64 -> own 'a -> own Vec<'a> -> Vec<'a> = \count v
     else
         let mut owned = values
         grow_by_mut count owned
-        let mut remaining = count
-        while remaining > 0 do
-            Vec.push_mut value owned
-            remaining = remaining - 1
+        for _ in 0 ..< count do
+            Vec.__push_within value owned
         owned
 
 /// Adds the elements of a sequence at the end, which may be any type, as the sequence gives them up one by one.
@@ -358,8 +354,10 @@ def add_range_seq :: own Seq<'a> -> own Vec<'a> -> Vec<'a> = \items values ->
 /// Vec.of_array ["a"] |> Vec.append (Vec.of_array ["b", "c"]) |> Vec.to_array
 /// ```
 def append :: own Vec<'a> -> own Vec<'a> -> Vec<'a> = \other values ->
-    let length = Vec.len values
-    Vec.__splice length 0 (Vec.to_array other) values
+    if Vec.len other == 0 then values
+    else
+        let length = Vec.len values
+        Vec.__splice length 0 (Vec.to_array other) values
 
 /// Inserts an element at `index`, which may be the length, and moves the later elements up.
 ///
@@ -463,8 +461,9 @@ private def compact_values :: Copy<'a> => own ('a -> bool) -> ref mut ['a..] -> 
     let mut kept = 0
     let mut index = 0
     while index < length do
-        if !(predicate view[index]) then
-            if kept != index then Array.swap_in kept index view
+        let item = view[index]
+        if !(predicate item) then
+            if kept != index then Array.write kept item view
             kept = kept + 1
         index = index + 1
     kept
@@ -738,15 +737,17 @@ private def rotate_slice :: ref mut ['a..] -> own i64 -> own i64 -> own i64 -> u
 def index_ofr :: Eq<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values -> first_index values item 0 (Vec.len values)
 
 private def first_index :: Eq<'a> => ref Vec<'a> -> ref 'a -> own i64 -> own i64 -> i64 = \values item start count ->
+    let slice = Vec.as_slice values
     let last = start + count
     let mut index = start
-    while index < last && !(Eq.eq values[index] item) do index = index + 1
+    while index < last && !(Eq.eq slice[index] item) do index = index + 1
     if index < last then index else -1
 
 private def last_index :: Eq<'a> => ref Vec<'a> -> ref 'a -> own i64 -> own i64 -> i64 = \values item start count ->
+    let slice = Vec.as_slice values
     let stop = start - count
     let mut index = start
-    while index > stop && !(Eq.eq values[index] item) do index = index - 1
+    while index > stop && !(Eq.eq slice[index] item) do index = index - 1
     if index > stop then index else -1
 
 /// The index of the first element equal to `item`, or `-1`.
@@ -865,9 +866,10 @@ def contains :: Eq<'a> => own 'a -> ref Vec<'a> -> bool = \item values -> index_
 /// Vec.find_indexr (\word -> word.length > 3) (Vec.of_array ["fig", "pear", "kiwi"])
 /// ```
 def find_indexr :: own (ref 'a -> bool) -> ref Vec<'a> -> i64 = \predicate values ->
-    let length = Vec.len values
+    let slice = Vec.as_slice values
+    let length = slice.length
     let mut index = 0
-    while index < length && !(predicate (ref values[index])) do index = index + 1
+    while index < length && !(predicate (ref slice[index])) do index = index + 1
     if index < length then index else -1
 
 /// The index of the first element that the predicate accepts, or `-1`.
@@ -899,11 +901,12 @@ def find_index_from :: Copy<'a> => own i64 -> own ('a -> bool) -> ref Vec<'a> ->
 /// Vec.find_index_range 1 2 (\n -> n % 2 == 0) (Vec.of_array [2, 3, 4, 6])
 /// ```
 def find_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64 = \start count predicate values ->
-    assert (start >= 0 && start <= Vec.len values)
-    assert (count >= 0 && start <= Vec.len values - count)
+    let slice = Vec.as_slice values
+    assert (start >= 0 && start <= slice.length)
+    assert (count >= 0 && start <= slice.length - count)
     let last = start + count
     let mut index = start
-    while index < last && !(predicate values[index]) do index = index + 1
+    while index < last && !(predicate slice[index]) do index = index + 1
     if index < last then index else -1
 
 /// Like `find_last_index`, but `predicate` borrows each element, so the elements need not be `Copy`.
@@ -915,8 +918,9 @@ def find_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> re
 /// Vec.find_last_indexr (\word -> word.length == 4) (Vec.of_array ["pear", "fig", "kiwi", "banana"])
 /// ```
 def find_last_indexr :: own (ref 'a -> bool) -> ref Vec<'a> -> i64 = \predicate values ->
-    let mut index = Vec.len values - 1
-    while index >= 0 && !(predicate (ref values[index])) do index = index - 1
+    let slice = Vec.as_slice values
+    let mut index = slice.length - 1
+    while index >= 0 && !(predicate (ref slice[index])) do index = index - 1
     index
 
 /// The index of the last element that the predicate accepts, or `-1`.
@@ -948,12 +952,13 @@ def find_last_index_from :: Copy<'a> => own i64 -> own ('a -> bool) -> ref Vec<'
 /// Vec.find_last_index_range 2 2 (\n -> n % 2 == 0) (Vec.of_array [2, 4, 5, 6])
 /// ```
 def find_last_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) -> ref Vec<'a> -> i64 = \start count predicate values ->
-    let length = Vec.len values
+    let slice = Vec.as_slice values
+    let length = slice.length
     if length == 0 then assert (start == -1) else assert (start >= 0 && start < length)
     assert (count >= 0 && start - count + 1 >= 0)
     let stop = start - count
     let mut index = start
-    while index > stop && !(predicate values[index]) do index = index - 1
+    while index > stop && !(predicate slice[index]) do index = index - 1
     if index > stop then index else -1
 
 /// Whether `predicate`, which borrows each element, accepts an element.
@@ -965,9 +970,12 @@ def find_last_index_range :: Copy<'a> => own i64 -> own i64 -> own ('a -> bool) 
 /// Vec.existsr (\word -> word.length > 5) (Vec.of_array ["fig", "banana"])
 /// ```
 def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
+    let mut found = false
     for value in values do
-        if predicate (ref value) then return true
-    false
+        if predicate (ref value) then
+            found = true
+            break
+    found
 
 /// Whether the predicate accepts an element.
 ///
@@ -978,9 +986,12 @@ def existsr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values -
 /// Vec.exists (\n -> n < 0) (Vec.of_array [1, 2, 3])
 /// ```
 def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
+    let mut found = false
     for value in values do
-        if predicate value then return true
-    false
+        if predicate value then
+            found = true
+            break
+    found
 
 /// Whether `predicate`, which borrows each element, accepts every element; it does for an empty `Vec`.
 ///
@@ -991,9 +1002,12 @@ def exists :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate v
 /// Vec.allr (\word -> word.length >= 3) (Vec.of_array ["fig", "kiwi"])
 /// ```
 def allr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
+    let mut ok = true
     for value in values do
-        if !(predicate (ref value)) then return false
-    true
+        if !(predicate (ref value)) then
+            ok = false
+            break
+    ok
 
 /// Whether the predicate accepts every element; it does for an empty `Vec`.
 ///
@@ -1004,9 +1018,12 @@ def allr :: own (ref 'a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
 /// Vec.all (\n -> n > 0) (Vec.of_array [1, 2, -3])
 /// ```
 def all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate values ->
+    let mut ok = true
     for value in values do
-        if !(predicate value) then return false
-    true
+        if !(predicate value) then
+            ok = false
+            break
+    ok
 
 /// The first element that the predicate accepts. .NET returns the default value when there is none; this returns `None`.
 ///
@@ -1020,11 +1037,8 @@ def all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> bool = \predicate valu
 /// | Maybe.None -> "none"
 /// ```
 def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate values ->
-    let mut index = 0
-    for value in values do
-        if predicate (ref value) then return Maybe.Some (ref values[index])
-        index = index + 1
-    Maybe.None
+    let index = find_indexr predicate values
+    if index >= 0 then Maybe.Some (ref values[index]) else Maybe.None
 
 /// The first element that the predicate accepts, or `None`.
 ///
@@ -1035,9 +1049,12 @@ def findr :: own (ref 'a -> bool) -> ref Vec<'a> -> Maybe<ref 'a> = \predicate v
 /// Vec.of_array [1, 2, 3, 4] |> Vec.find (\n -> n > 2) |> Maybe.or 0
 /// ```
 def find :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Maybe<'a> = \predicate values ->
+    let mut found: Maybe<'a> = Maybe.None
     for value in values do
-        if predicate value then return Maybe.Some value
-    Maybe.None
+        if predicate value then
+            found = Maybe.Some value
+            break
+    found
 
 /// The last element that `predicate`, which borrows each element, accepts, or `None`.
 ///
@@ -1082,23 +1099,19 @@ def find_all :: Copy<'a> => own ('a -> bool) -> ref Vec<'a> -> Vec<'a> = \predic
 /// The index where `item` is, or the complement (`-1 - place`) of the index where it would go in a sorted `Vec`. It
 /// follows the search of .NET step by step, so a `Vec` with equal elements gives the same index.
 private def search :: ref Vec<'a> -> own i64 -> own i64 -> own (ref 'a -> i64) -> i64 = \values index count compare ->
+    let slice = Vec.as_slice values
     let mut low = index
     let mut high = index + count - 1
-    let mut result = 0
-    let mut finished = false
-    while !finished do
-        if low > high then
-            result = -1 - low
-            finished = true
-        else
-            let middle = low + (high - low) / 2
-            let order = compare (ref values[middle])
-            if order == 0 then
-                result = middle
-                finished = true
-            elif order < 0 then low = middle + 1
-            else high = middle - 1
-    result
+    let mut found = -1
+    while low <= high do
+        let middle = low + (high - low) / 2
+        let order = compare (ref slice[middle])
+        if order == 0 then
+            found = middle
+            break
+        elif order < 0 then low = middle + 1
+        else high = middle - 1
+    if found >= 0 then found else -1 - low
 
 /// Slow path of `bsearchr` when either `item` or the first element differs from itself (NaN, or a composite
 /// containing NaN): orders all self-unequal values before every self-equal value, matching `Vec.sort`.
@@ -1125,17 +1138,26 @@ private def bsearch_nan :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item value
 /// Vec.bsearchr word (Vec.of_array ["fig", "kiwi", "pear"])
 /// ```
 def bsearchr :: Ord<'a> => ref 'a -> ref Vec<'a> -> i64 = \item values ->
-    let length = Vec.len values
+    let slice = Vec.as_slice values
+    let length = slice.length
     if length == 0 then -1
     else
-        let first = ref values[0]
+        let first = ref slice[0]
         if !(Eq.eq item item) || !(Eq.eq first first) then bsearch_nan item values
         else
-            search values 0 length (\element ->
-                if Ord.lt element item then -1
-                elif Ord.lt item element then 1
-                elif Eq.eq element element then 0
-                else -1)
+            let mut low = 0
+            let mut high = length - 1
+            let mut found = -1
+            while low <= high do
+                let middle = low + (high - low) / 2
+                let element = ref slice[middle]
+                if Ord.lt element item then low = middle + 1
+                elif Ord.lt item element then high = middle - 1
+                elif Eq.eq element element then
+                    found = middle
+                    break
+                else low = middle + 1
+            if found >= 0 then found else -1 - low
 
 /// The index of `item` in a `Vec` sorted by `Ord`, or the complement (`-1 - place`) of the index where it would go.
 ///
@@ -1159,7 +1181,19 @@ def bsearch :: Ord<'a> => own 'a -> ref Vec<'a> -> i64 = \item values -> bsearch
 /// Vec.bsearch_withr word (\a b -> a.length - b.length) words
 /// ```
 def bsearch_withr :: ref 'a -> own (ref 'a -> ref 'a -> i64) -> ref Vec<'a> -> i64 = \item comparison values ->
-    search values 0 (Vec.len values) (\element -> comparison element item)
+    let slice = Vec.as_slice values
+    let mut low = 0
+    let mut high = slice.length - 1
+    let mut found = -1
+    while low <= high do
+        let middle = low + (high - low) / 2
+        let order = comparison (ref slice[middle]) item
+        if order == 0 then
+            found = middle
+            break
+        elif order < 0 then low = middle + 1
+        else high = middle - 1
+    if found >= 0 then found else -1 - low
 
 /// The index of `item` in a `Vec` sorted by `comparison`, or the complement (`-1 - place`) of the index where it would
 /// go; `comparison` gets an element first and `item` second.
@@ -1181,8 +1215,20 @@ def bsearch_with :: Copy<'a> => own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -
 /// Vec.bsearch_range 2 3 9 (\a b -> a - b) (Vec.of_array [1, 3, 5, 7, 9])
 /// ```
 def bsearch_range :: Copy<'a> => own i64 -> own i64 -> own 'a -> own ('a -> 'a -> i64) -> ref Vec<'a> -> i64 = \index count item comparison values ->
-    assert (index >= 0 && count >= 0 && Vec.len values - index >= count)
-    search values index count (\element -> comparison (deref element) item)
+    let slice = Vec.as_slice values
+    assert (index >= 0 && count >= 0 && slice.length - index >= count)
+    let mut low = index
+    let mut high = index + count - 1
+    let mut found = -1
+    while low <= high do
+        let middle = low + (high - low) / 2
+        let order = comparison slice[middle] item
+        if order == 0 then
+            found = middle
+            break
+        elif order < 0 then low = middle + 1
+        else high = middle - 1
+    if found >= 0 then found else -1 - low
 
 // ---- Visiting and converting ----
 
@@ -1301,7 +1347,12 @@ def at_mut :: own i64 -> ref mut Vec<'a> -> ref mut 'a = \index values -> Vec.__
 /// ```
 def get_range :: Copy<'a> => own i64 -> own i64 -> ref Vec<'a> -> Vec<'a> = \index count values ->
     assert (index >= 0 && count >= 0 && Vec.len values - index >= count)
-    Vec.of_array (new ['a](count, \position -> values[index + position]))
+    if count == 0 then Vec.empty()
+    else
+        let slice = Vec.as_slice values
+        let mut out: Vec<'a> = Vec.with_cap count
+        Vec.__extend_slice (ref slice[index ..< index + count]) out
+        out
 
 /// A `Vec` of copies of `length` elements from `start` on; the same as `get_range`.
 ///
@@ -1324,10 +1375,7 @@ def slice :: Copy<'a> => own i64 -> own i64 -> ref Vec<'a> -> Vec<'a> = \start l
 def copy_to_range :: Copy<'a> => own i64 -> ref mut ['a..] -> own i64 -> own i64 -> ref Vec<'a> -> unit = \index target target_index count values ->
     assert (index >= 0 && count >= 0 && Vec.len values - index >= count)
     assert (target_index >= 0 && target.length - target_index >= count)
-    let mut offset = 0
-    while offset < count do
-        Array.write (target_index + offset) values[index + offset] target
-        offset = offset + 1
+    Array.blit index target_index count (Vec.as_slice values) target
 
 /// Copies all the elements into `target` from `target_index` on.
 ///
