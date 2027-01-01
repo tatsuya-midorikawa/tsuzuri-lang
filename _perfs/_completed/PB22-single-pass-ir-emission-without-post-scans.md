@@ -47,9 +47,9 @@
 
 ## 現状と計測
 
-- [benchmarks.md](../../docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) のプロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit` 標本 978 件のうち `with_vector_alignment` だけで 131 件（約 13.4%）、`RuntimeSymbols::collect` が 34 件を占めており、さらにその後 `driver.rs` 側で `-O0` の `without_closure_inlining` や macOS の `darwin_report`、WASM の各種 `with_*` が 112 MB 文字列を複製している。
+- [benchmarks.md](../../_docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) のプロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit` 標本 978 件のうち `with_vector_alignment` だけで 131 件（約 13.4%）、`RuntimeSymbols::collect` が 34 件を占めており、さらにその後 `driver.rs` 側で `-O0` の `without_closure_inlining` や macOS の `darwin_report`、WASM の各種 `with_*` が 112 MB 文字列を複製している。
 - 40〜112 MB の `String` を `replace` / 行再結合で作り直す瞬間には「変換前 112 MB ＋ 変換後 112 MB」が同時に生存するため、コンパイラのピーク RSS をそのまま 100 MB 単位で押し上げている。
-- 2026-12-03 追記（[PB15](PB15-deduplicate-identical-generated-functions.md)）: `-O1` 以上の `llvm::deduplicate_generated_functions` も、`emit` の直後に IR のテキストを解析する後処理である。同一の生成関数がないプログラムでは、この解析（`llvm_split::parse`）がパスの時間の大半を占め、合成 7.6 MB の IR で `emit` 段の 3% という PB15 の目標に届かなかった（実測値は [benchmarks.md](../../docs/benchmarks.md#pb15-同一生成関数の統合)）。emitter が関数ごとの名前・リンケージ・本文の範囲を渡せば解析は不要になるので、出力時の統合の対象に含める。
+- 2026-12-03 追記（[PB15](PB15-deduplicate-identical-generated-functions.md)）: `-O1` 以上の `llvm::deduplicate_generated_functions` も、`emit` の直後に IR のテキストを解析する後処理である。同一の生成関数がないプログラムでは、この解析（`llvm_split::parse`）がパスの時間の大半を占め、合成 7.6 MB の IR で `emit` 段の 3% という PB15 の目標に届かなかった（実測値は [benchmarks.md](../../_docs/benchmarks.md#pb15-同一生成関数の統合)）。emitter が関数ごとの名前・リンケージ・本文の範囲を渡せば解析は不要になるので、出力時の統合の対象に含める。
 
 ### 着手前のレビュー（2026-12-05、`main` の `385b46f5`）
 

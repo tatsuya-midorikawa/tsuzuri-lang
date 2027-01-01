@@ -68,7 +68,7 @@
 
 ## 現状と計測
 
-- [benchmarks.md](../../docs/benchmarks.md#pb05-デバッグビルド用の高速バックエンド) の生成コード確認のとおり、`examples/hello` のような 2 引数の単純な関数 `sum` でも、エントリーブロックに 16-byte 整列の `alloca` スロットが並び、`llvm -O0` でループ 1 周あたり load 6・store 4、`--backend fast` でもスロットアドレス計算 `mov x3, sp` / `add x4, sp, #0x10` と load/store が出ている。
+- [benchmarks.md](../../_docs/benchmarks.md#pb05-デバッグビルド用の高速バックエンド) の生成コード確認のとおり、`examples/hello` のような 2 引数の単純な関数 `sum` でも、エントリーブロックに 16-byte 整列の `alloca` スロットが並び、`llvm -O0` でループ 1 周あたり load 6・store 4、`--backend fast` でもスロットアドレス計算 `mov x3, sp` / `add x4, sp, #0x10` と load/store が出ている。
 - 合成 1,000 モジュール（約 36.9 MB の IR）では、算術・ループ境界・一時束縛の `alloca` + `store` + `load` の 3 行組が全関数に大量に出力されている。
 
 ## 変えてはいけない意味
@@ -197,7 +197,7 @@ Phase 2 は「計測して、効果のある範囲だけを実装する」段で
 
 ### 計測結果（Apple M1 Max、macOS 27.2、Apple Clang 21.0.0、release ビルド。計測中の load average は 150〜260 で、時間は参考値）
 
-詳細は [docs/benchmarks.md](../../docs/benchmarks.md#局所変数の直接-ssa-出力pb162026-12-03)。生データは `target/perf/PB16-before/`（`8b1be958`。PB15（#181、`42adf7c3`）が入る前の `main`）と `target/perf/PB16-after/`（その上の `c5566b0c`）。PB15 との併合後には測り直していない（PB15 は `-O1` 以上の単一モジュールのビルドに渡す IR だけを変える）。`c5566b0c` の後の変更（`-g` で alternative が 1 つのアームのスロットを残す）は `-g` なしの出力を変えない（202 project と合成 200 モジュールの `--emit llvm` が byte 単位で同一）。
+詳細は [docs/benchmarks.md](../../_docs/benchmarks.md#局所変数の直接-ssa-出力pb162026-12-03)。生データは `target/perf/PB16-before/`（`8b1be958`。PB15（#181、`42adf7c3`）が入る前の `main`）と `target/perf/PB16-after/`（その上の `c5566b0c`）。PB15 との併合後には測り直していない（PB15 は `-O1` 以上の単一モジュールのビルドに渡す IR だけを変える）。`c5566b0c` の後の変更（`-g` で alternative が 1 つのアームのスロットを残す）は `-g` なしの出力を変えない（202 project と合成 200 モジュールの `--emit llvm` が byte 単位で同一）。
 
 | 指標 | 変更前 | 変更後 | 変更後 / 変更前 |
 | --- | ---: | ---: | ---: |

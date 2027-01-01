@@ -12,7 +12,7 @@
 | 状態 | done |
 | 起票 | 2026-11-30（PB09〜PB16 に続く追加ビルド律速調査に基づく起票） |
 | 承認 | 不要（読み込まれる `SourceFile` の集合・順序・エラー報告順序とメッセージを現行の直列読み込みと 1 byte 単位で一致させる内部並列化） |
-| 改善する劣位 | `PB04` で構文解析以降は並列化されたが、`src/driver.rs` の `Project::load_from_root`（`collect_sources` → `read_source_text`）は **1 スレッド直列** のままである。[benchmarks.md](../../docs/benchmarks.md#pb06-常駐ビルドサーバーと-watch-モード) の計測のとおり、macOS（Endpoint Security の on-access scan）や Windows（Defender / NTFS）では 1,000 ファイルの直列 `open()` に **280〜640 ms**（初回 `serve` では数秒に達する例もあり、`check` 全体の 30〜45%）かかっている |
+| 改善する劣位 | `PB04` で構文解析以降は並列化されたが、`src/driver.rs` の `Project::load_from_root`（`collect_sources` → `read_source_text`）は **1 スレッド直列** のままである。[benchmarks.md](../../_docs/benchmarks.md#pb06-常駐ビルドサーバーと-watch-モード) の計測のとおり、macOS（Endpoint Security の on-access scan）や Windows（Defender / NTFS）では 1,000 ファイルの直列 `open()` に **280〜640 ms**（初回 `serve` では数秒に達する例もあり、`check` 全体の 30〜45%）かかっている |
 | 手本にする既存実装 | 順序保持・先着エラー再現の並列ワーカー: `src/parallel.rs` の `ordered_for_each`（PB04）。配布物ファイルの並列読み込み・ハッシュ: `src/bundle_identity.rs`（`MAX_HASH_THREADS = 8`）。常駐状態の `SourceMemo`: `src/resident.rs` と `src/driver.rs` の `read_source_text`（PB06） |
 | 主な影響ファイル | `src/driver.rs`, `src/resident.rs`, `tests/parallel_frontend.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
 | 計測対象 | PX03 合成 200・1,000 モジュールおよび `examples/hello` の単発 CLI（`--no-server`）における `load` 段の壁時計時間・CPU 時間・最大 RSS（macOS および CI 上での Windows / Linux 動作確認） |

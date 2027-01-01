@@ -3146,7 +3146,7 @@ fn write_files(scratch: &Scratch, directory: &str, files: &[(&str, &str)]) {
     }
 }
 
-/// The `.tzlib` of `files` by the layout of `docs/language.md`, written here from the layout
+/// The `.tzlib` of `files` by the layout of `_docs/language.md`, written here from the layout
 /// alone: the header, the table of contents in byte order of the paths, the files, and the
 /// SHA-256 of all of that. `content` replaces the content hash of the header.
 fn reference_tzlib(files: &[(&str, &str)], content: Option<[u8; 32]>) -> Vec<u8> {

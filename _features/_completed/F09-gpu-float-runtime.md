@@ -12,7 +12,7 @@
 | 実装の基準 | `96d7cbf`、2026-10-10。Phase 1・2 は `impl/f09-gpu`、Phase 3 は Phase 1・2 を取り込んだ `impl/f09-vulkan` |
 | 承認 | 全フェーズと必要な判断への包括承認（`D1`・`D9`・`D10` を含む `要承認` のすべて） |
 | 改善する劣位 | C/C++ 比: GPU は実験段階で、成熟した GPU 開発基盤の代替にならない（[なぜ Tsuzuri か](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/c82c13e1e3dd1f02f78694aa1d26d39b3f793504/_docs/learn/why-tsuzuri.md#cc-に対する劣位点)） |
-| 利用者向け仕様 | [Gpu](../../_tsuzuri/language-reference/built-in-types-and-modules/gpu.md)、[言語仕様の GPU Kernel](../../docs/language.md#gpu-kernel実験的)、[アーキテクチャ](../../docs/architecture.md)、[性能測定](../../docs/benchmarks.md#vulkan-と-gpuautof09-phase-3) |
+| 利用者向け仕様 | [Gpu](../../_tsuzuri/language-reference/built-in-types-and-modules/gpu.md)、[言語仕様の GPU Kernel](../../_docs/language.md#gpu-kernel実験的)、[アーキテクチャ](../../_docs/architecture.md)、[性能測定](../../_docs/benchmarks.md#vulkan-と-gpuautof09-phase-3) |
 
 ## 目的と実装範囲
 
@@ -28,7 +28,7 @@ Vulkan と SPIR-V は、float controls を報告して適合プローブを通�
 | 3 | SPIR-V の生成（`--emit spirv`・`spirv-relaxed`）、Vulkan 上の実行（`Gpu.request Gpu.Vulkan`。strict の `i32`・`i32u`・`i64`・`i64u`、条件つきの strict `f32`）、測ったコストで選ぶ `Gpu.Auto`、`Gpu.last_backend` |
 
 旧計画は、Phase 1 だけを実装者に任せ、Phase 2・3 を人間の承認後とし、LLVM の SPIR-V ターゲットを先に評価するよう求めていた。
-全フェーズの依頼に合わせて、Phase 3 まで実装した。現行の契約はこの記録、[Gpu](../../_tsuzuri/language-reference/built-in-types-and-modules/gpu.md)、[docs/language.md](../../docs/language.md#gpu-kernel実験的) を優先する。
+全フェーズの依頼に合わせて、Phase 3 まで実装した。現行の契約はこの記録、[Gpu](../../_tsuzuri/language-reference/built-in-types-and-modules/gpu.md)、[docs/language.md](../../_docs/language.md#gpu-kernel実験的) を優先する。
 
 ## 確定した API と意味
 
@@ -184,7 +184,7 @@ tsuzuri build Kernel.tz --emit wgsl | wgsl-relaxed | spirv | spirv-relaxed
   - `Gpu.Auto`: `tz_vulkan_auto` が、呼び出しごとに「使えるか」（SPIR-V、能力、測った種類のデバイス = メモリを共有する統合 GPU、上限、パイプライン。デバイスが報告する内容だけで、論理デバイスを作る前に判断し、合うデバイスがなければ何も作らない）、「割に合うか」（CPU 参照の見積り `n × w × 0.03 ns` と、Vulkan の見積り
     `270 µs + n × b × 0.13 ns + n × w × 0.001 ns` の比較）、「初回の費用（デバイスを開く 30 ms、パイプライン 7 ms）を、候補が CPU で動いたときの節約の貯金で払えるか」を判断する。候補は Vulkan だけで、WebGPU には測った規則がないので選ばない。
     準備の失敗は CPU 参照で動かし、呼び出しの途中の失敗は明示的なデバイスと同じようにトラップする。`TSUZURI_GPU_AUTO_MIN_WORK=<n>` は規則を「lane 数 × 重みが n 以上」に置き換えるが、能力・上限・種類の確認は省かない。
-    定数は `benchmarks/run-gpu-vulkan.mjs` の測定から作った、1 台のマシンの経験則（[性能測定](../../docs/benchmarks.md#vulkan-と-gpuautof09-phase-3)）。
+    定数は `benchmarks/run-gpu-vulkan.mjs` の測定から作った、1 台のマシンの経験則（[性能測定](../../_docs/benchmarks.md#vulkan-と-gpuautof09-phase-3)）。
 - 決めた点（D10 に沿う）:
   ① SPIR-V は独自の emitter。LLVM 21〜23 の SPIR-V ターゲットは float controls の execution mode は出すが `NoContraction` を出さず（`contract` フラグの有無に関わらず 0 件）、Vulkan の仕様は `NoContraction` のない演算の積和と再結合を許すので、strict を満たせない。
   ② strict の `f32` の `/` は E1018（`OpFDiv` は 2.5 ULP）。`f32` から整数は範囲の比較と `OpIsNan` の選択で厳密に再現する。i64 の除算・剰余は strict の WGSL と同じ理由で出さない。

@@ -1,4 +1,4 @@
-// PR16 の計測（docs/benchmarks.md「レコードの配列フィールドの Scoped noalias（PR16）」）。
+// PR16 の計測（_docs/benchmarks.md「レコードの配列フィールドの Scoped noalias（PR16）」）。
 // tokens・filter_up・quantize・columns を noinline にして、状態をポインターの先から読む単独の関数として測る
 // （呼び出し元へ inline すると、LLVM が確保の別名関係を自分で知り、PR16 の事実は要らなくなる）。
 // 使い方: tsuzuri build benchmarks/record_fields --emit header -o m.h

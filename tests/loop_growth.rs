@@ -101,7 +101,7 @@ fn check_margins(growth: &CorpusGrowth, limits: LoopGrowthLimits) -> Result<(), 
                  An ownership-check change moved a real settling loop closer to A31's `LoanGrowth` stop; \
                  inspect that loop before changing any fraction or limit, and if the behavior is intended, \
                  recalibrate per `_features/_completed/A31-in-place-writes-keep-stored-borrows.md` and record \
-                 the new values in `docs/architecture.md` and `tests/loop_growth.rs`.",
+                 the new values in `_docs/architecture.md` and `tests/loop_growth.rs`.",
                 metric.value,
             ));
         }

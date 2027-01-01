@@ -55,7 +55,7 @@ pub(super) enum Frame {
     String { data: String, word: u64 },
     /// A concatenation buffer and a closure environment have no lifetime markers: an alloca that
     /// has them keeps LLVM's inliner from adding its own around the whole body of an inlined
-    /// function, and these two are released on paths that carry no `end` (PM09, `docs/benchmarks.md`).
+    /// function, and these two are released on paths that carry no `end` (PM09, `_docs/benchmarks.md`).
     Buffer { buffer: String },
     Environment {
         environment: String,

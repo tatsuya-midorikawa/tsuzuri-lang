@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04・GE19 の実装報告の起票候補 1〜4。候補 1 は `origin/main` の `bc6d547fc` でも同じ IR になる既存の制限で、候補 2〜4 は PS04 の決定事項 9 と実測の残り） |
 | 承認 | 不要（トラップの種別・位置・順序と WebAssembly のヒープ上限の検査を保つ内部最適化） |
-| 主な影響ファイル | `src/fusion_law.rs`, `src/effects.rs`, `std/List.tz`, `tests/fusion_law.rs`, `tests/arrays.rs`, `tests/features.mjs`, `tests/fixtures/fusion_traps/Main.tz`, `benchmarks/styles/cases.mjs`, `docs/architecture/04-ownership-and-lowering.md` |
+| 主な影響ファイル | `src/fusion_law.rs`, `src/effects.rs`, `std/List.tz`, `tests/fusion_law.rs`, `tests/arrays.rs`, `tests/features.mjs`, `tests/fixtures/fusion_traps/Main.tz`, `benchmarks/styles/cases.mjs`, `_docs/architecture/04-ownership-and-lowering.md` |
 
 ## 実装者向け早見
 
@@ -42,14 +42,14 @@
 - `-O3` の IR に `tz.alloc` 1 回と `Vec.with_cap` 1 回が残る。N 段の入れ子で、残る中間配列はおよそ (N−2)/2 個である。
 - `let` で 1 段ずつ束縛した形は、すべて融合される（250 個・400 個・600 個の連鎖で確認。[GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) の「CLI のテストで到達しない上限」）。
 - `origin/main` の `bc6d547fc` でも同じ IR になる。PS04 によるデグレではない。
-- `E1` は「結果が 2 回以上読まれる」、`E6` は「コンシューマがプロデューサの読む値を書き換えるか消費する可能性がある」である（`docs/language/07-diagnostics.md` の `--report fusion` の表）。ソースの上では各段の結果は 1 回しか読まれないので、入れ子の形を融合の試行が受け取る時点の中間形を調べる必要がある。原因は未調査である。
+- `E1` は「結果が 2 回以上読まれる」、`E6` は「コンシューマがプロデューサの読む値を書き換えるか消費する可能性がある」である（`_docs/language/07-diagnostics.md` の `--report fusion` の表）。ソースの上では各段の結果は 1 回しか読まれないので、入れ子の形を融合の試行が受け取る時点の中間形を調べる必要がある。原因は未調査である。
 - 関連する観測（GE19 のチケット）: `Array.map` を 120 段の入れ子にした式は `fusion passes`（1 関数あたり 8 回）の上限に達する。`Array.map` を 1 段ずつ追加する関数を 120 個連結した入力では、融合されないプロデューサが `E1`・`E6` で残る。
 
 ### スライスのプロデューサ（`Array.take k xs |> Array.map f`）
 
 - PS04 の決定事項 9 は、スライスをプロデューサにする形を対象外にした。
 - 対応する書き方の対のベンチマークは `fuse-prefix/take-map`（`xs |> Array.take k |> Array.map f |> Array.sum`、`benchmarks/styles/fuse/Main.tz`）である。報告書の計測（FP-A06 の表、N = 10,000）では時間比 2.99〜3.06、命令数比 2.26〜2.31、中間配列 1 個だった。同じ処理を `Iter.slice xs |> Iter.take k |> Iter.fold` で書いた `fuse-prefix/iter-take` は時間比 0.82、命令数比 0.86 である。
-- `PW33-after`（`origin/main` のコンパイラ）の `-O3` の 1 反復あたりの命令数は、`take-map` が 16.99〜17.57、`iter-take` が 6.17〜6.48 である（[docs/benchmarks.md](../docs/benchmarks.md) の「要素数を 2 倍にしたときの増え方（`PW33-after`、`-O3`）」）。PS04 の統合後の値は計測していない。
+- `PW33-after`（`origin/main` のコンパイラ）の `-O3` の 1 反復あたりの命令数は、`take-map` が 16.99〜17.57、`iter-take` が 6.17〜6.48 である（[_docs/benchmarks.md](../_docs/benchmarks.md) の「要素数を 2 倍にしたときの増え方（`PW33-after`、`-O3`）」）。PS04 の統合後の値は計測していない。
 
 ### `List.take` のコンシューマ（`List.map f xs |> List.take k`）
 

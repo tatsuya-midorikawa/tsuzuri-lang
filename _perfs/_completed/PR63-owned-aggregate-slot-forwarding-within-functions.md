@@ -147,7 +147,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「レコード更新」「タプル一括代入」「メモリ領域（スタックとヒープ）」と、[docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の「局所変数の配置先（PB16）」「末尾再帰」に、格納場所の引き継ぎと、自己末尾再帰の仮引数の置き方を書く。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「レコード更新」「タプル一括代入」「メモリ領域（スタックとヒープ）」と、[docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の「局所変数の配置先（PB16）」「末尾再帰」に、格納場所の引き継ぎと、自己末尾再帰の仮引数の置き方を書く。
 - 利用者から見える振る舞いは変わらないので、`docs/language.md` と `Tsuzuri-Reference` の更新は要らない。
 
 ## 受け入れ条件

@@ -49,7 +49,7 @@
 ## 現状と計測
 
 - [PB04 完了記録](PB04-parallel-frontend.md) の計測（Apple M1 Max、合成 1,000 モジュール）では、`--emit llvm` の合計 3,247 ms のうち `emit` 段が **1,221 ms（37.6%）** を占め、`parse`・`check`・`ownership` が並列化された結果、最大の単一スレッド区間として残っている。
-- [benchmarks.md](../../docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) の `sample` プロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit_with_options` の標本のうち約 60% が関数本体の生成（`FunctionEmitter`）、残りが後処理（`with_vector_alignment`、`RuntimeSymbols::collect`、`escape::recursive_functions`、`program_reach`）である。
+- [benchmarks.md](../../_docs/benchmarks.md#llvm-への受け渡しpb03第3フェーズ2026-10-16) の `sample` プロファイル（合成 3,000 モジュール、IR 112 MB）では、`emit_with_options` の標本のうち約 60% が関数本体の生成（`FunctionEmitter`）、残りが後処理（`with_vector_alignment`、`RuntimeSymbols::collect`、`escape::recursive_functions`、`program_reach`）である。
 - さらに `TSUZURI_CODEGEN_UNITS=split` では、`emit` が約 41.6 MB の単一 `String` を生成した後、`llvm_split::split` がそれを再度トークン走査して約 1,019 個の `Unit` `String` を作り直している（1,000 モジュールで `split` 段 211 ms ＋ メモリ二重確保）。
 
 ## 変えてはいけない意味

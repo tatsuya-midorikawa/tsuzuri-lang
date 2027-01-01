@@ -39,7 +39,7 @@ Phase 1・2 を実装しました。定数連結の畳み込み、長さだけ�
 既存のヒープ経路へ戻します。長さの overflow・サイズ制限とオペランド評価順序は保持します。
 `tests/storage.rs` の 21 件、storage feature の 24 件で native/WASM の `-O0`・`-O3` を検証し、
 native は ASan と fake stack でも成功しました。tracked allocator の確保要求・bytes と
-生成コードの実測は [測定記録](../../docs/benchmarks.md) の「文字列と局所環境」にあります。
+生成コードの実測は [測定記録](../../_docs/benchmarks.md) の「文字列と局所環境」にあります。
 
 外へ逃げない一時的な値のヒープ確保を、コンパイル時に除去するかスタックへ移す。
 所有権により値の寿命が正確に分かる Tsuzuri では、C++ や Rust より積極的に確保を減らせる。確保の削減はメモリ量と時間の両方に効く。
@@ -111,7 +111,7 @@ native は ASan と fake stack でも成功しました。tracked allocator の�
   - 冒頭: 「非停止、スタック枯渇、検査違反によるトラップはあり、全関数の停止は保証しません。」
   - 値の節: 「追加の `new`／`box` 構文はありません。確保失敗はトラップし、WASM のヒープ上限は16 MiBのままです。」
   - 組み込み関数の節: 「メモリ確保失敗もトラップします。トラップ時のスタック巻き戻しや destructor 実行は保証しません。」
-  - スタックとヒープの節の最後: 「スタックの上限は `[再帰とスタック](#再帰とスタック)` のとおりです。」（docs/language.md 内のリンクとして書く）
+  - スタックとヒープの節の最後: 「スタックの上限は「再帰とスタック」のとおりです。」（節の名前は docs/language.md 内の `#再帰とスタック` へのリンクとして書く）
 - スタック: WASM の主スタックは 1 MiB（`src/driver.rs` の `stack-size=1048576`）。WASM threads の worker は 256 KiB（`src/runtime/task-wasm-threads.c` の
   `tsuzuri_thread_stack_size`）。native の Task の thread は `src/runtime/task.c` が属性 `NULL` で `pthread_create` するため OS の既定（macOS 512 KiB）。
 

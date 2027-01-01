@@ -1135,7 +1135,7 @@ function projects() {
 
 // W36: an `extern def` that passes or returns a `@c_layout` record by value lowers to an aggregate, a vector, `byval`
 // or `sret` wherever the record is not one integer or float, and the translator refuses those forms by design
-// (docs/language.md, 構造体の値渡しと値返し: `--backend llvm` builds them). The projects below hold such externs. Their
+// (_docs/language.md, 構造体の値渡しと値返し: `--backend llvm` builds them). The projects below hold such externs. Their
 // fast build must either succeed like any other project or be E2002 for exactly this reason; any other failure, and
 // this failure in any other project, is still a difference.
 const BY_VALUE_RECORDS = new Set(["fixtures/c_layout", "fixtures/c_layout_by_value", "fixtures/com_objects"]);

@@ -1334,7 +1334,7 @@ async function minimizeFailure(program, failure) {
 
 // ---- the semantics table ----
 // One line per case: kind, type(s), operator, operands, result. Every result was worked out by hand from
-// docs/language.md and the language reference (wrapping + - *, truncating / and %, shift counts taken
+// _docs/language.md and the language reference (wrapping + - *, truncating / and %, shift counts taken
 // modulo the bit width, arithmetic >>> for signed types), and the self test runs each line on the compiler too.
 // A `for` line is: for, type, first, step (`-` for none), end, the sum of the values as an i64; the end is
 // inclusive (`..=`), or half-open (`..<`) when it starts with `<`.

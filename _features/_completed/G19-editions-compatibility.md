@@ -11,7 +11,7 @@
 | 起票 | 2026-09-29（第2期・比較劣位の改善）。旧計画の基準は `f8dc655` |
 | 実装の基準 | `053bced8`、2026-10-11 |
 | 承認 | 全フェーズと必要な判断への包括承認（2026-10-11。旧 D1 の manifest の `edition`、旧 D4 の `@deprecated` と `W1005`、旧 D9 の `tsuzuri api-diff` を含む）。`W1005` は GUIDE D-30 の仮割り当てから D-16 の確定した割り当てへ移る |
-| 利用者向け仕様 | [安定性と互換性の方針](../../docs/stability.md)、[パッケージ](../../_tsuzuri/language-reference/organizing-tsuzuri/packages.md#言語版edition)、[ドキュメント コメント](../../_tsuzuri/language-reference/organizing-tsuzuri/documentation-comment.md#非推奨の印)、[コンパイラの使い方（api-diff）](../../_tsuzuri/language-reference/compiler/usage.md#api-diff)、[診断](../../_tsuzuri/language-reference/compiler/diagnostics.md)、[言語仕様](../../docs/language.md#公開-api-の差分api-diff) |
+| 利用者向け仕様 | [安定性と互換性の方針](../../_docs/stability.md)、[パッケージ](../../_tsuzuri/language-reference/organizing-tsuzuri/packages.md#言語版edition)、[ドキュメント コメント](../../_tsuzuri/language-reference/organizing-tsuzuri/documentation-comment.md#非推奨の印)、[コンパイラの使い方（api-diff）](../../_tsuzuri/language-reference/compiler/usage.md#api-diff)、[診断](../../_tsuzuri/language-reference/compiler/diagnostics.md)、[言語仕様](../../_docs/language.md#公開-api-の差分api-diff) |
 
 ## 目的と実装範囲
 

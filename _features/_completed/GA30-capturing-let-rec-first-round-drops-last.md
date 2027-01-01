@@ -63,7 +63,7 @@ def main :: unit -> i32 = \() ->
 | 捕捉のある `let rec`（`local_capture`。`bias` を捕捉する） | 2, 1, 0, 3 | 106 |
 
 - 捕捉のある形だけ、1 反復目（`id` が 3）のローカルが、再帰が終わった後に解放されます。
-- 言語仕様は、ローカルな `let rec` について「自分自身への直接の末尾呼び出しは、`def rec` と同じくループになります」と書いています（[docs/language/06-numerics-recursion-abi.md](../../docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」の節。439 行から）。同じ文書の 369 行は、ループになる関数について「次回の反復ループへ引き継がれなかった所有値は、ループの先頭へジャンプする直前にデストラクタで安全に解放されます」と書いています。捕捉のある形の 1 反復目は、この記述と合いません。
+- 言語仕様は、ローカルな `let rec` について「自分自身への直接の末尾呼び出しは、`def rec` と同じくループになります」と書いています（[docs/language/06-numerics-recursion-abi.md](../../_docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」の節。439 行から）。同じ文書の 369 行は、ループになる関数について「次回の反復ループへ引き継がれなかった所有値は、ループの先頭へジャンプする直前にデストラクタで安全に解放されます」と書いています。捕捉のある形の 1 反復目は、この記述と合いません。
 
 ## 原因
 
@@ -93,7 +93,7 @@ def main :: unit -> i32 = \() ->
 
 ## ドキュメント
 
-- [docs/language/06-numerics-recursion-abi.md](../../docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」の節は、今の記述が直した後の動作と合うので、変更は要らない。捕捉のある形の 1 反復目も同じであることを、1 文で足すかを PR69 の Phase 1 の文書の更新で決める。
+- [docs/language/06-numerics-recursion-abi.md](../../_docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」の節は、今の記述が直した後の動作と合うので、変更は要らない。捕捉のある形の 1 反復目も同じであることを、1 文で足すかを PR69 の Phase 1 の文書の更新で決める。
 - `Tsuzuri-Reference` に、ローカルな `let rec` の解放の順序を書いたページがあれば、同じ内容にする。なければ、PR の説明にそう書く。
 
 ## 受け入れ条件
@@ -146,8 +146,8 @@ def main :: unit -> i32 = \() ->
   - 「そのまま転送」に PR35 の再借用を含めた（PR69 の Phase 1 の定義どおり）。含めないと、共有参照の部分適用の 1 反復目が通常の呼び出しのまま残った。
   - 解放が要らず借用も持たない型の借りた仮引数には、ジャンプで別の値を渡すことも許した（独立レビューの指摘）。その仮引数は、どの反復でも解放されないので、解放の責任が反復で変わらない。PR69 の D2 の文言（借りた仮引数がすべてそのまま転送されているとき）より広いので、PR69 の Phase 1 にそう書いた。
   - 部分適用の形とジャンプにしてはいけない形をテストに加えた。D2 の対象（`borrowed` が 1 以上のワーカー）で、同じ不具合が起きていたためである。
-  - [docs/language/06-numerics-recursion-abi.md](../../docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」に、定義した本体からクロージャとして呼んだときも最初の反復からループになり、各反復のローカルが次の反復へ進む前に解放されることを 1 文で足した。「ドキュメント」の節は PR69 で決めるとしていたが、D2 を入れるこのチケットで決めた。
-  - [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の、`is_self` がループにする条件を書いた段落に、借用ワーカーの条件とジャンプの出力を 1 文で足した（独立レビューの指摘）。
+  - [docs/language/06-numerics-recursion-abi.md](../../_docs/language/06-numerics-recursion-abi.md) の「ローカルな `let rec`」に、定義した本体からクロージャとして呼んだときも最初の反復からループになり、各反復のローカルが次の反復へ進む前に解放されることを 1 文で足した。「ドキュメント」の節は PR69 で決めるとしていたが、D2 を入れるこのチケットで決めた。
+  - [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の、`is_self` がループにする条件を書いた段落に、借用ワーカーの条件とジャンプの出力を 1 文で足した（独立レビューの指摘）。
   - [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md) の Phase 1 に、D2 を GA30 で実装したことと、上の広げた条件を書いた。
 - Tsuzuri-Reference: `docs/expressions/functions.md`（ループ化の条件）と `docs/ownership/drop.md`（バックエッジの直前の解放）の記述は、直した後の動作と合う。`functions.md` の「ローカルな再帰関数（let rec）」へ足す 1 文の案は、統合の担当に渡した。
 - 確かめていないこと: ワークスペース全体の `cargo nextest run`（T2）、fast バックエンドのスイート、`wasm64`、`tsuzuri test --doc std`、`tests/features.mjs` のほかの shard、Windows。

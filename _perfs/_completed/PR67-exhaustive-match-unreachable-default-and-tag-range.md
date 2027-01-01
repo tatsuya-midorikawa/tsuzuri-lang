@@ -160,8 +160,8 @@ option の連鎖（調査のプログラム。1,000,000 要素 × 20 回、1 回
 
 ## ドキュメント
 
-- Phase 1: [docs/language/01-overview-and-declarations.md](../../docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の段落（`113-118`）の後に、`TSUZURI_TAG_FACTS` の段落を足す。[docs/architecture/01-overview-and-principles.md](../../docs/architecture/01-overview-and-principles.md) のファイルの表（`104` 行目の `src/llvm_ranges.rs` の行の隣）と、[docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「`match` 式のコンパイルでは、`llvm_control::SwitchPlan` が…」の段落（`142`）に、モードと判定を書く。`README.md` の環境変数の説明（`1047` 行目の隣）と検証コマンドの一覧に足す。
-- Phase 2: [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md) の `137` 行目を「仕様」のとおりに書き換える。
+- Phase 1: [docs/language/01-overview-and-declarations.md](../../_docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の段落（`113-118`）の後に、`TSUZURI_TAG_FACTS` の段落を足す。[docs/architecture/01-overview-and-principles.md](../../_docs/architecture/01-overview-and-principles.md) のファイルの表（`104` 行目の `src/llvm_ranges.rs` の行の隣）と、[docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「`match` 式のコンパイルでは、`llvm_control::SwitchPlan` が…」の段落（`142`）に、モードと判定を書く。`README.md` の環境変数の説明（`1047` 行目の隣）と検証コマンドの一覧に足す。
+- Phase 2: [docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md) の `137` 行目を「仕様」のとおりに書き換える。
 - `Tsuzuri-Reference`: `docs/compiler/options.md`（`TSUZURI_RANGE_FLAGS` の表の行と節の隣）に変数を足す。Phase 2 で、`docs/expressions/pattern-matching.md` の網羅性の節に同じ内容を書く。
 - `docs/language.md`・`docs/architecture.md` は Wave の締めくくりで再合成する。
 

@@ -52,7 +52,7 @@ def main :: unit -> i32 = \() ->
 
 - 期待する結果と根拠: `docs/language/06-numerics-recursion-abi.md` の「ローカルな `let rec`」は、同じ回数を約束しています。
   - 「グループを定義した本体からクロージャとして呼んだときも最初の反復からループになり、各反復のローカルは次の反復へ進む前に解放されます。`-O0` でも変わらず、深さ 1,000,000 の再帰もスタックを使いません。」
-  - 「グループのほかのメンバーへの末尾呼び出しは、グループが何も捕捉しないとき（上の `parity`）に限り、トップレベルの関数と同じく[保証された末尾呼び出し](../../docs/language/06-numerics-recursion-abi.md#再帰とスタック)です。」
+  - 「グループのほかのメンバーへの末尾呼び出しは、グループが何も捕捉しないとき（上の `parity`）に限り、トップレベルの関数と同じく[保証された末尾呼び出し](../../_docs/language/06-numerics-recursion-abi.md#再帰とスタック)です。」
 
 - 原因: ローカルな `let rec` の関数は、`$lambda` のモジュールの関数に持ち上げられ、自分自身への呼び出しは名前での呼び出し（`Function(User(id))`）になります。簡約器の `apply_known_call`（`src/llvm_simplify.rs`、2291 行）は、展開しない呼び出しを `materialize`（744 行）で作り直します。`materialize` は、捕捉のない `$lambda` の関数を、元の呼び先が名前でも `Closure(id, [])` と書きます（756〜763 行）。
   ループを作る判定（`src/self_tail.rs` の `is_self_callee`、233 行）は `Function(User(id))` だけを自分自身への呼び出しと見なすので、ループが作られません。相互再帰のグループを数える `tail_groups`（`src/llvm_escape.rs`、573 行）もクロージャを数えないので、グループのほかのメンバーへの呼び出しから `musttail` がなくなります。

@@ -5,7 +5,7 @@
 - **範囲**: 調査と改善案の整理を対象とする。コンパイラ・標準ライブラリ（`std/`）・ベンチマークのコードは変更していない。
 - **計測対象**: `main` のコミット `cc81dddd` からビルドした `tsuzuri 2026.12.30+stable.1`（リリースビルド）。Apple M1 Max、macOS `arm64`、`build -O3 --cpu generic --no-kg`。計測条件の詳細は付録 A に記載する。
 - **既存の文書との関係**: [perf-100x-improvement-plan.md](perf-100x-improvement-plan.md) は他言語（C・C++・Go・Rust・Zig）との差を 4 軸で扱っているのに対し、本書は Tsuzuri 内での記述スタイルによる性能差のみを扱う。関数型と手続き型の差を縮めた過去の作業（PX07、PX08、PW04、PW06、PW07、PW08、PW32 およびその子チケット）は `_perfs/_completed/` に記録されており、本書はその後に残っている差を対象とする。
-- **関連文書**: [../AGENTS.md](../AGENTS.md)・[../docs/benchmarks.md](../docs/benchmarks.md)・[../docs/architecture.md](../docs/architecture.md)・[../_features/GUIDE.md](../_features/GUIDE.md)（D-59、D-70、D-75、D-76）・[../_perfs/README.md](../_perfs/README.md)
+- **関連文書**: [../AGENTS.md](../AGENTS.md)・[../docs/benchmarks.md](../_docs/benchmarks.md)・[../docs/architecture.md](../_docs/architecture.md)・[../_features/GUIDE.md](../_features/GUIDE.md)（D-59、D-70、D-75、D-76）・[../_perfs/README.md](../_perfs/README.md)
 - **プローブ**: 本調査で作成した計測プログラム、計測スクリプト、および IR 調査用のプローブは [fp-perf-100x-improvement-plan-probes.md](fp-perf-100x-improvement-plan-probes.md) に収録した。
 - **表記**:
   - 「比」は、関数型の計測値を、同じ処理を手続き型で記述した基準の計測値で割った値である。1 より大きい場合は関数型が遅いことを示す。

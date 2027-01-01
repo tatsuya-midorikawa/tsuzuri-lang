@@ -1780,7 +1780,7 @@ const suites = {
     get cases() {
       return (this.computed ??= (() => {
         const sizes = [0n, 1n, 4095n, 4096n, 4097n, 8193n, 12288n, 100000n];
-        // The sum of f64 by the chunk rule of docs/language.md and by one running total, in IEEE double arithmetic.
+        // The sum of f64 by the chunk rule of _docs/language.md and by one running total, in IEEE double arithmetic.
         const decimals = (count) => Array.from({ length: Number(count) }, (_, index) => ((index * 7919 + 13) % 1009) / 10 + 0.1);
         const sequential = (values) => values.reduce((total, value) => total + value, 0);
         const chunked = (values) => {
@@ -3762,7 +3762,7 @@ const suites = {
     };
     // Of 0..24, three indices end in 0 (0, 10, 20) and three in 3 (3, 13, 23); all ten keys are present.
     assert.equal(hashed(25n), 10n + 1000n + 3n * 10000n + 3n * 1000000n);
-    // Hash (docs/language.md, Canonical Stream): FNV-1a 64 from the offset; a word is 8 little-endian bytes. An i64 is
+    // Hash (_docs/language.md, Canonical Stream): FNV-1a 64 from the offset; a word is 8 little-endian bytes. An i64 is
     // the tag 0x13 and its 8 bytes; a string the tag 0x53, the number of code units, and 2 bytes for each unit; a union
     // the tag 0x55, the position of the member in the canonical order, and the hash of the payload.
     const bytesOf = (value, count) => Array.from({ length: count }, (_, index) => (BigInt.asUintN(64, value) >> BigInt(8 * index)) & 0xffn);

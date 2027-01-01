@@ -4,13 +4,13 @@ import { cmp } from './text.mjs';
 
 // Shared generated documents and ticket ledgers synthesized once on the parent train branch rather than per worker lane.
 export const DEFERRED_HOTSPOTS = [
+    '_docs/architecture.md',
+    '_docs/benchmarks.md',
+    '_docs/language.md',
     '_features/GUIDE-LITE.md',
     '_features/GUIDE.md',
     '_features/README.md',
     '_perfs/README.md',
-    'docs/architecture.md',
-    'docs/benchmarks.md',
-    'docs/language.md',
 ];
 const HOTSPOT_SET = new Set(DEFERRED_HOTSPOTS);
 const PRIORITY_RANK = { P0: 0, P1: 1, P2: 2, P3: 3 };
@@ -132,7 +132,7 @@ export function ciLabelsForFiles(files) {
         }
         if (pathsOverlap(raw, 'vsc/') || pathsOverlap(raw, '.github/workflows/vscode.yml')
             || pathsOverlap(raw, '.github/actions/windows-llvm/')) labels.add('ci:vscode');
-        if (pathsOverlap(raw, 'spec/') || pathsOverlap(raw, 'scripts/conformance.mjs')
+        if (pathsOverlap(raw, '_specs/') || pathsOverlap(raw, 'scripts/conformance.mjs')
             || pathsOverlap(raw, 'scripts/conformance/') || pathsOverlap(raw, 'scripts/check-spec.mjs')
             || MACOS_OR_TARGETS_PATTERNS.some(pattern => pathsOverlap(raw, pattern))) {
             labels.add('ci:targets');
@@ -168,8 +168,8 @@ export function ticketHotspotFiles(ticket) {
     const hotspots = new Set(raw.filter(path => HOTSPOT_SET.has(path)));
     if (ticket.path.startsWith('_features/')) hotspots.add('_features/README.md');
     if (ticket.path.startsWith('_perfs/')) hotspots.add('_perfs/README.md');
-    if (raw.some(path => path.startsWith('docs/language/') || path === 'docs/language')) hotspots.add('docs/language.md');
-    if (raw.some(path => path.startsWith('docs/architecture/') || path === 'docs/architecture')) hotspots.add('docs/architecture.md');
+    if (raw.some(path => path.startsWith('_docs/language/') || path === '_docs/language')) hotspots.add('_docs/language.md');
+    if (raw.some(path => path.startsWith('_docs/architecture/') || path === '_docs/architecture')) hotspots.add('_docs/architecture.md');
     return [...hotspots].sort(cmp);
 }
 

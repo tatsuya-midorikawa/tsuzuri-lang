@@ -1,4 +1,4 @@
-// The rule tables `spec/rules/<AREA>.md` (G33 §2), the headings that a Doc link may name, and the
+// The rule tables `_specs/rules/<AREA>.md` (G33 §2), the headings that a Doc link may name, and the
 // rule markers of the documents (§9).
 
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
@@ -134,12 +134,12 @@ export function stripMarkers(text) {
     return out.join('\n');
 }
 
-/** The documents that markers may be in, relative to `root`: `docs/*.md`, `README.md`. */
+/** The documents that markers may be in, relative to `root`: `_docs/*.md`, `README.md`. */
 export function docFiles(root) {
     const found = [];
-    if (existsSync(join(root, 'docs'))) {
-        for (const name of readdirSync(join(root, 'docs')).sort(compare)) {
-            if (name.endsWith('.md') && statSync(join(root, 'docs', name)).isFile()) found.push(`docs/${name}`);
+    if (existsSync(join(root, '_docs'))) {
+        for (const name of readdirSync(join(root, '_docs')).sort(compare)) {
+            if (name.endsWith('.md') && statSync(join(root, '_docs', name)).isFile()) found.push(`_docs/${name}`);
         }
     }
     if (existsSync(join(root, 'README.md'))) found.push('README.md');
@@ -148,7 +148,7 @@ export function docFiles(root) {
 
 /** Whether a Doc link may point at the root-relative `path`. */
 export function allowedDoc(path) {
-    return /^docs\/[^/]+\.md$/.test(path) || path === 'README.md';
+    return /^_docs\/[^/]+\.md$/.test(path) || path === 'README.md';
 }
 
 /** The Doc cell for `page` (root-relative) and `heading`, or an error message. */
@@ -178,20 +178,20 @@ export function docTarget(cell) {
     const match = /^\[[^\]]+\]\(([^()\s]+)\)$/.exec(cell);
     if (!match) return null;
     const [path, fragment] = match[1].split('#');
-    return { path: posix.normalize(posix.join('spec/rules', path)), fragment };
+    return { path: posix.normalize(posix.join('_specs/rules', path)), fragment };
 }
 
 /**
- * The rows of every table of `root/spec/rules/` and the errors of their files and rows. A row is
+ * The rows of every table of `root/_specs/rules/` and the errors of their files and rows. A row is
  * `{ id, rule, doc, tests, status, file, line, area, text }`; `file` is root-relative.
  */
 export function readRules(root) {
-    const dir = join(root, 'spec', 'rules');
+    const dir = join(root, '_specs', 'rules');
     const rules = [];
     const errors = [];
     if (!existsSync(dir)) return { rules, errors, missing: true };
     for (const name of readdirSync(dir).sort(compare)) {
-        const file = `spec/rules/${name}`;
+        const file = `_specs/rules/${name}`;
         const area = name.slice(0, -3);
         if (!name.endsWith('.md') || !AREAS.includes(area)) {
             errors.push({ path: file, line: 1, name: 'rule_file', message: `'${name}' is not <AREA>.md` });

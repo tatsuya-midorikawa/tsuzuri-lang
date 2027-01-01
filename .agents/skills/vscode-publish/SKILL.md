@@ -57,7 +57,7 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs check-parity
 2. 自動検査で拾えない表現や IDE 機能、および GitHub Pages 紹介ページ（`_pages/`）の要否も、前回の公開タグからの差分で確認する。
 
 ```sh
-git log --oneline <PREV_VSC_TAG>..HEAD -- src/ crates/ std/ docs/language/ vsc/ benchmarks/algorithm/
+git log --oneline <PREV_VSC_TAG>..HEAD -- src/ crates/ std/ _docs/language/ vsc/ benchmarks/algorithm/
 ```
 
 確認対象: TextMate 文法（`vsc/syntaxes/tsuzuri.tmLanguage.json`）、括弧・インデント設定（`vsc/language-configuration.json`）、スニペット（`vsc/snippets/tsuzuri.json`）、フォールバック補完と標準ライブラリ補完（`vsc/src/editor.ts`, `vsc/scripts/toolchain.mjs`）、`Tsuzuri.toml` 解析・プロジェクト検出・ファイル監視（`vsc/src/core.ts`, `vsc/src/extension.ts`, `vsc/src/testing.ts`, `vsc/src/workflow.ts`）、コマンド・タスク・設定・整形・テスト・デバッグ／LLDB フォーマッター、LSP クライアント、同梱ハンドブックと文書、および GitHub Pages 紹介ページ（`_pages/`。既存の見出しや本文全体は書き換えず、手動編集は「コーディング規約・構文の大幅変更により掲載サンプルコードの修正が必要な場合」または「`benchmarks/algorithm/` に新規アルゴリズムベンチマークが追加された場合」のピンポイント更新に限定する。バージョン情報・ベンチマーク結果・AI コスト値は第 3 節の `set-version` で自動反映される）。
@@ -67,7 +67,7 @@ git log --oneline <PREV_VSC_TAG>..HEAD -- src/ crates/ std/ docs/language/ vsc/ 
 ## 3. バージョンを更新して検証する
 
 1. 意図した `origin/main` を fetch し、`release/vscode-<VERSION>` の専用 branch を作る。`main` へ直接コミット・push しない。
-2. 次のコマンドで拡張とコンパイラの版を同期する。`vsc/package.json`・`vsc/package-lock.json` の 3 箇所、`Cargo.toml`・3 クレートの `Cargo.toml`・`Cargo.lock`、現行版の文書、KG の基準データ、および GitHub Pages 紹介ページ（`_pages/spec-data.js`・`_pages/index.html` のバージョン・ダウンロード URL・ライブ言語仕様メトリクス・アルゴリズムベンチマーク比較値 `benchmarks/results.md`・Knowledge Graph AI コスト計測値 `docs/ai-cost.md`・5 言語翻訳整合）を一括更新する。`npm version` による自動コミットや不要な整形差分を避ける。
+2. 次のコマンドで拡張とコンパイラの版を同期する。`vsc/package.json`・`vsc/package-lock.json` の 3 箇所、`Cargo.toml`・3 クレートの `Cargo.toml`・`Cargo.lock`、現行版の文書、KG の基準データ、および GitHub Pages 紹介ページ（`_pages/spec-data.js`・`_pages/index.html` のバージョン・ダウンロード URL・ライブ言語仕様メトリクス・アルゴリズムベンチマーク比較値 `benchmarks/results.md`・Knowledge Graph AI コスト計測値 `_docs/ai-cost.md`・5 言語翻訳整合）を一括更新する。`npm version` による自動コミットや不要な整形差分を避ける。
 
 ```sh
 node .claude/skills/vscode-publish/scripts/verify-release.mjs set-version "${VERSION:?}"

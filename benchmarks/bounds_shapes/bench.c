@@ -1,4 +1,4 @@
-// F12 Phase 2 の判断（docs/benchmarks.md「境界検査の Phase 2 の形」）のための計測。
+// F12 Phase 2 の判断（_docs/benchmarks.md「境界検査の Phase 2 の形」）のための計測。
 // 使い方: tsuzuri build benchmarks/bounds_shapes --emit header -o m.h
 //         tsuzuri build benchmarks/bounds_shapes --emit object -O3 -o m.o
 //         clang -O2 -I. benchmarks/bounds_shapes/bench.c m.o -o bench && ./bench

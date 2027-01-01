@@ -12,7 +12,7 @@
 | 状態 | done（Phase 1–2） |
 | 起票 | 2026-11-30（デバッグ再ビルド・リリースビルド律速の改善検討に基づく起票） |
 | 承認 | 不要（standalone `.wasm` の未到達非 export 関数の剪定は `wasm-ld --gc-sections` が最終的に捨てている関数を Clang 前に省くだけで成果物の意味も公開 export も変えない。生成 IR パターンの改善も意味論不変の範囲で行う。もし言語の公開仕様や WASM ABI を変える必要が出た場合は停止して報告する） |
-| 改善する劣位 | [benchmarks.md](../../docs/benchmarks.md#ビルド速度) の既知の制限のとおり、合成 200 モジュールの native `-O3` が **7.39 秒** なのに対し WASM `-O3` は **65.4 秒（約 8.9 倍）** かかり、合成 1,000 モジュール（IR 41.6 MB）では Apple Clang 21・upstream Clang 21 ともに **600 秒のタイムアウトを超えてビルド不能** になっている。また `program_reach` の到達性剪定が native `Entry::Console` 限定のため、WASM では使われない公開関数の本体まですべて Clang `-O3` に渡されている |
+| 改善する劣位 | [benchmarks.md](../../_docs/benchmarks.md#ビルド速度) の既知の制限のとおり、合成 200 モジュールの native `-O3` が **7.39 秒** なのに対し WASM `-O3` は **65.4 秒（約 8.9 倍）** かかり、合成 1,000 モジュール（IR 41.6 MB）では Apple Clang 21・upstream Clang 21 ともに **600 秒のタイムアウトを超えてビルド不能** になっている。また `program_reach` の到達性剪定が native `Entry::Console` 限定のため、WASM では使われない公開関数の本体まですべて Clang `-O3` に渡されている |
 | 手本にする既存実装 | 実行ファイルの到達性剪定: `src/llvm.rs` の `program_reach`・`executable_roots`（PB03 D1）。WASM ビルドパイプライン: `src/driver.rs` の `emit_wasm_build`・`wasm_target_args`。ビルド速度計測と `--large-wasm`: `benchmarks/run-build.mjs`（PX03）。サイズ・export 一致検証: `benchmarks/check-handoff-equivalence.mjs`、`tests/size.mjs` |
 | 主な影響ファイル | `src/llvm.rs`, `src/driver.rs`, `benchmarks/run-build.mjs`, `benchmarks/check-handoff-equivalence.mjs`, `tests/llvm_handoff.mjs`, `tests/size.mjs`, `docs/architecture.md`, `docs/benchmarks.md`, `_perfs/README.md` |
 | 計測対象 | 合成 50・100・200・400・1,000 モジュールおよび W2（1,000 モジュール中 100 モジュールのみ到達）の `--target wasm32 -O3` の壁時計時間・Clang パス別時間（`-ftime-trace`）・最大 RSS・生成 `.wasm` の CODE/DATA サイズ、ならびに `benchmarks/` WASM 実行時間 |

@@ -3846,7 +3846,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut pages = Vec::new();
         let mut pending = vec![
-            root.join("docs"),
+            root.join("_docs"),
             root.join("guide"),
             root.join("src/explain"),
         ];

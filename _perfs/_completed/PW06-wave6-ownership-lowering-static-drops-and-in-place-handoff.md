@@ -196,7 +196,7 @@
 ## ドキュメント
 
 - 各子チケットが変える章の原稿（`docs/architecture/*.md`・`docs/language/*.md`）を、各トレインの最後のコミットで `docs/architecture.md`・`docs/language.md` へ再合成する（`node scripts/gen-docs.mjs`）。
-- 再計測の結果を [benchmarks/algorithm/README.md](../../benchmarks/algorithm/README.md)・[benchmarks/results.md](../../benchmarks/results.md)・[benchmarks/results.html](../../benchmarks/results.html)・[docs/benchmarks.md](../../docs/benchmarks.md) に反映する（`.claude/rules/benchmarks.md`、記録の規約 1・2）。
+- 再計測の結果を [benchmarks/algorithm/README.md](../../benchmarks/algorithm/README.md)・[benchmarks/results.md](../../benchmarks/results.md)・[benchmarks/results.html](../../benchmarks/results.html)・[docs/benchmarks.md](../../_docs/benchmarks.md) に反映する（`.claude/rules/benchmarks.md`、記録の規約 1・2）。
 - [_perfs/README.md](../README.md) の表と、Wave 6 の実測の要約を更新する。
 - `Tsuzuri-Reference` を同じ内容にする。
 

@@ -3471,7 +3471,7 @@ fn use n =
         }
     }
 
-    /// The sizes that `docs/architecture.md` states for unions, on a target whose `i128` is
+    /// The sizes that `_docs/architecture.md` states for unions, on a target whose `i128` is
     /// 16-byte aligned: the tag takes its own width and the payload area starts at the alignment
     /// of the largest payload.
     #[test]
@@ -3632,7 +3632,7 @@ fn use n =
         }
     }
 
-    /// The sizes that `docs/architecture.md` states for records, on a target whose `i128` is
+    /// The sizes that `_docs/architecture.md` states for records, on a target whose `i128` is
     /// 16-byte aligned: a record of the user's program stores its fields by decreasing alignment
     /// when that makes it smaller (PM01 D7, D8).
     #[test]

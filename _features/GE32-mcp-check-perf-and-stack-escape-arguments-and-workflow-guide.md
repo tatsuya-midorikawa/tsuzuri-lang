@@ -11,7 +11,7 @@
 | 関連 | [A61](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md)（`--warn stack-escape`、`W1015`）・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 1・2 と、GE20 の決定事項 D9） |
-| 承認 | 不要（`tools.json` へ省略可能な引数のキーを追加する。`docs/stability.md` は、キーの削除と改名を互換のない変更とし、キーの追加は互換のない変更に含めていない） |
+| 承認 | 不要（`tools.json` へ省略可能な引数のキーを追加する。`_docs/stability.md` は、キーの削除と改名を互換のない変更とし、キーの追加は互換のない変更に含めていない） |
 | 主な影響ファイル | `src/mcp/check.rs`, `src/mcp/tools.json`, `vsc/package.json`, `guide/workflow.md`, `tests/mcp.rs`, `tests/guide.rs`, `vsc/src/test/ai.test.ts`, `README.md` |
 
 ## 実装者向け早見
@@ -34,7 +34,7 @@
 - CLI（`src/main.rs`）は、`--warn` の値を D-55 の固定順（`implicit-copy`・`perf`・`stack-escape`・`untrusted-extern`・`unwrap`）で受け付ける。
 - GE20 の決定事項 D9: 「MCP の `check` ツールの引数は `implicit_copy` だけで、A61 の `stack-escape` も追加されていないので、`perf` も追加しない。`guide/workflow.md` は変更していない（文字数の上限 2,990 に対して現在 2,812 文字）。」
 - `guide/workflow.md` の「Performance and debugging」の節には、「`tsuzuri check . --warn implicit-copy` shows hidden O(n) copies (W1006).」の行がある。`--warn perf`・`--warn stack-escape` の行はない。上限は `src/guide.rs` の `CHAPTER_LIMITS`（`("workflow", 2_990)`）で定義されている。`tests/guide.rs` の `guide_sizes_stay_within_the_limits` は、章ごとの上限に加えて、全章を合わせた文字数の上限（`guide::LIMIT_L1`）も検査する。
-- `docs/stability.md` は、`tsuzuri mcp` の安定性の対象を「ツールの名前、引数のキーと値、`structuredContent` のキー（キーは増えることがあります）」とし、「`tools.json` のキーを消す・改名するのは互換のない変更です」と書いている。
+- `_docs/stability.md` は、`tsuzuri mcp` の安定性の対象を「ツールの名前、引数のキーと値、`structuredContent` のキー（キーは増えることがあります）」とし、「`tools.json` のキーを消す・改名するのは互換のない変更です」と書いている。
 - `W1016` の解析は、`-O3` と同じ簡約・融合・昇格をモジュールに対して実行する（GE20 の決定事項 D1 の理由 1）。`tz_check` の所要時間が、`perf` を指定したときにどれだけ増えるかの計測値は、報告にない。
 
 ## 変えてはいけない意味

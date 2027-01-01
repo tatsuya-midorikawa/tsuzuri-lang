@@ -114,7 +114,7 @@ warning: <unknown>:0:0: loop not unrolled: the optimizer was unable to perform t
 
 直し方は、手順 1 の計測で決める（D1）。
 
-- **(a) ヒントをやめる**: `hint_loop` と 6 つの呼び出しを消す。計測で、ヒントのあるコンパイラとないコンパイラの差が [性能指標の記録](../../docs/benchmarks.md#性能指標の記録) の読み方で「差なし」なら、これを採る。警告は原理的に出なくなり、条件の関数（`reduction`・`assignments`・`small`・`waits`）と F12 の例外も要らなくなる。`tests/control.rs` と `tests/bounds_checks.rs` のヒントの検査は、「IR に `llvm.loop.unroll.enable` が無い」に改める。
+- **(a) ヒントをやめる**: `hint_loop` と 6 つの呼び出しを消す。計測で、ヒントのあるコンパイラとないコンパイラの差が [性能指標の記録](../../_docs/benchmarks.md#性能指標の記録) の読み方で「差なし」なら、これを採る。警告は原理的に出なくなり、条件の関数（`reduction`・`assignments`・`small`・`waits`）と F12 の例外も要らなくなる。`tests/control.rs` と `tests/bounds_checks.rs` のヒントの検査は、「IR に `llvm.loop.unroll.enable` が無い」に改める。
 - **(b) 条件を狭めて残す**: ヒントで速くなる種目があるときだけ採る。ヒントを付けるのは、LLVM が展開できている形（u7・u8 の種類: 回数の決まった `for` で、本体を出す間に検査の分岐を 1 つも出さなかったもの）だけにする。`while_loop` と自己末尾呼び出しの 2 か所は `hint_loop` を呼ばない。本体の検査の有無は、F12 の `proven_reads` と同じやり方で、本体を出す前後の「出した検査の数」を比べて決める（`fn guard` で数える）。それでもインライン化の後に出口が増えて報告されうるので、プログラムの IR をコンパイルする Clang の呼び出し（`src/driver.rs` の `-x ir` の所と `src/test_runner.rs`）に `-Wno-pass-failed` を足す。これは、展開できないと分かっている形のヒントを消した後の、残りに対してだけ許す（D2）。
 - どちらでも、`docs/architecture.md` の 2 か所と `docs/benchmarks.md` の「小さい整数 reduction にだけ…」の文を、新しい振る舞いに直す。`tests/tensor_io.mjs` の警告の検査は、Windows 以外では元どおり「警告が 1 行も無い」のままにし、コメントの展開ヒントの説明を消す。
 
@@ -166,7 +166,7 @@ warning: <unknown>:0:0: loop not unrolled: the optimizer was unable to perform t
 
 ### 手順 1 の計測と判断
 
-計測の表・環境・コンパイラの SHA-256 は [docs/benchmarks.md の「展開ヒントの対象（F16）」](../../docs/benchmarks.md#展開ヒントの対象f16) にある。要点:
+計測の表・環境・コンパイラの SHA-256 は [docs/benchmarks.md の「展開ヒントの対象（F16）」](../../_docs/benchmarks.md#展開ヒントの対象f16) にある。要点:
 
 - ヒントを全廃したコンパイラと修正前の比較（`run-control.mjs` を 3 回）: `match_dispatch` だけが悪化（改善倍率 0.625、3 回の範囲 0.615〜0.631）。全廃後の時間は C の参照実装と同じで、ヒントありの時間は Rust と同じ。ほかの 15 種目は差なし。
 - ヒントが妨げになっていた形: 算術だけのリダクション（合成 T2・T8v・T10 と `range_flags` の `k_diff`）は、ヒントを外すと 1.3〜3.8 倍速い（ヒント付きのループはベクトル化より前に展開される）。

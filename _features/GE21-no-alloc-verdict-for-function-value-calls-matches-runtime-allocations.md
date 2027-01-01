@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE18・PS05 の実装報告の起票候補 1・2 と、GE18 の決定事項 D2・D3。直接呼び出し側の検査漏れは `origin/main` の `bc6d547fc` にもある既存の不具合） |
 | 承認 | 要承認（検査漏れを直すと、これまで受理されていた `@no_alloc` の関数が `E1031` になる。`std/`・`tests/`・`benchmarks/` で新たに `E1031` になる件数を添えて、判定の規則を確認する） |
-| 主な影響ファイル | `src/effects.rs`, `src/call_specialization.rs`, `src/llvm/emitter_expr.rs`, `tests/effects_alloc.rs`, `tests/effects_higher_order.rs`, `docs/language/05-control-and-expressions.md` |
+| 主な影響ファイル | `src/effects.rs`, `src/call_specialization.rs`, `src/llvm/emitter_expr.rs`, `tests/effects_alloc.rs`, `tests/effects_higher_order.rs`, `_docs/language/05-control-and-expressions.md` |
 
 ## 実装者向け早見
 
@@ -101,4 +101,4 @@
 - [ ] `let g = add` の後の `n |> g 1` と `g 1 n` が `@no_alloc` で受理され、実行時の確保が 0 回である。
 - [ ] `n |> (if c then f else g)` と `(if c then f else g) n` の検査結果と確保回数を、このチケットの表に記録する。差がある場合は、同じ変更で一致させる。
 - [ ] Phase 1 で数えた、新たに `E1031` になる件数と対象の関数名を、このチケットに記録する。
-- [ ] `docs/language/05-control-and-expressions.md` の `alloc` の項に、関数値の多引数呼び出しと局所の別名の規則を記載する。`node scripts/gen-docs.mjs --check` が通過する。
+- [ ] `_docs/language/05-control-and-expressions.md` の `alloc` の項に、関数値の多引数呼び出しと局所の別名の規則を記載する。`node scripts/gen-docs.mjs --check` が通過する。

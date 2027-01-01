@@ -1,6 +1,6 @@
 # Tsuzuri ベンチマーク最新結果
 
-> 本ファイルは現行最新バージョン（`tsuzuri 2026.12.22+stable.1`・コミット `21fc5ed07a61`）における同一環境一括実測スナップショットのみを収録します（[algorithm/](algorithm/README.md) 配下の多言語・5 観点アルゴリズム比較ベンチマークを含む全スイートが反映対象です）。インタラクティブ・グラフ版は [results.html](results.html)、詳細な計測プロトコルおよびスキーマ仕様は [../docs/benchmarks.md](../docs/benchmarks.md)・[../docs/ai-cost.md](../docs/ai-cost.md) を参照してください。
+> 本ファイルは現行最新バージョン（`tsuzuri 2026.12.22+stable.1`・コミット `21fc5ed07a61`）における同一環境一括実測スナップショットのみを収録します（[algorithm/](algorithm/README.md) 配下の多言語・5 観点アルゴリズム比較ベンチマークを含む全スイートが反映対象です）。インタラクティブ・グラフ版は [results.html](results.html)、詳細な計測プロトコルおよびスキーマ仕様は [../_docs/benchmarks.md](../_docs/benchmarks.md)・[../_docs/ai-cost.md](../_docs/ai-cost.md) を参照してください。
 
 ---
 
@@ -33,12 +33,12 @@
 | 項目 | 内容 |
 | --- | --- |
 | **コンパイラ** | `tsuzuri 2026.12.22+stable.1`（`origin/main` コミット `21fc5ed07a61`、`2026-12-29` Release ビルド、SHA-256 `a459359712ad4e986cdaaa1251adb97409f64634ae867e269bc1e6dd69bd59f6`、`dirty: false`。ソース識別: `src` `4cd767d2` / `crates` `a66804e1` / `std` `a5a03e26` / `guide` `7ac1a854` / `Cargo.toml` `d53b61be` / `Cargo.lock` `29b70802`。`benchmarks/run-fft.mjs` のみ旧 API 名修正コミット `5cdaa059` 上で同一コンパイラバイナリにより計測） |
-| **構成** | Apple の `ld` でリンクする開発構成（`tsuzuri toolchain info`: `distribution: none`、`TSUZURI_CLANG=/usr/bin/clang`［Apple Clang 21.0.0］、`wasm-ld` Homebrew LLD 22.1.8、`llvm-link` / `llvm-objdump` Homebrew LLVM 23.1.8、`DOTNET_ROLL_FORWARD=Major`）。VSIX 同梱ツールチェーン構成との 3 点の差異は [../docs/benchmarks.md](../docs/benchmarks.md#ベンチマークの構成と-vsix-の構成の違い) を参照 |
+| **構成** | Apple の `ld` でリンクする開発構成（`tsuzuri toolchain info`: `distribution: none`、`TSUZURI_CLANG=/usr/bin/clang`［Apple Clang 21.0.0］、`wasm-ld` Homebrew LLD 22.1.8、`llvm-link` / `llvm-objdump` Homebrew LLVM 23.1.8、`DOTNET_ROLL_FORWARD=Major`）。VSIX 同梱ツールチェーン構成との 3 点の差異は [../_docs/benchmarks.md](../_docs/benchmarks.md#ベンチマークの構成と-vsix-の構成の違い) を参照 |
 | **ハードウェア / OS** | Apple M1 Max（10 論理コア、`arm64`、64 GiB RAM）/ macOS 27.3（Darwin 27.3.0） |
 | **比較ツールチェーン** | Apple Clang 21.0.0（`clang-2100.5.3.3`）、`rustc 1.100.1`、Go `go1.27.5`、Zig `0.16.0`（`ReleaseSafe`）、.NET SDK `11.0.101`（ランタイム `.NET 11.0.1`）、Node.js `v26.15.1`、Python `3.14.11` |
 | **GPU ランタイム** | MoltenVK `1.4.2`（Vulkan、`vulkan-loader 1.4.370.0`） |
 | **最適化・演算条件** | `-O3`、`cpu_mode: generic`、`-fno-fast-math`、`-ffp-contract=off`（厳密 IEEE 754・安全性検査有効） |
-| **集計方式** | ウォームアップ後の単調時計ウォールタイム中央値。横断比較（§3）は独立 3 試行 × 12〜15 サンプル、アルゴリズム比較（§5 の `deflate`・`regex`・`dijkstra` 全 3 種）は言語順序を変えた独立 3 試行 × 9 サンプルの中央値と最小〜最大（[記録の規約 4](../docs/benchmarks.md#記録の規約) に従い、3 試行の幅が重ならない厳密 1 位のみ太字） |
+| **集計方式** | ウォームアップ後の単調時計ウォールタイム中央値。横断比較（§3）は独立 3 試行 × 12〜15 サンプル、アルゴリズム比較（§5 の `deflate`・`regex`・`dijkstra` 全 3 種）は言語順序を変えた独立 3 試行 × 9 サンプルの中央値と最小〜最大（[記録の規約 4](../_docs/benchmarks.md#記録の規約) に従い、3 試行の幅が重ならない厳密 1 位のみ太字） |
 | **負荷・生データ** | 計測時ロードアベレージ `3.7〜8.2`（初期ウォームアップ直前のみ `26.05`）。生データは `target/perf/v2026-12-29-{managed-1..3,core,apps,algorithm,algorithm-t2,algorithm-t3,compiler,packages,build,build-200,lsp,decimal,fixed,rational,dyn,blas,fft,ai-cost}` に保存 |
 
 ---
@@ -141,7 +141,7 @@
 
 外部ライブラリを一切使わず各言語の標準プリミティブ・SIMD・イディオムのみで自己完結実装した中規模アルゴリズム（`deflate`・`regex`・`dijkstra`）を、**処理速度・メモリ（ピーク RSS）・SLOC・ビルド速度・バイナリサイズ** の 5 観点で 9 言語・10 実装（命令型 `Tsuzuri` と純粋関数型 `Tsuzuri (FP)` を併記）横断比較した結果です（詳細: [algorithm/README.md](algorithm/README.md)）。
 
-全 3 スイート・全 10 実装を `2026-12-29` の同一環境で**言語順序を変えた独立 3 試行 × 9 サンプル**（生データ `target/perf/v2026-12-29-algorithm`・`algorithm-t2`・`algorithm-t3`、`dirty: false`）で計測しました。処理速度表の太字は [記録の規約 4](../docs/benchmarks.md#記録の規約) に従い、全 10 実装と 3 試行の幅が重ならない厳密 1 位のみに付しています。
+全 3 スイート・全 10 実装を `2026-12-29` の同一環境で**言語順序を変えた独立 3 試行 × 9 サンプル**（生データ `target/perf/v2026-12-29-algorithm`・`algorithm-t2`・`algorithm-t3`、`dirty: false`）で計測しました。処理速度表の太字は [記録の規約 4](../_docs/benchmarks.md#記録の規約) に従い、全 10 実装と 3 試行の幅が重ならない厳密 1 位のみに付しています。
 
 ### 5.1 `deflate`（RFC 1951 Raw DEFLATE：1 MiB 混合コーパス）
 
@@ -287,7 +287,7 @@
 
 ### 6.2 多言語ビルド速度比較（合成 20 モジュール・同一ロジック、ms）
 
-全行とも `2026-12-29` の同一 `run-build.mjs` 実行（9 サンプル中央値、生データ `target/perf/v2026-12-29-build`、200 モジュール編集のみ `target/perf/v2026-12-29-build-200`）による実測値です。単一実行のため、ビルド時間に関する言語間の順位・倍率は記述しません（[記録の規約 4](../docs/benchmarks.md#記録の規約)）。
+全行とも `2026-12-29` の同一 `run-build.mjs` 実行（9 サンプル中央値、生データ `target/perf/v2026-12-29-build`、200 モジュール編集のみ `target/perf/v2026-12-29-build-200`）による実測値です。単一実行のため、ビルド時間に関する言語間の順位・倍率は記述しません（[記録の規約 4](../_docs/benchmarks.md#記録の規約)）。
 
 | 言語 / 構成 | `-O0` ビルド | `-O3` ビルド | 無変更ウォーム | 本体編集 `-O0` | 本体編集 `-O3`（PB50） | 公開 API 編集 `-O0` | `-O0` ピーク RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -442,5 +442,5 @@ node benchmarks/run-blas.mjs target/release/tsuzuri --runs 9 --metrics target/pe
 node benchmarks/run-fft.mjs target/release/tsuzuri --runs 9 --metrics target/perf/latest-fft
 node benchmarks/run-gpu-ops.mjs target/release/tsuzuri --runs 9 --metrics target/perf/latest-core
 node benchmarks/ai/run.mjs run --compiler target/release/tsuzuri --out target/perf/latest-ai-cost
-node benchmarks/ai/run.mjs report --out target/perf/latest-ai-cost --doc docs/ai-cost.md --publish
+node benchmarks/ai/run.mjs report --out target/perf/latest-ai-cost --doc _docs/ai-cost.md --publish
 ```

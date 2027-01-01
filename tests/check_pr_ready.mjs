@@ -26,11 +26,11 @@ try {
         const selection = { files: ['_features/README.md', '_features/_completed/G50-x.md'], removed: ['_features/G50-x.md'] };
         assert.deepEqual(names(selection), ALWAYS);
         const links = selectChecks(selection).find(check => check.name === 'links');
-        assert.deepEqual(links.args.slice(1), ['--into', 'docs/benchmarks.md', '--into', '_features/README.md',
+        assert.deepEqual(links.args.slice(1), ['--into', '_docs/benchmarks.md', '--into', '_features/README.md',
             '--into', '_features/_completed/G50-x.md', '--into', '_features/G50-x.md']);
     });
     test('a documentation change builds the dev binary for the generated blocks', () => {
-        assert.deepEqual(names({ files: ['docs/language.md'] }), [...ALWAYS, 'dev binary', 'generated docs', 'CLI docs']);
+        assert.deepEqual(names({ files: ['_docs/language.md'] }), [...ALWAYS, 'dev binary', 'generated docs', 'CLI docs']);
         const prebuilt = selectChecks({ files: ['README.md'], compiler: '/opt/tsuzuri' });
         assert.deepEqual(prebuilt.map(check => check.name), [...ALWAYS, 'generated docs', 'CLI docs']);
         assert.equal(prebuilt.at(-1).env.TSUZURI_BIN, '/opt/tsuzuri');

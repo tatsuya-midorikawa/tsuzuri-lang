@@ -5,7 +5,7 @@
 use super::*;
 
 impl Checker<'_> {
-    /// The expression forms of `_specs` kept out of `value_expression`'s frame:
+    /// The expression forms of D-34 kept out of `value_expression`'s frame:
     /// bigint literals, `@checked`, `try`, and unary `+`.
     #[inline(never)]
     pub(super) fn spec_expression(

@@ -114,7 +114,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の `match` ビュー束縛とコピー除去の節を更新する。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の `match` ビュー束縛とコピー除去の節を更新する。
 - ユーザー可視の言語仕様変更はないため `docs/language.md`・`Tsuzuri-Reference` の更新は不要。
 
 ## 受け入れ条件

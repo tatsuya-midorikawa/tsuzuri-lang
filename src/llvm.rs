@@ -8119,7 +8119,7 @@ fn apply_env_param_attrs(
 /// `-O3`. `limit_worker_inlining` keeps it off a worker that several calls name, and
 /// `without_closure_inlining` takes it off at `-O0`, `-Os` and `-Oz`. On WebAssembly the adapter that
 /// the descriptor keeps carries a second copy of the worker, and the same programs grew by 30 to 50 %;
-/// without the attribute they are as large as before (`docs/benchmarks.md`, PM02).
+/// without the attribute they are as large as before (`_docs/benchmarks.md`, PM02).
 fn inline_closures(globals: &Globals) -> bool {
     globals.closure_inlining && !globals.wasm
 }
@@ -8241,7 +8241,7 @@ fn limit_worker_inlining(ir: String) -> String {
 /// `ir` without the `alwaysinline` that `inline_closures` gives the adapters and the workers of
 /// lambdas. `-O0` and the size levels leave their inlining to the compiler: the attribute copies a
 /// worker into the adapter that a descriptor keeps and into every call, which made a small program
-/// 5 to 30 % larger at `-Os` and `-Oz` (`docs/benchmarks.md`, PM02).
+/// 5 to 30 % larger at `-Os` and `-Oz` (`_docs/benchmarks.md`, PM02).
 pub fn without_closure_inlining(ir: String) -> String {
     without_always_inline(&ir, |symbol| {
         symbol.starts_with("@tz.apply.") || symbol.starts_with("@tz.fn.$lambda.")

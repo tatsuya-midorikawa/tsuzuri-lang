@@ -153,7 +153,7 @@
 
 ### 計測結果（Apple M1 Max 10 コア、macOS `27.2.1` Arm64、release ビルド、各 9 サンプル中央値）
 
-生データ保存先: `target/perf/PB21-before/`（ベースライン `b39e6318`）・`target/perf/PB21-after/`（実装後 `3a2b6ad7`）。詳細は [docs/benchmarks.md](../../docs/benchmarks.md) に記録した。
+生データ保存先: `target/perf/PB21-before/`（ベースライン `b39e6318`）・`target/perf/PB21-after/`（実装後 `3a2b6ad7`）。詳細は [docs/benchmarks.md](../../_docs/benchmarks.md) に記録した。
 
 - **PX03 合成ワークロード（`benchmarks/run-frontend.mjs`、8 スレッド）**:
   - `hello` `check`: `specialize` `7.082 → 4.379 ms`（0.618 倍）、壁時計 `81.818 → 76.776 ms`（0.938 倍）。

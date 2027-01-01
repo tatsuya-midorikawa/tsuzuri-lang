@@ -1,13 +1,56 @@
-# `_specs/`（歴史的資料）
+# Language rules (G33)
 
-**歴史的資料。現行の仕様ではない。** Tsuzuri の初期設計のメモで、2026-10-04〜05 に言語の実装をこれに合わせるときに使った。その後の変更（`try` の戻り値型、シフト量の型、既定の名前空間、`utf8string` の文字コードの説明、配列型の表記 `byte[]`、ラムダの `when` ガード）は反映していない。`_archive/` のファイルは書き換えずにそのまま残す。
+`_specs/rules/<AREA>.md` holds the rules of the language and its tools that the conformance suite checks, one English sentence each. A rule has a stable ID `AREA-NNN` (D-58): `LEX` lexical, `SYN` syntax, `TYP` types, `OWN` ownership, `EVL` evaluation order, `NUM` numerics, `STR` strings, `CTL` control, `MOD` modules, `TSK` tasks, `DIA` diagnostics, `CLI` commands, `ABI` exported functions, `STD` standard library, `EDN` manifests and language identity.
 
-現行の仕様は [言語リファレンス](../_tsuzuri/language-reference/index.md) にある。
+Each table has the columns `| ID | Rule | Doc | Tests | Status |`:
 
-| 元のファイル | 現行のページ |
-| --- | --- |
-| `_archive/error-handling.md` | [try ... with ... finally](../_tsuzuri/language-reference/exception-handling/try-with-finally.md) |
-| `_archive/functions.md` | [関数](../_tsuzuri/language-reference/values-and-functions/functions.md)・[ラムダ式](../_tsuzuri/language-reference/values-and-functions/lambda-expressions.md)・[ジェネリック関数](../_tsuzuri/language-reference/values-and-functions/generics-functions.md) |
-| `_archive/literals.md` | [リテラル](../_tsuzuri/language-reference/literals-and-strings/literals.md) |
-| `_archive/namespace-and-module.md` | [名前空間](../_tsuzuri/language-reference/organizing-tsuzuri/namespaces.md)・[モジュール](../_tsuzuri/language-reference/organizing-tsuzuri/modules.md)・[using 宣言](../_tsuzuri/language-reference/organizing-tsuzuri/using-declarations.md) |
-| `_archive/operators.md` | [演算子と式](../_tsuzuri/language-reference/values-and-functions/op-and-expressions.md) |
+- **ID**: numbered from 001 in each area, in order. A number is never reused; a rule whose meaning changes becomes `retired` and the new meaning gets the next number.
+- **Rule**: one sentence that says `MUST`, `MUST NOT` or `MAY` (never `SHOULD`), at most 240 characters, ending with a period.
+- **Doc**: the one link to the document that states the rule (`_docs/*.md`, `README.md`). `node scripts/check-spec.mjs --link PAGE "HEADING"` prints it.
+- **Tests**: the stems of the tests under `tests/conformance/<AREA>/` that name the rule. `check-spec --write` fills it; do not edit it by hand.
+- **Status**: `active` or `retired`.
+
+A test is `tests/conformance/<AREA>/<ID>-<words>.tz`, or a directory of that name with a `Main.tz` and more files. The last lines of its `Main.tz` say what it checks:
+
+```
+let first = "data"
+let second = first
+first.length
+
+// rule: OWN-001
+// expect: check-error E1012 line=3
+```
+
+The expectations are `check-ok`, `check-error CODE [line=N [column=N]] [file=NAME] [kind=K] [message "TEXT"]` (the first error must match; `message` matches a part of the message and comes last), `check-warning CODE …` (any warning may match), `stdout "TEXT"`, `trap kind=K [line=N] [stdout "TEXT"]` and `tests-pass N`; `// cli: ARGS` runs the compiler with `ARGS` instead (`exit`, `stdout`, `stdout-has`, `stderr-has`, `stderr-lacks`, `stdout-empty`, `stderr-empty`, `stderr-lines`, `file-has`, `file-lacks`, `deterministic`). `// targets:` narrows the compiler runs.
+
+To add a rule:
+
+1. Check the sentence of the document on the compiler (`check --json`, `run -O0` and `-O3`, `test --target wasm32` for numbers). Add nothing that the compiler does not do.
+2. Append a row with the next number of the area, `Tests` `-` and `Status` `active`.
+3. Write a test that ends with `// rule:` and `// expect:` lines.
+4. `node scripts/conformance.mjs target/release/tsuzuri --rule ID` passes.
+5. `node scripts/check-spec.mjs --write`, then `node scripts/check-spec.mjs` passes.
+6. Put `<!-- rule: ID -->` on the statement in the Doc file: on its own line before a paragraph, at the start of a table cell, or at the end of a list item's first line (a line that starts with `<!--`, a list item's text included, is an HTML block in CommonMark and loses its Markdown); never inside a generated block; `node scripts/check-spec.mjs --require-markers` and `node scripts/check-docs.mjs PAGE` pass.
+
+## Coverage
+
+<!-- generated:spec-coverage -->
+| Area | Active | Retired | Tested | Tests | Marked |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| LEX | 10 | 0 | 10 | 10 | 10 |
+| SYN | 10 | 0 | 10 | 12 | 10 |
+| TYP | 28 | 0 | 28 | 30 | 28 |
+| OWN | 37 | 1 | 37 | 56 | 37 |
+| EVL | 22 | 0 | 22 | 22 | 22 |
+| NUM | 36 | 1 | 36 | 36 | 36 |
+| STR | 10 | 0 | 10 | 10 | 10 |
+| CTL | 36 | 5 | 36 | 38 | 36 |
+| MOD | 10 | 0 | 10 | 11 | 10 |
+| TSK | 23 | 10 | 23 | 23 | 23 |
+| DIA | 12 | 1 | 12 | 13 | 12 |
+| CLI | 10 | 0 | 10 | 11 | 10 |
+| ABI | 18 | 0 | 18 | 19 | 18 |
+| STD | 10 | 0 | 10 | 10 | 10 |
+| EDN | 3 | 10 | 3 | 4 | 3 |
+| Total | 275 | 28 | 275 | 305 | 275 |
+<!-- /generated:spec-coverage -->

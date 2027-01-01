@@ -3,7 +3,7 @@
 このガイドは `_features/` の全チケット（完了済みは `_features/_completed/`）と `_perfs/` の性能チケットに共通する前提・手順・設計決定をまとめたものです。
 **着手前に読むのは、[GUIDE-LITE.md](GUIDE-LITE.md)（約 19 KB の抜粋）、対象チケット、`AGENTS.md` です。** このファイル（約 500 KB）は参照用で、全文は読みません。
 読むのは、チケットが指す節と台帳の D-n、§0・§1・§13、変更の種類に合う §6 のチェックリストだけです（§9 は約 1,800 行の台帳なので、
-引かれた D-n だけを読みます）。`docs/language.md` と `docs/architecture.md`（どちらも 1 MB を超える）も全文は読まず、
+引かれた D-n だけを読みます）。`_docs/language.md` と `_docs/architecture.md`（どちらも 1 MB を超える）も全文は読まず、
 `grep -n '^#' <ファイル>` で見出しを出して、関連する節だけを読みます。チケットとこのガイドが矛盾する場合は、
 このガイドの「9. 設計決定台帳」を優先し、矛盾をチケットの「決定事項」（旧いチケットでは「未決事項」）に追記して人間に報告します。
 
@@ -69,7 +69,7 @@ XL と大きい L のチケットは Phase に分かれています。**人間�
 
 ## 1. 絶対に守る規則
 
-`AGENTS.md` と `docs/architecture.md`「性能設計の原則」の要約です。違反する実装は受け入れません。
+`AGENTS.md` と `_docs/architecture.md`「性能設計の原則」の要約です。違反する実装は受け入れません。
 
 1. **言語の意味を変える最適化をしない。** 整数の折り返し、飽和、最近接・偶数丸め、NaN、符号付きゼロ、
    評価順序（左から右）、短絡評価、トラップ、所有権、借用を保つ。fast-math、再結合、暗黙の FMA、
@@ -167,7 +167,7 @@ TSUZURI_ASAN=1 ASAN_OPTIONS=detect_stack_use_after_return=1 node tests/computati
 > 性能や大きさを見る検査と、チケットが release と指定した検査は release で回します。
 
 性能測定（合否条件にしない）: `node benchmarks/run.mjs`、`run-cpp.mjs`、`run-computations.mjs`、`run-control.mjs`
-（いずれも第 1 引数に `target/release/tsuzuri`）。手順と限界は `docs/benchmarks.md`。
+（いずれも第 1 引数に `target/release/tsuzuri`）。手順と限界は `_docs/benchmarks.md`。
 
 手元での動作確認は、リポジトリ外の一時ディレクトリで行います。
 
@@ -354,7 +354,7 @@ driver (src/driver.rs)        同じディレクトリの .tz/.tt/.tc をファ�
 ### 6.1 新しいキーワード・トークン
 
 - `syntax.rs` の `TokenKind` にバリアントを追加し、`lexer.rs` の `Lexer::identifier` のキーワード表に登録する。
-- **キーワード化はその名前を識別子として使う既存コードを壊す。** `docs/language.md` の「ソースと宣言」に予約語を追記し、
+- **キーワード化はその名前を識別子として使う既存コードを壊す。** `_docs/language.md` の「ソースと宣言」に予約語を追記し、
   `tests/frontend.rs` などに「以前は識別子だった名前がエラーになる」ことのテストを追加する。
 - 記号は `Lexer::symbol` で最長一致。既存の `|`、`[|`、`|]`、`||`、`|>` の区別を壊さないよう
   `tests/lists.rs` の `list_delimiters_do_not_conflict_with_operators` を参考にテストする。
@@ -362,7 +362,7 @@ driver (src/driver.rs)        同じディレクトリの .tz/.tt/.tc をファ�
   キーワード追加で既存モジュール名が不正になることがある。
 - **G19 以後（D-45）は、予約語をソースの edition で決める。** 新しい予約語は `Lexer::identifier` の `match` に足したうえで、予約を始める edition と一緒に
   `EDITION_KEYWORDS`（`src/lexer.rs`）へ登録する。それより古い edition のソースでは識別子として読める。新しい edition は人間の承認を得て一つの変更で作る
-  （`Edition` の定数・`SUPPORTED`・`LATEST`・`EDITION_KEYWORDS`・`docs/stability.md` の表・`tests/editions.rs` を同時に更新し、`MANIFEST_DEFAULT` は変えない）。
+  （`Edition` の定数・`SUPPORTED`・`LATEST`・`EDITION_KEYWORDS`・`_docs/stability.md` の表・`tests/editions.rs` を同時に更新し、`MANIFEST_DEFAULT` は変えない）。
   lexer と parser の入口は edition を必須の引数にし、既定値を持つ入口を足さない。
 
 ### 6.2 新しい式（`ExprKind` → `TypedExprKind`）
@@ -398,7 +398,7 @@ driver (src/driver.rs)        同じディレクトリの .tz/.tt/.tc をファ�
 
 - `syntax.rs` の `Program` にフィールドを追加し、`Parser::program` のループに分岐を足す。
   トップレベルの分岐は先頭キーワードで決まり、最後の `else` は `Main.tz` のエントリーコードとして解釈される。
-- ソース種別ごとの許可（`.tz`／`.tt`／`.tc`）は `computation.rs` の `collect` 周辺と `docs/language.md` の表で管理している。
+- ソース種別ごとの許可（`.tz`／`.tt`／`.tc`）は `computation.rs` の `collect` 周辺と `_docs/language.md` の表で管理している。
   新しい宣言をどの種別で許可するか必ず決め、違反を `E1018` で拒否する。
 - 名前は `check_modules` の冒頭で全モジュール分を先に収集する（宣言順・ファイル順に依存させない）。
   重複・予約名は `duplicate()`（`E1001`）。
@@ -426,11 +426,11 @@ driver (src/driver.rs)        同じディレクトリの .tz/.tt/.tc をファ�
 
 ### 6.7 新しい診断コード
 
-- 既存コードで表せる場合は既存コードを使う（`docs/language.md`「診断」の表）。新しいコードは
+- 既存コードで表せる場合は既存コードを使う（`_docs/language.md`「診断」の表）。新しいコードは
   **9 章の台帳で事前割り当てされたもの**を使う。未割り当ての新コードが必要になったら、台帳に追記してから使う。
 - メッセージは英語、小文字始まり、修正方法を含める（既存の例: `"an empty array needs a type annotation, for example '[i64]'"`）。
 - 位置は問題の本体（名前・式）の `Span`。別ファイルのモジュールでも元ファイルの位置を保つ（`Span::in_source`）。
-- `docs/language.md` の診断表を更新する。
+- `_docs/language.md` の診断表を更新する。
 
 ### 6.8 新しい CLI オプション
 
@@ -499,7 +499,7 @@ fn rejects(source: &str, code: &str) {
 5. 同じ fixture を `--target wasm32 -O0/-O3` でビルドし、`WebAssembly.Module.imports(module)` が空であること、
    全ケースの結果、トラップが `WebAssembly.RuntimeError` になること、`memory.buffer.byteLength <= 16 MiB` を検査する。
 6. 期待値は JavaScript の BigInt などの独立した参照実装で計算する（コンパイラの出力を期待値にしない）。
-7. 新しい `tests/<機能>.mjs` を作ったら README と `docs/architecture.md` の検証コマンド一覧に追加する。
+7. 新しい `tests/<機能>.mjs` を作ったら README と `_docs/architecture.md` の検証コマンド一覧に追加する。
 
 数値の意味や共有 lowering を変える場合は、native と WASM の `-O0`／`-O3` をすべて確認します（AGENTS.md）。
 並列実行の検査で時間を合否条件にしないでください（`tests/task_runtime.c` の条件変数による同時実行確認が手本）。
@@ -507,7 +507,7 @@ fn rejects(source: &str, code: &str) {
 ### 7.3 性能
 
 性能を主張するチケットは、`benchmarks/` に同条件の C/C++（必要なら Rust）比較と、生成 IR／アセンブリの確認手順を追加し、
-`docs/benchmarks.md` に日付・環境・コミット・中央値・生データの保存先を記録します。速度閾値を CI に入れません。
+`_docs/benchmarks.md` に日付・環境・コミット・中央値・生データの保存先を記録します。速度閾値を CI に入れません。
 性能チケットの共通手順は §14 です。
 
 ### 7.4 `tests/features.mjs` への suite の追加
@@ -535,11 +535,11 @@ fn rejects(source: &str, code: &str) {
 ## 8. ドキュメント更新規約
 
 言語リファレンス（利用者マニュアル）は専用リポジトリ **`tatsuya-midorikawa/tsuzuri-docs`**（`docs/`、目次は `docs/index.md`）へ分離・移行した。
-機能を追加・変更・修正・削除したら、**同じプルリクエストで**（動作が固まったところで一度）本リポジトリの `docs/language.md` を最新にし、あわせて `tsuzuri-docs` の関連ページも更新する。チケットを Phase ごとの PR に分けるときは PR ごとに行い、チケットのない修正にも適用する
+機能を追加・変更・修正・削除したら、**同じプルリクエストで**（動作が固まったところで一度）本リポジトリの `_docs/language.md` を最新にし、あわせて `tsuzuri-docs` の関連ページも更新する。チケットを Phase ごとの PR に分けるときは PR ごとに行い、チケットのない修正にも適用する
 （`AGENTS.md` の「Language reference」と同じ規則）。対象は、利用者から見えるすべての振る舞い（構文・意味・型・組み込み関数・
 std の API・診断コードとメッセージ・CLI オプション・ターゲット・ホスト連携・文書に書いた性能特性・既知の制限と不具合）である。
 
-1. 関連ページをすべて探す。機能の名前・キーワード・診断コード・CLI オプションで `docs/language.md` および `tsuzuri-docs/docs` 全体を検索し
+1. 関連ページをすべて探す。機能の名前・キーワード・診断コード・CLI オプションで `_docs/language.md` および `tsuzuri-docs/docs` 全体を検索し
    （例: `grep -rnE "Int\.min|E1005|--emit" ../tsuzuri-docs/docs`）、いちばん目立つページだけで終わらせない。
 2. 本文、例と `run=` の期待値、表（シグネチャ・計算量・他言語との比較）、mermaid 図、`docs/index.md` を直す。新しい機能は、読者が探す場所に
    節かページを足す。削除した機能は説明と例を消し、代わりの書き方を示す。
@@ -553,11 +553,11 @@ std の API・診断コードとメッセージ・CLI オプション・ター�
 そのほかの規約:
 
 - 文書は日本語、コード識別子と診断メッセージは英語。言語リファレンスは、周りのページと同じ文体（です・ます）と構成で書く。
-- 利用者向けの仕様は `docs/language.md`、コンパイラ内部の不変条件は `docs/architecture.md`、
-  概要と実行例は `README.md`、性能は `docs/benchmarks.md`。`docs/language.md` は言語リファレンスと同じ PR で食い違いを残さない。
+- 利用者向けの仕様は `_docs/language.md`、コンパイラ内部の不変条件は `_docs/architecture.md`、
+  概要と実行例は `README.md`、性能は `_docs/benchmarks.md`。`_docs/language.md` は言語リファレンスと同じ PR で食い違いを残さない。
   README は、書いてあること（クイックスタート・特徴の一覧・CLI の概要・検証手順）が変更で誤りになるときだけ直す。
-- 「未実装」「未対応」と書かれている箇所（例: `docs/architecture.md`「初版の次に必要な設計」、
-  `docs/language.md` の各節末尾の未対応一覧、README 冒頭の未実装一覧）を実装に合わせて更新する。
+- 「未実装」「未対応」と書かれている箇所（例: `_docs/architecture.md`「初版の次に必要な設計」、
+  `_docs/language.md` の各節末尾の未対応一覧、README 冒頭の未実装一覧）を実装に合わせて更新する。
 - 実装していない最適化や将来計画を、実装済みのように書かない。
 - サンプルプロジェクトを追加したら `examples/` に置き、`tests/examples.mjs` で実行されるようにする（言語リファレンスの中の例は
   ページに直接書き、上の手順 5 で検証する）。
@@ -655,7 +655,7 @@ std の API・診断コードとメッセージ・CLI オプション・ター�
   ローカル変数・関数・アクティブパターンとの優先順位はチケット A02 の表に従う。
 - パターン: `Circle r`、`Rect (w, h)`、`Empty`、`Maybe.Some x`。ペイロードは既存のパターンで分解する。
 - 値の性質: 全ペイロードが Copy なら Copy、いずれかが drop を要すれば `needs_drop`。`==` は組み込みにしない（レコードと同じ。A07 の deriving で提供）。
-- LLVM 表現（PM01 で改めた。規則の詳細は `docs/architecture.md` と `src/llvm_layout.rs` の `UnionLayout`）:
+- LLVM 表現（PM01 で改めた。規則の詳細は `_docs/architecture.md` と `src/llvm_layout.rs` の `UnionLayout`）:
   - タグは case の数に応じた幅（256 個までは `i8`、65,536 個までは `i16`、それを超えると `i32`）で格納し、読む側が `zext` で `i32` に広げる
     （`TypedExprKind::UnionTag` と `SwitchPlan.selector` は `i32` のまま。再帰 union のノードのタグは `i32`）。
     タグと record のフィールドの読み書きは `src/llvm_layout.rs` の helper（`tag_value`・`load_tag`・`construct_value`・`tag_type`・`field_slot`）だけを通す。
@@ -864,7 +864,7 @@ G19 以後に予約語を足すときは、`Lexer::identifier` の `match` に�
   に揃えた上限を持ち、超えたら `E1017`。無限ループやスタック枯渇でコンパイラを落とさない。
 
 ### D-20 比較は非消費（`Eq`／`Ord` は借用を受け取る）
-- **決定（2026-09-23 承認）。** 言語仕様の変更として実施する（`docs/language.md` の該当記述は A11 で更新する）。
+- **決定（2026-09-23 承認）。** 言語仕様の変更として実施する（`_docs/language.md` の該当記述は A11 で更新する）。
 - 組み込みクラスのメソッドを `Eq.eq`／`Eq.ne :: &'a -> &'a -> bool`、`Ord.lt`／`le`／`gt`／`ge :: &'a -> &'a -> bool` に変更する。
   ユーザーのインスタンスもこのシグネチャで実装する（本体のフィールドアクセスは自動参照外しされるため、
   `fn eq a b = a.x == b.x` のような既存の書き方はそのまま通る）。
@@ -1112,6 +1112,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-34 `_specs` の言語仕様への追従
 
+- この項と D-35〜D-37 の `_specs/` は初期設計のメモを指す。このメモは 2027-01-01 に削除し、同じ日に仕様の規則（D-58）の `spec/` を `_specs/` へ、`docs/` を `_docs/` へ改名した。
 - 2026-10-04、利用者の「`_specs` フォルダーに記載の仕様となるように、仕様変更や仕様追加を行なって」を、`_specs/` の
   literals・operators・functions・error-handling の承認として扱い、D-10 と D-15 をこの項のとおり改めた。
 - 例外: `try ... with ... finally` は `Result<'T, 'E>` の式で、`'E` は組み込みクラス `Err` の instance（std の `Exception`）。
@@ -1126,7 +1127,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-35 名前空間（`namespace`／`using`）
 
-- 2026-10-04、`_specs/namespace-and-module.md` の承認として扱った。従来の「`namespace` 宣言なし・`open` なし」を改める。
+- 2026-10-04、`_specs/namespace-and-module.md`（D-34 の初期設計のメモ）の承認として扱った。従来の「`namespace` 宣言なし・`open` なし」を改める。
   以下の `.` 区切りのパスは D-37 で `::` に改めた。
 - `namespace A.B` はファイルの最初の宣言、`using A.B` はその後で他の宣言の前。どちらも 1 行で、キーワードの後やパスの途中の改行は `E0002`。
   どちらも文脈キーワードで、識別子としても使える（予約語は増やさない）。
@@ -1150,7 +1151,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-37 名前空間のパスは `::` でつなぐ
 
-- 2026-10-05、利用者の「完全修飾では namespace と module 名、入れ子の namespace を `::` でつなぐ」と更新された `_specs/namespace-and-module.md` を受け、D-35 の `.` 区切りを改めた。
+- 2026-10-05、利用者の「完全修飾では namespace と module 名、入れ子の namespace を `::` でつなぐ」と更新された `_specs/namespace-and-module.md`（D-34 の初期設計のメモ）を受け、D-35 の `.` 区切りを改めた。
 - `namespace Sample::Features`、`using Sample::Features`、`Sample::Features::Shape.area`、`Sample::Point { ... }`。モジュールとそのメンバー（関数・型・case・クラス）、値のフィールドは従来どおり `.`。
   manifest の `namespace = "Acme::Tools"` と `tsuzuri new --namespace Acme::Tools`、ディレクトリのモジュール（`Geometry::Point.distance`）も同じ。
 - 名前空間を `.` でつなぐ従来の書き方は受理しない。宣言は `E0002`、参照は `E1002`／`E1004`、manifest は `E1011`、`new` は `E2000` で、診断は `::` の書き方を示す。
@@ -1299,7 +1300,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - G13（REPL とスクリプト）: `tsuzuri repl`（入力ごとに `Main.tz` を作り直して検査・実行する再コンパイル型。状態は持ち越さず、受理した束縛を毎回実行し直す。
   `--timeout`）と、D12 の `tsuzuri script FILE [args...]`。shebang は、どのソースでも byte 0 の `#!` 行を行コメントとして読む（`#` で始まる正しい
   プログラムはないので、既存のプログラムの意味は変わらない。D-15）。D13（JIT）は再検討しても採用しない。LLVM の C API への結合・新しい crate・
-  `unsafe`・配布物の前提の変更が要り、docs/architecture.md の方針と衝突する。代わりに 1 入力の待ち時間を段ごとに測り（docs/benchmarks.md）、表示できる
+  `unsafe`・配布物の前提の変更が要り、_docs/architecture.md の方針と衝突する。代わりに 1 入力の待ち時間を段ごとに測り（_docs/benchmarks.md）、表示できる
   式の解析を 1 回にした。残る費用は PB01・PB05・PB06 の対象。
 
 ### D-42 B08 の全フェーズと現行仕様の確定
@@ -1442,7 +1443,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
     SPIR-V の probe の抜け（符号なしの変換が切り捨てと最近接偶数丸めを区別できなかった）、`Gpu.Auto` の判定が実行中の GPU を待つ件（厳密な `f32` の probe の経路も）、分岐の両腕を足していた weight と `i32` を超える weight、
     統合 GPU と離散 GPU の両方がある機械、テストの変異生存。
   - 限界: 確かめたのは Apple M1 Max 1 台（Metal 上の wgpu-native と Dawn、MoltenVK）とソフトウェア実装の SwiftShader だけ。厳密な `f32` を通す device は未確認（MoltenVK は probe で断る）、Linux・Windows・x86・CUDA・Metal 直接は未実行、
-    `Gpu.Auto` は WebGPU を選ばず、WASM の `Auto` は常に CPU。速度の優位は主張しない（測定と限界は docs/benchmarks.md）。
+    `Gpu.Auto` は WebGPU を選ばず、WASM の `Auto` は常に CPU。速度の優位は主張しない（測定と限界は _docs/benchmarks.md）。
 - F10（`Atomic`・`Mutex`・`Channel`・`Task.scope`・`Sync`）: Phase 1・2 を実装した。
   - `Atomic<'a>`（`i8`〜`i64u` と `bool`。組み込みクラス `AtomicValue`）: `create`・`load`・`store`・`swap`・`compare_exchange`・`fetch_add`／`sub`／`and`／`or`／`xor`（整数だけ）・`into_inner`。seq_cst。
     `new` と `with` は予約語なので、構築は `create`、ロックは `Mutex.with_lock`（`Bench.with_input` と同じ）。`Mutex<'a>`: `create`・`with_lock`・`into_inner`。poison はなく、ロック中の入れ子・
@@ -1500,7 +1501,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   x86-64 は `--cpu native` のときだけ、AVX512-FP16 があれば `Hardware`、F16C があれば `Conversions`（f16 から f32／f64、f32 から f16 だけ。f64 から f16 は直接の命令がなく、f32 を経由すると
   2 回丸めになるのでソフトウェアのまま）。`--cpu native` の x86-64 は clang へ `-mf16c`・`-mavx512fp16` も渡す。`@cpu` の版は、その版が `half` を使うときだけ target feature を足す。
   結果が NaN のときは、符号とペイロードをソフトウェア実装（`numeric.c`）と同じビットに置き換える。費用は C の `_Float16` 比 1.4〜4.5 倍で、NaN のビットを仕様から外せば消える見込みだが、
-  WASM と native で NaN のビットが変わるので旧 D3 を残した。M1 Max の測定は、hardware が soft の約 330〜1,480 倍速く、C の `_Float16` の 1.4〜4.5 倍遅い（docs/benchmarks.md）。
+  WASM と native で NaN のビットが変わるので旧 D3 を残した。M1 Max の測定は、hardware が soft の約 330〜1,480 倍速く、C の `_Float16` の 1.4〜4.5 倍遅い（_docs/benchmarks.md）。
   `tests/f16_hardware.mjs` は 2,707,485 件（f16 の単項は全 65,536 パターン）を JavaScript の厳密な参照と NaN のビットまで比べ、`TSUZURI_F16_EXPECT` でホストが通る経路を固定できる
   （`.github/workflows/targets.yml` が runner ごとに設定する）。G15 と統合したとき、経路を **target** の OS・arch から選ぶように `platform_f16_path(platform, target, cpu)` と
   `Platform::os_name` を足した（cross では host の CPU 機能を使わない）。確かめた範囲: 結果のビットは `targets.yml` の `f16 paths` が macOS arm64・Intel Mac・Linux x86-64・Linux arm64 の runner で
@@ -1513,7 +1514,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   読み出しと借用（`ref C`、`C[i]`、`C.length`、`C.field`、`ref C[a..b]`、`for x in C`、`ref` 引数）でバイナリの読み取り専用の静的データ `@tz.static.N` を 1 つだけ指し、
   借用は返す・格納する・渡すことができる（所有権検査は静的な根を持つ）。静的データは書き換え・move・排他借用ができず（`E1012`・`E1013`・`E1014`）、drop・free・realloc は到達しない
   （借用から所有値を作る経路はすべて確保する）。値としての使い方は従来どおり複製で、`string` などは従来のまま。合計 4 MiB を超えると `E1026`。WASM ではデータがヒープの下に入り、
-  ヒープの上限（絶対 16 MiB）を狭める。CRC-32 の表を 4 MiB に回す測定で、静的データは以前の 5.0 倍速く C の `static const` と同じ（docs/benchmarks.md。1 つの workload・M1 Max 1 台）。
+  ヒープの上限（絶対 16 MiB）を狭める。CRC-32 の表を 4 MiB に回す測定で、静的データは以前の 5.0 倍速く C の `static const` と同じ（_docs/benchmarks.md。1 つの workload・M1 Max 1 台）。
   限界: 値として使う展開の予算（1,048,576 ノード）は従来どおり関数ごとに数える（大きな表を多くの関数で値として使うと `check` のメモリが膨らむので、静的データの読み出しと借用を使う）。
 - G15（対応ターゲットとクロスコンパイル）: `--target native|wasm32|wasm64|TRIPLE`。native の triple は 6 個の計画から 22 個に広げた（`src/target.rs` の閉じた表。aarch64・x86-64 の apple-darwin、linux-gnu・musl、
   pc-windows-msvc・gnu（MinGW）、freebsd、android、riscv64 の linux-gnu・musl、iOS（端末とシミュレーター）、bare-metal の `*-unknown-none`・`riscv64gc-unknown-none-elf`）。32-bit の native は
@@ -1531,7 +1532,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   文書コメントの `@deprecated [note]`（最初の該当行だけが有効）を、別のパッケージ・std の `def`・`record`・`union`（と case）の使用の警告 `W1005`（既定で有効、同じパッケージの中では出さない）にした。
   チケットの `Construct` の target 追加ではなく `SemanticIndex::references` から出すので、構築式だけでなく pattern の case の参照にも出る（チケットの例は 3 件、実装は 5 件）。
   `tsuzuri api-diff <old> <new> [--json]` は 2 つの版の公開 API を型検査なしの構文解析だけで比べる（git・registry の依存を取得せず、`Tsuzuri.lock` も読まない）。型変数と region の改名は変更に数えず、
-  breaking があれば終了コード 1。`tsuzuri publish` は `api-diff` を実行しない（index の項目を出すだけで、前の版を取得しないため。手順は文書に書いた）。`docs/stability.md` に保つものと非推奨の手順を書いた。
+  breaking があれば終了コード 1。`tsuzuri publish` は `api-diff` を実行しない（index の項目を出すだけで、前の版を取得しないため。手順は文書に書いた）。`_docs/stability.md` に保つものと非推奨の手順を書いた。
   限界: pattern の中の型注釈の使用と、型別名の解決・改名の検出は `api-diff`・W1005 の対象外。
 - 統合後の独立した code review（2 回）で直したこと: G15 は、bare-metal の失敗時の案内が LLD と sysroot を求めていた件と、MSVC・bare-metal の `TSUZURI_SYSROOT` の拒否が freestanding の object のビルドで
   起きなかった件（`validate` の段で `E2000`）。G19 × D11 は、`api-diff` が `const def` を見ず `const` の取り消しを報告しなかった件（breaking にした）。D11 は、`f16`・`f128` の定数の NaN の符号が
@@ -1596,7 +1597,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   B09（D-46）の教訓（手書きのテストは書いた本人の盲点を共有する）に従い、差分テスト `tests/last_use_fuzz.mjs` を実装手順 1 で作る。
 - A18（引数規約。`own T` と edition `2027`）: **2026-10-23 に D1〜D4 と全 Phase の実装を承認**。`own` は文脈キーワード（予約語にしない）。Phase 1 では既定版を保ち、Phase 2 の checked migration と std・fixture・文書の移行後に `LATEST` と std を `2027` にする。`MANIFEST_DEFAULT` は `2026` に固定する。
   **2026-10-24 に Phase 1〜4 の実装・受入検証を完了し、[チケット](_completed/A18-parameter-conventions.md)をアーカイブした。**
-  `docs/stability.md` の「edition は型検査に影響しない」を改める必要がある（承認の対象に含む）。診断は強めるだけ（`E1003`・`E1012` の注記）で、新しいコードは作らない。
+  `_docs/stability.md` の「edition は型検査に影響しない」を改める必要がある（承認の対象に含む）。診断は強めるだけ（`E1003`・`E1012` の注記）で、新しいコードは作らない。
   起票後の修正（D-48 の検討中に見つけた）: 補完が `const def`・エントリーの `main`・`extern` の署名の検査（`E1026`・`E2004`・`E1008`）に当たるので、この 3 つは補完しない（A18 の D10。HEAD で確認）。`extern` は `function_declarations` に積まれて同じループを通る。さらに、`own` の符号化（`src/syntax_codec.rs` の tag 15 と `FRONTEND_FORMAT`）が手順 3 から漏れていたので足した。A18 が `own` の共有構文を実装し、A19 は純粋性に必要な位置と型の制約を追加する。
 
 ### D-48 追加チケット（A19）の起票
@@ -1688,7 +1689,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-51 診断 v2 の共通仕様（G22・G23・G24・G25 と、診断を出すすべてのチケット）
 
-- **互換性**: [docs/stability.md](../docs/stability.md) の「診断のコード・重要度・JSON のキー」に従う。`--json` の既存の 5 キー（`severity`・`code`・`message`・`path`・`span`）は消さず・改名せず、
+- **互換性**: [_docs/stability.md](../_docs/stability.md) の「診断のコード・重要度・JSON のキー」に従う。`--json` の既存の 5 キー（`severity`・`code`・`message`・`path`・`span`）は消さず・改名せず、
   キーを**足すだけ**にする。足したキーは、値があるときだけ出す。**足すキーを一つも持たない診断の JSON は 1 byte も変わらない**（既存のテストと文書の例が壊れない）。
   メッセージの文言は保証の対象外なので直してよいが、コードと位置の意味は保つ。
 - **Rust の型**（`src/diagnostic.rs`。名前と型を変えない）:
@@ -1780,7 +1781,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-54 edition 2027 の正準形の方針（A22・G24・A18）
 
-- 方針は [docs/stability.md](../docs/stability.md) の範囲に収める。edition の差として許されるのは「予約語を増やす」「前の edition で非推奨にした構文を削除する」「警告の既定を変える」の 3 つだけで、両方の edition が受理するプログラムの意味は同じ。
+- 方針は [_docs/stability.md](../_docs/stability.md) の範囲に収める。edition の差として許されるのは「予約語を増やす」「前の edition で非推奨にした構文を削除する」「警告の既定を変える」の 3 つだけで、両方の edition が受理するプログラムの意味は同じ。
   **2026-10-23 の A18 全 Phase 承認による例外**: 通常の `def` の引数の既定を 2027 で共有借用にし、
   `mut T`・射影への代入・Array／List の読み取り callback 入口・`Vec.push` の排他更新と unit 戻り値を許す。
   上記の「意味は同じ」はこの引数規約と版別 API を除く。2026 の規約と、明示した借用・数値・評価順・トラップは変えない。
@@ -1797,7 +1798,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - A22 の対象（起票時に存在を確かめたものだけ）: `for` の範囲の素の `..`（`..<` と `..=` に）、
   短い数値接尾辞（型名の接尾辞に）、記号の借用（`&x`・`&mut x`・`*r`・`&T`・`&mut T`）、旧ラムダ `x -> e`。
   **A22 は `..` の意味を edition で変えない**。A18 はこれらの旧表記を拒否しない。
-  **D-66c で改訂（2026-11-25）**: edition 2028 でスライスの素の `..` を終端を含む意味に変え、`for` の素の `..` を正準形に戻す（docs/stability.md の 5 つ目の承認済みの例外。[NC17](_completed/NC17-edition-2028-inclusive-range-family.md)、[D-66](#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20)）。2026・2027 の意味は変えない。
+  **D-66c で改訂（2026-11-25）**: edition 2028 でスライスの素の `..` を終端を含む意味に変え、`for` の素の `..` を正準形に戻す（_docs/stability.md の 5 つ目の承認済みの例外。[NC17](_completed/NC17-edition-2028-inclusive-range-family.md)、[D-66](#d-66-自然な添字範囲演算子d-65-の改訂a37nc16nc20)）。2026・2027 の意味は変えない。
 
 ### D-55 識別子の割り当て（診断コード・サブコマンド・フラグ・環境変数・std）
 
@@ -1942,7 +1943,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 ### D-58 仕様の規則 ID の形式（G33・G35）
 
 - 形式は `AREA-NNN`（大文字 3 字・ハイフン・数字 3 桁）。AREA は `LEX`（字句）・`SYN`（構文）・`TYP`（型）・`OWN`（所有権と借用）・`EVL`（評価順序）・`NUM`（数値）・`STR`（文字列）・`CTL`（制御とパターン）・`MOD`（モジュールとパッケージ）・`TSK`（タスクと並行）・`DIA`（診断）・`CLI`・`ABI`・`STD`・`EDN`（edition）。
-- 文書の規則の文の直前に HTML コメント `<!-- rule: OWN-012 -->` を置く（表示に出ない）。規則の本体は `spec/rules/<AREA>.md` の表（ID・規則の 1 文・文書の節へのリンク・適合性テストの一覧）。ID は再利用しない。廃止は `retired` にする。
+- 文書の規則の文の直前に HTML コメント `<!-- rule: OWN-012 -->` を置く（表示に出ない）。規則の本体は `_specs/rules/<AREA>.md` の表（ID・規則の 1 文・文書の節へのリンク・適合性テストの一覧）。ID は再利用しない。廃止は `retired` にする。
 
 ### D-59 標準ライブラリの引数の順序（対象は最後）
 
@@ -1952,7 +1953,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - **例外は 4 種類だけ**（`std/` のファイルがある例外は、理由を `tests/std_argument_order.rs` の `MODULES` の行に書く。組み込みだけのモジュールにはファイルがないので、この一覧が記録）: (1) 資源のハンドル（`File`・`Net`・`Process`・`Atomic`・`Mutex`・`Channel`・`Rc`・`Arc`・`Owned`・`ObjC.Block`・`Task`）。ハンドルが先で、.NET のメソッドの受け手と同じ。(2) 数値の関数（`Int`・`Math`・`Simd`・`Char`）。数式の被演算子の順。(3) コンパイラが呼ぶプロトコル。計算式ビルダーの大文字の操作（`Bind` など）と、`derive` が呼ぶ `Json.decode_field`・`Json.case_index`。(4) テストとベンチマークの入口（`Gen.for_all`・`Test.*`・`Bench.*`）。理由のない例外と、純粋な変換の例外は認めない。資源のモジュールの順序を変えるときは、`Atomic`・`Mutex`・`Channel`・`Rc`・`Arc`・`Task` の組み込みの生成（`src/llvm_*.rs` が引数の位置で読む）と、ネットワーク・非同期のテストも一緒に直す別のチケットにする。
 - コンパイラが名前や位置で見ている std 関数は、順序を変えるときにフックも同時に直す。`String.slice`（`src/llvm_strings.rs` の `compact_body`）、組み込みの `Utf8String.decode_at`、組み込みの `Array.__set`・`Array.__sort_with`・`Array.update`・`Array.swap`・`Array.write`・`Array.swap_in`・`Array.split_at_mut`（`src/check/builtins.rs` の `Builtin::name` で見つかる）。`src/derive.rs` が呼ぶ `Json`・`Result`・`Maybe` の関数は順序を変えない。`src/` で名前を検索して確かめる。
 - 検査は `tests/std_argument_order.rs`。`std/` の全ファイルを `MODULES` に分類しないと赤になるので、新しいモジュールは必ずここに当たる。`def` 行の型で「対象を取る関数は対象が最後」を調べ、同じ型が 2 つ並ぶ `String`・`Utf8String`・`Regex` は `fn` 行の最後の仮引数名（`text`・`parts`）で調べる。コンパイラ組み込みの `Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の型にも同じ規則を当て、旧順の呼び出しが型エラーになること、パイプと合成が通ることも確かめる。
-- 文書は、利用者向けの `_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md` と各モジュールのページの「引数の順序」の節、仕様の `docs/language.md`（標準ライブラリの引数の順序）、AI 向けの `AGENTS.md`（Standard library API conventions）。
+- 文書は、利用者向けの `_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md` と各モジュールのページの「引数の順序」の節、仕様の `_docs/language.md`（標準ライブラリの引数の順序）、AI 向けの `AGENTS.md`（Standard library API conventions）。
 - 経緯: `Array`・`List`・`Vec` を先に揃え（`Vec` は .NET の `List<T>` との互換と同時）、その後に `Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`String`・`Utf8String`・`Matrix`・`MatrixView`・`Tensor`・`Maybe`・`Result`・`IO`・`Regex`・`Json` を同じ規則に揃えた。
 
 ### D-60 KB から KG（知識グラフ）への再設計（G26・G27・G28・G29・G30）
@@ -2035,7 +2036,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - **文言の改訂の時期**: strategy.md の「`unsafe` と生ポインター型」の項、README の「採用しない改善」の同じ行、E12 D13 の文言は、W24 が出荷される PR で、出荷した形に合わせて改める（言語リファレンスは、今のコンパイラが実際にすることだけを書く）。それまでは、README の「採用しない改善」の行にこの決定への注記だけを置く。
 - **判断の前提として確かめた事実**:
   1. `extern "RtlMoveMemory" def peek :: i64 -> i64 -> Word` と record を返す形で宣言すると、任意のアドレスを読める（exe の先頭の "MZ" を読み、終了コード 77 で確認）。コンパイラは C の署名を照合できないので、これはどの FFI にもある性質で、不具合ではない。安全性の実体は、すでに「`extern` の宣言が正しいこと」（`@trusted` と `ffi` の監査）にある。X は、この能力に型付きで監査しやすい形を与え、場当たりの偽の宣言を不要にするための改訂である。
-  2. 静的コールバックは呼び出し側で定数の `ptr @tz.callback.<name>` に下がり、登録も寿命の管理もない（`src/llvm_imports.rs` の `host_call`）。E12 D8（承認済み）と D10 は「いつでも呼べる」と決めているが、docs/language.md の「コールバック」節は「寿命の契約はない」と「保持・戻った後の呼び出しは禁止」を同時に書いている。この食い違いは W12 で解く。WASM の JS の糊は、import が返るとコールバックを無効にする。
+  2. 静的コールバックは呼び出し側で定数の `ptr @tz.callback.<name>` に下がり、登録も寿命の管理もない（`src/llvm_imports.rs` の `host_call`）。E12 D8（承認済み）と D10 は「いつでも呼べる」と決めているが、_docs/language.md の「コールバック」節は「寿命の契約はない」と「保持・戻った後の呼び出しは禁止」を同時に書いている。この食い違いは W12 で解く。WASM の JS の糊は、import が返るとコールバックを無効にする。
   3. Windows の object は `.pdata` を持たない（生成 IR に `uwtable` がない）。ランタイム入りの COFF object は、MSVC でも `E2002` である。
 - **ほかの判断は各チケットで行う**: 起票の時点では、次を決めていない。各チケットの決定事項で「要承認」とした項目がそれにあたる。
   - トラップの終了コード（W07）
@@ -2045,7 +2046,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   - 配布の形と生成物の `@trusted`（W27）
   - 新しい属性・フラグ・manifest のキー・環境変数・モジュール名の登録（D-53・D-55）
 - **1 チケット 1 PR**。推奨順と並行して進められる組は README の表のとおり。Windows の挙動を変える PR には `ci:full` を付ける。
-- **委任による決定（2026-11-29、W28・W29・W35）**: 利用者は優先順位の高い 3 件（W28・W29・W35）の実装を依頼し、「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「複数フェーズある場合には、すべてのフェーズを完了させること」「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」と指示した。この委任に基づき、次のとおり決定した。(1) **W35**: D1（Windows でも `setjmp`・`longjmp` と W07 の `uwtable`／`.pdata` による CRT 巻き戻し境界を採用）・D3（trap ランタイム単独の COFF オブジェクトに限り `-Xclang -mlink-bitcode-file` で連結し `E2002` を解除）および Phase 2（Windows の `Domain.run` 対応）をすべて承認・実装する。W39 完了に合わせて D4 を更新し、`trap.c` のフック実体を Windows で単一の強定義（`tzroutine.c` 側は定義なし弱参照）とすることで通常オブジェクトとの混在リンクを可能にする（trap ランタイム埋め込みオブジェクト 2 個以上のリンクのみ重複エラー）。(2) **W28**: W06 の `w06_gui_pump` と W07 の VEH 上で 7 場面（`p`・`a`〜`f`）を検証し、固定 G（予約 256 KiB 以上）に `SetThreadStackGuarantee(64 KiB)` を設定する（D6）。M08 の macOS メインスレッド記述と整合させて文書を更新する。(3) **W29**: W12 のスコープ境界と W34・W41 の `tzr_hires` 起床イベント（`wakeable = 1`）を統合して計測し、P 待機が支配的な場合は D2（`tzr_acquirep_callback`・`npwait_urgent`・`tzr_sysmon_nudge`）を導入する。利用者向け言語リファレンスは別リポジトリ `Tsuzuri-Reference` へ分離済みのため、本リポジトリ内の `docs/` と `README.md` を更新する。
+- **委任による決定（2026-11-29、W28・W29・W35）**: 利用者は優先順位の高い 3 件（W28・W29・W35）の実装を依頼し、「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「複数フェーズある場合には、すべてのフェーズを完了させること」「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」と指示した。この委任に基づき、次のとおり決定した。(1) **W35**: D1（Windows でも `setjmp`・`longjmp` と W07 の `uwtable`／`.pdata` による CRT 巻き戻し境界を採用）・D3（trap ランタイム単独の COFF オブジェクトに限り `-Xclang -mlink-bitcode-file` で連結し `E2002` を解除）および Phase 2（Windows の `Domain.run` 対応）をすべて承認・実装する。W39 完了に合わせて D4 を更新し、`trap.c` のフック実体を Windows で単一の強定義（`tzroutine.c` 側は定義なし弱参照）とすることで通常オブジェクトとの混在リンクを可能にする（trap ランタイム埋め込みオブジェクト 2 個以上のリンクのみ重複エラー）。(2) **W28**: W06 の `w06_gui_pump` と W07 の VEH 上で 7 場面（`p`・`a`〜`f`）を検証し、固定 G（予約 256 KiB 以上）に `SetThreadStackGuarantee(64 KiB)` を設定する（D6）。M08 の macOS メインスレッド記述と整合させて文書を更新する。(3) **W29**: W12 のスコープ境界と W34・W41 の `tzr_hires` 起床イベント（`wakeable = 1`）を統合して計測し、P 待機が支配的な場合は D2（`tzr_acquirep_callback`・`npwait_urgent`・`tzr_sysmon_nudge`）を導入する。利用者向け言語リファレンスは別リポジトリ `Tsuzuri-Reference` へ分離済みのため、本リポジトリ内の `_docs/` と `README.md` を更新する。
 - **委任による決定（2026-11-30、W25・W30）**: 利用者は優先順位の高い 3 件（W25・W30・D16）の実装を依頼し、「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「複数フェーズある場合には、すべてのフェーズを完了させること」「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」と指示した。この委任に基づき、次のとおり決定した。(1) **W25**: Phase 1〜3 と D1・D3・D4・D7・D9・D10 を承認する。メソッド呼び出しは M02 の `HostImport` インライン経路と統合して `host_call` を完全共有し、`Com.Iid<'i>` は M23 と同じ opt-in `std/Com.tz` の不透明レコードとして定義して `Type` サイズを維持する。Phase 2 の `Result<ZString, i32>` は `CoTaskMemFree` 解放契約の COM／Shell API 専用とし、Phase 3 の `@c_layout` 構造体戻り値は `this` 直後の第 2 引数に隠れたポインタを渡す MSVC C++ メンバー関数規則、値渡し引数は W36 の `llvm_byvalue`、メンバーの `@count` は宣言上の 1 始まり位置とする。(2) **W30**: Phase 1〜2 と D1〜D3 を承認する。W05 完了に合わせて MSVC リンクの実行ファイルおよび `--emit shared` DLL に x64 で `/CETCOMPAT`（`--cet-compat <on|off>`）、x64・Arm64 で Control Flow Guard の関数表 `!{i32 2, !"cfguard", i32 1}`＋`/guard:cf`（`--cf-guard <off|tables|checks>`、既定 `tables`、間接呼び出し計装 `checks` は opt-in）を適用し、Windows の `--emit object`・`--emit llvm` にも既定で CFG 表メタデータを付与する。
 
 ### D-64 Null 安全性の徹底（NS01〜NS08）
@@ -2081,13 +2082,13 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - **経緯**: 2026-11-25、NumPy の `a[1:-1, 0]`・`a[1:] - a[:-1]`・`a += b` に当たる書き方を Tsuzuri で自然に書けるようにする設計（HEAD `858a949c`）に対し、利用者が範囲の意味を指定し、設計の 3 つの問いに答え、「以下の内容を含めて、設計してくれた内容を @_features/ のチケット更新・修正や新規チケット作成で反映してください」と依頼した。これから A37・NC16〜NC20 を起票し、NC06 を改めた。計画と依存は [README の追加チケット（2026-11-25。自然な添字・範囲・演算子）](README.md#追加チケット2026-11-25自然な添字範囲演算子) にある。設計の途中で、NC04 の `Index` が土台の場所を借りない不具合（安全なコードで解放後のメモリを読む）が見つかり、A37 にした。同じ日、利用者は各チケットの承認と未決の問いの決定を委任した（下の「委任による決定（2026-11-25）」）。その決定で A38・A39・A40・NC21・[PM10](../_perfs/_completed/PM10-std-consume-copies.md) を起票した。
   - 範囲の意味の指定（原文）: 「Slice については、以下のような仕様を期待している / `1..3` : 1 〜 3 (3 を含む) / `1..<3` : 1 〜 2 (3 を含まない) / `1<..3` : 2 〜 3 (1 を含まず、3 を含む) / `..3` : 0 〜 3 (3 を含む) / `..<3` : 0 〜 2 (3 を含まない) / `0..` : 0 〜 N: 最終インデックス (N を含む)」
   - 問い 1（末尾からの位置は `^1` を最後とする C# の規則か、`^0` を最後とする F# の規則か）への回答: 「F# と同じ規則 (^0) にしてください。」
-  - 問い 2（`..` の意味を新しい edition で変えるために、edition 方針の例外を認めるか）への回答: 「認めます。edition 2029 の実装に一気に変えていいです。」問いは「2028 で旧来の形を拒否し、2029 で意味を変える」2 段階の案を前提にしていた。一気に変えて中間の edition を作らないので、名前は docs/stability.md「edition を追加するとき」の規則（作成年以上で、最新の edition より大きい最小の年）で **2028** になり、続く確認で 2028 に決まった。
+  - 問い 2（`..` の意味を新しい edition で変えるために、edition 方針の例外を認めるか）への回答: 「認めます。edition 2029 の実装に一気に変えていいです。」問いは「2028 で旧来の形を拒否し、2029 で意味を変える」2 段階の案を前提にしていた。一気に変えて中間の edition を作らないので、名前は _docs/stability.md「edition を追加するとき」の規則（作成年以上で、最新の edition より大きい最小の年）で **2028** になり、続く確認で 2028 に決まった。
   - 問い 3（今の `t[[Slice…]]` にも `ref` を必須にするか。NC04 のリリース前なら edition は要らない）への回答: 「はい、`ref` を必須にしてください。」
   - 委任（原文、2026-11-25）: 「「承認が必要なこと」と「決めていただきたいこと」については、あなたが考えられる最高の選択肢、手法、実装に基づいて決定することを承認します。」
 - **利用者の決定（承認済み）**:
   - **D-66a 範囲の意味**: 上の 6 形をそのまま採る。設計で足す形は `a<..<b`（両端を含まない）、`a<..`（a を含まず末尾まで）、単独の `..`（軸全体。多成分のキーの成分としてだけ）。`..=` は全 edition で同じ意味の恒久的な別名で、警告しない。
   - **D-66b 末尾からの位置**: `^k` は位置 `n - 1 - k`（n は長さ）。`^0` が最後、`^1` が最後から 2 番目（F# の RFC FS-1076 と同じ）。`..^1` は最後を除く（C# とも F# とも一致）。負の数は決して末尾から数えない（`xs[-1]` はトラップのまま。NC04 の D4）。
-  - **D-66c edition 2028**: 1 つの新しい edition 2028 で、スライスの素の `..`（`a..b`・`..b`）を終端を含む意味に変え、`for` の素の `..` を終端を含む正準形に戻す（2027 の `E0004` を 2028 では解く）。中間の edition は作らない。docs/stability.md の「edition の差として許す 4 つ」に、承認済みの例外（5 つ目）として足す。
+  - **D-66c edition 2028**: 1 つの新しい edition 2028 で、スライスの素の `..`（`a..b`・`..b`）を終端を含む意味に変え、`for` の素の `..` を終端を含む正準形に戻す（2027 の `E0004` を 2028 では解く）。中間の edition は作らない。_docs/stability.md の「edition の差として許す 4 つ」に、承認済みの例外（5 つ目）として足す。
   - **D-66d `ref` 必須**: 結果が土台を借りる `Index` の使用は、どの綴り（`t[[…]]`・`m[(…)]`・NC18 の `t[a, b]`）でも `ref` が要る。NC04 はどのリリースにも入っていない（コンパイラのリリースのタグはなく、`git tag` は `vsc-v*` だけ）ので edition は使わない。
 - **基準表**（すべてのチケット・テスト・文書の例はこの表と一致させる。`xs = [10, 20, 30, 40, 50]`、n = 5、最後の添字 N = 4。edition 2028 の意味。NC17 の仕様 1 と同じ）:
 
@@ -2114,12 +2115,12 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
   NumPy との対応: `a[-1]` → `xs[^0]`、`a[-k]` → `xs[^(k-1)]`、`a[:-1]` → `ref xs[..^1]`、`a[1:-1]` → `ref xs[1..^1]`、`a[-3:]` → `ref xs[^3<..]` または `ref xs[^2..]`、`a[x:y]` → `ref xs[x..<y]`。関数版（`String.slice`・`Array.sub`・`Slice.range`）の契約は変えず、範囲の**構文**だけが既定で終端を含む。
 - **境界の規則**: 各形を半開の境界 (lo, hi) に直す（`a..b`→(a, b+1)、`a..<b`→(a, b)、`a<..b`→(a+1, b+1)、`a<..<b`→(a+1, b)、`..b`→(0, b+1)、`..<b`→(0, b)、`a..`→(a, n)、`a<..`→(a+1, n)、単独 `..`→(0, n)。`^k` は先に位置 `n - 1 - k` にする）。lo・hi をはみ出さない正確な整数で求め、`0 ≤ lo ≤ hi ≤ n` なら有効、そうでなければトラップ（境界のモデルだけを使い、「計算した位置が負ならトラップ」という別の規則は置かない）。型の最大値の `b + 1` も正確に扱う（`i64u` の終端の不具合は NC17 の Phase 1 で直す）。負の数を直接書いた境界は `W1014`。刻み `a .. s .. b`（`for` の文法の再利用）は正の刻みなら (lo, hi) の中で lo, lo+s, … < hi、負の刻みは終端を含む形か省略形だけ（省略した始点は N、終点は 0。`..<`・`<..` と負の整数リテラルの刻みは `E0002`、実行時に負になった刻みと `..<` はトラップ）、刻み 0 はトラップ、配列（連続）の刻みは `E1005`。ループの範囲は値を列挙し、スライスの範囲はメモリを指す（ループの規則は変えない）。
-- **edition の扱い**: 2026・2027 は今の構文のまま。新しい範囲の形（`<..`・`<..<`・`^k`・角括弧の中の刻み・単独の `..` の成分・範囲を含むカンマのキー）は `E0002`（kind `range_form_needs_edition_2028`）。旧来の 1 成分のスライス `a..b`・`..b`（半開）には既定で有効な `W1013`（`legacy_bare_slice_range`）を出し、`tsuzuri fix --edition 2028` が `..<` へ書き換える（IR は変わらない）。2028 は基準表と境界の規則のすべて。2 つの edition が受理するプログラムの意味は、旧来の 1 成分のスライス（承認済みの例外）を除いて同じ。素の `..` の意味は構文解析がソースの edition で決める。マニフェストのないソースは `LATEST` に従うので、std・fixture・examples・文書を移行してから `LATEST` を 2028 に動かし、その後、コンパイラを配布するリリースを 2 回以上、かつ 90 日以上（数え方は docs/stability.md。NC17 の仕様 10）`W1013`（`bare_slice_range_meaning_changed`）で知らせる。`MANIFEST_DEFAULT` は 2026 のまま。edition を作る変更（NC17 の Phase 2 の PR）が、その edition の差の全体を docs/stability.md に宣言し、その edition の拒否と意味の差をすべて入れる。リリースに含めた edition には、拒否・意味の変更（バグの修正を除く）・宣言していない差を足さない。受理を増やすだけの拡張（宣言した差の実装を含む）は、リリースの後に入ってよい（NC17 の D13）。A37・A38・NC16（不具合の修正とリリース前の NC04 の修正）、NC19・NC20・NC21・A40（`..` の意味に依存しない拡張）は全 edition。A39 は edition 2027 以降（宣言済みの 2027 の差、A18 の射影への代入の借用の形）で、NC20 のフィールドの対象とフィールドの経路の窓の土台もこれに従う。NC18 は整数の位置と式だけのカンマのキー（`t[i, j]`）は全 edition、範囲・`^k`・単独の `..` を含むキーは 2028 から。
+- **edition の扱い**: 2026・2027 は今の構文のまま。新しい範囲の形（`<..`・`<..<`・`^k`・角括弧の中の刻み・単独の `..` の成分・範囲を含むカンマのキー）は `E0002`（kind `range_form_needs_edition_2028`）。旧来の 1 成分のスライス `a..b`・`..b`（半開）には既定で有効な `W1013`（`legacy_bare_slice_range`）を出し、`tsuzuri fix --edition 2028` が `..<` へ書き換える（IR は変わらない）。2028 は基準表と境界の規則のすべて。2 つの edition が受理するプログラムの意味は、旧来の 1 成分のスライス（承認済みの例外）を除いて同じ。素の `..` の意味は構文解析がソースの edition で決める。マニフェストのないソースは `LATEST` に従うので、std・fixture・examples・文書を移行してから `LATEST` を 2028 に動かし、その後、コンパイラを配布するリリースを 2 回以上、かつ 90 日以上（数え方は _docs/stability.md。NC17 の仕様 10）`W1013`（`bare_slice_range_meaning_changed`）で知らせる。`MANIFEST_DEFAULT` は 2026 のまま。edition を作る変更（NC17 の Phase 2 の PR）が、その edition の差の全体を _docs/stability.md に宣言し、その edition の拒否と意味の差をすべて入れる。リリースに含めた edition には、拒否・意味の変更（バグの修正を除く）・宣言していない差を足さない。受理を増やすだけの拡張（宣言した差の実装を含む）は、リリースの後に入ってよい（NC17 の D13）。A37・A38・NC16（不具合の修正とリリース前の NC04 の修正）、NC19・NC20・NC21・A40（`..` の意味に依存しない拡張）は全 edition。A39 は edition 2027 以降（宣言済みの 2027 の差、A18 の射影への代入の借用の形）で、NC20 のフィールドの対象とフィールドの経路の窓の土台もこれに従う。NC18 は整数の位置と式だけのカンマのキー（`t[i, j]`）は全 edition、範囲・`^k`・単独の `..` を含むキーは 2028 から。
 - **採用した方針**:
   1. **借用の不具合を先に直す**（[A37](_completed/A37-index-base-place-borrow.md)、P0）: 結果が土台を借りる `Index`（宣言の Output が `Type::carries_loans`。型変数は数えない）の土台は、`Index.index (ref k) (ref x)` と同じく場所の共有借用で下げる。一時値の土台は、インスタンスが土台の中身だけを返すと証明できるとき（std の `View` → `View`、`MatrixView` → `MatrixView` の窓の窓）を除いて `E1013`。この判定 `ResolvedIndex::borrows_base` が NC16・NC18・NC20 の `ref` の要否と下げ方の唯一の判定になる。
   2. **`ref` 必須**（[NC16](_completed/NC16-index-ref-and-zero-alloc-element-reads.md)、D-66d）: 型に依存するので構文ではなく型検査の `E1042`。`ref` は `ref xs[a..b]` と同じく式に吸収され、`ref t[[…]]` の型は `Tensor.View<'a>`。借りない添字（要素・マスク・`Map`）に付けると `E1003`。`Index` の候補が 2 つ以上なら宣言の順で選ばず `E1043`。あわせて `Tensor` の要素の読み出しを確保 0 回にする（同じ意味の書き方が別の性能の道を選ばない）。
   3. **範囲の族と edition 2028**（[NC17](_completed/NC17-edition-2028-inclusive-range-family.md)、D-66a〜c）: 基準表・境界の規則・edition の扱いのとおり。前置の `^` は添字の角括弧の成分の先頭と範囲の演算子の直後だけで、1 つの項を取る（オペランドの後ろの `^` は XOR のまま）。非正準な表記の検出を、表記の種類ごとの edition の範囲（`warned_in`・`rejected_in`）に直す。
-  4. **多次元の角括弧**（[NC18](_completed/NC18-multi-axis-bracket-indexing.md)）: `base[c1, …, cn]`。位置だけのキーは要素の読み出し（`t[i, j]` は `t[(i, j)]` と同じ IR）、範囲・単独 `..`・`Slice.Sel` の成分を含むキーは窓（`ref` が要る）。厳格なキー `Slice.Sel` は範囲外を丸めず負の数を末尾から数えない。std の union に case を足すと網羅的な `match` が壊れる（docs/stability.md）ので、既存の `Slice.Axis` には足さず、新しい構文にも混ぜない。成分を暗黙に型変換しない。
+  4. **多次元の角括弧**（[NC18](_completed/NC18-multi-axis-bracket-indexing.md)）: `base[c1, …, cn]`。位置だけのキーは要素の読み出し（`t[i, j]` は `t[(i, j)]` と同じ IR）、範囲・単独 `..`・`Slice.Sel` の成分を含むキーは窓（`ref` が要る）。厳格なキー `Slice.Sel` は範囲外を丸めず負の数を末尾から数えない。std の union に case を足すと網羅的な `match` が壊れる（_docs/stability.md）ので、既存の `Slice.Axis` には足さず、新しい構文にも混ぜない。成分を暗黙に型変換しない。
   5. **演算子の拡張インスタンス**（[NC19](_completed/NC19-operator-extension-instances.md)。D-66 の委任で承認、2026-11-25）: 組み込みの算術クラス `Add`〜`Pow` に限った 3 引数のヘッダ `Sub<L, R, O>` と `Neg<S, O>`。演算子の構文だけに効き、制約・メソッド値・`Sub.sub` の対象にならない。解決は (a) 構文上のリテラルを相手の要素型に合わせる、(b) 同じ型どうしの今の道、(c) 1 つの演算子表、(d) 今の道の診断、の順。std は `View`・`Tensor`・スカラーの 7 形を生成し、本体は [NC06](_completed/NC06-tensor-ufuncs-and-elementwise.md) の非公開のトラップ版カーネルを 1 回呼ぶだけ（融合・FMA・再結合なし）。
   6. **複合代入と書き込み窓**（[NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md)。Phase 2・3 は [A39](_completed/A39-field-exclusive-borrow.md) に依存）: `+=`・`-=`・`*=`・`/=`・`%=` は `=` と同じ位置の式で、組み込み型では `p = p op e` と同じ IR。評価順は「場所の部分 → 古い値 → 右辺 → 書く」で、右辺が対象を書き換える・move する・排他借用するプログラムはどの型でも `E1014`。組み込みでない型はインスタンスがあるときだけ通り、確保する `x = x + y` へ黙って落とさない。所有するテンソルの一部は組み込みクラス `IndexBorrowMut`（std だけ）で `ref mut t[1..3, ..]` の `Tensor.Mut` にする。重なる更新（`a[1..] += ref a[..^1]`）は暗黙に複製せず `E1014`。
   7. **NC06 の分担**: 同じ型どうしの `Tensor` の演算子だけを NC06 に残し、NC19・NC20 が呼ぶカーネル（`*_or_trap`・`*_in_place_or_trap`）、両側のスカラー版、累積のインプレース版を NC06 に置く。
@@ -2127,7 +2128,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - **改める点と、元の理由が保たれる理由**:
   1. D-65 の「パーサーの文法を増やさない」（NC04 の言語拡張 ②）: 範囲の演算子 `<..`・`<..<`、前置の `^`、角括弧の中の刻みとカンマ、複合代入を足す。どれも今 `E0002` になる位置だけを受理に変え、予約語もコロンも足さないので、`:` の型注釈・`..` の範囲・`@` の属性との衝突という元の理由は生きている。範囲はどのコンテナでも 1 つの境界の規則で決まり、文脈で意味が変わる記号を増やさない（今の `for` とスライスの `..` の食い違いをなくす）。
   2. [NC03](_completed/NC03-borrowed-arithmetic-operators.md) の D2（多引数クラス `Add<'l, 'r, 'o>` を入れず、スカラーとの演算はライブラリ関数で担い、型推論の明快さを保つ）: クラスは型変数 1 つのままで、拡張インスタンスは制約・メソッド値にならないので、総称コードの推論は拡張インスタンスを見ない。引くのは演算子の式の 1 か所で、両辺の頭が分かったとき（リテラルは構文上のものだけ）に限り、今 `E1003`・`E1005` になる場所だけで働く。(L, R) から O が一意に決まることを宣言時（`E1016`）と使用時（`E1043`）に保証する。ライブラリ関数は値として使える第一級の形のまま残る。
-  3. D-54 の「A22 は `..` の意味を edition で変えない」と docs/stability.md の「edition の差として許す 4 つ」: D-66c の承認済みの例外。旧 edition の意味は変えず、`W1013` と `tsuzuri fix` で機械的に移行できる。
+  3. D-54 の「A22 は `..` の意味を edition で変えない」と _docs/stability.md の「edition の差として許す 4 つ」: D-66c の承認済みの例外。旧 edition の意味は変えず、`W1013` と `tsuzuri fix` で機械的に移行できる。
 - **設計の案から各チケットが改めた点**（決定事項に理由がある）: 「土台を借りる」の判定は `output_needs_region` ではなく `Type::carries_loans`（関数や参照を含むタプルを返す `Index` も一時値で解放後に読むため。A37 の D1、NC16 の D2）。`^k` は窓の印ではなく位置で、位置だけのキーは要素の読み出し（NC18 の D2。`^k` を含む要素の読み出しは NC18 の Phase 2）。`ref t[i, j]` は構文の `E0002` ではなく型の `E1003`（kind `index_ref_on_value`。NC18 の D3）。新しい軸は `Slice.Sel.NewAxis` と書き、`Slice.Axis` を返す `Slice.new_axis()` は成分にならない（NC18 の D4）。前置の `^` は一次式ではなく `ref` と同じ項を取る（NC17 の D6）。2026・2027 の範囲を含む多成分のキーは NC17 の kind を共有する（NC18 の D14）。複合代入のメソッドは値を消費して返す形ではなく `ref Rhs -> ref mut Target -> unit`（`Tensor.update` と A17 の X1 が要素を複製するため。NC20 の D1。D-66 の委任で承認）。窓の保留は `op=` のときだけで `=` は今の `E0002`（NC20 の D9）。
 - **委任による決定（2026-11-25）**: 起票の時点で承認待ちだった 3 項（orphan 規則、演算子の拡張インスタンス、新しい組み込みクラス）と、人間が決める未決の問い 4 つを、経緯の引用の委任に基づいて決めた。決定の記録は 18 件で、これに外部のレビューを受けて同じ委任で決めた NC20 の D14（連鎖した書き込み窓）を足した 19 件を、次の表にまとめる。理由の全文と採らなかった案は、各チケットの決定事項にある。チケットの状態は「承認済み（D-66 の委任で決定、2026-11-25）」「却下（D-66 の委任で決定、2026-11-25）」「決定（D-66 の委任で決定、2026-11-25）」と書く。承認を待って止める段は、もうない。
 
@@ -2135,7 +2136,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   |---|---|---|---|
   | orphan 規則（A37 の D4、NC19 の D2、NC20 の D4） | 承認済み。1 つの規則にし、A37 の手順 5 が入れる。利用者のモジュール（依存パッケージを含む）のインスタンスでは、振り分けの位置の少なくとも 1 つの頭が、このプログラムで宣言した型（レコード・名前付きの共用体・`extern type`）でなければならない。位置は `Index`・`IndexMut` が Self と Key、1 引数の算術が T、OEI が L と R（`Neg` は S）、`AddAssign` 系が Target と Rhs で、表 `dispatch_positions` を共有する。std の型・組み込みの型・`ref`・`dyn`・型変数は外の型で、出力は数えない。単位はプログラムで、全 edition。違反は `E1016`（kind `orphan_instance`）。今ある 1 引数の算術クラスにも当てる。`Eq`・`Ord`・`Bits` には当てない。std はコンパイラで検査せず、置き場所のテストと固定の一覧のテスト `std_instances_with_open_dispatch_positions_are_listed` で保つ。一覧は今 `Map`・`HashMap` の `Index` の 2 つで、NC19 が 24、NC20 が 10、NC21 が 8 を足す | std にインスタンスを足すたびに、先にある利用者のインスタンスが std の位置の `overlapping_instance` で壊れるのを防ぐ。std と組み込みの型の添字と演算子の意味を、どのプログラムでも同じにする | [A37](_completed/A37-index-base-place-borrow.md)（手順 5）、[NC19](_completed/NC19-operator-extension-instances.md)、[NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md) |
   | 重なりの報告の位置（A37 の D7） | 承認済み。利用者と std のインスタンスが重なったら、利用者のインスタンスのクラス名の位置に `E1016`（`overlapping_instance`）を出し、std のインスタンスを related（role `declared_here`）に付ける。A37 の段 7 で入れる | 今は誤りが std のファイルの位置に出るので、利用者は何を直すかが分からない | A37（NC19・NC20 も使う） |
-  | docs/stability.md の項（NC19 の D10） | 承認済み。既知の例外に「std への instance の追加」を 1 項だけ書く。A37 の手順 5 が書き、NC06・NC19・NC21 は例を足すだけにする。規則の導入はリリースノートの Compatibility に書く | std へのインスタンスの追加が利用者を壊しうることは、規則の有無にかかわらず書く必要がある。項が 1 つなら読む場所も 1 つになる | A37、NC19 |
+  | _docs/stability.md の項（NC19 の D10） | 承認済み。既知の例外に「std への instance の追加」を 1 項だけ書く。A37 の手順 5 が書き、NC06・NC19・NC21 は例を足すだけにする。規則の導入はリリースノートの Compatibility に書く | std へのインスタンスの追加が利用者を壊しうることは、規則の有無にかかわらず書く必要がある。項が 1 つなら読む場所も 1 つになる | A37、NC19 |
   | 演算子の拡張インスタンス（NC19 の D1。NC03 の D2 の改訂） | 承認済み。被覆の規則（裸の型変数の側は、もう一方の側に現れる）、総称関数の型変数を既知の型として扱うこと、リテラルの型を `integer`・`float` が受け付ける型にすること、`extern type` を名前付きの型に数えることを足した。NC19 は、入る時点で受理しているプログラムを拒否しない | 関数だけでは NumPy の `a[1:] - a[:-1]`・`2.0 * x + 1.0` を数式のまま書けない。クラスは型変数 1 つのままで、OEI は制約・メソッド値にならないので、総称コードの推論は OEI を見ない | NC19 |
   | マスクのビット演算子のテンソル版（NC19 の D9 (i)） | 却下。マスクは NC06 の `Tensor.logical_and` などで、整数のビットは `bit_and` などと `shl`・`shr` で書く。`Bits` は `dispatch_positions` に足さない。再提案は、要素ごとの比較の演算子か、スカラーの `bool` のビット演算子と一緒にだけ行う | スカラーの `bool` にビット演算子がない（`true &&& false` は `E1005`）。テンソル版は、要素の演算子を持たないテンソルの演算子になる | NC19、[NC06](_completed/NC06-tensor-ufuncs-and-elementwise.md) |
   | 参照の被演算子（NC19 の D9 (ii)） | 承認済み。新しいチケット A40 に分ける。今の道が `E1003`・`E1005` を報告し、参照先の頭が分かるときだけ、参照を 1 段外して解決する。全 edition | edition 2027 の読み取りの既定の引数では、演算子のたびに `deref` が要り、`string` の `+` には書く方法がない | [A40](_completed/A40-reference-operands.md) |
@@ -2144,7 +2145,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   | `IndexBorrowMut`（NC20 の D3） | 承認済み。組み込みクラス `IndexBorrowMut<Self, Key, Output>`（std のインスタンスだけ。キーは `[Slice.Sel]`。`BUILTIN_CLASSES` 41 → 42）。評価順と土台の守りは A38 の規則に従う | `IndexMut` は値を書く setter なので窓を返せず、要素単位の排他参照もない。std だけに限るのは公開の約束を小さく始める判断で、後から利用者に開ける | NC20 |
   | フィールドの排他借用（NC20 の D2） | 承認済み。std だけの特権と許可表は採らず、一般の規則として新しいチケット A39 にする。`let mut` の持ち主か `ref mut` の参照先を根とし、region の印の後の段がレコードのフィールドだけからなる場所を、edition 2027 以降のソースで排他借用できるようにする。2026 は今の `E1014` のまま（help が 2027 を案内する） | 特権は健全さの根拠を増やさない。一般の規則なら、すべてのプログラムと適合性テストが検査する。2026 はフィールドを不変に保つ（`b.f = v` が `E1012`）ので、2026 で借用を通して書けると規則が食い違う | [A39](_completed/A39-field-exclusive-borrow.md)、NC20（Phase 2・3 が依存） |
   | 添字の評価順（未決の問い (1)。NC16 の D8、NC18 の D7、NC20 の D13 (b)） | 決定。組み込みの添字とすべての `Index` の経路で 1 つの規則にする。土台を先に評価し、次にキーの成分を左から右へ評価する（範囲の中は始点・刻み・終点、`^k` はその被演算子）。境界の解決・呼び出し・トラップはその後。キーを評価する間は土台に共有の守りを置き、土台へ代入・move・排他借用するキーは `E1014`（`borrow_conflict`）。排他の借用はキーの後。`b[k] = v` は右辺が先（EVL-012。右辺が move する局所をキーが読む `IndexMut` の代入は、組み込みの添字と同じく `E1012`（`use_after_move`））、`b[k] op= e` は場所の部分が先（NC20）。変わるのは `Index`・`IndexMut` の経路だけで、edition は使わない。新しいチケット A38（P0）が実装し、NC03・NC04 を含む最初のリリースの条件にする | 同じ `x[k]` の副作用の順が型で変わると、利用者も AI も順を予測できない（1 つの記号は 1 つの意味） | [A38](_completed/A38-index-evaluation-order.md) |
-  | edition 2028 の凍結（未決の問い (2)。NC17 の未決の質問 2） | 決定。リリースを止めない。2028 の差の全体（NC18 の多成分のキーの範囲・`^k`・単独の `..` と、組み込みでない型への 1 成分の範囲を含む）を NC17 の Phase 2 で宣言し、2028 の拒否と意味の差もすべてその PR に入れる。NC18 の 2028 の受理は、宣言した差の実装なのでリリースの後に入ってよい。凍結は「拒否・意味の変更（バグの修正を除く）・宣言していない差を足さない」と docs/stability.md に書く。2027 の 0.1.5 → 0.1.6 は、承認を得た一度きりの例外と記録する | 凍結の目的は、同じ edition のソースがコンパイラを更新しても同じ意味で受理されることである。受理だけを増やす拡張は、これを壊さない | [NC17](_completed/NC17-edition-2028-inclusive-range-family.md)（D2・D13）、[NC18](_completed/NC18-multi-axis-bracket-indexing.md)（D1・D8） |
+  | edition 2028 の凍結（未決の問い (2)。NC17 の未決の質問 2） | 決定。リリースを止めない。2028 の差の全体（NC18 の多成分のキーの範囲・`^k`・単独の `..` と、組み込みでない型への 1 成分の範囲を含む）を NC17 の Phase 2 で宣言し、2028 の拒否と意味の差もすべてその PR に入れる。NC18 の 2028 の受理は、宣言した差の実装なのでリリースの後に入ってよい。凍結は「拒否・意味の変更（バグの修正を除く）・宣言していない差を足さない」と _docs/stability.md に書く。2027 の 0.1.5 → 0.1.6 は、承認を得た一度きりの例外と記録する | 凍結の目的は、同じ edition のソースがコンパイラを更新しても同じ意味で受理されることである。受理だけを増やす拡張は、これを壊さない | [NC17](_completed/NC17-edition-2028-inclusive-range-family.md)（D2・D13）、[NC18](_completed/NC18-multi-axis-bracket-indexing.md)（D1・D8） |
   | 添字 `xs[-1]`（未決の問い (3) の前半。NC17 の未決の質問 1） | 決定。`W1014` に kind `negative_literal_index` を足す。言語が先頭からの位置と決める場所（組み込みの 6 型の添字、NC18 の窓の整数の成分）の負の整数リテラルに、全 edition で既定で出す。`Index` のキーには出さない。修正案は付けず、誤りにもしない | 組み込みの 6 型では負の位置は必ずトラップするので、誤検出がない。NumPy から来た癖を、実行の前に示せる | NC17（D8）、NC18（D15） |
   | リリースの数え方（未決の問い (3) の後半。NC17 の未決の質問 3） | 決定。リリースは、コンパイラを利用者に配布する版である（今は `vsc-v*` だけ）。前に数えた版からコンパイラの材料（`src/`・`std/`・`guide/`・`Cargo.toml`・`Cargo.lock`）が変わっていない版は数えない。マニフェストのないソースへの注意は、2 リリース以上かつ 90 日以上続ける。同じ数え方を、NC03・NC04 を含む最初のリリースの条件（A37 の D8、A38、NC16）にも使う | 利用者がコンパイラを受け取る経路は、今は VS Code 拡張だけである。版は利用者が受け取る物で数える | NC17（D9・仕様 10）、A37（D8） |
   | `Tensor.update` の複製（未決の問い (4)。NC20 の D13 (a)） | 決定。[PM10](../_perfs/_completed/PM10-std-consume-copies.md) に起票した。対象は、文書が「複製しない」と書く 7 つの関数と、同じ形の `Tensor.reshape_infer`・`Tensor.try_reshape`。Phase 1 は std の修正、Phase 2 は A17 の X1 の型付き IR での精密化（A39 と NC20 が作る借用の根を含む）。docstring と tensor.md・matrix.md は、既知の制限として今直す | 複製は `update` だけでなく 9 つの関数にあり（決定の時点の記録は 7 つ）、原因が 3 つあって直す場所が違う | PM10 |
@@ -2153,7 +2154,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 - **新しいチケット**（委任による決定で起票）: [A38](_completed/A38-index-evaluation-order.md)（添字の評価順を組み込みの添字にそろえる。P0、M、依存 A37）、[A39](_completed/A39-field-exclusive-borrow.md)（レコードのフィールドの経路の排他借用。edition 2027 以降。P1、M、依存なし）、[A40](_completed/A40-reference-operands.md)（演算子の被演算子に参照を直接書く。P1、M、依存なし。NC19 の前を推奨）、[NC21](_completed/NC21-complex-real-scalar-operators.md)（`Complex` と実数のスカラーの 8 個の OEI。P2、S、依存 NC19）、[PM10](../_perfs/_completed/PM10-std-consume-copies.md)（std の所有を移す関数の複製の除去と、A17 の X1 の精密化。P1、M、依存 A17・PM07。どちらも完了）。
 - **リリースの条件**: A37 の手順 5・A38・NC16 は、NC03・NC04 を含む最初のリリースより前に入れる（数え方は上のリリースの数え方）。
-- **残る問い（今は決めない）**: パッケージ単位の orphan 規則（`Drop`・`Format`・利用者のクラスと一緒に決める）。`IndexBorrowMut` を利用者に開くこと。総称の `ref 'a` の被演算子（A40 の対象外）。docs/stability.md 7 行と、0.x のリリースの一度きりの変更の扱いを書く文。`Tensor<Complex<'a>>` とスカラーの演算子。
+- **残る問い（今は決めない）**: パッケージ単位の orphan 規則（`Drop`・`Format`・利用者のクラスと一緒に決める）。`IndexBorrowMut` を利用者に開くこと。総称の `ref 'a` の被演算子（A40 の対象外）。_docs/stability.md 7 行と、0.x のリリースの一度きりの変更の扱いを書く文。`Tensor<Complex<'a>>` とスカラーの演算子。
 - **識別子**: D-55 に `E1042`・`E1043`・`W1013`・`W1014`、既存のコードの新しい kind、組み込みクラス、構文、std、edition 2028 を登録した。委任による決定で、`W1014` の kind `negative_literal_index`（NC17 の D8。NC18 の D15 が窓の整数の成分へ広げる）と、新しいチケット A38・A39・A40・NC21・PM10 を足した。新しい診断コードはない（D-55 の予約の行は変えない）。字句は D-15 で、委任による決定は字句を変えない。新しい予約語はない。
 - **1 チケット 1 PR**（XL の NC17 と、Phase に分けた NC18・NC20 は Phase ごとに 1 PR）。推奨順は A37（手順 5 を含む）→ A38 → NC16（NC03・NC04 を含む最初のリリースの前）、NC17 の Phase 1 → Phase 2 → NC18、NC06 →（A40）→ NC19 → NC21、NC20 の Phase 1（独立）・A39 → NC20 の Phase 2・3 → NC17 の Phase 3。PM10 は独立。A39・A40 はいつでも着手できる。
 
@@ -2168,7 +2169,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   Objective-C の連携、バンドル、署名、公証、Intel Mac を扱うチケットは、未完了にも完了にも 1 件もない。続く依頼「「どのチケットにもない壁」と「調査中に見つけたコンパイラの不具合（自分で再現済み）」のそれぞれについて @_features/ に開発チケットまたは修正チケットを作成して」から M01〜M22 を起票した。起票の後の網羅性の検査で、報告の壁 1（型付きの連携。ARC を含む）のうち、物体の出力引数（`NSError **`）と弱い参照（`__weak`）に行き先のチケットがないと分かり、同じ依頼に当たるものとして M23 を足した（見出しの「M01〜M22」は、チケットからのリンクの anchor を保つために変えない）。計画は [README の追加チケット（2026-11-26。Tsuzuri だけで macOS のデスクトップアプリを書く）](README.md#追加チケット2026-11-26tsuzuri-だけで-macos-のデスクトップアプリを書く) にある。
 - **利用者が決めた点**（2026-11-26。承認済み。チケットはこれを変えない）: 「「決めていただきたいこと（D-67。どれも未承認）」については推奨の通りで進めてください。」。
   - 分岐 1 は X′。分岐 2 は認める。分岐 3 は改めない（M18 は `blocked`。2026-12-09 に `rejected`）。
-  - 分岐 4 は (a) 求める。W36 の Phase 2 を人間が求めた。ただし W36 の停止条件 S1 の選択（A: 互換を破る変更として承認し `docs/stability.md` に記録する、B: 値渡しに別の綴りを使う）には推奨がなく、まだ決まっていない。W36 の着手の前に要る（W21 が `ref` の無い `@c_layout` record をポインターで渡して出荷した（`src/` に `c_layout_by_value_pending` が無い）ので、S1 は W36 の Phase 1 にも当たる）。
+  - 分岐 4 は (a) 求める。W36 の Phase 2 を人間が求めた。ただし W36 の停止条件 S1 の選択（A: 互換を破る変更として承認し `_docs/stability.md` に記録する、B: 値渡しに別の綴りを使う）には推奨がなく、まだ決まっていない。W36 の着手の前に要る（W21 が `ref` の無い `@c_layout` record をポインターで渡して出荷した（`src/` に `c_layout_by_value_pending` が無い）ので、S1 は W36 の Phase 1 にも当たる）。
   - 分岐 5 は、`apple`（M07）・M13・M14 を std の外の公式パッケージ（git）にする。W27 の D3・D9 は W27 自身の決定として残る。2026-12-04 に改訂した（下の「方針の改訂（2026-12-04）」）。
   - 分岐 6 は 12.0 に固定する。分岐 7 は送る。
   - 依頼は 7 つの分岐だけで、各チケットの D-53・D-55 の登録と、分岐ではない「要承認」の決定事項は含まない。
@@ -2179,9 +2180,9 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
      - Z′: 中間。ObjC の型は入れず、`objc_msgSend` 系の symbol に限って W14 の同一形の規則を外す属性だけを足す。承認の後に M02 をその形に書き直し、M01・M03〜M05・M10・M23 を閉じ、M07・M13・M14 は計画し直す。id は `i64` のままで、型の保護は今と変わらない。
   2. **分岐 2（M05 と D-10）**: ObjC の例外を、`Result<R, ObjC.Exception>` と宣言した呼び出しの地点だけで値に変えることを、D-10「例外・巻き戻しは導入しない」の狭い解釈として認めるか。巻き戻すのはホストのフレームだけで、Tsuzuri のフレームは巻き戻さない。D-34 の `@checked` と同じく「同じ関数の中で受ける」形である。**認める**を推奨する。認めない場合は M05 を閉じ、例外を投げうる呼び出しは ObjC のシムに置くと文書に書く。
   3. 分岐 3（Intel Mac と Universal 2）: d719cf68 の「5 つのプラットフォーム」と README.md:877・platforms.md:15 を改めるか。**改めない（M18 は着手しない）を推奨**する（推奨のとおり決まり、M18 は `blocked`。2026-12-09 に利用者がこの方針を支持し、M18 を却下（`rejected`）として閉じた）。Apple は macOS 26 を Intel 対応の最後の版と発表している（リポジトリの外の事実。M18 の着手時に確かめる）。
-  4. **分岐 4（構造体の値渡し）**: M02・M03 の Phase 2（NSRect・NSSize・NSPoint・NSRange などの値渡しと値返し）のために、W36 を Phase 2（AAPCS64）まで実装することを「人間が求める」か（W36:7 は人間が求めない限り Phase 1 だけ）。**(a) 求める**を推奨する。(b) 求めない場合の代わりに、M02 が HFA（同じ浮動小数点の field が 1〜4 個。NSRect・NSPoint・NSSize）だけを先に扱い、W36 の Phase 2 が入ったら `llvm_byvalue::classify` に置き換える案もある。どちらも選ばなければ、M02・M03 の Phase 2 は `E1008` のまま着手しない。(a) を選ぶときは、W36 の停止条件 S1 の選択も要る。W21 は、`ref` の無い `@c_layout` record を `extern def` の引数と結果でポインターとして渡す形で出荷している（`src/abi.rs` の `c_signature`）。そのため、W36 の綴りで値渡しに変えると、既存のプログラムの C の ABI が変わる。W36 の S1 の選択肢は、A（互換を破る変更として承認し、`docs/stability.md` に記録する）か B（値渡しに別の綴りを使う。W36 の D1 で退けた案）である。M02 の D14 は、S1 で選ばれた綴りに従う。
+  4. **分岐 4（構造体の値渡し）**: M02・M03 の Phase 2（NSRect・NSSize・NSPoint・NSRange などの値渡しと値返し）のために、W36 を Phase 2（AAPCS64）まで実装することを「人間が求める」か（W36:7 は人間が求めない限り Phase 1 だけ）。**(a) 求める**を推奨する。(b) 求めない場合の代わりに、M02 が HFA（同じ浮動小数点の field が 1〜4 個。NSRect・NSPoint・NSSize）だけを先に扱い、W36 の Phase 2 が入ったら `llvm_byvalue::classify` に置き換える案もある。どちらも選ばなければ、M02・M03 の Phase 2 は `E1008` のまま着手しない。(a) を選ぶときは、W36 の停止条件 S1 の選択も要る。W21 は、`ref` の無い `@c_layout` record を `extern def` の引数と結果でポインターとして渡す形で出荷している（`src/abi.rs` の `c_signature`）。そのため、W36 の綴りで値渡しに変えると、既存のプログラムの C の ABI が変わる。W36 の S1 の選択肢は、A（互換を破る変更として承認し、`_docs/stability.md` に記録する）か B（値渡しに別の綴りを使う。W36 の D1 で退けた案）である。M02 の D14 は、S1 で選ばれた綴りに従う。
   5. 分岐 5（公式パッケージの配布の形）: M07 の `apple`、M13、M14 を std の外の公式パッケージ（git）にしてよいか。W27 の要承認の決定（D3・D9）と同じ議題である（起票時は共有するとしたが、2026-11-26 の承認では W27 の D3・D9 は W27 自身の決定として残った）。**認める**を推奨する（M07 の D8、M13 の D1、M14 の D4）。
-  6. **分岐 6（既定の native ビルドの最低 OS 版）**: 今のビルド機の版（実測で 27.2）のままにするか、名前付きの target と同じ 12.0 に固定するか。**12.0 に固定**を推奨し、上げるときは `[macos] min_version` と `MACOSX_DEPLOYMENT_TARGET` を使う。native の macOS の出力の LC_BUILD_VERSION が変わるので、docs/stability.md に記録する。
+  6. **分岐 6（既定の native ビルドの最低 OS 版）**: 今のビルド機の版（実測で 27.2）のままにするか、名前付きの target と同じ 12.0 に固定するか。**12.0 に固定**を推奨し、上げるときは `[macos] min_version` と `MACOSX_DEPLOYMENT_TARGET` を使う。native の macOS の出力の LC_BUILD_VERSION が変わるので、_docs/stability.md に記録する。
   7. **分岐 7（M19）**: W04 の対象外（W04:178「POSIX で標準エラーが閉じているときの届け先」）と W32 の 207・331 行が退けた POSIX の代替の送り先を、macOS に限って足すか。標準エラーが閉じているか `/dev/null` のときだけ、トラップとランタイムの報告を unified logging（`os_log`）へ送る。**送る**を推奨する。
 - **X′ の範囲（分岐 1 とともに承認済み。これより広げない。下の 1〜6 の綴り・名前・表現は、この節では承認しない。D-55 の登録と各チケットの決定事項（要承認か既定案かは各チケットの表のとおり）に従う）**: 生ポインター型、ポインター演算の構文、`unsafe` ブロックは入れない（D-63 と同じ）。足す形はどれも `extern` の宣言で、`@trusted` と権限 `ffi`（D-57）の監査の対象になる。
   1. `extern class`: ObjC のクラスを、強い参照を 1 つ所有する不透明な型として宣言する。drop で `objc_release`、nil は `Maybe` だけで表す。クラスの階層は、ホストのクラスの継承を型の検査に写すだけで、Tsuzuri の値の型に継承は入れない（W25 の `extern interface I : Base` と同じ。基底への暗黙の変換もしない）。
@@ -2196,7 +2197,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   - GUI フレームワークを同梱しないという非目標（README の「採用しない改善」、native-interop.md:632）。AppKit・Foundation の宣言は std に入れず、公式パッケージにする（M07。分岐 5。2026-12-04 の改訂で、言語から独立したライブラリにし、このリポジトリの範囲から外した）。デスクトップの OS サービス（M13）と TLS・HTTP（M14）も std に入れない。
   - README の「採用しない改善」の「クラス継承」。X′ はホストのクラスの階層を写すだけで、Tsuzuri のクラスや値の継承は足さない。
   - E12 D13 のうち、生ポインター型・`unsafe` を入れない部分。予約語を足さない方針（GUIDE の「守る方針」）。新しい語はすべて文脈キーワードで、`class`・`export`・`with` は既存の予約語の新しい位置である。
-  - 可変長引数を言語に入れない方針（docs/language.md:446）。可変長のセレクターと C の関数は `E1008` のまま。
+  - 可変長引数を言語に入れない方針（_docs/language.md:446）。可変長のセレクターと C の関数は `E1008` のまま。
   - 予約された symbol（`free`・`malloc`・`__` で始まる名前。`src/abi.rs` の `RESERVED_HOST_SYMBOLS`・`RESERVED_SYMBOL_PREFIXES`）。コンパイラが生成する ObjC の symbol はこの検査の外にある。
   - D-59（`ObjC.*`・`MainThread.*`・`ZUtf8String.*` は対象が最後か 1 引数。資源のハンドルの例外を足すのは M04 の Phase 2 の `ObjC.call_block` だけで、要承認）。
   - D-10（分岐 2 の狭い解釈を除く）、D-18（既定の WASM は import なし。新しい形はすべて native だけ）、D-61（`main` の境界の待ちと Drop）。
@@ -2258,7 +2259,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   | --- | --- | --- |
   | M01 | D1・D3・D9・D10 | 既定のスレッドの性質は W19 の `local`（`sync` で Send・Sync）。属性は `@returns_retained`・`@returns_not_retained`。D-55 に `extern` の後の `class`、文脈キーワード `sync`、組み込みのモジュール `ObjC`（`RESERVED_MODULES` は 80 から 81）、型 `ObjC.Object`・`ObjC.Class`・`ObjC.Sel` と関数 `ObjC.retain`・`upcast`・`upcast_owned`・`downcast`・`sel` を登録した。`abi_apple_only` は M17 の登録を使う |
   | M02 | D1〜D4・D14、Phase 2 | メンバーの構文、クラスメソッドの印 `class`、`Self`、`extern category`（文脈キーワード `category`）、`ObjC.literal` を D-55 に登録した。Phase 2（`@c_layout` の値渡しと値返し）は W36 の分類を使う |
-  | W36 | D1、停止条件 S1 は A | `extern def` の `ref` のない `@c_layout` record は C の値渡し・値返しにする。W21 が出荷したポインター渡しからの互換を破る変更で、`docs/stability.md` に記録した。D2（W21 での綴りの予約）は W21 が出荷済みなので当たらない。Phase 2（System V x86-64 と AAPCS64）は分岐 4 のとおり実装した |
+  | W36 | D1、停止条件 S1 は A | `extern def` の `ref` のない `@c_layout` record は C の値渡し・値返しにする。W21 が出荷したポインター渡しからの互換を破る変更で、`_docs/stability.md` に記録した。D2（W21 での綴りの予約）は W21 が出荷済みなので当たらない。Phase 2（System V x86-64 と AAPCS64）は分岐 4 のとおり実装した |
 
   実装で設計から外した点（各チケットの「実装と検証」に理由がある）: 送信は新しい式の種類 `TypedExprKind::ObjcSend` でなく、呼び出し地点で下がる extern 関数（`HostImport::objc`）で表した。Objective-C に到達する E2E のプログラムは `tests/fixtures/` でなく `tests/objc/` に置いた。後続のチケット（M03・M05・M23 など）は、`HostImport::objc`（`objc::ObjcSend`）と `FunctionEmitter::host_call` を送信の 1 か所として読む。
 - **委任による決定（2026-11-28、M19）**: 利用者は優先順位の高い 3 件（M09・M15・M19）の実装を依頼し、同じ委任（「すべてのフェーズを完了させること」「あなたが考える最高の選択肢で実装することを常に許可します」）を与えた。M19 では D2 を推奨の案のとおり決めた: unified logging の subsystem は `dev.tsuzuri.runtime`、category は `trap`（生成コードの報告とスタックのあふれ）と `runtime`（tzroutine と CPU のランタイム）。D-55 の外の文字列だが、利用者が `log show` と Console.app で引く名前なので、変えるときは互換を破る変更として扱う。逆 DNS の元のドメインの持ち主は確かめていない（記録の識別子で、名前の解決には使われない）。実装で設計から外した点は M19 の「実装と検証」にある: `<os/log.h>` を include せずに `os_log_with_type` の展開を自前で書き（同梱の zig のヘッダーに無い。停止条件 S3）、送り元の image に `_mh_execute_header` を渡し（zig のリンカーの `__dso_handle` は Mach-O のヘッダーを指さない）、改行で終わらない断片（M17 の `@tz.weak.missing`）を 1 件にまとめる。後続のランタイムの報告（M09 のメインスレッドの検査など）は、`@tz.trap.write` か `tsuzuri_report_to_log`・`tsuzuri_report_log` を通せば記録へ届く。`--emit app`（M15）の実行ファイルは、`driver.rs` の `report_to_os_log` の条件に入れる。
@@ -2266,14 +2267,14 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - **委任による決定（2026-11-29、M23）**: 利用者は、Windows の端末で進めている W28・W29・W35 と W 系を除いたチケットのうち優先順位の高い 3 件の実装を依頼し、「実装完了までに複数フェーズある場合には、すべてのフェーズを完了させること」「もし現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」と指示した（M16・M05 と並行。M23 は推奨フェーズ ③ の 1 件で、依存の M01・M02 は完了）。この委任に基づき、M23 の要承認の決定（D1 綴り `ref mut Maybe<C>`、D2 所有の規則 pass-by-writeback、D8 箱の表現、D9 名前 `ObjC.Weak`・`ObjC.weak`・`ObjC.load_weak`・`ObjC.copy_weak`、D-55 の登録と kind `objc_inout_object`）をチケットの案のとおり決め、「Phase 2 は人間が求めたとき」の条件も満たされたものとして Phase 1・2 を実装した。HEAD と食い違っていた点は実装の前に改めた（M23 の「方針の最新化」）: (1) 書き戻し（`objc_storeStrong`）は、M10 の契約に従い、ブロッキングの包みを使うプログラムでは呼び出しと同じ包みの中に置く（起票時の仕様 3 は包みの外としていた）。(2) M04 の D10 の型引数を持つ std の record の仕組みは M23 が作った: opt-in の `std/ObjC.tz` に不透明な `record Weak<'c> { location: i64 }` だけを置き、Drop・Copy・捕捉・スレッドの性質は名前で付ける（`instance Drop` を置くと、`ObjC` を書くすべてのプログラムの生成コードの番号がずれて IR が変わったため。M04 の `ObjC.Block<F>` も同じ形で足す）。(3) Objective-C の E2E は `tests/objc/` に置き、プールは `ObjC.with_autorelease_pool` で書く。(4) M05 は入っていないので例外の経路の case は M05 が足す。後続への契約: M05 は `invoke` の正常の後続だけで `finish_copy_outs`（書き戻し）を呼ぶ。M07 は `__autoreleasing` の物体のポインターのポインターを `ref mut Maybe<C>` に写す。M03・M09 の状態（`Anchor`）に `ObjC.Weak<C>` を置ける。
 - **委任による決定（2026-11-29、M10）**: 利用者は W 以外で優先順位の高い 1 件の実装を依頼し、同じ委任（「すべてのフェーズを完了させること」「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「あなたが考える最高の選択肢で実装することを常に許可します」）を与えた。M10 を選び（M02 と同じ時期に入れると決めていたのに残っていた。出荷済みの Objective-C の連携を tzroutine で使うと物体が解放されない）、D4（名前 `ObjC.with_autorelease_pool`。上の D-55 の一覧のとおり登録）と D3（Phase 2。ランタイムが tzroutine の実行区間ごとに pool を回す）をチケットの案で決め、Phase 1・2 を実装した。HEAD と食い違っていた点は実装の前に改めた（M10 の「実装と検証」）: (1) 早見の例（`+[NSMutableArray array]` を 200 万回）は、M01 の D6 の bundle が効くので pool なしでも漏れない。漏れの検査は、ARC なしのホストが確実に autorelease する物体で行う。(2) 区間の pop を g0 の上で行うので、`TZR_OBJC_POOLS` のランタイムは M のスタックを 256 KiB から 1 MiB にする。(3) 停止条件 S4 は「残りの窓を横取りの対象から外す」で決めた: W14 の `i64` の結果の素の retain を、呼び出しと同じブロッキングの包みの中に入れる（非同期の横取りは止めない）。(4) pop の位置は、yield と終了では `after` の前、待ちでは `after`（R1 のロックの解放）の後。後続のチケットへの契約: M03 の `dealloc` の本体は、区間の pool から呼ばれると g0 の上で擬似 G として走るので待たない。M05 の例外の境界と M23 の出力引数（autorelease された物体を受ける）は、物体を retain するまでを同じブロッキングの包みの中に置く（`host_call` の `bracket_retain` が手本）。`Globals::scheduler` は M05 のブロッキングの包みも使える。
 - **委任による決定（2026-11-29、M05）**: 利用者は W 以外で優先順位の高い 3 件の実装を依頼し、同じ委任（「すべてのフェーズを完了させること」「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「あなたが考える最高の選択肢で実装することを常に許可します」）を与えた。M05 では D9（名前 `ObjC.Exception`・`ObjC.exception_name`・`ObjC.exception_reason`。上の一覧のとおり登録）をチケットの案のとおり決めた。設計は 1 点を改めた（新しい決定 D11）: 起票時の設計は境界の呼び出しを含む関数そのものに personality を付け、`-O3` でそれが呼び出し元に取り込まれることを許していた。personality を持つ関数の中の `invoke` でない呼び出しは LSDA に「landing pad なしで通過」の項を持つので、その関数がインライン化か兄弟呼び出しでホストの `@catch` の直下に来ると、境界でない呼び出しの例外が Tsuzuri のフレームを巻き戻して（drop を飛ばして）ホストに届く（手で書いた IR で `-O3` でだけ再現した。M05 の「実装と検証」）。これは D-10 の本体（Tsuzuri のフレームを巻き戻さない）に反するので、`invoke` は呼び出しの形ごとの `noinline` の補助関数 `tz.objc.boundary.<n>` に置き、巻き戻しの表をそこに閉じ込めた。引数と結果の下げ方は `host_call` を共有したまま（S4 は起きない）で、補助関数を `noinline` にするのは境界の関数だけの変更である。ほかに HEAD と食い違っていた点（M02 の `ObjcCallSite`・`HostCallKind`・`objc_used` という名前は無く、`HostImport::objc`・`host_call`・`ObjcGlobals::used` だった。`Globals` の条件は M10 の `Globals::blocking_externs` だった。`emit_typed_builtin` が `objc` の表を戻す処理は M10 が入れた。E2E の fixture は `tests/objc/exceptions/`）はチケットを直してから実装した。
-- **委任による決定（2026-11-29、M16）**: 利用者は W 以外で優先順位の高い 3 件の実装を依頼し、同じ委任（「すべてのフェーズを完了させること」「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「あなたが考える最高の選択肢で実装することを常に許可します」）を与えた。M16 では D4 をチケットの案のとおりに決め、上の D-55 の一覧の名前（`[macos]` の `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp`、`tsuzuri notarize` と引数 `--keychain-profile`、`TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL`）を D-55 の表に登録した。kind は案の 3 つ（`macos_signing_conflict`・`notarize_signature_unsuitable`（`E2000`）、`notarization_rejected`（`E2002`））。D3（生成コードの `ssp`）は、`examples` と `benchmarks` の `-O0`・`-O3` で `ssp`・`sspstrong` を測ったうえで付けないと決めた: 保護される生成コードの関数は 1 プログラムにつき 0〜4 個（`[N x i8]` の配列を持つ関数）で、実行時間の差は標本のばらつきの範囲だったが、付けると `--freestanding` の object が C ライブラリの `__stack_chk_guard` を要り、native の全 target の生成 IR が変わる（測定は `docs/benchmarks.md`）。署名のキーを書かない `--emit app`、ほかの出力の種類、生成 IR は 1 byte も変わらない（中にコードを持つ framework を `embed` したときだけ、そのコードも署名する。M15 ではそうした framework で `codesign` が失敗していた）。レビューへの対応で D10 を決めた: ad-hoc でない署名は `timestamp = false`・省略で `--timestamp=none` を明示し（`codesign` の既定はシステムと identity で違う）、`embed` の framework の中のコードを深いものから署名し、道具に渡すパスをオプションとして読まれない形にする。HEAD と食い違っていた点（Reference のページのパス、行番号、`benches` の名前）と、設計から外した点（検証の通らない署名も `notarize_signature_unsuitable`、`--keychain-profile` がないときは `usage_error`、終了コード）は M16 の「実装と検証」にある。本物の Developer ID と公証は未確認。
+- **委任による決定（2026-11-29、M16）**: 利用者は W 以外で優先順位の高い 3 件の実装を依頼し、同じ委任（「すべてのフェーズを完了させること」「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「あなたが考える最高の選択肢で実装することを常に許可します」）を与えた。M16 では D4 をチケットの案のとおりに決め、上の D-55 の一覧の名前（`[macos]` の `sign_identity`・`entitlements`・`hardened_runtime`・`timestamp`、`tsuzuri notarize` と引数 `--keychain-profile`、`TSUZURI_CODESIGN`・`TSUZURI_NOTARYTOOL`）を D-55 の表に登録した。kind は案の 3 つ（`macos_signing_conflict`・`notarize_signature_unsuitable`（`E2000`）、`notarization_rejected`（`E2002`））。D3（生成コードの `ssp`）は、`examples` と `benchmarks` の `-O0`・`-O3` で `ssp`・`sspstrong` を測ったうえで付けないと決めた: 保護される生成コードの関数は 1 プログラムにつき 0〜4 個（`[N x i8]` の配列を持つ関数）で、実行時間の差は標本のばらつきの範囲だったが、付けると `--freestanding` の object が C ライブラリの `__stack_chk_guard` を要り、native の全 target の生成 IR が変わる（測定は `_docs/benchmarks.md`）。署名のキーを書かない `--emit app`、ほかの出力の種類、生成 IR は 1 byte も変わらない（中にコードを持つ framework を `embed` したときだけ、そのコードも署名する。M15 ではそうした framework で `codesign` が失敗していた）。レビューへの対応で D10 を決めた: ad-hoc でない署名は `timestamp = false`・省略で `--timestamp=none` を明示し（`codesign` の既定はシステムと identity で違う）、`embed` の framework の中のコードを深いものから署名し、道具に渡すパスをオプションとして読まれない形にする。HEAD と食い違っていた点（Reference のページのパス、行番号、`benches` の名前）と、設計から外した点（検証の通らない署名も `notarize_signature_unsuitable`、`--keychain-profile` がないときは `usage_error`、終了コード）は M16 の「実装と検証」にある。本物の Developer ID と公証は未確認。
 - **委任による決定（2026-11-30、M03・M04・G47）**: 利用者は進行中の D15・D17・TZ17 と W 系を除いた優先順位の高い 3 件の実装を依頼し、同じ委任（「実装完了までに複数フェーズある場合には、すべてのフェーズを完了させること」「現在の最新仕様と齟齬がある内容がある場合には、実装前に方針を再検討して最新化して」「判断が必要なものがあれば、あなたが考える最高の選択肢で実装することを常に許可します」）を与えた。M03・M04・G47 を選定し、M03 の D1〜D4・D11（Phase 2）、M04 の D5・D6（`ObjC.call_block` の D-59 リソースハンドル例外登録を含む）および M14 の D10 が求める入れ子 Block 引数（`F` 内の `ref ObjC.Block<G>`・`Maybe<ref ObjC.Block<G>>`）を承認済みとして、M03（Phase 1・2）・M04（Phase 1・2）・G47 を完了した。D-55 の登録一覧（`extern class export`、`with`、`protocol`、`override`、`optional`、`Super`、`ObjC.set_state`、`ObjC.Block`、`ObjC.block`、`ObjC.copy_block`、`ObjC.call_block`）および AGENTS.md の D-59 ハンドル一覧への `ObjC.Block` 追加を反映した。`Name.Super.m` は M02・M05・M10・M23 と同じ `HostImport::objc`（`ObjcSend::super_class`）に統合し、`WrapperKind::ObjcImp` と `WrapperKind::ObjcBlock` は `llvm_abi::wrapper` の単一実装 `objc_callable_body` を共有した（S1）。`ObjC.Block<'f>` は M23 の `std/ObjC.tz` に `instance Drop` なしで追加し、未使用プログラムの IR 不変性（0 byte 差分）を維持した。
 - **委任による決定（2026-11-30、M11）**: NC13・NC14 と同一の委任に基づき、[M11](_completed/M11-swift-bindings.md) の D1（`--emit header` の C ヘッダーを `#if canImport(<Name>C)` と `-import-objc-header` の両経路で共有する `.swift` 単一ファイル生成）および D-55 の `--emit bindings-swift` 登録を承認した。起票後の `main` との差分は M11 の「方針の最新化（2026-11-30）」で整合化した: (1) [NS02](_completed/NS02-export-and-bindings-nullable.md) 完了に伴い `Maybe<H>`・`Maybe<ref H>`・`Maybe<ref R>` の Swift `Optional` 写像を同時実装する。(2) [NC12](_completed/NC12-ffi-numeric-buffers-and-blas-lapack.md) 完了に伴い借用数値配列入力を 3 種から 10 種すべて（`Int8`〜`Int64`・`UInt8`〜`UInt64`・`Float`・`Double`）へ拡張する。(3) [W36](_completed/W36-c-layout-by-value.md) でも `export def` のレコードはポインター受け渡しを維持していることを確認した。(4) NC14 が追加する `Tensor` / `Tensor.View` エクスポートに対して `--emit bindings-swift`（および `cs`・`cpp`）が指定された場合は `E1008` `unsupported_export_signature` で明示拒否する。
 - **委任による決定（2026-12-06、M12）**: 利用者は、別の端末で進めている PB28 と W 系を除いた優先順位の高い 3 件の実装を依頼し、「複数フェーズがある場合は全フェーズを完了させ」「仕様との齟齬があれば実装前に最新化し」「設計判断は最善の選択肢を自律的に採用してよい」と指示した。この依頼を [M12](_completed/M12-gpu-presentation-to-window.md) の Phase 2 を求める人間の依頼として扱い、D1（`.app` の `Contents/Frameworks` の探索。上の例外 ③）・D6（`Gpu.Surface`・`Gpu.surface`・`Gpu.resize`・`Gpu.present`、layer は `ref ObjC.Object`。上の D-55 の表に登録）・D7（Vulkan と WebGPU だけで提示し、Metal を直接使わない）をチケットの案のとおりに決めた。NC13 の D2 は Metal のバックエンドを採らないと決まっていて、M01 は done だった。WebAssembly の `E2000` の kind は `wasm_gpu_surface_unsupported` とした。設計から外した点（libobjc をリンクせず `dlsym` で引く、`Gpu.Surface` は番号だけを持つ、WebGPU の提示も写しの完了を待つ）は、チケットの「実装と検証」にある。
 - **方針の改訂（2026-12-04、Apple の SDK を言語から切り離す）**: 利用者は M07 の要承認の決定への回答で、D2（名前の規則）・D9（`tsuzuri bindgen --objc` と引数・kind の登録）・D14（`@optional` の字句の走査）・D6（生成した宣言に `@trusted` を付けない）を推奨どおり承認し、D8 のうち `namespace = "Apple"` と中身を核の宣言に絞る点を承認した。あわせて次の方針を決めた: Tsuzuri 本体に入れるのは M07 の Phase 1 の生成器だけである。生成器は開発者の手元の SDK のヘッダーを clang 経由で読むだけで、SDK もその宣言も本体（コンパイラ・std・配布物・このリポジトリ）に同梱しない。M07 の Phase 2 の `apple` パッケージは言語から独立したライブラリとして別に開発し、このリポジトリでの M07 の範囲から外す。M13（OS サービス）と M14（TLS・HTTP）も同じ扱いとする。これで分岐 5 は、「std の外」を保ったまま、このリポジトリのチケットとして公式パッケージを作る点が改められた。チケットは実装の前に次のとおり書き換えた。
   - [M07](_completed/M07-apple-sdk-bindgen-and-package.md): 範囲を Phase 1 だけにし（規模 L）、D8 をこの方針に書き換え、受け入れ条件から公式パッケージの項を外して「SDK のヘッダー・SDK を読んだ clang の出力・生成したモジュールをこのリポジトリに入れない」と「生成した宣言に `@trusted` が無い」を足した。SDK の利用条件の確認は、生成器と CI の生成だけ（再配布しない形）に絞った。旧 Phase 3（ルートが依存の `extern` を信頼する印）は Apple に固有でないので、同じものを持つ [W27](_completed/W27-win32-package-from-winmd.md) の Phase 3 に寄せた（W27 の D5 は要承認のまま）。
   - [M13](_completed/M13-desktop-os-services-package.md)・[M14](_completed/M14-tls-http-packages.md): 状態を `blocked` にした（M18 と同じ形）。どちらも成果物はもとからこのリポジトリの外のパッケージで、このリポジトリで変えるのは案内の文書だけだった。言語側の前提（M04 の D5 と入れ子の Block の引数、M09 の D16、M15、M20）はどれも done で、言語側に残る作業はない。縮小か再編かは、委任による決定（2026-12-04。利用者の「何らか判断や決めなければならない事項が出た場合には、あなたが考えられる中で最高の選択肢を選ぶことを常に許可します」）で次のとおり決めた: チケットを縮小して言語側の残りを探すのではなく、範囲の外として `blocked` にし、本文は独立したライブラリの設計の記録として残す。ライブラリの開発で言語・コンパイラ・std・生成器に足りないものが見つかったら、言語側の新しいチケットとして起票する。理由: 両チケットに言語側の作業が残っておらず、空のチケットを残すより、見つかった不足を個別のチケットにするほうが追いやすい。
-  - `docs/language.md` の `Net` の段落の「TLS と HTTP は std に含めません（公式パッケージの対象）」を「言語から独立した外部パッケージの対象です」に改めた（言語リファレンスの net.md は、もとから外部パッケージの方針で書いている）。E09 の D13（std に TLS と HTTP を入れない）は変わらない。
+  - `_docs/language.md` の `Net` の段落の「TLS と HTTP は std に含めません（公式パッケージの対象）」を「言語から独立した外部パッケージの対象です」に改めた（言語リファレンスの net.md は、もとから外部パッケージの方針で書いている）。E09 の D13（std に TLS と HTTP を入れない）は変わらない。
 - **利用者の決定（2026-12-09、M13・M14・M18 の却下）**: 利用者は、`blocked` のまま残っていた 3 件を着手の対象にする条件（分岐 3 の改訂、2026-12-04 の方針の撤回）の説明を受けたうえで、「いずれも既存の方針を支持。M13 / M14 / M18 は reject として _completed へ移動」と決めた。
   - [M13](_completed/M13-desktop-os-services-package.md)・[M14](_completed/M14-tls-http-packages.md)・[M18](_completed/M18-intel-mac-and-universal2.md): 状態を `rejected` にして `_completed/` へ移した。分岐 3（「5 つのプラットフォーム」を改めない）と、2026-12-04 の方針（Apple の SDK を言語から切り離す）は変わらない。各チケットの本文は設計の記録として残す。後に方針を改める決定があった場合と、独立したライブラリの開発で言語側の不足が見つかった場合は、これらのチケットを再開せず、新しいチケットとして起票する。
   - 状態 `rejected`（委任で決定）: `_completed/` に置けるのは `done` だけだったので、`scripts/repo-kb` が読む状態に `rejected`（却下。実装せずに閉じたチケット）を足した。`_completed/` の下では `done` と `rejected` を受け付け、`_completed/` の外の `rejected` は `state_conflict` の警告にする。`repo-kb train` は、強い依存の先が `rejected` のチケットを着手可能と見なさない。退けた案: 状態欄を `done（却下）` と書く（台帳で完了と区別できず、依存の先として満たされたと読まれる）。
@@ -2310,7 +2311,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
      - **(A) C 標準ライブラリ流の簡潔・非説明的命名**: `printf`, `stat`, `bsearch`, `strdup` のように短く明快な語彙を採用し、`.NET` / `F#` 直訳の説明的長名（`default_value`, `ensure_capacity`, `executable_path` 等）を廃する。
      - **(B) `Module.fn` の意味重複ゼロ**: モジュール名がすでに持つ意味や対象型名を関数名で繰り返さない（`Dir.mkdir` ではなく `Dir.make` / `Dir.rm`、`PriorityQueue.enqueue` ではなく `PriorityQueue.push` / `pop`、`ByteWriter.write_byte` ではなく `ByteWriter.u8` / `put`、`Bytes.find_byte` ではなく `Bytes.find`、`Fft.fft` ではなく `Fft.fwd` / `inv`、`ZString.to_string` ではなく `ZString.str`）。D-59（対象引数は最後）の規約はすべて維持する。
   3. **互換性契約と機械的移行**:
-     - 標準ライブラリ公開 API の改名を `docs/stability.md` の **「既知の例外」** として承認・明記する。公開ホスト ABI・WASM import 名（`tsuzuri_io.*`, `tsuzuri_os_*` 等）は一切変更しない。
+     - 標準ライブラリ公開 API の改名を `_docs/stability.md` の **「既知の例外」** として承認・明記する。公開ホスト ABI・WASM import 名（`tsuzuri_io.*`, `tsuzuri_os_*` 等）は一切変更しない。
      - すべての旧関数名・旧無修飾組み込み名に対して `E1040`（`renamed_std_function`・`renamed_builtin`・`renamed_io_function`）と `Applicability::Certain` の `Edit` を実装し、`tsuzuri fix` 1 ラウンドで確実に自動移行できるようにする。
 
 ### D-71 数値リテラルの全小文字短縮サフィックス優先化と期待型省略推論・精度損失検査（NL01〜NL03）
@@ -2337,7 +2338,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
      - サフィックスなし整数リテラルが 2進・10進浮動小数点型（`f16`〜`f128`、`d32`〜`d128`）へ解決される際、対象型の有効桁数・仮数幅で厳密表現不能な値（1 ulp 以上の丸めが発生する値、例: `let x: f32 = 16_777_217`、`let y: d32 = 12_345_678`、`let z: d64 = 10_000_000_000_000_001`）を新診断 kind `float_literal_inexact`（`E1009`、明示サフィックス付与や拡大型を案内する `help` 付き）で拒否する。
   5. **サフィックス省略最優先＋`sbyte`／`byte`／`ubyte` の `y`／`uy` 短縮形優先ルールと `0x...byte` 対応（NL04）**:
      - コーディングスタイルおよびガイドにおける数値リテラルの記述優先順位を **① 期待型が確定している文脈ではサフィックス省略を第 1 優先**（例: `const LEN_BASE: [i16u] = [3, 4, 5]`）、**② リテラル側で型確定が必要な箇所では全小文字短縮サフィックス（`sbyte` は `10y`、`byte`／`ubyte` は `10uy`、`i16u` は `3us` 等）を第 2 優先**と明文化する。
-     - 16 進リテラル `0xFFbyte` で先頭 `b` が 16 進数字に消費されていた字句解析・`numeric_suffix` の境界を修正して `0xFFuy` への `tsuzuri fmt` 正規化を完結させ（`FRONTEND_FORMAT = 60`）、`benchmarks/`（`Deflate.tz` 等）・`examples/`・`std/`・`docs/`・`README.md`・`guide/`・`Tsuzuri-Reference` を同規約へ揃える。
+     - 16 進リテラル `0xFFbyte` で先頭 `b` が 16 進数字に消費されていた字句解析・`numeric_suffix` の境界を修正して `0xFFuy` への `tsuzuri fmt` 正規化を完結させ（`FRONTEND_FORMAT = 60`）、`benchmarks/`（`Deflate.tz` 等）・`examples/`・`std/`・`_docs/`・`README.md`・`guide/`・`Tsuzuri-Reference` を同規約へ揃える。
 
 ### D-72 ビルド速度の抜本高速化・移行期脱出ハッチ撤廃・横断ベンチマーク劣後項目の解消（PB41〜PB45, PR43〜PR46, PM21）
 
@@ -2508,11 +2509,11 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
       native/WASM × `-O0`/`-O3`、解放追跡（`live == 0`）、WASM インポートなしを確認した。
 - [ ] 生成 IR が決定的（同じ入力で 2 回ビルドして一致）で、intrinsic 宣言が重複しない。
 - [ ] 既存のテスト・例・ベンチマークの `--quick` が壊れていない。
-- [ ] `README.md`／`docs/language.md`／`docs/architecture.md`（必要なら `docs/benchmarks.md`）を更新し、
+- [ ] `README.md`／`_docs/language.md`／`_docs/architecture.md`（必要なら `_docs/benchmarks.md`）を更新し、
       「未実装」一覧から実装した項目を外した。
 - [ ] `_tsuzuri/language-reference/` の関連ページを §8 の手順で最新にし、`node scripts/check-docs.mjs <変更したページ>` が通る
       （更新が不要なら、完了報告にその理由を書いた）。
-- [ ] 性能を主張する場合は実測と生成コードの確認結果を `docs/benchmarks.md` に記録した。
+- [ ] 性能を主張する場合は実測と生成コードの確認結果を `_docs/benchmarks.md` に記録した。
 - [ ] `_features/README.md` の状態欄を更新し、チケットの「未決事項」に実装時の判断を追記した。
 - [ ] 完了したチケットを `_features/_completed/` へ移動し、参照リンクを更新した。
 - [ ] `要承認` の項目に承認なしで着手していない。§3.1 の回帰テストが通る。
@@ -2559,7 +2560,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ## 12. Tsuzuri 構文の早見表と落とし穴
 
-fixture・例・再現用のソースを書くときの早見表です。仕様は `docs/language.md`、実行可能な例は `_tsuzuri/language-reference/**/*.md`
+fixture・例・再現用のソースを書くときの早見表です。仕様は `_docs/language.md`、実行可能な例は `_tsuzuri/language-reference/**/*.md`
 （`scripts/check-docs.mjs` で検証済み）と `tests/fixtures/**` にあります。**書いたソースは必ず `tsuzuri check` か `run` で確かめます。**
 
 次のプログラムは 2026-09-29 に release コンパイラで `target/release/tsuzuri run <dir>` を実行し、`33` を出すことを確かめました。
@@ -2674,6 +2675,6 @@ describe (Value 10) + first (5, 6) + classify (-3) + sum_to 4 + text.length + sh
    `/opt/homebrew/opt/llvm@21/bin/llvm-objdump -d --no-show-raw-insn <実行ファイル>`。チケットの「生成コードの確認」の形を探す。
 6. **プロファイル。** 必要なら strip しない release を別の target dir に作る:
    `CARGO_PROFILE_RELEASE_STRIP=false cargo build --release --locked --target-dir /tmp/tzperf/target`、macOS では `sample <pid>`。
-7. **記録と主張。** `docs/benchmarks.md` に日付・環境・コミット・中央値・生データの保存先を書く。計測していない効果を書かない。
+7. **記録と主張。** `_docs/benchmarks.md` に日付・環境・コミット・中央値・生データの保存先を書く。計測していない効果を書かない。
    CI に速度の合否の閾値を入れない。実装済みと計画を区別する。
 8. **fast-math・再結合・暗黙の FMA・二重丸め・未対応命令の無条件使用で速くしない**（AGENTS.md）。

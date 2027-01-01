@@ -123,7 +123,7 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../../docs/architecture/05-llvm-wasm-and-abi.md) の内部呼び出し規約・`sret`・レコード更新下降を更新する。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) および [docs/architecture/05-llvm-wasm-and-abi.md](../../_docs/architecture/05-llvm-wasm-and-abi.md) の内部呼び出し規約・`sret`・レコード更新下降を更新する。
 - ユーザー可視の言語仕様・外部 ABI は不変のため `docs/language.md`・`Tsuzuri-Reference` の更新は不要。
 
 ## 受け入れ条件

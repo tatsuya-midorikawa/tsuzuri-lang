@@ -38,7 +38,7 @@ function check(id, lines, stdout, { status = 0, errors = [], quiet = false, ...o
 }
 
 // The ticket's example session. `square base` with `square :: i64 -> i64` is 36, and 12 after the
-// redefinition; an unsuffixed literal that nothing constrains defaults to i32 (docs/language.md).
+// redefinition; an unsuffixed literal that nothing constrains defaults to i32 (_docs/language.md).
 const example = [
   "def square :: i64 -> i64 = \\x -> x * x",
   "let base = 6",

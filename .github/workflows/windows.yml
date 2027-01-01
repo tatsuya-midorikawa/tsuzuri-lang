@@ -18,7 +18,7 @@ on:
         description: Skip W3, the Rust tests (about 35 minutes in jobs of their own)
         type: boolean
         default: false
-  # A merge that changes none of what the gate builds or reads (docs/ is read by Rust tests) starts no run.
+  # A merge that changes none of what the gate builds or reads (_docs/ is read by Rust tests) starts no run.
   push:
     branches:
       - main
@@ -31,7 +31,7 @@ on:
       - benchmarks/**
       - guide/**
       - scripts/**
-      - docs/**
+      - _docs/**
       - Cargo.*
       - build.rs
       - .config/**

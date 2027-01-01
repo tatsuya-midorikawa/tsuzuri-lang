@@ -39,7 +39,7 @@
 //! functions with loops (without atomics, `fence`, `volatile`, inline assembly, or
 //! `@llvm.threadlocal.address`) into the Phase 2 section. An entry check in every recursive function
 //! costs a recursion as small as `fib` 9 %; before its recursive calls, nothing measurable
-//! (docs/benchmarks.md). What is left without a check is a loop whose calls are all light or
+//! (_docs/benchmarks.md). What is left without a check is a loop whose calls are all light or
 //! read-only runtime IR functions: Phase 2 stops those (D2).
 //!
 //! Loops are found from the text of each function: its blocks, the labels of their terminators,

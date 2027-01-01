@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE17 の実装報告の「未達・逸脱」、GE17 の決定事項 D1・D5、GE17 の統合時のレビューで残った指摘） |
 | 承認 | CI のジョブと表の追加は不要。README の Clang の下限を引き上げて対応する場合は要承認（対応するツールチェーンの範囲が変わる） |
-| 主な影響ファイル | `.github/workflows/targets.yml`, `src/llvm.rs`, `src/llvm_simd.rs`, `tests/targets.rs`, `tests/wasm_heap.mjs`, `README.md`, `docs/architecture/05-llvm-wasm-and-abi.md` |
+| 主な影響ファイル | `.github/workflows/targets.yml`, `src/llvm.rs`, `src/llvm_simd.rs`, `tests/targets.rs`, `tests/wasm_heap.mjs`, `README.md`, `_docs/architecture/05-llvm-wasm-and-abi.md` |
 
 ## 実装者向け早見
 

@@ -1,5 +1,5 @@
 /// The failure of a closure that trapped inside `Domain.run`: where (`site`, the `id` of a site of the
-/// `.trap.json` side table), what (`kind`, the number of the trap kind; see docs/language.md, "トラップ位置")
+/// `.trap.json` side table), what (`kind`, the number of the trap kind; see _docs/language.md, "トラップ位置")
 /// and a text (the reason, with the place where the build knows it).
 record Failure { site: i64, kind: i64, message: string }
 

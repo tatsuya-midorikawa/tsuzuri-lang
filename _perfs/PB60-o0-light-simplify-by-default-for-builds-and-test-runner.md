@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB58 の Phase 2 のうち、承認が必要な既定の変更） |
 | 承認 | 要承認（`-O0` のビルドと `tsuzuri test` の既定の動作とビルド時間が変わる。D-75 の方針 3 に従い、PB58 の計測値を添えて利用者に確認する） |
-| 主な影響ファイル | `src/llvm_simplify.rs`, `src/driver.rs`, `src/test_runner.rs`, `src/main.rs`, `README.md`, `docs/language/01-overview-and-declarations.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/size.mjs`, `tests/overflow_report.mjs`, `tests/trap_locations.rs` |
+| 主な影響ファイル | `src/llvm_simplify.rs`, `src/driver.rs`, `src/test_runner.rs`, `src/main.rs`, `README.md`, `_docs/language/01-overview-and-declarations.md`, `_docs/architecture/04-ownership-and-lowering.md`, `tests/size.mjs`, `tests/overflow_report.mjs`, `tests/trap_locations.rs` |
 
 ## 実装者向け早見
 
@@ -63,7 +63,7 @@ PB58 の決定事項 D5 と受け入れ条件の実測値を、ここに記載�
   2. `reduce/iter-chain` の `-O0` の命令数比（PB58 の目標は 3.0 倍以下）と、`benchmarks/run-styles.mjs --opt O0` の全グループの幾何平均の、`on` と `light` の差
   3. `tsuzuri test` で `std/` と `examples/` のテストを実行したときの、ビルドと実行を合わせた時間の差
   4. 1 つの関数を編集した後の `-O0` の再ビルド時間の差。簡約が関数を呼び出し元へ展開すると、編集していない呼び出し元のコードも変わり、キャッシュを再利用できるコード生成単位（CGU）が減る可能性がある（推定。未計測）
-- 参考: `PW33-after` の記録（[docs/benchmarks.md](../docs/benchmarks.md)）では、関数型の書き方 174 個の、手続き型の基準に対する `-O0` の命令数比の幾何平均は 4.26 である。
+- 参考: `PW33-after` の記録（[_docs/benchmarks.md](../_docs/benchmarks.md)）では、関数型の書き方 174 個の、手続き型の基準に対する `-O0` の命令数比の幾何平均は 4.26 である。
 
 ## 決定事項（要承認）
 
@@ -91,7 +91,7 @@ PB58 の決定事項 D5 と受け入れ条件の実測値を、ここに記載�
 ### Phase 2: 実装（案 A または案 B の承認後）
 - `src/driver.rs` と `src/test_runner.rs` の条件を、承認された範囲に変える。案 A の場合は、`SimplifyMode` の既定がビルドとテストで異なることを `src/llvm_simplify.rs` のドキュメントコメントに記載する。
 - `tests/size.mjs` の PB58 のセクション、`tests/overflow_report.mjs`、`tests/trap_locations.rs` に、環境変数を指定しない `-O0` の構成を追加する。
-- `README.md`、`src/main.rs` の `TSUZURI_SIMPLIFY` の説明、`docs/language/01-overview-and-declarations.md`、`docs/architecture/04-ownership-and-lowering.md`、`tsuzuri-docs` の `docs/compiler/options.md` を更新する。
+- `README.md`、`src/main.rs` の `TSUZURI_SIMPLIFY` の説明、`_docs/language/01-overview-and-declarations.md`、`_docs/architecture/04-ownership-and-lowering.md`、`tsuzuri-docs` の `docs/compiler/options.md` を更新する。
 
 ## テスト計画
 
@@ -109,5 +109,5 @@ PB58 の決定事項 D5 と受け入れ条件の実測値を、ここに記載�
 - [ ] 案 A・B の場合: 環境変数を指定しない対象のビルドで、`Array.map (\x -> x * 2) xs |> Array.sum` の IR に `Array.map` の呼び出しと中間配列の確保が残らない。`TSUZURI_SIMPLIFY=off` では残る。
 - [ ] 案 A・B の場合: `-O0 -g` と `tsuzuri test -g` の `--emit llvm` の出力が、変更の前後で一致する。
 - [ ] 案 A・B の場合: `tests/overflow_report.mjs`・`tests/trap_locations.rs`・`tests/coverage.rs` が、期待値を変更せずに通過する。
-- [ ] 案 C の場合: `docs/language/01-overview-and-declarations.md` に、`light` を指定する条件と、ビルド時間への影響の実測値が記載されている。
+- [ ] 案 C の場合: `_docs/language/01-overview-and-declarations.md` に、`light` を指定する条件と、ビルド時間への影響の実測値が記載されている。
 - [ ] `node scripts/check-cli-docs.mjs` と `node scripts/gen-docs.mjs --check` が通過する。

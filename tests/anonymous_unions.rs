@@ -2983,7 +2983,7 @@ fn type_tests_are_type_references() {
 
 /// `Hash.hash` of `A 1` and of `B "one"` of `union R = A of i64 | B of string deriving (Hash)`:
 /// FNV-1a over the canonical stream (tag `0x55`, the case, the hash of the payload), computed by
-/// a Python script from the definition of the stream in `docs/language.md`, and equal to what the
+/// a Python script from the definition of the stream in `_docs/language.md`, and equal to what the
 /// compiler gave for the named union before A26.
 const HASH_OF_1: &str = "15967365493956732001i64u";
 const HASH_OF_ONE: &str = "17017872639125386659i64u";
@@ -7960,7 +7960,7 @@ test "compared" =
 }
 
 /// `Hash.hash` of `"s1"` in `(f64 | i64 | string)` (member 2) and in `(i64 | string)` (member 1):
-/// FNV-1a over the canonical stream of `docs/language.md` (tag `0x55`, the member's position in
+/// FNV-1a over the canonical stream of `_docs/language.md` (tag `0x55`, the member's position in
 /// the canonical order, then the hash of the string: tag `0x53`, 2 code units, 2 bytes each),
 /// computed by a Python script that reproduces `HASH_OF_1` and `HASH_OF_ONE`.
 const HASH_OF_S1_WIDE: &str = "16237190552417262429i64u";

@@ -144,9 +144,9 @@
 
 ## ドキュメント
 
-- [docs/language/04-computation-and-concurrency.md](../../docs/language/04-computation-and-concurrency.md) の「コンピュテーション式の性能」（231 行）に、`IO` を返す関数を `let!`・`do!`・`return!` で直接呼ぶと関数値を作らないことと、その条件を書く。「操作と展開規則」（187〜189 行）の意味の記述は変えない。
-- [docs/language/06-numerics-recursion-abi.md](../../docs/language/06-numerics-recursion-abi.md) の「再帰とスタック」（344 行）は、保証の一覧を変えない（D2）。性能の特性として、`IO` の自己末尾再帰がループになる条件を 1 段落で足す。
-- [docs/architecture/03-frontend-and-types.md](../../docs/architecture/03-frontend-and-types.md) の「コンピュテーション式」（201 行）と、[docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「継続の特殊化」（227 行）に、書き換えの条件を書く。
+- [docs/language/04-computation-and-concurrency.md](../../_docs/language/04-computation-and-concurrency.md) の「コンピュテーション式の性能」（231 行）に、`IO` を返す関数を `let!`・`do!`・`return!` で直接呼ぶと関数値を作らないことと、その条件を書く。「操作と展開規則」（187〜189 行）の意味の記述は変えない。
+- [docs/language/06-numerics-recursion-abi.md](../../_docs/language/06-numerics-recursion-abi.md) の「再帰とスタック」（344 行）は、保証の一覧を変えない（D2）。性能の特性として、`IO` の自己末尾再帰がループになる条件を 1 段落で足す。
+- [docs/architecture/03-frontend-and-types.md](../../_docs/architecture/03-frontend-and-types.md) の「コンピュテーション式」（201 行）と、[docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「継続の特殊化」（227 行）に、書き換えの条件を書く。
 - `Tsuzuri-Reference` の、`IO` とコンピュテーション式の性能を説明しているページを同じ内容にする（`grep -rnE "IO \{|return!" docs/` で探す）。
 
 ## 受け入れ条件

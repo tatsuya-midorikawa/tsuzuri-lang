@@ -11,7 +11,7 @@
 | 起票 | 2026-09-29。旧計画の基準は `f8dc655` |
 | 実装の基準 | `ce7e8a1`、2026-10-09 |
 | 承認 | 全フェーズと必要な判断への包括承認。[GUIDE D-42](../GUIDE.md#d-42-b08-の全フェーズと現行仕様の確定) |
-| 利用者向け仕様 | [Async 式（TZ13 で削除。Async からの移行）](../../_tsuzuri/language-reference/async-tasks-and-lazy/tzroutine.md#async-からの移行)、[言語仕様](../../docs/language.md#非同期計算async) |
+| 利用者向け仕様 | [Async 式（TZ13 で削除。Async からの移行）](../../_tsuzuri/language-reference/async-tasks-and-lazy/tzroutine.md#async-からの移行)、[言語仕様](../../_docs/language.md#非同期計算async) |
 
 ## 目的と実装範囲
 
@@ -192,7 +192,7 @@ WebAssembly、native interop、CLI options、diagnostics、why / how-about / str
 末尾 yield 100 万回は中央値 0.18 秒、範囲 0.17–0.23 秒、最大 RSS 1,753,088 bytes。
 非末尾の 1000 / 2000 / 4000 段は中央値 0.03 / 0.11 / 0.40 秒。
 raw samples、入力、計測スクリプト、machine code は ignored の `target/perf/B08-after/`、PX01 形式は `process.jsonl`。
-条件と再現方法は [性能測定](../../docs/benchmarks.md#async-の中断と継続のコストb08)。
+条件と再現方法は [性能測定](../../_docs/benchmarks.md#async-の中断と継続のコストb08)。
 代表的な i64 の bind_step は直接の tz.alloc 4 箇所、環境 clone helper は 2 箇所。
 非末尾の深い再開は O(n²) で、WASM の stack exhaustion の既知の限界を隠していない。
 

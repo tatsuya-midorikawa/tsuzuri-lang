@@ -326,9 +326,9 @@
 
 ## ドキュメント
 
-- [docs/architecture/04-ownership-and-lowering.md](../../docs/architecture/04-ownership-and-lowering.md) の「継続の特殊化」に、簡約の段（走る位置、規則、上限、走らない条件）を書く。Phase 3 で経路を消したら、その経路の記述を消す。
-- [docs/architecture/01-overview-and-principles.md](../../docs/architecture/01-overview-and-principles.md) のソースの表に `src/llvm_simplify.rs` の行を足す。
-- [docs/language/01-overview-and-declarations.md](../../docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の説明（113 行付近）の隣に `TSUZURI_SIMPLIFY` を足す。`@inline` の節（966 行付近）に、`@inline(never)` の関数は簡約でもインライン化されないことを 1 文足す。
+- [docs/architecture/04-ownership-and-lowering.md](../../_docs/architecture/04-ownership-and-lowering.md) の「継続の特殊化」に、簡約の段（走る位置、規則、上限、走らない条件）を書く。Phase 3 で経路を消したら、その経路の記述を消す。
+- [docs/architecture/01-overview-and-principles.md](../../_docs/architecture/01-overview-and-principles.md) のソースの表に `src/llvm_simplify.rs` の行を足す。
+- [docs/language/01-overview-and-declarations.md](../../_docs/language/01-overview-and-declarations.md) の `TSUZURI_RANGE_FLAGS` の説明（113 行付近）の隣に `TSUZURI_SIMPLIFY` を足す。`@inline` の節（966 行付近）に、`@inline(never)` の関数は簡約でもインライン化されないことを 1 文足す。
 - `README.md` の環境変数の説明と、`src/main.rs` の `--help` の「Code generation」に `TSUZURI_SIMPLIFY` を足す。
 - `Tsuzuri-Reference` の `docs/compiler/options.md` の環境変数の表に `TSUZURI_SIMPLIFY` を足す。言語の意味は変わらないので、ほかのページの更新は要らない。
 - 計測の結果は、Wave の締めくくりで `docs/benchmarks.md` に書く。
@@ -381,7 +381,7 @@
 - **D8**（委任で決定）: `--trap-info` のビルドでは、トラップの位置を呼び出し元から引き継ぐ関数をインライン化しない。展開したノードのスパンを呼び出しのスパンに書き換える方法は、`LastUses` の鍵が重なって複写が増えるので採らない。
 - **D9**（委任で決定）: 切り替えのために環境変数 `TSUZURI_SIMPLIFY`（`on`・`off`）を足し、ビルドキャッシュの鍵に入れる。`TSUZURI_RANGE_FLAGS` と、[PR62](PR62-static-drop-plan-for-moved-values.md) の `TSUZURI_DROP_PLAN` の前例にそろえる。
 - **D10**（委任で決定）: PM29 の経路を外すときに変わるのは、仕組みだけである。PM29 の D1（標準のビルダーと同名の利用者定義のビルダーを誤って最適化しない）は、汎用の規則が解決済みの関数 id で動くので、そのまま成り立つ。`io_direct_thunk` は外さない。B12 が承認した構文の展開で、外すと `IO { }` の中で受理されるプログラムが変わる。
-- **D11**（要承認。既定の計画に入れない）: `@inline(always)` を、`-O0` でも簡約がインライン化する保証にする案。[docs/language/01-overview-and-declarations.md](../../docs/language/01-overview-and-declarations.md) は、`-O0` と `-g` では強制インライン展開を抑止または無視すると書いている。この文を変える案は、承認を得てから別の Phase にする。
+- **D11**（要承認。既定の計画に入れない）: `@inline(always)` を、`-O0` でも簡約がインライン化する保証にする案。[docs/language/01-overview-and-declarations.md](../../_docs/language/01-overview-and-declarations.md) は、`-O0` と `-g` では強制インライン展開を抑止または無視すると書いている。この文を変える案は、承認を得てから別の Phase にする。
 - **D12**（委任で決定）: Phase 1 → 2 → 3 → 4 の順に、それぞれ計測して着地する。Phase 1 が S5 に当たるときは、Phase 2 以降へ進まない。Phase 3 は、経路ごとに独立して判断する。
 
 

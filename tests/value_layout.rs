@@ -1,6 +1,6 @@
 //! Value layout (PM01): how many bytes a union tag takes, how a union stores its payload, which
 //! unions use a niche, and in what order a record keeps its fields. The IR of the programs below
-//! is checked against the rules of `docs/architecture.md`; `tests/features.mjs` (`value_layout`)
+//! is checked against the rules of `_docs/architecture.md`; `tests/features.mjs` (`value_layout`)
 //! runs the same shapes natively and as WebAssembly.
 use tsuzuri::{analyze, llvm};
 

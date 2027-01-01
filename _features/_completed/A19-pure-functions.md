@@ -10,7 +10,7 @@
 | 状態 | done（全 Phase。実装・ローカル受入完了、最終 head の CI・レビューは PR で追跡） |
 | 起票 | 2026-10-13（人間の指示「`pure` は純粋関数を維持するために `ref` のみを受け取るようにすること。なお、定義するときは `ref` を省略でき、引数はすべて `ref` 扱いにすること」。同日、「`own` でも純粋性が保たれることが保証されるのであれば、`ref` に加えて `own` も許容する」に改められた。HEAD `cef6c67f` で確認） |
 | 承認 | D1・D2・D4 は人間が承認済み（D1・D2: 2026-10-13 の指示。D4: 同日「構文を `pure def` にしてよいです」）。D1 は同日、「`own` でも純粋性が保たれることが保証されるのであれば、`ref` に加えて `own` も許容する」へ改められた。保証の根拠と、そのために要る型の制限（D15）は「`own` と純粋性」の節にある。承認待ちの決定はなく、手順 1 から着手できる。ほかの決定は既定案 |
-| 改善する劣位 | Rust 比・Haskell 比・D 比: 関数が副作用を持たないことを署名で約束できない。`IO<T>` は I/O を型に出すが、`extern`・`Debug` の出力・直接形式の `do!` は型に出ない（[docs/language.md](../../docs/language.md) に「完全なエフェクトシステムではありません」と明記）。`Parallel.*` のコールバックの副作用は検査されず、呼ばれる順序は未規定。D 言語の `pure`（出典は付録 D）に当たる保証がない |
+| 改善する劣位 | Rust 比・Haskell 比・D 比: 関数が副作用を持たないことを署名で約束できない。`IO<T>` は I/O を型に出すが、`extern`・`Debug` の出力・直接形式の `do!` は型に出ない（[docs/language.md](../../_docs/language.md) に「完全なエフェクトシステムではありません」と明記）。`Parallel.*` のコールバックの副作用は検査されず、呼ばれる順序は未規定。D 言語の `pure`（出典は付録 D）に当たる保証がない |
 | 手本にする既存実装 | 修飾子と検査: `const def`（チケット D11）の `src/parser.rs`（`constant_function_ahead`・トップレベルの宣言の分岐・`misplaced_const`）、`src/const_rules.rs`（`check_signature`・`validate_function`・`value_part`。`Type` と `TypedExprKind` を wildcard なしで全部判定し、許す型を列挙する）、`src/check.rs` の `names.const_functions`。呼び出しグラフの検査（既定拒否・上限つき）: `src/gpu.rs` の `extract_kernel`（`E1017`）。引数の型の解決と、署名を見る検査の順序: `src/check.rs` の `check_modules` の関数宣言のループ。関数の由来: `src/check.rs` の `FunctionOrigin`（`generated`・`cpu`）。型の述語: `Type::is_copy`・`needs_drop`・`has_user_drop`（`src/check.rs`）、`TypeContext::stored_all`・`reaches`（`src/recursive.rs`）。文脈キーワードの登録: `src/syntax.rs` の `CONTEXTUAL_KEYWORDS`。`own` の前置き: `src/parser.rs` の `type_primary`・`reference_type`（`ref`・`ref mut` の読み方）、`TypeExprKind::Reference` を辿る全出現（`grep -rn "TypeExprKind::Reference" src/`）、[A18](A18-parameter-conventions.md) の手順 3。テスト: `tests/constants.rs`、`tests/call_specialization.rs`（IR の関数の切り出し）、suite `const_functions`（`tests/features.mjs`） |
 | 主な影響ファイル | 新規: `src/pure_rules.rs`, `tests/pure_functions.rs`, `tests/fixtures/pure_functions/Main.tz`。変更: `src/syntax.rs`（`SignatureDecl.pure`・`FunctionDecl.pure`・`TypeExprKind::Own`・`CONTEXTUAL_KEYWORDS`）, `src/parser.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`（`FRONTEND_FORMAT` を上げる）, `src/check.rs`（`Names.pure_functions`・`FunctionOrigin.pure`・関数宣言のループ・検証の呼び出し）, `src/polymorph.rs`（`FunctionDecl` の構築箇所と `type_expression`）, `src/formatter.rs`, `src/docgen.rs`, `src/semantic.rs`, `src/regions.rs`, `src/warnings.rs`, `src/api_diff.rs`, `tests/features.mjs`, `docs/language.md`, `docs/stability.md`, `docs/architecture.md`, `README.md`, `_features/GUIDE.md`（§4 のコードマップ）, `_tsuzuri/language-reference/` の複数ページ |
 
@@ -93,7 +93,7 @@ D15 の制限: `own` の引数の型が、保持するすべての型（record�
 
 ### 純粋性の現状
 
-- `IO<T>` は遅延アクションで、作る・合成するだけでは何も実行されない（[docs/language.md](../../docs/language.md)「IO と標準入出力」）。ただし同書に「完全なエフェクトシステムではありません」とあり、次は型に現れない: `extern` の呼び出し、`Debug.print` の出力、戻り値型にビルダーのない関数の `do!`・`let!`（直接形式）。付録 B の `r_io`・`r_debug`・`r_extern` は、HEAD で通常の `def` として受理される。
+- `IO<T>` は遅延アクションで、作る・合成するだけでは何も実行されない（[docs/language.md](../../_docs/language.md)「IO と標準入出力」）。ただし同書に「完全なエフェクトシステムではありません」とあり、次は型に現れない: `extern` の呼び出し、`Debug.print` の出力、戻り値型にビルダーのない関数の `do!`・`let!`（直接形式）。付録 B の `r_io`・`r_debug`・`r_extern` は、HEAD で通常の `def` として受理される。
 - `Parallel.*` はデータ競合を `Send`・`Sync` と所有権検査で防ぐ。コールバックの副作用は検査せず、「チャンク間における並列処理の開始順序および完了順序は未規定」（同書）。
 - 純粋性の保証がある関数は `const def` だけである。
 
@@ -1335,9 +1335,9 @@ def main :: unit -> i32 = \() ->
 - [_tsuzuri/language-reference/values-and-functions/keywords.md](../../_tsuzuri/language-reference/values-and-functions/keywords.md)
 - [_tsuzuri/language-reference/types-and-type-inference/constraints.md](../../_tsuzuri/language-reference/types-and-type-inference/constraints.md)
 - [benchmarks/ai/lib/derive.mjs](../../benchmarks/ai/lib/derive.mjs)
-- [docs/architecture.md](../../docs/architecture.md)
-- [docs/language.md](../../docs/language.md)
-- [docs/stability.md](../../docs/stability.md)
+- [docs/architecture.md](../../_docs/architecture.md)
+- [docs/language.md](../../_docs/language.md)
+- [docs/stability.md](../../_docs/stability.md)
 - [src/api_diff.rs](../../src/api_diff.rs)
 - [src/call_specialization.rs](../../src/call_specialization.rs)
 - [src/check.rs](../../src/check.rs)

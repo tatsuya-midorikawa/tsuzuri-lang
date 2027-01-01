@@ -3750,7 +3750,7 @@ def plus :: i64 -> i64 -> i64 = \\a x -> a + x
     }
 
     /// The places where a call is no last use although nothing reads the local after it, which
-    /// `docs/language/01-overview-and-declarations.md` lists.
+    /// `_docs/language/01-overview-and-declarations.md` lists.
     #[test]
     fn a_call_in_an_expression_that_does_not_move_is_not_a_last_use() {
         for (body, last) in [

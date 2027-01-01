@@ -12,7 +12,7 @@
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の決定事項 D4・D7 と、PB57 の統合時のレビューの指摘） |
 | 承認 | 不要（デバッグ情報の追加。生成コードの動作は変えない）。Phase 2 で `tsuzuri test -g` のランナーの簡約を有効にする場合は、PB57 の決定事項 D4 を変更するので、結果を添えて確認する |
-| 主な影響ファイル | `src/llvm_simplify.rs`, `src/llvm_debug.rs`, `src/llvm/emitter_expr.rs`, `src/inlined.rs`, `src/test_runner.rs`, `tests/debug_info.rs`, `tests/debugger.mjs`, `docs/language/01-overview-and-declarations.md` |
+| 主な影響ファイル | `src/llvm_simplify.rs`, `src/llvm_debug.rs`, `src/llvm/emitter_expr.rs`, `src/inlined.rs`, `src/test_runner.rs`, `tests/debug_info.rs`, `tests/debugger.mjs`, `_docs/language/01-overview-and-declarations.md` |
 
 ## 実装者向け早見
 
@@ -41,7 +41,7 @@
 - ブレークポイントの位置、バックトレースのフレームの並び、`-g -O0` の表示は、PB57 の前後で同じである。
 - 展開された本体の `let` の変数は、最も内側のフレームに宣言される（`src/llvm/emitter_expr.rs` の `declare_debug_slot`）。展開された関数の仮引数は、エミッタに届く前に実引数の式へ置き換えられているので、宣言されない。
 - `declare_debug_slot` は、引数の番号を、出力中の関数の仮引数（`self.function.parameters`）から求める。展開された関数の仮引数の番号を求める経路はない。
-- この範囲は、`docs/language/01-overview-and-declarations.md` に記載されている（PB57 の決定事項 D7）。
+- この範囲は、`_docs/language/01-overview-and-declarations.md` に記載されている（PB57 の決定事項 D7）。
 
 ### `tsuzuri test -g` のランナー
 
@@ -78,5 +78,5 @@
 - [ ] `tests/debug_info.rs` の `pb57_optimized_debug_builds_describe_inlined_frames_and_in_place_parameters` に、`-g -O1` と `-g -O3` の IR で、`total` のラムダの `v` と `Array.mapr` の `values` が、展開用のスコープの `DILocalVariable`（`arg:` 付き）として宣言されることの検査がある。
 - [ ] `tests/debugger.mjs` に、`-g -O1` で `scale` の中に停止し、1 つ外側のラムダのフレームで `v` の値が表示されることの検査がある。
 - [ ] 同じプログラムの `-g -O3` と `-O3` で、デバッグ情報を除いた命令の列（`--emit llvm` の出力から `!dbg` と `llvm.dbg.*` を除いたもの）が、変更の前後で一致する。
-- [ ] `tsuzuri test -g -O1` 以上のランナーで簡約を実行するかどうかと、その理由が、このチケットと `docs/language/01-overview-and-declarations.md` に記録されている。
-- [ ] `docs/language/01-overview-and-declarations.md` の「表示されない引数」の記述が、実装と一致する。
+- [ ] `tsuzuri test -g -O1` 以上のランナーで簡約を実行するかどうかと、その理由が、このチケットと `_docs/language/01-overview-and-declarations.md` に記録されている。
+- [ ] `_docs/language/01-overview-and-declarations.md` の「表示されない引数」の記述が、実装と一致する。

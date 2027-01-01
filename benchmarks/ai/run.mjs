@@ -19,7 +19,7 @@ export function parseArguments(argv) {
   const command = argv[0];
   if (!["run", "verify", "report", "task"].includes(command)) usageError(`unknown command '${command ?? ""}'; use run, verify, report, or task`);
   const options = { command, compiler: join(ROOT, "target/release/tsuzuri"), out: join(ROOT, "target/ai-cost"),
-    tasks: join(ROOT, "benchmarks/ai/tasks"), doc: join(ROOT, "docs/ai-cost.md"), strict: false, publish: false };
+    tasks: join(ROOT, "benchmarks/ai/tasks"), doc: join(ROOT, "_docs/ai-cost.md"), strict: false, publish: false };
   let i = 1;
   if (command === "task") options.id = argv[i++];
   const allowed = {
@@ -78,7 +78,7 @@ export function verifyTask(task, ctx) {
   const rows = task.needs ?? [];
   const files = task.type === "diagnostic" ? tree.files(".") : task.corpus.flatMap((root) => tree.files(root));
   for (const [path] of rows) if (!files.includes(path)) throw new Error(`task ${task.id}: need path ${path} is outside the corpus`);
-  for (const [path] of task.docs?.needs ?? []) if (!path.startsWith("docs/") && path !== "README.md") {
+  for (const [path] of task.docs?.needs ?? []) if (!path.startsWith("_docs/") && path !== "README.md") {
     throw new Error(`task ${task.id}: need path ${path} is outside the corpus`);
   }
   const needs = resolveNeeds(rows, tree);

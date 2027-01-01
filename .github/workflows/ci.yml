@@ -18,7 +18,7 @@ name: Tsuzuri CI
 on:
   workflow_dispatch:
   # Everything the Rust tests and the suites build or read: tests embed benchmarks/, guide/ and scripts/ with include_str!,
-  # and read docs/ at run time.
+  # and read _docs/ at run time.
   pull_request:
     paths:
       - src/**
@@ -29,7 +29,7 @@ on:
       - scripts/**
       - benchmarks/**
       - guide/**
-      - docs/**
+      - _docs/**
       - Cargo.*
       - build.rs
       - .config/**

@@ -55,7 +55,7 @@
 
 | ID | Rule | Doc | Tests | Status |
 | --- | --- | --- | --- | --- |
-| OWN-001 | A moved `string` MUST NOT be used again (E1012). | [page.md § Moves](../../docs/page.md#moves) | NUM-001-i8-wraps, OWN-001-use-after-move | active |
+| OWN-001 | A moved `string` MUST NOT be used again (E1012). | [page.md § Moves](../../_docs/page.md#moves) | NUM-001-i8-wraps, OWN-001-use-after-move | active |
 | OWN-002 | An old rule that no longer applies. | - | - | retired |
 ```
 
@@ -66,7 +66,7 @@
 
 | ID | Rule | Doc | Tests | Status |
 | --- | --- | --- | --- | --- |
-| NUM-001 | An `i8` addition MUST wrap, and `a \| b` MUST be a bitwise or. | [page.md](../../docs/page.md) | NUM-001-dir, NUM-001-i8-wraps | active |
+| NUM-001 | An `i8` addition MUST wrap, and `a \| b` MUST be a bitwise or. | [page.md](../../_docs/page.md) | NUM-001-dir, NUM-001-i8-wraps | active |
 ```
 
 `tests/conformance/OWN/OWN-001-use-after-move.tz`
@@ -198,7 +198,7 @@ A moved value cannot be used again.
 | 38 | `spec_test_name_and_primary_rule` | `NUM-001-i8-wraps.tz` の最初の `// rule:` を `OWN-001` にして 2 つ目と入れ替える。65 KiB のテスト | `test_rule`（最初の ID が stem と違う）。65 KiB は `test_name` |
 | 39 | `spec_markers` | (a) `docs/page.md` の `<!-- rule: OWN-001 -->` を `<!-- rule: OWN-777 -->` に。(b) NUM-001 のマーカー `<!-- rule: NUM-001 -->` を消して、`--require-markers` あり・なし。(c) OWN.md の OWN-001 を `retired` にして OWN-001 のマーカーを残す | (a) `marker_rule`（OWN-777）。(b) なしは 0 件、ありは `marker_missing`（NUM-001）。(c) `marker_rule`（retired）と、OWN-001 を指す 2 テストの `test_rule` と `rule_retired_tested` |
 | 40 | `spec_coverage_formats` | `good/` に `--coverage`、`--coverage-markdown`、`--coverage --json`（それぞれ 2 回） | text は D.6 の形（領域 15 行 + `Total`）で D.3 の数。markdown は D.3 のブロックの中身（`\| Area \|` の行から `\| Total \|` の行まで）と同じ。JSON は `{"schema":"tz-spec-coverage/1","areas":[…15 件],"total":{"active":2,"retired":1,"tested":2,"tests":3,"marked":2}}`。2 回で同じ |
-| 41 | `spec_link_command` | `--link docs/page.md Moves`、`--link docs/page.md`、`--link docs/page.md Nope`、`--link docs/none.md` | `[page.md § Moves](../../docs/page.md#moves)`、`[page.md](../../docs/page.md)`、終了コード 1、終了コード 1 |
+| 41 | `spec_link_command` | `--link docs/page.md Moves`、`--link docs/page.md`、`--link docs/page.md Nope`、`--link docs/none.md` | `[page.md § Moves](../../_docs/page.md#moves)`、`[page.md](../../_docs/page.md)`、終了コード 1、終了コード 1 |
 | 42 | `spec_generated_block` | `conformance.md` の `\| NUM \| 1 \| 0 \| 1 \| 2 \| 1 \|` を `\| NUM \| 9 \| 0 \| 1 \| 2 \| 1 \|` に。`--write` | `coverage_block` 1 件。`--write` の後に元に戻り、エラー 0。ページを消した木ではこの検査が出ない |
 | 43 | `slug_matches_check_docs` | 実ページ 3 つ（`ownership.md`・`docs/language.md`・`README.md`） | `headingsOf` の集合が、`scripts/check-docs.mjs` の `headings` を同じ式で評価した集合と同じ（テストの中に式を 1 つ複製して比べる） |
 | 44 | `spec_strip_markers` | `docs/page.md` に `--strip-markers` | マーカーの行が消え、`- Integer addition wraps.` になる。フェンスの中の `NUM-999` は残る |

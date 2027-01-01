@@ -45,7 +45,7 @@
   - `tests/codegen_units.mjs` の C22（macOS）: ランナーが `TSUZURI_CODEGEN_UNITS=single` でも unit から作られ、debug map が名指す object が unit の cache の `artifact.o` で、`.dwarf` がなく、ランナーが通る。続く旗なしのビルドは `.dwarf` を書き、次の `--debug-map` のビルドは unit をすべて cache から取って以前の `.dwarf` を消す。`-O1` は `.dwarf` を書く。macOS 以外は `E2000`。
   - `tests/debugger.mjs`: Phase 2 の節を `--debug-map` の回でも走らせる（`.dwarf` がないこと、`-O2` のランナーは `.dwarf` を書くこと）。1 行のテスト（`test "same" = assert true`）の 5 行 15 列の breakpoint が `Main.test@5:6 + N at Main.tz:5:15` に置かれ、`run` が本体で止まる。G62 の `place_entries` を外したコンパイラーでは `tsuzuri_test_run + 12 at Main.tz:5:6` に置かれ、この検査が失敗することを手元で確かめた（G62 の受け入れ条件のうち、LLDB でのテストの確認）。
   - `src/main.rs` の CLI の単体テスト、vsc の単体テスト（`debugMapSupport` の `{ build, test }`、`testDebugArguments` の旗）。
-- 計測（[docs/benchmarks.md](../../docs/benchmarks.md) の「デバッグ用のテストランナーの `--debug-map`」）: 1 モジュール編集後のランナーのビルドは、200 モジュールで 2,253 → 1,157 ms（0.51 倍）、1,000 モジュールで 12,068 → 6,830 ms（0.57 倍）。`tool.dsymutil` は 100・320 ms から 0。共有機（load average 29〜17）。
+- 計測（[docs/benchmarks.md](../../_docs/benchmarks.md) の「デバッグ用のテストランナーの `--debug-map`」）: 1 モジュール編集後のランナーのビルドは、200 モジュールで 2,253 → 1,157 ms（0.51 倍）、1,000 モジュールで 12,068 → 6,830 ms（0.57 倍）。`tool.dsymutil` は 100・320 ms から 0。共有機（load average 29〜17）。
 
 ## 決定事項
 

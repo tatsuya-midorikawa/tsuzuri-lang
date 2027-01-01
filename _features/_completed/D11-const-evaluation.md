@@ -11,7 +11,7 @@
 | 起票 | 2026-09-29（第2期・比較劣位の改善）。旧計画の基準は `f8dc655` |
 | 実装の基準 | `053bced8`、2026-10-11 |
 | 承認 | 2026-10-11 に、全フェーズと `要承認` の判断すべてへ包括承認（要承認だったのは旧 D10 の Phase 2 の静的データだけで、GUIDE D-28 の「static lifetime を導入しない」の変更を含む） |
-| 利用者向け仕様 | [値（コンパイル時定数・`const def`・静的データ）](../../_tsuzuri/language-reference/values-and-functions/values.md#コンパイル時定数-const-と-literal)、[ライフタイムと region](../../_tsuzuri/language-reference/ownership-and-memory/lifetimes.md)、[診断コード](../../_tsuzuri/language-reference/compiler/diagnostics.md)、[言語仕様](../../docs/language.md#コンパイル時定数) |
+| 利用者向け仕様 | [値（コンパイル時定数・`const def`・静的データ）](../../_tsuzuri/language-reference/values-and-functions/values.md#コンパイル時定数-const-と-literal)、[ライフタイムと region](../../_tsuzuri/language-reference/ownership-and-memory/lifetimes.md)、[診断コード](../../_tsuzuri/language-reference/compiler/diagnostics.md)、[言語仕様](../../_docs/language.md#コンパイル時定数) |
 
 ## 目的と実装範囲
 

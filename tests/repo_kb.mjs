@@ -37,7 +37,7 @@ test('slug_matches_check_docs', () => {
     const seen = new Map();
     assert.deepEqual(['ムーブ後の使用エラー（E1012）', 'Phase 1: 差分', 'X', 'X'].map(s => slug(s, seen)),
         ['ムーブ後の使用エラーe1012', 'phase-1-差分', 'x', 'x-1']);
-    for (const file of ['docs/language.md', 'docs/architecture.md', 'docs/stability.md']) {
+    for (const file of ['_docs/language.md', '_docs/architecture.md', '_docs/stability.md']) {
         const path = resolve(root, file);
         for (const newline of ['\n', '\r\n']) {
             const source = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, newline);
@@ -230,7 +230,7 @@ test('decisions_skip_fenced_headings', () => {
     assert.ok(!parseDecisions(readFileSync(resolve(mini, '_features/GUIDE.md'), 'utf8')).some(d => d.id === 'D-99'));
 });
 test('module_tables_resolve_relative_names_and_globs', () => {
-    const rows = parseModuleTables('docs/architecture.md', readFileSync(resolve(mini, 'docs/architecture.md'), 'utf8'), context());
+    const rows = parseModuleTables('_docs/architecture.md', readFileSync(resolve(mini, '_docs/architecture.md'), 'utf8'), context());
     assert.deepEqual(rows[1].files.map(f => f.path), ['src/control.rs', 'src/recursion.rs']);
     assert.deepEqual(rows[2].files.map(f => f.path), ['src/runtime/string.ll', 'src/runtime/heap-native.ll', 'src/runtime/heap-wasm.ll', 'src/runtime/utf8string.ll']);
     assert.deepEqual(rows[3].dirs, ['std/']);
@@ -363,7 +363,7 @@ test('build_real_repo_invariants', () => {
 test('real_diagnostics_match_the_kind_catalog', () => {
     const kb = real();
     // The generated block is `tsuzuri explain --catalog` as a table; gen-docs --check keeps it equal to the registry.
-    const page = readFileSync(resolve(root, 'docs/language.md'), 'utf8').replace(/\r\n/g, '\n');
+    const page = readFileSync(resolve(root, '_docs/language.md'), 'utf8').replace(/\r\n/g, '\n');
     const block = /^<!-- generated:diagnostic-kinds -->\n([\s\S]*?)^<!-- \/generated:diagnostic-kinds -->$/m.exec(page)[1];
     const catalog = new Map([...block.matchAll(/^\| `([EW][0-9]{4})` \| (.+) \|$/gm)].map(m => [m[1], { row: m[2], kinds: [...m[2].matchAll(/`([a-z0-9_]+)`/g)].map(k => k[1]) }]));
     assert.ok(catalog.size >= 60, `${catalog.size} codes in the catalog`);
@@ -894,9 +894,9 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
     const kb = {
         tickets: [
             mk('D01', { completed: true, files: ['src/shared_done.rs'] }),
-            mk('A01', { size: 'S', files: ['src/builtins.rs', 'docs/language.md', '_features/README.md'], deps: [{ id: 'A02', weak: true }] }),
+            mk('A01', { size: 'S', files: ['src/builtins.rs', '_docs/language.md', '_features/README.md'], deps: [{ id: 'A02', weak: true }] }),
             mk('A02', { size: 'M', files: ['src/builtins.rs', 'tests/arrays.rs'] }),
-            mk('B01', { size: 'S', files: ['src/parser.rs', 'docs/language.md', 'tests/parser.rs'] }),
+            mk('B01', { size: 'S', files: ['src/parser.rs', '_docs/language.md', 'tests/parser.rs'] }),
             mk('C01', { size: 'S', files: ['src/shared_done.rs', 'src/kg/index.rs'] }),
             mk('F16', { size: 'S', files: ['src/simd_lane.rs'] }),
             mk('W99', { size: 'S', files: ['src/w99.rs'] }),
@@ -924,7 +924,7 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
         noMacos: true,
         noWindows: true,
         openPrs: [
-            { number: 10, title: 'feat: f16 cast work', headRefName: 'fix/f16-cast', files: [{ path: 'src/pr_locked.rs' }, { path: 'docs/language.md' }] },
+            { number: 10, title: 'feat: f16 cast work', headRefName: 'fix/f16-cast', files: [{ path: 'src/pr_locked.rs' }, { path: '_docs/language.md' }] },
             { number: 11, title: 'feat: wip', headRefName: 'feat/w99-branch', files: [] },
         ],
     });
@@ -932,11 +932,11 @@ test('train_partitions_disjoint_lanes_and_respects_exclusions_and_hotspots', () 
     assert.deepEqual(plan.selected.map(t => t.id), ['A01', 'B01', 'C01', 'F16', 'A02']);
     assert.deepEqual(plan.ciLabels, []);
     assert.equal(plan.lanes.length, 3);
-    // A01 weakly depends on A02 and shares src/builtins.rs -> same lane, ordered A02 -> A01; docs/language.md does NOT merge B01 into that lane.
+    // A01 weakly depends on A02 and shares src/builtins.rs -> same lane, ordered A02 -> A01; _docs/language.md does NOT merge B01 into that lane.
     const builtinLane = plan.lanes.find(l => l.ticketIds.includes('A01'));
     assert.deepEqual(builtinLane.ticketIds, ['A02', 'A01']);
     assert.deepEqual(builtinLane.suites, ['suite_stdlib']);
-    assert.ok(plan.deferredHotspots.includes('docs/language.md'));
+    assert.ok(plan.deferredHotspots.includes('_docs/language.md'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'X02' && s.reason === 'file_conflict_with_excluded'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Y01' && s.reason === 'file_conflict_with_excluded'));
     assert.ok(plan.excluded.skipped.some(s => s.id === 'Z01' && s.reason === 'unmet_deps:A01'));
@@ -975,7 +975,7 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     for (const vscPath of ['vsc/', 'vsc', 'vsc/src/extension.ts', '.github/workflows/vscode.yml']) {
         assert.deepEqual(ciLabelsForFiles([vscPath]), ['ci:vscode'], vscPath);
     }
-    for (const targetPath of ['spec/', 'spec', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml', '.github/workflows/targets-host.yml', '.github/actions/llvm-posix/action.yml', '.github/actions/macos-crash-reports/action.yml']) {
+    for (const targetPath of ['_specs/', '_specs', 'scripts/conformance/', 'scripts/conformance', 'scripts/conformance.mjs', '.github/workflows/targets.yml', '.github/workflows/targets-host.yml', '.github/actions/llvm-posix/action.yml', '.github/actions/macos-crash-reports/action.yml']) {
         assert.deepEqual(ciLabelsForFiles([targetPath]), ['ci:targets'], targetPath);
     }
     for (const winPath of ['.github/workflows/windows-host.yml', '.github/actions/windows-msvc/action.yml', '.github/actions/windows-bundle-checks/action.yml', 'tests/windows.rs', 'tests/windows_launch.c', 'tests/windows-pe.mjs', 'tests/os_windows_reference.c', 'src/winres.rs', 'tests/bindgen_winmd.mjs']) {
@@ -989,7 +989,7 @@ test('train_shared_gates_glob_directories_and_paginated_prs', () => {
     const allPlatformPlan = planTrain(real(), { limit: 30, lanes: 3, noMacos: false });
     const plannedG68 = allPlatformPlan.selected.find(t => t.id === 'G68');
     if (plannedG68) assert.ok(plannedG68.ciLabels.includes('ci:targets'));
-    assert.deepEqual(ciLabelsForFiles(['vsc/a.ts', 'spec/r.md', 'tests/windows.mjs']), ['ci:full']);
+    assert.deepEqual(ciLabelsForFiles(['vsc/a.ts', '_specs/r.md', 'tests/windows.mjs']), ['ci:full']);
 
     // Glob vs directory and glob vs glob segment intersection.
     assert.equal(pathsOverlap('src/*/new.rs', 'src/ownership/'), true);

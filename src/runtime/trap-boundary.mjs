@@ -8,7 +8,7 @@ const FRAME = /^\s*at (?:(.*?) \()?wasm:\/\/wasm\/[^:]*:wasm-function\[(\d+)\]:0
 const SUFFIX = /\.(?:\$mono\.\d+|cold\.\d+|cpu\.[a-z0-9_]+)$/;
 
 // The name that a frame shows for a linkage name, or undefined for a frame that is not shown
-// (the table of docs/language.md, "トラップ位置").
+// (the table of _docs/language.md, "トラップ位置").
 function displayName(linkage) {
   let rest;
   if (linkage.startsWith("tz.fn.")) rest = linkage.slice("tz.fn.".length);

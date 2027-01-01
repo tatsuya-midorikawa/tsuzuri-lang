@@ -112,7 +112,7 @@
 
 ## ドキュメント
 
-- [docs/language/05-control-and-expressions.md](../../docs/language/05-control-and-expressions.md)（および該当する標準ライブラリ節）に新設 `Vec` 関数を追記し、`Tsuzuri-Reference` の `Vec` ページを同期する（`node scripts/gen-docs.mjs` 実行）。
+- [docs/language/05-control-and-expressions.md](../../_docs/language/05-control-and-expressions.md)（および該当する標準ライブラリ節）に新設 `Vec` 関数を追記し、`Tsuzuri-Reference` の `Vec` ページを同期する（`node scripts/gen-docs.mjs` 実行）。
 
 ## 受け入れ条件
 
