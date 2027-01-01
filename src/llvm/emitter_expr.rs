@@ -5576,7 +5576,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return array;
                 }
                 let length = self.expression(length);
-                let zero_empty_array = self.function.module == "Array";
+                let zero_empty_array = self.function.origin.module == ModuleOrigin::Std;
                 if self.globals.coverage.is_none()
                     && let Some(fill) = self.constant_array_fill(element, initializer)
                 {

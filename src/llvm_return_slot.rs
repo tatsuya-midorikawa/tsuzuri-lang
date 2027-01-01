@@ -266,14 +266,18 @@ impl FunctionEmitter<'_, '_> {
                                         llvm_type(&payload, self.module),
                                     );
                                 }
-                                UnionLayout::General { unit, units } => {
+                                UnionLayout::General {
+                                    unit,
+                                    units,
+                                    ptr_slot,
+                                } => {
                                     field_tys.insert(
                                         (llvm_ty.clone(), 0),
                                         tag_type(&cur, self.module).into(),
                                     );
                                     field_tys.insert(
                                         (llvm_ty.clone(), 1),
-                                        format!("[{units} x i{}]", 8 * unit),
+                                        UnionLayout::general_area(unit, units, ptr_slot),
                                     );
                                 }
                                 UnionLayout::TagInPadding {

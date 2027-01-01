@@ -820,3 +820,259 @@ fn draw a b c d e f g h style = a + b + c + d + e + f + g + h + show style
         );
     }
 }
+
+/// PM43 (FP-E17 / FP-E18 / FP-E19 / FP-K22):
+/// 1. Direct SSA union construction/extraction for `Maybe<i64>` and `General` scalar unions
+///    (`Result<i64, i32>`, `Result<f64, i16>`) emits zero temporary `alloca`s and zero `undef`.
+/// 2. Single-pointer-word `General` unions (`union PtrOrInt`, `Result<Tree, i64>`) keep `[1 x ptr]`
+///    on 64-bit targets and never emit `ptrtoint`/`inttoptr`.
+/// 3. Extended niches compress `Maybe<Vec<T>>`, `Maybe<Maybe<Vec<T>>>`, `Maybe<List<T>>`,
+///    `Maybe<ref [T]>`, `Maybe<dyn Display>`, and `Result<T, EmptyRecord>` across Native,
+///    `wasm32`, `wasm64`, and `-g` DWARF.
+#[test]
+fn pm43_direct_ssa_union_ptr_provenance_and_extended_niches() {
+    use tsuzuri::driver::{self, Target, TestOptions};
+    use tsuzuri::llvm::TestRunnerOptions;
+    use tsuzuri::trap::TrapSource;
+
+    let ir_source = r#"
+record NotFound { }
+union Tree = Leaf | Node of Tree * i64 * Tree
+union PtrOrInt {r} = Ptr of ref {r} i64 | Num of i64
+
+def make_maybe :: i64 -> Maybe<i64> = \x -> Some x
+def make_ok :: i64 -> Result<i64, i32> = \x -> Ok x
+def make_err :: i32 -> Result<i64, i32> = \e -> Error e
+def make_fp :: f64 -> Result<f64, i16> = \x -> Ok x
+def make_ptr {r} :: ref {r} i64 -> PtrOrInt {r} = \p -> Ptr p
+def make_tree_ok :: own Tree -> Result<Tree, i64> = \t -> Ok t
+def make_tree_err :: i64 -> Result<Tree, i64> = \e -> Error e
+
+def unwrap_res :: Result<i64, i32> -> i64 = \r ->
+    match r with
+    | Ok x -> x
+    | Error e -> e as i64
+
+def unwrap_ptr {r} :: PtrOrInt {r} -> i64 = \p ->
+    match p with
+    | Ptr r -> deref r
+    | Num n -> n
+
+def niches :: ref [i64] -> i64 = \xs ->
+    let mv: Maybe<Vec<i64>> = Some (Vec.empty())
+    let mmv: Maybe<Maybe<Vec<i64>>> = Some None
+    let ml: Maybe<[|i64|]> = Some [|1, 2|]
+    let mml: Maybe<Maybe<[|i64|]>> = None
+    let ms: Maybe<ref [i64]> = Some xs
+    let md: Maybe<dyn Display> = Some (Dyn.of 7i64)
+    let rs: Result<string, NotFound> = Error (NotFound {})
+    let rv: Result<Vec<i64>, NotFound> = Error (NotFound {})
+    let rb: Result<bool, NotFound> = Ok true
+    let a = match mv with | Some v -> Vec.len (ref v) | None -> -1
+    let b = match mmv with | Some None -> 1 | _ -> 0
+    let c = match ml with | Some l -> l.length | None -> 0
+    let d = match mml with | None -> 1 | _ -> 0
+    let e = match ms with | Some s -> s.length | None -> 0
+    let f = match md with | Some _ -> 1 | None -> 0
+    let g = match rs with | Ok t -> t.length | Error _ -> 1
+    let h = match rv with | Ok v -> Vec.len (ref v) | Error _ -> 1
+    let i = match rb with | Ok true -> 1 | _ -> 0
+    a + b + c + d + e + f + g + h + i
+
+test "keep functions reachable for wasm64" =
+    let x = 7i64
+    let _ = make_maybe x
+    let _ = unwrap_res (make_ok x) + unwrap_res (make_err 1i32)
+    let _ = make_fp 1.5
+    let _ = unwrap_ptr (make_ptr (ref x))
+    let _ = make_tree_ok Leaf
+    let _ = make_tree_err 2
+    let arr = [1i64, 2]
+    assert (niches (ref arr) > 0)
+"#;
+
+    let module = analyze(ir_source).unwrap();
+    let trap_sources = [TrapSource {
+        path: "Main.tz",
+        text: ir_source,
+    }];
+    for (wasm, memory64) in [(false, false), (true, false), (true, true)] {
+        let ir = if memory64 {
+            llvm::emit_test_runner_with(
+                &module,
+                &[0],
+                TestRunnerOptions {
+                    wasm: true,
+                    memory64: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        } else {
+            llvm::emit_test_runner_with(
+                &module,
+                &[0],
+                TestRunnerOptions {
+                    wasm,
+                    debug: Some((&trap_sources, false)),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert!(
+            !ir.contains(" undef"),
+            "wasm={wasm} memory64={memory64}: IR must not contain undef"
+        );
+
+        // FP-E17: direct SSA construction for Maybe<i64>, Result<i64, i32>, Result<f64, i16> with zero temp allocas.
+        for name in ["make_maybe", "make_ok", "make_err", "make_fp"] {
+            let fn_body = body(&ir, &format!("tz.fn.Main.{name}"));
+            assert!(
+                fn_body.contains("insertvalue "),
+                "{name} wasm={wasm} memory64={memory64}\n{fn_body}"
+            );
+            assert!(
+                !fn_body.contains(" = alloca %\"tz.union."),
+                "{name} should not spill union to temp alloca (wasm={wasm} memory64={memory64}):\n{fn_body}"
+            );
+        }
+
+        // FP-E18: no ptrtoint/inttoptr in pointer-holding union constructors/extractors;
+        // 64-bit targets use `[1 x ptr]` for single-pointer-word General unions.
+        for name in ["make_ptr", "make_tree_ok", "make_tree_err", "unwrap_ptr"] {
+            let fn_body = body(&ir, &format!("tz.fn.Main.{name}"));
+            assert!(
+                !fn_body.contains("ptrtoint") && !fn_body.contains("inttoptr"),
+                "{name} must preserve pointer provenance (wasm={wasm} memory64={memory64}):\n{fn_body}"
+            );
+        }
+        if !wasm || memory64 {
+            assert_eq!(
+                type_body(&ir, "tz.union.Main.PtrOrInt"),
+                "{ i8, [1 x ptr] }",
+                "wasm={wasm} memory64={memory64}"
+            );
+            assert_eq!(
+                type_body(&ir, "tz.union.Result.Result[Main.Tree,i64]"),
+                "{ i8, [1 x ptr] }",
+                "wasm={wasm} memory64={memory64}"
+            );
+            let make_ptr = body(&ir, "tz.fn.Main.make_ptr");
+            assert!(
+                !make_ptr.contains(" = alloca %\"tz.union."),
+                "make_ptr should build [1 x ptr] directly in SSA:\n{make_ptr}"
+            );
+            let make_tree_ok = body(&ir, "tz.fn.Main.make_tree_ok");
+            assert!(
+                !make_tree_ok.contains(" = alloca %\"tz.union."),
+                "make_tree_ok should build [1 x ptr] directly in SSA:\n{make_tree_ok}"
+            );
+        }
+
+        // FP-E19 / FP-K22: extended niche unions emit zero outer union type definitions.
+        for absent in [
+            "tz.union.Maybe.Maybe[Vec.Vec[i64]]\"",
+            "tz.union.Maybe.Maybe[Maybe.Maybe[Vec.Vec[i64]]]\"",
+            "tz.union.Maybe.Maybe[list[i64]]\"",
+            "tz.union.Maybe.Maybe[Maybe.Maybe[list[i64]]]\"",
+            "tz.union.Maybe.Maybe[ref[array[i64]]]\"",
+            "tz.union.Maybe.Maybe[dyn[Display]]\"",
+            "tz.union.Result.Result[string,Main.NotFound]\"",
+            "tz.union.Result.Result[Vec.Vec[i64],Main.NotFound]\"",
+            "tz.union.Result.Result[bool,Main.NotFound]\"",
+        ] {
+            assert!(
+                !ir.contains(absent),
+                "expected niche layout without {absent} (wasm={wasm} memory64={memory64})"
+            );
+        }
+    }
+
+    // End-to-end runtime verification across Native & Wasm32 at -O0 and -O3.
+    let runtime_source = r#"
+record NotFound { }
+union Tree = Leaf | Node of Tree * i64 * Tree
+union PtrOrInt {r} = Ptr of ref {r} i64 | Num of i64
+
+def make_res :: i64 -> Result<i64, i32> = \x -> if x >= 0 then Ok (x * 2) else Error (x as i32)
+def make_fp :: bool -> Result<f64, i16> = \b -> if b then Ok 3.5 else Error (-7i16)
+def read_ptr_or_int {r} :: PtrOrInt {r} -> i64 = \v ->
+    match v with
+    | Ptr p -> deref p
+    | Num n -> n
+
+test "PM43 direct SSA unions, pointer provenance, and extended niches run identically" =
+    assert (match make_res 21 with | Ok v -> v == 42 | Error _ -> false)
+    assert (match make_res (-5) with | Ok _ -> false | Error e -> e == (-5i32))
+    assert (match make_fp true with | Ok f -> f == 3.5 | Error _ -> false)
+    assert (match make_fp false with | Ok _ -> false | Error e -> e == (-7i16))
+
+    let target = 99i64
+    assert (read_ptr_or_int (Ptr (ref target)) == 99)
+    assert (read_ptr_or_int (Num 123) == 123)
+
+    let ok_tree: Result<Tree, i64> = Ok (Node (Leaf, 77, Leaf))
+    let err_tree: Result<Tree, i64> = Error (-9)
+    assert (match ok_tree with | Ok (Node (_, v, _)) -> v == 77 | _ -> false)
+    assert (match err_tree with | Error e -> e == -9 | _ -> false)
+
+    let mut mv: Maybe<Vec<i64>> = Some (Vec.empty())
+    if let Some v = ref mut mv then Vec.push_mut 55 v
+    assert (match mv with | Some v -> Vec.len (ref v) == 1 && v[0] == 55 | None -> false)
+    let none_v: Maybe<Vec<i64>> = None
+    assert (match none_v with | Some _ -> false | None -> true)
+    let mmv1: Maybe<Maybe<Vec<i64>>> = Some None
+    let mmv2: Maybe<Maybe<Vec<i64>>> = None
+    assert (match mmv1 with | Some None -> true | _ -> false)
+    assert (match mmv2 with | None -> true | _ -> false)
+
+    let ml: Maybe<[|i64|]> = Some [|10, 20, 30|]
+    let mml: Maybe<Maybe<[|i64|]>> = Some None
+    assert (match ml with | Some xs -> xs.length == 3 && xs[0] == 10 | None -> false)
+    assert (match mml with | Some None -> true | _ -> false)
+
+    let arr = [4i64, 5, 6]
+    let ms: Maybe<ref [i64]> = Some (ref arr)
+    let ms_none: Maybe<ref [i64]> = None
+    assert (match ms with | Some s -> s.length == 3 && s[2] == 6 | None -> false)
+    assert (match ms_none with | Some _ -> false | None -> true)
+
+    let md: Maybe<dyn Display> = Some (Dyn.of 123i64)
+    let md_none: Maybe<dyn Display> = None
+    assert (match md with | Some d -> Display.display (ref d) == "123" | None -> false)
+    assert (match md_none with | Some _ -> false | None -> true)
+
+    let rs_ok: Result<string, NotFound> = Ok "hi"
+    let rs_err: Result<string, NotFound> = Error (NotFound {})
+    let rv_err: Result<Vec<i64>, NotFound> = Error (NotFound {})
+    let rb_ok: Result<bool, NotFound> = Ok false
+    let rb_err: Result<bool, NotFound> = Error (NotFound {})
+    assert (match rs_ok with | Ok s -> s == "hi" | Error _ -> false)
+    assert (match rs_err with | Ok _ -> false | Error _ -> true)
+    assert (match rv_err with | Ok _ -> false | Error _ -> true)
+    assert (match rb_ok with | Ok b -> !b | Error _ -> false)
+    assert (match rb_err with | Ok _ -> false | Error _ -> true)
+"#;
+    let runtime_module = analyze(runtime_source).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = driver::run_tests(
+                &runtime_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
