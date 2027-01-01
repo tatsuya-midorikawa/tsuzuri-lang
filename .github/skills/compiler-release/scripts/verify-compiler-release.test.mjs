@@ -707,6 +707,14 @@ test('sync-pages and check-pages keep _pages versions, live spec metrics, 5-lang
     assert.match(html, /VS Code Extension v2026\.1231\.3/);
     assert.match(html, /id="kg"/);
 
+    // A Windows checkout (core.autocrlf) has CRLF line endings; a stale page must still fail there.
+    const textPages = ['index.html', 'styles.css', 'spec-data.js', 'translations.js', 'app.js'].map(name => path.join(directory, '_pages', name));
+    const lfPages = await Promise.all(textPages.map(file => readFile(file, 'utf8')));
+    await Promise.all(textPages.map((file, index) => writeFile(file, lfPages[index].replaceAll('\n', '\r\n'))));
+    assert.equal((await checkPages('2026.12.31+stable.3', directory)).ok, true);
+    await assert.rejects(checkPages('2026.12.31+stable.4', directory), /spec-data\.js is out of sync/);
+    await Promise.all(textPages.map((file, index) => writeFile(file, lfPages[index])));
+
     // Missing translation key or LLVM mention in one of the 5 languages must fail check-pages.
     const translationsPath = path.join(directory, '_pages/translations.js');
     const origTranslations = await readFile(translationsPath, 'utf8');
