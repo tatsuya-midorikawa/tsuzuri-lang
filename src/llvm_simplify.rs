@@ -151,8 +151,9 @@ pub(super) struct Options {
     pub wasm: bool,
     pub wasm_limited_heap: bool,
     pub memory64: bool,
-    /// `tsuzuri test --coverage` (PB57): the bodies that coverage counts keep the shape that
-    /// their counters were planned for. No pass rewrites them, and none copies them.
+    /// `tsuzuri test --coverage` (PB61): coverage counters are represented as
+    /// `TypedExprKind::CoverageCounter` nodes inserted right after `coverage::plan`, so counted
+    /// bodies can be simplified and fused while preserving exact counter execution counts.
     pub coverage: bool,
     /// The integer overflow report is on (PB57): fusion keeps the arithmetic that the report
     /// covers in the order that it runs without fusion.
@@ -161,13 +162,6 @@ pub(super) struct Options {
     /// debuggers can display them in inlined frames without changing non-debug IR.
     pub debug: bool,
     pub effort: Effort,
-}
-
-impl Options {
-    /// Whether the passes leave `function` as it is: a coverage build counts its regions.
-    pub(super) fn keeps(self, function: &CheckedFunction) -> bool {
-        self.coverage && crate::coverage::counted(function)
-    }
 }
 
 const INLINE_BODY_NODES: usize = 256;
@@ -677,7 +671,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
     fn simplify_function_tracked(&mut self, id: usize) -> (Option<TypedExpr>, bool) {
         self.current_fn = id;
         let func = &self.module.functions[id];
-        if self.options.keeps(func) || func.precompiled.is_some() {
+        if func.precompiled.is_some() {
             return (None, false);
         }
         let budget = self.options.effort.added_nodes(self.body_nodes[id]);
@@ -746,7 +740,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         if !f.contracts.is_empty() || !f.callback_contracts.is_empty() {
             return false;
         }
-        if f.is_once || f.owned_captures || self.options.keeps(f) {
+        if f.is_once || f.owned_captures {
             return false;
         }
         if f.origin.module == ModuleOrigin::Std && is_emitter_recognised(f) {
@@ -5348,7 +5342,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         call_span: Span,
         state: &mut FnState,
     ) -> Option<TypedExpr> {
-        if self.options.keeps(func) || func.precompiled.is_some() {
+        if func.precompiled.is_some() {
             return None;
         }
         let bound_len = known.bound.len();

@@ -411,7 +411,7 @@ pub(super) fn run(
 
     for id in 0..module.functions.len() {
         let func = &module.functions[id];
-        if options.keeps(func) || !has_fusion_candidate(func, module) {
+        if !has_fusion_candidate(func, module) {
             new_bodies.push(None);
             continue;
         }
@@ -854,7 +854,6 @@ impl<'a> FusionCtx<'a> {
             || !f.callback_contracts.is_empty()
             || f.is_once
             || f.owned_captures
-            || self.options.keeps(f)
         {
             return false;
         }
@@ -6484,6 +6483,34 @@ impl<'a> FusionCtx<'a> {
             FUSION_FORBIDDEN_FOLD
         };
         local_env.collect_reachable_refs(&[&c_check_block], &types, &mut effect_aliases);
+        // PB61: when `--coverage` is active, a producer or consumer containing coverage counters
+        // (directly or transitively through counted callees) must never drop, duplicate, or cut
+        // short those counters via early exit, view/length rewriting, or mid-pipeline traps (e.g.
+        // caught by `Domain.run`).
+        let p_counted = self.options.coverage
+            && has_coverage_counter(&p_check_block, self.module, &effect_aliases);
+        let c_counted = self.options.coverage
+            && has_coverage_counter(&c_check_block, self.module, &effect_aliases);
+        if p_counted
+            && (is_view || is_len_consumer || has_early_exit || builder_take_prefix.is_some())
+        {
+            return None;
+        }
+        if c_counted
+            && !fe.expr_disjoint_from(
+                self.module,
+                &p_check_block,
+                EffectSet::of(&[Effect::Trap]),
+                &effect_aliases,
+            )
+        {
+            return None;
+        }
+        let c_forbidden = if p_counted {
+            c_forbidden.union(EffectSet::of(&[Effect::Trap]))
+        } else {
+            c_forbidden
+        };
         if !fe.expr_disjoint_from(self.module, &c_check_block, c_forbidden, &effect_aliases) {
             return None;
         }
@@ -10410,6 +10437,10 @@ impl<'a> FusionCtx<'a> {
         range_arr_idx: Option<(usize, usize)>,
         alias_refs: &BTreeMap<usize, &TypedExpr>,
     ) -> bool {
+        // PB61: 2-pass filter evaluates the predicate twice, which would double coverage counts.
+        if self.options.coverage && has_coverage_counter(expr, self.module, alias_refs) {
+            return false;
+        }
         if let Some((arr_id, idx_id)) = range_arr_idx
             && let TypedExprKind::Index(base, idx) = &expr.kind
             && matches!(peel_shared_ref(base).kind, TypedExprKind::Local(id) if id == arr_id)
@@ -13178,6 +13209,67 @@ fn is_idx_plus_one(expr: &TypedExpr, idx_id: usize) -> bool {
     };
     (matches!(lhs.kind, TypedExprKind::Local(id) if id == idx_id) && is_int_lit(rhs, 1))
         || (is_int_lit(lhs, 1) && matches!(rhs.kind, TypedExprKind::Local(id) if id == idx_id))
+}
+
+/// PB61: whether `expr` contains a `TypedExprKind::CoverageCounter` node directly or transitively
+/// through referenced user functions, closures, local aliases, or unresolved indirect calls.
+fn has_coverage_counter<'a>(
+    expr: &'a TypedExpr,
+    module: &'a CheckedModule,
+    aliases: &BTreeMap<usize, &'a TypedExpr>,
+) -> bool {
+    let resolves_direct_callee = |mut target: &'a TypedExpr| -> bool {
+        let mut seen = BTreeSet::new();
+        loop {
+            target = peel_shared_ref(target);
+            match &target.kind {
+                TypedExprKind::Function(_)
+                | TypedExprKind::Closure(_, _)
+                | TypedExprKind::Construct { .. } => return true,
+                TypedExprKind::Local(id) if seen.insert(*id) => {
+                    let Some(next) = aliases.get(id) else {
+                        return false;
+                    };
+                    target = next;
+                }
+                TypedExprKind::Call(inner, _) => target = inner,
+                _ => return false,
+            }
+        }
+    };
+    let mut pending = vec![expr];
+    let mut visited_fns = BTreeSet::new();
+    let mut visited_locals = BTreeSet::new();
+    while let Some(node) = pending.pop() {
+        match &node.kind {
+            TypedExprKind::CoverageCounter(_) => return true,
+            TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::Closure(id, _) => {
+                if let Some(function) = module.functions.get(*id) {
+                    if crate::coverage::counted(function) {
+                        return true;
+                    }
+                    if visited_fns.insert(*id) {
+                        pending.push(&function.body);
+                    }
+                }
+            }
+            TypedExprKind::Local(id) => {
+                if visited_locals.insert(*id)
+                    && let Some(aliased) = aliases.get(id)
+                {
+                    pending.push(aliased);
+                }
+            }
+            TypedExprKind::Call(callee, _) | TypedExprKind::Binary(BinaryOp::Pipe, _, callee)
+                if !resolves_direct_callee(callee) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        pending.extend(node.children());
+    }
+    false
 }
 
 fn is_post_fusion_pure(expr: &TypedExpr, types: &TypeContext<'_>) -> bool {

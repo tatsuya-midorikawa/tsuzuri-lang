@@ -716,7 +716,7 @@ pub(super) fn run(
     let mut promoted = Vec::new();
     let watches = OnceCell::new();
     for (id, function) in module.functions.iter().enumerate() {
-        if options.keeps(function) || !has_candidate(&function.body, &module) {
+        if !has_candidate(&function.body, &module) {
             continue;
         }
         let mut empties = BTreeSet::new();

@@ -317,6 +317,7 @@ fn collect_locals<'a>(
         | ByteString(_)
         | Bool(_)
         | Unit
+        | CoverageCounter(_)
         | Break
         | Continue
         | Return(_)

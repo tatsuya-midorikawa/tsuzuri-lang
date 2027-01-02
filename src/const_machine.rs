@@ -1140,6 +1140,7 @@ impl<'a> Run<'a, '_> {
             | K::RaisedException
             | K::Reraise
             | K::DynDispatch { .. }
+            | K::CoverageCounter(_)
             | K::Static(_) => return Err(unsupported(span)),
         }
         Ok(())

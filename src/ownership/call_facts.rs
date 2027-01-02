@@ -3408,7 +3408,8 @@ pub(in crate::ownership) fn partial_results(module: &CheckedModule) -> BTreeSet<
                 | E::Try(_)
                 | E::RaisedException
                 | E::Reraise
-                | E::DynDispatch { .. } => {}
+                | E::DynDispatch { .. }
+                | E::CoverageCounter(_) => {}
             }
             expression
                 .try_for_each_child(&mut |child| {

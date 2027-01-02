@@ -642,7 +642,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
             }
-            self.cover_body(self.function);
             self.emit_body();
         }
         if forward::Again::needed(&self) {
@@ -1330,20 +1329,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.assumed_nonneg_block.clear();
     }
 
-    /// Counts one entry into the coverage region of `kind` at `span`, if the plan has it.
-    pub(in crate::llvm) fn cover(&mut self, kind: crate::coverage::RegionKind, span: Span) {
-        if self.counted {
-            self.count_region(kind, span);
-        }
-    }
-
-    /// Counts one entry into the `Body` region of `function` when this body is counted.
-    pub(in crate::llvm) fn cover_body(&mut self, function: &CheckedFunction) {
-        if self.counted {
-            self.count_body(function);
-        }
-    }
-
     /// Counts one entry into the body of user function `id` where this body replaced a call of it
     /// by the call's effect (an identity call, an inline `x + y` helper), whether or not this
     /// body is counted: the callee ran, as far as the program can tell.
@@ -1352,16 +1337,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.globals.coverage.is_some() && crate::coverage::counted(function) {
             self.count_body(function);
         }
-    }
-
-    pub(in crate::llvm) fn count_region(&mut self, kind: crate::coverage::RegionKind, span: Span) {
-        let Some(plan) = &self.globals.coverage else {
-            return;
-        };
-        let Some(region) = plan.region(kind, span) else {
-            return;
-        };
-        self.increment_coverage(plan.len(), region);
     }
 
     pub(in crate::llvm) fn count_body(&mut self, function: &CheckedFunction) {
@@ -2610,11 +2585,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let virtual_plan = self.plan_virtual_concats(bindings, block_result);
         let mut created_virtual = Vec::new();
         for (bind_index, (local, expression)) in bindings.iter().enumerate() {
-            if self.counted
-                && let Some((_, prev)) = bind_index.checked_sub(1).and_then(|i| bindings.get(i))
-                && crate::coverage::may_exit_early(prev)
-            {
-                self.cover(crate::coverage::RegionKind::Continuation, prev.span);
+            if let TypedExprKind::CoverageCounter(region) = expression.kind {
+                if let Some(plan) = &self.globals.coverage {
+                    self.increment_coverage(plan.len(), region);
+                }
+                self.emit_early_frees(local.id);
+                continue;
             }
             if let Some(&(peel_lhs, peel_rhs)) = virtual_plan.get(&local.id) {
                 let vc = self.emit_virtual_concat_binding(expression, peel_lhs, peel_rhs);
@@ -2654,15 +2630,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ) {
                 self.deferred_joins.insert(local.id, deferred);
                 self.emit_early_frees(local.id);
-                continue;
-            }
-            if local.provenance == crate::syntax::Provenance::Generated
-                && let Some(rest) = local.name.strip_prefix("$cover.body.")
-                && let Ok(lambda_id) = rest.parse::<usize>()
-            {
-                if self.counted {
-                    self.cover_body(&self.module.functions[lambda_id]);
-                }
                 continue;
             }
             if local.name == "$contract.result"
@@ -2872,12 +2839,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     .insert((local.id, path), field_target);
             }
             self.emit_early_frees(local.id);
-        }
-        if self.counted
-            && let Some((_, last)) = bindings.last()
-            && crate::coverage::may_exit_early(last)
-        {
-            self.cover(crate::coverage::RegionKind::Continuation, last.span);
         }
         created_virtual
     }
@@ -4189,14 +4150,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let no = self.label();
                 self.branch(&test, &yes, &no);
                 self.begin(&yes);
-                self.cover(crate::coverage::RegionKind::Then, then_branch.span);
                 let facts = self.ranges.enter_condition(self.module, condition);
                 self.scopes.push(Vec::new());
                 self.tail(then_branch);
                 self.scopes.pop();
                 self.ranges.leave_condition(facts);
                 self.begin(&no);
-                self.cover(crate::coverage::RegionKind::Else, else_branch.span);
                 let facts = self.ranges.enter_else_condition(self.module, condition);
                 self.scopes.push(Vec::new());
                 self.tail(else_branch);
@@ -4220,7 +4179,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.drop_all();
                 self.instruction(format!("ret i1 {result}"));
                 self.begin(&evaluate_right);
-                self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
                 let facts = if *op == BinaryOp::And {
                     self.ranges.enter_condition(self.module, left)
                 } else {
@@ -5529,6 +5487,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Bool(value) => if *value { "1" } else { "0" }.into(),
             TypedExprKind::Unit => "0".into(),
+            TypedExprKind::CoverageCounter(region) => {
+                if let Some(plan) = &self.globals.coverage {
+                    self.increment_coverage(plan.len(), *region);
+                }
+                "0".into()
+            }
             TypedExprKind::Break | TypedExprKind::Continue => {
                 self.emit_loop_jump(matches!(expression.kind, TypedExprKind::Break));
                 "0".into()
@@ -12891,7 +12855,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "1"
         };
         self.begin(&evaluate_right);
-        self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
         let right = self.with_temp_scope(|this| this.expression(right));
         let right_end = self.block.clone();
         self.jump(&merge);
@@ -16251,7 +16214,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             scope_base: self.scopes.len(),
             temporary_base: self.temporaries.len(),
         });
-        self.cover(crate::coverage::RegionKind::Loop, body.span);
         self.with_temp_scope(|this| {
             this.expression(body);
         });

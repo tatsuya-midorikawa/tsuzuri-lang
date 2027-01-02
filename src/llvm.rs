@@ -21,7 +21,7 @@ pub(crate) mod accumulate;
 #[path = "call_specialization.rs"]
 pub(crate) mod call_specialization;
 #[path = "llvm_ce_inline.rs"]
-mod ce_inline;
+pub(crate) mod ce_inline;
 #[path = "llvm_control.rs"]
 mod control;
 #[path = "llvm_debug.rs"]
@@ -3860,8 +3860,9 @@ const FUSION_ROUNDS: usize = 12;
 /// language contract (GB45), carries each inlined continuation's body counter through inlining
 /// (GB24), and skips `io_direct`. Simplification and fusion alternate for at most `rounds` rounds
 /// (`FUSION_ROUNDS`), also with trap information, a debugger, the overflow report and coverage
-/// (PB57): `crate::inlined` keeps what those report, and a coverage build leaves the bodies
-/// that it counts as they are (`simplify::Options::keeps`). The effort of the build
+/// (PB57 / PB61): `crate::inlined` keeps what traps/debug/overflow report, and a coverage build
+/// inserts `TypedExprKind::CoverageCounter` nodes before the passes so counted bodies simplify and
+/// fuse while preserving exact counter execution counts. The effort of the build
 /// (`simplify::Effort`, PB58) keeps the result at `-Os` and `-Oz` only for the functions with a
 /// fused pipeline (`keep_fused`), and leaves the accumulator buffers (PS01) to `-O1` to `-O3`.
 fn lower_std_builders<'a>(
@@ -3870,11 +3871,14 @@ fn lower_std_builders<'a>(
     wasm: bool,
     rounds: usize,
 ) -> (std::borrow::Cow<'a, CheckedModule>, Option<Vec<usize>>) {
-    let module = apply_derived_ord_fast(module);
+    let mut module = apply_derived_ord_fast(module);
     let cover = instrumentation.coverage.is_some();
+    if let Some(plan) = instrumentation.coverage {
+        crate::coverage::insert_counters(module.to_mut(), plan);
+    }
     let module = match module {
-        std::borrow::Cow::Borrowed(m) => ce_inline::inline_std_sync_ces(m, cover),
-        std::borrow::Cow::Owned(m) => match ce_inline::inline_std_sync_ces(&m, cover) {
+        std::borrow::Cow::Borrowed(m) => ce_inline::inline_std_sync_ces(m),
+        std::borrow::Cow::Owned(m) => match ce_inline::inline_std_sync_ces(&m) {
             std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
             std::borrow::Cow::Owned(next) => std::borrow::Cow::Owned(next),
         },

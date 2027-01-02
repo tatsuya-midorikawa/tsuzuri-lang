@@ -552,7 +552,6 @@ impl FunctionEmitter<'_, '_> {
             scope_base: self.scopes.len(),
             temporary_base: self.temporaries.len(),
         });
-        self.cover(crate::coverage::RegionKind::Loop, body.span);
         self.with_temp_scope(|this| {
             this.expression(body);
         });
@@ -2007,7 +2006,6 @@ impl FunctionEmitter<'_, '_> {
         let merge = self.label();
         self.branch(&test, &yes, &no);
         self.begin(&yes);
-        self.cover(crate::coverage::RegionKind::Then, then_branch.span);
         let facts = self.ranges.enter_condition(self.module, condition);
         let then_value = self.with_temp_scope(|this| arm(this, then_branch));
         self.ranges.leave_condition(facts);
@@ -2015,7 +2013,6 @@ impl FunctionEmitter<'_, '_> {
         self.jump(&merge);
         self.temporaries.truncate(temporary_base);
         self.begin(&no);
-        self.cover(crate::coverage::RegionKind::Else, else_branch.span);
         let facts = self.ranges.enter_else_condition(self.module, condition);
         let else_value = self.with_temp_scope(|this| arm(this, else_branch));
         self.ranges.leave_condition(facts);
@@ -2609,11 +2606,6 @@ impl FunctionEmitter<'_, '_> {
                 .map(|guard| self.ranges.enter_condition(self.module, guard));
             if !aliased_let_temps.is_empty() {
                 self.drop_scope(&aliased_let_temps);
-            }
-            if !(local.provenance == crate::syntax::Provenance::Generated
-                && local.name == "$ce_match")
-            {
-                self.cover(crate::coverage::RegionKind::Arm, arm.body.span);
             }
             if tail && self.ty(&arm.body.ty) == self.ty(result_type) {
                 self.tail(&arm.body);

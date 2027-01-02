@@ -1488,7 +1488,7 @@ impl<'a> Planner<'a> {
             }
 
             let is_special_generated = (local.name == "$contract.result"
-                || local.name.starts_with("$cover.body."))
+                || local.name.starts_with("$cover."))
                 && local.provenance == crate::syntax::Provenance::Generated;
 
             if !is_special_generated

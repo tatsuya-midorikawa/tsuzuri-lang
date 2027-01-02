@@ -2929,6 +2929,7 @@ impl<'s, 'a> Scan<'s, 'a> {
             | K::Bool(_)
             | K::ConstParam(_)
             | K::Unit
+            | K::CoverageCounter(_)
             | K::Break
             | K::Continue
             | K::Static(_)
@@ -6360,6 +6361,7 @@ impl FusionEffects {
                 | K::Bool(_)
                 | K::ConstParam(_)
                 | K::Unit
+                | K::CoverageCounter(_)
                 | K::Static(_)
                 | K::Local(_)
                 | K::Function(FunctionRef::User(_))

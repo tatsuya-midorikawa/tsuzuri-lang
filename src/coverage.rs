@@ -10,7 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin, TypedExpr, TypedExprKind};
+use crate::check::{
+    CheckedFunction, CheckedModule, Local, ModuleOrigin, Type, TypedExpr, TypedExprKind,
+};
 use crate::diagnostic::Span;
 use crate::syntax::{BinaryOp, Provenance};
 
@@ -293,6 +295,167 @@ pub fn plan<'a>(module: &'a CheckedModule) -> CoveragePlan {
             .collect(),
         regions,
         index,
+    }
+}
+
+/// PB61: inserts `TypedExprKind::CoverageCounter(region)` nodes 1-to-1 with `plan` into every
+/// `counted` function body. Called only in `--coverage` builds right after `coverage::plan` so
+/// simplification and loop fusion preserve exact counts without needing `Options::keeps`.
+pub(crate) fn insert_counters(module: &mut CheckedModule, plan: &CoveragePlan) {
+    let mut next_local = crate::llvm::ce_inline::max_local_id_in_module(module).saturating_add(1);
+    for function in &mut module.functions {
+        if !counted(function) {
+            continue;
+        }
+        let body_region = plan.body_region(function);
+        insert_in_expr(&mut function.body, plan, &mut next_local);
+        if let Some(region) = body_region {
+            let body = std::mem::replace(
+                &mut function.body,
+                TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Unit,
+                    span: Span::default(),
+                },
+            );
+            function.body = prepend_counter(body, region, &mut next_local);
+        }
+    }
+}
+
+fn make_counter_binding(region: usize, next_local: &mut usize) -> (Local, TypedExpr) {
+    let id = *next_local;
+    *next_local += 1;
+    (
+        Local {
+            id,
+            ty: Type::Unit,
+            name: format!("$cover.{region}"),
+            mutable: false,
+            span: Span::default(),
+            provenance: Provenance::Generated,
+        },
+        TypedExpr {
+            kind: TypedExprKind::CoverageCounter(region),
+            ty: Type::Unit,
+            span: Span::default(),
+        },
+    )
+}
+
+fn prepend_counter(expr: TypedExpr, region: usize, next_local: &mut usize) -> TypedExpr {
+    let ty = expr.ty.clone();
+    let span = expr.span;
+    let binding = make_counter_binding(region, next_local);
+    match expr.kind {
+        TypedExprKind::Block {
+            mut bindings,
+            result,
+        } => {
+            bindings.insert(0, binding);
+            TypedExpr {
+                kind: TypedExprKind::Block { bindings, result },
+                ty,
+                span,
+            }
+        }
+        kind => TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: vec![binding],
+                result: Box::new(TypedExpr {
+                    kind,
+                    ty: ty.clone(),
+                    span,
+                }),
+            },
+            ty,
+            span,
+        },
+    }
+}
+
+fn insert_in_expr(expr: &mut TypedExpr, plan: &CoveragePlan, next_local: &mut usize) {
+    let wrap_child = |child: &mut TypedExpr, kind: RegionKind, next_local: &mut usize| {
+        let span = child.span;
+        insert_in_expr(child, plan, next_local);
+        if let Some(region) = plan.region(kind, span) {
+            let owned = std::mem::replace(
+                child,
+                TypedExpr {
+                    kind: TypedExprKind::Unit,
+                    ty: Type::Unit,
+                    span: Span::default(),
+                },
+            );
+            *child = prepend_counter(owned, region, next_local);
+        }
+    };
+    match &mut expr.kind {
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let generated_else = matches!(else_branch.kind, TypedExprKind::Unit)
+                && else_branch.span == then_branch.span;
+            insert_in_expr(condition, plan, next_local);
+            wrap_child(then_branch, RegionKind::Then, next_local);
+            if !generated_else {
+                wrap_child(else_branch, RegionKind::Else, next_local);
+            }
+        }
+        TypedExprKind::While { condition, body } => {
+            insert_in_expr(condition, plan, next_local);
+            wrap_child(body, RegionKind::Loop, next_local);
+        }
+        TypedExprKind::ForRange(fr) => {
+            insert_in_expr(&mut fr.start, plan, next_local);
+            insert_in_expr(&mut fr.step, plan, next_local);
+            insert_in_expr(&mut fr.finish, plan, next_local);
+            wrap_child(&mut fr.body, RegionKind::Loop, next_local);
+        }
+        TypedExprKind::ForEach(fe) => {
+            insert_in_expr(&mut fe.source, plan, next_local);
+            wrap_child(&mut fe.body, RegionKind::Loop, next_local);
+        }
+        TypedExprKind::Match(m) => {
+            insert_in_expr(&mut m.value, plan, next_local);
+            for arm in &mut m.arms {
+                wrap_child(&mut arm.body, RegionKind::Arm, next_local);
+            }
+        }
+        TypedExprKind::Try(handled) => {
+            insert_in_expr(&mut handled.body, plan, next_local);
+            wrap_child(&mut handled.handler, RegionKind::Handler, next_local);
+            if let Some(finally) = &mut handled.finally {
+                insert_in_expr(finally, plan, next_local);
+            }
+        }
+        TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
+            insert_in_expr(left, plan, next_local);
+            wrap_child(right, RegionKind::ShortCircuit, next_local);
+        }
+        TypedExprKind::Block { bindings, result } => {
+            let old = std::mem::take(bindings);
+            let mut out = Vec::with_capacity(old.len());
+            for (local, mut value) in old {
+                let early = may_exit_early(&value);
+                let value_span = value.span;
+                insert_in_expr(&mut value, plan, next_local);
+                out.push((local, value));
+                if early && let Some(region) = plan.region(RegionKind::Continuation, value_span) {
+                    out.push(make_counter_binding(region, next_local));
+                }
+            }
+            *bindings = out;
+            insert_in_expr(result, plan, next_local);
+        }
+        _ => {
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                insert_in_expr(child, plan, next_local);
+                Ok(())
+            });
+        }
     }
 }
 

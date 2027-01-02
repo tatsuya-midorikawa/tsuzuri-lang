@@ -4750,6 +4750,9 @@ pub enum TypedExprKind {
         slot: u32,
         slots: u32,
     },
+    /// PB61: increments coverage counter `region` (type `Type::Unit`). Inserted only in
+    /// `--coverage` builds right after `coverage::plan`; never constructed otherwise.
+    CoverageCounter(usize),
 }
 
 /// Boxed payload of [`TypedExprKind::TypeFunction`] (PB39 Phase 2).

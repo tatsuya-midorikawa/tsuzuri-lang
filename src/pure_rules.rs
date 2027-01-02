@@ -1210,7 +1210,8 @@ impl<'a> Scanner<'a> {
                     | K::Checked(_)
                     | K::Try(_)
                     | K::RaisedException
-                    | K::Reraise => None,
+                    | K::Reraise
+                    | K::CoverageCounter(_) => None,
                 }
             };
             if let Some(found) = found

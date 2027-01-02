@@ -13726,7 +13726,8 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::GenericFloat(_)
             | E::ConstParam(_)
             // A dispatch passes its parameters on; `closed` keeps its result tied to them (A14).
-            | E::DynDispatch { .. } => {}
+            | E::DynDispatch { .. }
+            | E::CoverageCounter(_) => {}
             E::Local(_) | E::Dereference(_) | E::ReferenceOperand(_) | E::ListTail(..) => {
                 unreachable!("places handled above")
             }

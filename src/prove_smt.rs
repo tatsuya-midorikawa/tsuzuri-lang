@@ -690,7 +690,7 @@ impl<'a> Translator<'a> {
                 _ => Err(unsupported("an unresolved expression", span)),
             },
             K::Bool(value) => Ok(Value::Bool(value.to_string())),
-            K::Unit => Ok(Value::Unit),
+            K::Unit | K::CoverageCounter(_) => Ok(Value::Unit),
             K::Local(id) => {
                 let extra = {
                     let value = self
