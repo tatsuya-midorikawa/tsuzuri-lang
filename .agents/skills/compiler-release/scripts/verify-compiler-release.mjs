@@ -424,7 +424,7 @@ const PAGES_HOST_LABELS = Object.freeze({
   'win32-x64': 'Windows (x64)',
   'win32-arm64': 'Windows (ARM64)',
 });
-const PAGES_ALGORITHM_SUITES = Object.freeze(['dijkstra', 'regex', 'deflate']);
+const PAGES_ALGORITHM_SUITES = Object.freeze(['dijkstra', 'regex', 'deflate', 'json', 'bptree']);
 const PLACEHOLDER_TOKEN_RE = /\{\{([a-zA-Z0-9_]+)\}\}/g;
 
 export async function hasPagesDirectory(root = repository) {
@@ -589,10 +589,15 @@ function normalizeAlgoLangKey(rawLabel) {
   return null;
 }
 
-function parseAlgorithmOverviewTable(markdown, suiteId) {
+function parseAlgorithmOverviewTable(markdown, suiteId, defaultCpu, defaultDate) {
   const headingRe = new RegExp(`^####\\s+5\\.\\d+\\.2\\s+[^\\n]*\`${suiteId}\`[^\\n]*$`, 'm');
   const headingMatch = headingRe.exec(markdown);
   assert.ok(headingMatch, `Missing 5.x.2 overview table for '${suiteId}' in benchmarks/results.md`);
+  const metaMatch = /・(Apple [^・）]+)・(\d{4}-\d{2}-\d{2})/.exec(headingMatch[0]);
+  const meta = {
+    cpu: metaMatch ? metaMatch[1].trim() : defaultCpu,
+    measuredDate: metaMatch ? metaMatch[2] : defaultDate,
+  };
   const after = markdown.slice(headingMatch.index + headingMatch[0].length);
   const lines = after.split(/\r?\n/);
   const entries = [];
@@ -629,7 +634,7 @@ function parseAlgorithmOverviewTable(markdown, suiteId) {
     });
   }
   assert.equal(entries.length, 10, `Expected 10 implementations in '${suiteId}' table, found ${entries.length}`);
-  return entries;
+  return { entries, meta };
 }
 
 async function collectLiveBenchmarks(root, fallbackBenchmarks) {
@@ -644,17 +649,23 @@ async function collectLiveBenchmarks(root, fallbackBenchmarks) {
     readFile(resultsPath, 'utf8'),
   ]);
   const summary = JSON.parse(summaryText);
+  const defaultCpu = summary.environment.cpu;
+  const defaultDate = String(summary.measured_at).slice(0, 10);
   const algorithms = {};
+  const suiteMeta = {};
   for (const suiteId of PAGES_ALGORITHM_SUITES) {
-    algorithms[suiteId] = parseAlgorithmOverviewTable(resultsMd, suiteId);
+    const parsed = parseAlgorithmOverviewTable(resultsMd, suiteId, defaultCpu, defaultDate);
+    algorithms[suiteId] = parsed.entries;
+    suiteMeta[suiteId] = parsed.meta;
   }
   return {
-    measuredDate: String(summary.measured_at).slice(0, 10),
-    cpu: summary.environment.cpu,
+    measuredDate: defaultDate,
+    cpu: defaultCpu,
     architecture: summary.environment.architecture,
     cpuMode: summary.cpu_mode,
     suiteCount: summary.rows.length,
     algorithmSuites: [...PAGES_ALGORITHM_SUITES],
+    suiteMeta,
     algorithms,
   };
 }

@@ -7,18 +7,107 @@ fn next_state state = state * 6364136223846793005 + 1442695040888963407
 def mix64 :: i64u -> i64u
 fn mix64 value =
     let mut x = value
-    x = (x ^ (x >>> 30)) * 13787848793156543929i64u
-    x = (x ^ (x >>> 27)) * 10723151780598845931i64u
+    x = (x ^ (x >>> 30)) * 13787848793156543929ul
+    x = (x ^ (x >>> 27)) * 10723151780598845931ul
     x ^ (x >>> 31)
 
 def fold :: i64u -> i64u -> i64u
 fn fold total value = total * 31 + value
 
+private pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h v -> (h ^ v) * 16777619u
+
+private pure def fnv1a_u64 :: own i32u -> own i64u -> i32u = \h u ->
+    let h1 = fnv1a_step h ((u &&& 0xfffffffful) as i32u)
+    fnv1a_step h1 (((u >>> 32ul) &&& 0xfffffffful) as i32u)
+
+private def map_asc_hash :: ref Map<i64u, i64u> -> i32u = \map ->
+    Map.fold (\h k v -> fnv1a_u64 (fnv1a_u64 h (deref k)) (deref v)) 2166136261u map
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join sep parts + "]"
+
+private io def run_verify :: own i64 -> i32 = \size ->
+    let keys = random_keys size
+    let mut map = filled (ref keys)
+    let ins_len = Map.len (ref map)
+    let ins_hash = map_asc_hash (ref map)
+    let mut lkp_total = 0ul
+    for index in 0il ..< size do lkp_total = fold lkp_total (Maybe.or 0ul (Map.get keys[index] (ref map)))
+    let mut idx = 0il
+    while idx < size do
+        map = Map.remove keys[idx] map
+        idx += 2
+    let half_len = Map.len (ref map)
+    let half_hash = map_asc_hash (ref map)
+    let mut asc_map: Map<i64, i64> = Map.empty()
+    for i in 0il ..< size do asc_map = Map.insert i 1 asc_map
+    let asc_len = Map.len (ref asc_map)
+    IO.puts ($"{{\"size\":{size},\"insert_len\":{ins_len},\"insert_hash\":{ins_hash},\"half_delete_len\":{half_len},\"half_delete_hash\":{half_hash},\"lookup_checksum\":\"{lkp_total}\",\"asc_len\":{asc_len}}}")
+    0
+
+private io def run_lib_bench :: own i64 -> own i64 -> own i64 -> i32 = \size warmups samples ->
+    let keys = random_keys size
+    let mut t_ins: [f64] = Array.zero_create samples
+    let mut t_lkp: [f64] = Array.zero_create samples
+    let mut t_rem: [f64] = Array.zero_create samples
+    let mut t_asc: [f64] = Array.zero_create samples
+    let mut ins_len = 0il
+    let mut lkp_total = 0ul
+    let mut rem_len = 0il
+    let mut asc_len = 0il
+    let mut sink = 0ul
+
+    for i in (0 - warmups) ..< samples do
+        let t0 = Time.mono ()
+        let map = filled (ref keys)
+        let t1 = Time.mono ()
+        ins_len = Map.len (ref map)
+        sink ^= ins_len as i64u
+        if i >= 0 then t_ins[i] = ((Result.get t1 - Result.get t0) as f64) / 1000000.0
+
+    let base_map = filled (ref keys)
+    for i in (0 - warmups) ..< samples do
+        let t0 = Time.mono ()
+        let mut total = 0ul
+        for index in 0il ..< size do total = fold total (Maybe.or 0ul (Map.get keys[index] (ref base_map)))
+        let t1 = Time.mono ()
+        lkp_total = total
+        sink ^= total
+        if i >= 0 then t_lkp[i] = ((Result.get t1 - Result.get t0) as f64) / 1000000.0
+
+    for i in (0 - warmups) ..< samples do
+        let mut map = filled (ref keys)
+        let t0 = Time.mono ()
+        for index in 0il ..< size do map = Map.remove keys[index] map
+        let t1 = Time.mono ()
+        rem_len = Map.len (ref map)
+        sink ^= rem_len as i64u
+        if i >= 0 then t_rem[i] = ((Result.get t1 - Result.get t0) as f64) / 1000000.0
+
+    for i in (0 - warmups) ..< samples do
+        let t0 = Time.mono ()
+        let mut map: Map<i64, i64> = Map.empty()
+        for index in 0il ..< size do map = Map.insert index 1 map
+        let t1 = Time.mono ()
+        asc_len = Map.len (ref map)
+        sink ^= asc_len as i64u
+        if i >= 0 then t_asc[i] = ((Result.get t1 - Result.get t0) as f64) / 1000000.0
+
+    if sink == 123456789012345ul then return 3
+    let s_ins = format_ms_array t_ins
+    let s_lkp = format_ms_array t_lkp
+    let s_rem = format_ms_array t_rem
+    let s_asc = format_ms_array t_asc
+    IO.puts ($"{{\"size\":{size},\"insert_len\":{ins_len},\"lookup_checksum\":\"{lkp_total}\",\"remove_len\":{rem_len},\"asc_len\":{asc_len},\"insert_random_ms\":{s_ins},\"lookup_random_ms\":{s_lkp},\"remove_random_ms\":{s_rem},\"insert_ascending_ms\":{s_asc}}}")
+    0
+
 def random_keys :: i64 -> [i64u]
 fn random_keys size =
     let mut keys = Vec.with_cap size
     let mut state = 88172645463325252
-    for _index in 0i64 ..= size - 1 do
+    for _index in 0il ..= size - 1 do
         state = next_state state
         keys = Vec.push_owned (state >>> 20) keys
     Vec.to_array keys
@@ -26,13 +115,13 @@ fn random_keys size =
 def filled :: ref [i64u] -> Map<i64u, i64u>
 fn filled keys =
     let mut map: Map<i64u, i64u> = Map.empty()
-    for index in 0i64 ..= keys.length - 1 do map = Map.insert keys[index] (keys[index] & 1023) map
+    for index in 0il ..= keys.length - 1 do map = Map.insert keys[index] (keys[index] & 1023) map
     map
 
 def ascending_set :: i64 -> i64 -> Set<i64>
 fn ascending_set size step =
     let mut set: Set<i64> = Set.empty()
-    for index in 0i64 ..= size - 1 do set = Set.insert (index * step) set
+    for index in 0il ..= size - 1 do set = Set.insert (index * step) set
     set
 
 io def insert_random :: i64 -> (i64u * i64)
@@ -48,8 +137,8 @@ fn lookup_random size =
     let keys = random_keys size
     let map = filled (ref keys)
     let first = Time.mono ()
-    let mut total = 0i64u
-    for index in 0i64 ..= size - 1 do total = fold total (Maybe.or 0 (Map.get keys[index] (ref map)))
+    let mut total = 0ul
+    for index in 0il ..= size - 1 do total = fold total (Maybe.or 0 (Map.get keys[index] (ref map)))
     let second = Time.mono ()
     (total, Result.get second - Result.get first)
 
@@ -58,7 +147,7 @@ fn remove_random size =
     let keys = random_keys size
     let mut map = filled (ref keys)
     let first = Time.mono ()
-    for index in 0i64 ..= size - 1 do map = Map.remove keys[index] map
+    for index in 0il ..= size - 1 do map = Map.remove keys[index] map
     let second = Time.mono ()
     (Map.len (ref map) as i64u, Result.get second - Result.get first)
 
@@ -66,7 +155,7 @@ io def insert_ascending :: i64 -> (i64u * i64)
 fn insert_ascending size =
     let first = Time.mono ()
     let mut map: Map<i64, i64> = Map.empty()
-    for index in 0i64 ..= size - 1 do map = Map.insert index 1 map
+    for index in 0il ..= size - 1 do map = Map.insert index 1 map
     let second = Time.mono ()
     (Map.len (ref map) as i64u, Result.get second - Result.get first)
 
@@ -74,17 +163,17 @@ fn insert_ascending size =
 io def update_counter :: i64 -> (i64u * i64)
 fn update_counter size =
     let mut counts: Map<i64u, i64u> = Map.empty()
-    for key in 0i64u ..= 1023i64u do counts = Map.insert key 0 counts
+    for key in 0ul ..= 1023ul do counts = Map.insert key 0 counts
     let first = Time.mono ()
-    let mut state = 1i64u
-    for _index in 0i64 ..= size - 1 do
+    let mut state = 1ul
+    for _index in 0il ..= size - 1 do
         state = next_state state
         let key = (state >>> 33) & 1023
         let count = Maybe.or 0 (Map.get key (ref counts))
         counts = Map.insert key (count + 1) counts
     let second = Time.mono ()
-    let mut total = 0i64u
-    for key in 0i64u ..= 1023i64u do total = fold total (Maybe.or 0 (Map.get key (ref counts)))
+    let mut total = 0ul
+    for key in 0ul ..= 1023ul do total = fold total (Maybe.or 0 (Map.get key (ref counts)))
     (total, Result.get second - Result.get first)
 
 io def set_algebra :: i64 -> (i64u * i64)
@@ -101,15 +190,15 @@ fn set_algebra size =
 // Builds a map of `size` distinct keys, then alternates removing an existing key and inserting a new key 20,000 times.
 io def churn :: i64 -> (i64u * i64)
 fn churn size =
-    if size <= 0 then (0i64u, 0i64)
+    if size <= 0 then (0ul, 0il)
     else
-        let steps = 20000i64
+        let steps = 20000il
         let mut map: Map<i64u, i64u> = Map.empty()
-        for index in 0i64 ..= size - 1 do
+        for index in 0il ..= size - 1 do
             let key = mix64 (index as i64u)
             map = Map.insert key (key & 1023) map
         let first = Time.mono ()
-        for step in 0i64 ..= steps - 1 do
+        for step in 0il ..= steps - 1 do
             let old_key = mix64 (step as i64u)
             let new_key = mix64 ((size + step) as i64u)
             map = Map.remove old_key map
@@ -122,15 +211,15 @@ fn churn size =
 // Same steady-state churn workload for Set.
 io def set_churn :: i64 -> (i64u * i64)
 fn set_churn size =
-    if size <= 0 then (0i64u, 0i64)
+    if size <= 0 then (0ul, 0il)
     else
-        let steps = 20000i64
+        let steps = 20000il
         let mut set: Set<i64u> = Set.empty()
-        for index in 0i64 ..= size - 1 do
+        for index in 0il ..= size - 1 do
             let key = mix64 (index as i64u)
             set = Set.insert key set
         let first = Time.mono ()
-        for step in 0i64 ..= steps - 1 do
+        for step in 0il ..= steps - 1 do
             let old_key = mix64 (step as i64u)
             let new_key = mix64 ((size + step) as i64u)
             set = Set.remove old_key set
@@ -141,8 +230,16 @@ fn set_churn size =
         (total, Result.get second - Result.get first)
 
 def main :: Array<string> -> i32 = \args ->
-    let size: i64 = Maybe.get (Parse.parse (ref args[1]))
     let name = strdup (ref args[0])
+    if name == "verify" then
+        let size: i64 = Maybe.get (Parse.parse (ref args[1]))
+        return run_verify size
+    if name == "lib-bench" then
+        let size: i64 = Maybe.get (Parse.parse (ref args[1]))
+        let warmups: i64 = Maybe.get (Parse.parse (ref args[2]))
+        let samples: i64 = Maybe.get (Parse.parse (ref args[3]))
+        return run_lib_bench size warmups samples
+    let size: i64 = Maybe.get (Parse.parse (ref args[1]))
     let outcome =
         if name == "insert_random" then insert_random size
         elif name == "lookup_random" then lookup_random size

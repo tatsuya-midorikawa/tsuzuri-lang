@@ -21,6 +21,14 @@ import { inflateRawSync } from "node:zlib";
 import { captureRun, makeRecord, measureProcess, summarize, writeRecords } from "../metrics.mjs";
 import { artifactSections } from "../size.mjs";
 import { checkStdCacheBuild, copyStdCache, primeStdCache } from "../tsuzuri-cache.mjs";
+import {
+  DEFAULT_BPTREE_CORPUS_BYTES,
+  QUICK_BPTREE_CORPUS_BYTES,
+  bpTreeBoundaryCases,
+  computeExpectedBpTreeMetrics,
+  generateBpTreeCorpus,
+  serializeBpTreeBundle,
+} from "./bptree_corpus.mjs";
 import { DEFAULT_CORPUS_BYTES, QUICK_CORPUS_BYTES, boundaryCases, crc32, generateCanonicalDeflate, generateCorpus } from "./corpus.mjs";
 import {
   DEFAULT_DIJKSTRA_CORPUS_BYTES,
@@ -30,6 +38,14 @@ import {
   generateDijkstraCorpus,
   serializeDijkstraBundle,
 } from "./dijkstra_corpus.mjs";
+import {
+  DEFAULT_JSON_CORPUS_BYTES,
+  QUICK_JSON_CORPUS_BYTES,
+  computeExpectedJsonMetrics,
+  generateJsonCorpus,
+  jsonBoundaryCases,
+  serializeJsonBundle,
+} from "./json_corpus.mjs";
 import {
   DEFAULT_REGEX_CORPUS_BYTES,
   QUICK_REGEX_CORPUS_BYTES,
@@ -45,7 +61,7 @@ const root = resolve(dirname(__filename), "../..");
 const algoRoot = join(root, "benchmarks/algorithm");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
 
-export const ALL_SUITES = Object.freeze(["deflate", "regex", "dijkstra"]);
+export const ALL_SUITES = Object.freeze(["deflate", "regex", "dijkstra", "json", "bptree"]);
 
 export const ALL_LANGUAGES = Object.freeze([
   "tsuzuri", "tsuzuri_fp", "c", "cpp", "rust", "zig", "go", "csharp", "javascript", "python",
@@ -131,9 +147,53 @@ const SUITE_SOURCES = Object.freeze({
       python: { syntax: "python", core: ["python/dijkstra.py"], harness: ["python/main.py"] },
     },
   },
+  json: {
+    dir: join(algoRoot, "json"),
+    cFiles: ["json.c", "main.c"],
+    cppFiles: ["json.cpp", "main.cpp"],
+    goFiles: ["go.mod", "json.go", "main.go"],
+    csproj: "JsonBench.csproj",
+    dllName: "JsonBench.dll",
+    jsCore: "json.mjs",
+    pyCore: "json_engine.py",
+    layout: {
+      tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/JsonEngine.tz"], harness: ["tsuzuri/Main.tz"] },
+      tsuzuri_fp: { syntax: "tsuzuri", core: ["tsuzuri_fp/JsonEngine.tz"], harness: ["tsuzuri_fp/Main.tz"] },
+      c: { syntax: "c", core: ["c/json.h", "c/json.c"], harness: ["c/main.c"] },
+      cpp: { syntax: "cpp", core: ["cpp/json.hpp", "cpp/json.cpp"], harness: ["cpp/main.cpp"] },
+      rust: { syntax: "rust", core: ["rust/json.rs"], harness: ["rust/main.rs"] },
+      zig: { syntax: "zig", core: ["zig/json.zig"], harness: ["zig/main.zig"] },
+      go: { syntax: "go", core: ["go/json.go"], harness: ["go/main.go"] },
+      csharp: { syntax: "csharp", core: ["csharp/Json.cs"], harness: ["csharp/Program.cs"] },
+      javascript: { syntax: "javascript", core: ["javascript/json.mjs"], harness: ["javascript/main.mjs"] },
+      python: { syntax: "python", core: ["python/json_engine.py"], harness: ["python/main.py"] },
+    },
+  },
+  bptree: {
+    dir: join(algoRoot, "bptree"),
+    cFiles: ["bptree.c", "main.c"],
+    cppFiles: ["bptree.cpp", "main.cpp"],
+    goFiles: ["go.mod", "bptree.go", "main.go"],
+    csproj: "BpTreeBench.csproj",
+    dllName: "BpTreeBench.dll",
+    jsCore: "bptree.mjs",
+    pyCore: "bptree.py",
+    layout: {
+      tsuzuri: { syntax: "tsuzuri", core: ["tsuzuri/BpTree.tz"], harness: ["tsuzuri/Main.tz"] },
+      tsuzuri_fp: { syntax: "tsuzuri", core: ["tsuzuri_fp/BpTree.tz"], harness: ["tsuzuri_fp/Main.tz"] },
+      c: { syntax: "c", core: ["c/bptree.h", "c/bptree.c"], harness: ["c/main.c"] },
+      cpp: { syntax: "cpp", core: ["cpp/bptree.hpp", "cpp/bptree.cpp"], harness: ["cpp/main.cpp"] },
+      rust: { syntax: "rust", core: ["rust/bptree.rs"], harness: ["rust/main.rs"] },
+      zig: { syntax: "zig", core: ["zig/bptree.zig"], harness: ["zig/main.zig"] },
+      go: { syntax: "go", core: ["go/bptree.go"], harness: ["go/main.go"] },
+      csharp: { syntax: "csharp", core: ["csharp/BpTree.cs"], harness: ["csharp/Program.cs"] },
+      javascript: { syntax: "javascript", core: ["javascript/bptree.mjs"], harness: ["javascript/main.mjs"] },
+      python: { syntax: "python", core: ["python/bptree.py"], harness: ["python/main.py"] },
+    },
+  },
 });
 
-const USAGE = "Usage: node benchmarks/run-algorithm.mjs [compiler] [--quick] [--scale S] [--samples N] [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex,dijkstra] [--languages list] [--out file.json] [--markdown file.md] [--metrics dir]";
+const USAGE = "Usage: node benchmarks/run-algorithm.mjs [compiler] [--quick] [--scale S] [--samples N] [--build-runs M] [--rss-runs R] [--cpu generic|native] [--suites deflate,regex,dijkstra,json,bptree] [--languages list] [--out file.json] [--markdown file.md] [--metrics dir]";
 
 export function parseArguments(argv) {
   const defaultCompiler = existsSync(join(root, "target/release", `tsuzuri${exeSuffix}`))
@@ -252,6 +312,7 @@ export function discoverTools(compiler) {
     tsuzuri: probeTool([compiler], ["--version"]),
     clang: probeTool([process.env.TSUZURI_CLANG ?? "clang"], ["--version"]),
     rustc: probeTool([process.env.TSUZURI_RUSTC ?? process.env.RUSTC ?? "rustc"], ["--version"]),
+    cargo: probeTool([process.env.TSUZURI_CARGO ?? "cargo"], ["--version"]),
     zig: probeTool(zigCandidates, ["version"]),
     go: probeTool([process.env.TSUZURI_GO ?? "go"], ["version"]),
     dotnet: probeTool([process.env.TSUZURI_DOTNET ?? "dotnet"], ["--version"]),
@@ -328,7 +389,7 @@ function prepareSharedCaches(tools, suites, languages, cpu, workDir) {
   if (languages.includes("go") && tools.go) {
     const goCache = join(workDir, "go-std-cache");
     const baseEnv = { ...process.env, GOENV: "off", GOTOOLCHAIN: "local", CGO_ENABLED: "0", GOCACHE: goCache };
-    runChecked(tools.go.program, ["build", "os", "time", "fmt", "bytes", "sort", "strconv", "strings", "encoding/binary", "math/bits", "sync/atomic"], {
+    runChecked(tools.go.program, ["build", "os", "time", "fmt", "bytes", "errors", "sort", "strconv", "strings", "encoding/binary", "math/bits", "sync/atomic"], {
       cwd: join(SUITE_SOURCES.deflate.dir, "go"), env: baseEnv,
     });
     caches.goStd = goCache;
@@ -1058,6 +1119,214 @@ function runDijkstraSuite(options, tools, workDir, sharedCaches, context, metric
   };
 }
 
+function runJsonSuite(options, tools, workDir, sharedCaches, context, metricRecords) {
+  const slocMap = collectSloc(options.languages, "json");
+  const corpusBytes = options.quick ? QUICK_JSON_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_JSON_CORPUS_BYTES * options.scale));
+  const rawCorpus = generateJsonCorpus(corpusBytes);
+  const expected = computeExpectedJsonMetrics(rawCorpus);
+  const cases = jsonBoundaryCases();
+
+  const corpusPath = join(workDir, "json-corpus.json");
+  const bundlePath = join(workDir, "json-boundary.bin");
+  writeFileSync(corpusPath, rawCorpus);
+  writeFileSync(bundlePath, serializeJsonBundle(cases));
+
+  const results = {};
+  for (const lang of options.languages) {
+    const spec = buildLanguageSpec("json", lang, tools, options.cpu, workDir, sharedCaches);
+    if (!spec) {
+      console.error(`[algorithm/json] skip ${lang}: toolchain not available`);
+      continue;
+    }
+    console.error(`[algorithm/json] measuring ${LABELS[lang]} (${spec.version})...`);
+
+    const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
+    verifyLineBundleCompliance("json", lang, spec, cases, bundlePath, workDir);
+
+    const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
+    const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", corpusPath, String(warmups), String(options.samples)], {
+      env: spec.execEnv,
+      timeout: 600_000,
+    });
+    const parsed = JSON.parse(benchOut.stdout.trim());
+    assert.equal(parsed.raw_bytes, expected.raw_bytes, `${lang}: json raw_bytes mismatch`);
+    assert.equal(parsed.node_count, expected.node_count, `${lang}: node_count mismatch`);
+    assert.equal(parsed.parse_checksum >>> 0, expected.parse_checksum, `${lang}: parse_checksum mismatch`);
+    assert.equal(parsed.order_count, expected.order_count, `${lang}: order_count mismatch`);
+    assert.equal(parsed.decode_checksum >>> 0, expected.decode_checksum, `${lang}: decode_checksum mismatch`);
+    assert.equal(parsed.encoded_bytes, expected.encoded_bytes, `${lang}: encoded_bytes mismatch`);
+    assert.equal(parsed.encode_checksum >>> 0, expected.encode_checksum, `${lang}: encode_checksum mismatch`);
+
+    const parseSummary = summarize(parsed.parse_ms);
+    const decodeSummary = summarize(parsed.decode_ms);
+    const encodeSummary = summarize(parsed.encode_ms);
+
+    let parseRss = null;
+    let decodeRss = null;
+    if (["darwin", "linux"].includes(platform())) {
+      const mParse = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "parse", corpusPath, String(expected.node_count)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      const mDecode = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "decode", corpusPath, String(expected.order_count)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      parseRss = summarize(mParse.peak_rss_bytes);
+      decodeRss = summarize(mDecode.peak_rss_bytes);
+    }
+
+    results[lang] = {
+      language: lang,
+      label: LABELS[lang],
+      kind: spec.kind,
+      toolchain: spec.version,
+      sloc: common.sloc,
+      build: common.build,
+      size: common.size,
+      memory: {
+        parse_rss: parseRss,
+        decode_rss: decodeRss,
+      },
+      speed: {
+        node_count: parsed.node_count,
+        order_count: parsed.order_count,
+        encoded_bytes: parsed.encoded_bytes,
+        parse: parseSummary,
+        decode: decodeSummary,
+        encode: encodeSummary,
+      },
+    };
+
+    if (context) {
+      const id = metricIdentity(lang);
+      const base = { suite: "algorithm", language: id.language, variant: id.baseVariant, cpu_mode: options.cpu };
+      metricRecords.push(
+        makeRecord(context, { ...base, workload: "json-parse", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.parse_ms }),
+        makeRecord(context, { ...base, workload: "json-decode", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.decode_ms }),
+        makeRecord(context, { ...base, workload: "json-encode", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.encode_ms }),
+      );
+      if (parseRss) metricRecords.push(makeRecord(context, { ...base, workload: "json-parse", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: parseRss.samples }));
+      if (decodeRss) metricRecords.push(makeRecord(context, { ...base, workload: "json-decode", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: decodeRss.samples }));
+      appendCommonMetrics(metricRecords, context, "json", lang, options.cpu, slocMap[lang], common.rawBuildSize, spec.kind);
+    }
+  }
+
+  return {
+    suite: "algorithm/json",
+    boundary_cases_verified: cases.length,
+    corpus: expected,
+    results,
+  };
+}
+
+function runBpTreeSuite(options, tools, workDir, sharedCaches, context, metricRecords) {
+  const slocMap = collectSloc(options.languages, "bptree");
+  const corpusBytes = options.quick ? QUICK_BPTREE_CORPUS_BYTES : Math.max(1024, Math.round(DEFAULT_BPTREE_CORPUS_BYTES * options.scale));
+  const rawCorpus = generateBpTreeCorpus(corpusBytes);
+  const expected = computeExpectedBpTreeMetrics(rawCorpus);
+  const cases = bpTreeBoundaryCases();
+
+  const corpusPath = join(workDir, "bptree-corpus.bin");
+  const bundlePath = join(workDir, "bptree-boundary.txt");
+  writeFileSync(corpusPath, rawCorpus);
+  writeFileSync(bundlePath, serializeBpTreeBundle(cases));
+
+  const results = {};
+  for (const lang of options.languages) {
+    const spec = buildLanguageSpec("bptree", lang, tools, options.cpu, workDir, sharedCaches);
+    if (!spec) {
+      console.error(`[algorithm/bptree] skip ${lang}: toolchain not available`);
+      continue;
+    }
+    console.error(`[algorithm/bptree] measuring ${LABELS[lang]} (${spec.version})...`);
+
+    const common = measureCommonBuildAndSize(spec, slocMap[lang], options, tools);
+    verifyLineBundleCompliance("bptree", lang, spec, cases, bundlePath, workDir);
+
+    const warmups = options.quick ? 1 : (["csharp", "javascript"].includes(lang) ? 5 : lang === "python" ? 1 : 3);
+    const benchOut = runChecked(spec.execCmd, [...spec.execPrefix, "bench", corpusPath, String(warmups), String(options.samples)], {
+      env: spec.execEnv,
+      timeout: 600_000,
+    });
+    const parsed = JSON.parse(benchOut.stdout.trim());
+    assert.equal(parsed.raw_bytes, expected.raw_bytes, `${lang}: bptree raw_bytes mismatch`);
+    assert.equal(parsed.record_count, expected.record_count, `${lang}: record_count mismatch`);
+    assert.equal(parsed.insert_count, expected.insert_count, `${lang}: insert_count mismatch`);
+    assert.equal(parsed.insert_leaves, expected.insert_leaves, `${lang}: insert_leaves mismatch`);
+    assert.equal(parsed.insert_height, expected.insert_height, `${lang}: insert_height mismatch`);
+    assert.equal(parsed.insert_checksum >>> 0, expected.insert_checksum, `${lang}: insert_checksum mismatch`);
+    assert.equal(parsed.delete_count, expected.delete_count, `${lang}: delete_count mismatch`);
+    assert.equal(parsed.delete_leaves, expected.delete_leaves, `${lang}: delete_leaves mismatch`);
+    assert.equal(parsed.delete_height, expected.delete_height, `${lang}: delete_height mismatch`);
+    assert.equal(parsed.delete_checksum >>> 0, expected.delete_checksum, `${lang}: delete_checksum mismatch`);
+    assert.equal(parsed.lookup_misses, expected.lookup_misses, `${lang}: lookup_misses mismatch`);
+    assert.equal(parsed.lookup_checksum >>> 0, expected.lookup_checksum, `${lang}: lookup_checksum mismatch`);
+    assert.equal(parsed.scan_count, expected.scan_count, `${lang}: scan_count mismatch`);
+    assert.equal(parsed.scan_checksum >>> 0, expected.scan_checksum, `${lang}: scan_checksum mismatch`);
+
+    const updSummary = summarize(parsed.update_ms);
+    const lkpSummary = summarize(parsed.lookup_ms);
+    const scnSummary = summarize(parsed.scan_ms);
+
+    let updRss = null;
+    let scnRss = null;
+    if (["darwin", "linux"].includes(platform())) {
+      const mUpd = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "update", corpusPath, String(expected.delete_leaves)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      const mScn = measureProcess(spec.execCmd, [...spec.execPrefix, "rss", "scan", corpusPath, String(expected.scan_count)], {
+        cwd: root, env: spec.execEnv, runs: options.rssRuns, warmups: options.quick ? 0 : 1,
+      });
+      updRss = summarize(mUpd.peak_rss_bytes);
+      scnRss = summarize(mScn.peak_rss_bytes);
+    }
+
+    results[lang] = {
+      language: lang,
+      label: LABELS[lang],
+      kind: spec.kind,
+      toolchain: spec.version,
+      sloc: common.sloc,
+      build: common.build,
+      size: common.size,
+      memory: {
+        update_rss: updRss,
+        scan_rss: scnRss,
+      },
+      speed: {
+        record_count: parsed.record_count,
+        insert_leaves: parsed.insert_leaves,
+        insert_height: parsed.insert_height,
+        delete_leaves: parsed.delete_leaves,
+        delete_height: parsed.delete_height,
+        scan_count: parsed.scan_count,
+        update: updSummary,
+        lookup: lkpSummary,
+        scan: scnSummary,
+      },
+    };
+
+    if (context) {
+      const id = metricIdentity(lang);
+      const base = { suite: "algorithm", language: id.language, variant: id.baseVariant, cpu_mode: options.cpu };
+      metricRecords.push(
+        makeRecord(context, { ...base, workload: "bptree-update", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.update_ms }),
+        makeRecord(context, { ...base, workload: "bptree-lookup", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.lookup_ms }),
+        makeRecord(context, { ...base, workload: "bptree-scan", size: rawCorpus.length, opt: "O3", metric: "wall_time", samples: parsed.scan_ms }),
+      );
+      if (updRss) metricRecords.push(makeRecord(context, { ...base, workload: "bptree-update", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: updRss.samples }));
+      if (scnRss) metricRecords.push(makeRecord(context, { ...base, workload: "bptree-scan", size: rawCorpus.length, opt: "O3", metric: "peak_rss", samples: scnRss.samples }));
+      appendCommonMetrics(metricRecords, context, "bptree", lang, options.cpu, slocMap[lang], common.rawBuildSize, spec.kind);
+    }
+  }
+
+  return {
+    suite: "algorithm/bptree",
+    boundary_cases_verified: cases.length,
+    corpus: expected,
+    results,
+  };
+}
+
 function formatCommonRow(r, rssA, rssB) {
   const toMibMem = (bytes) => (bytes / (1024 * 1024)).toFixed(2);
   const toKib = (bytes) => (bytes / 1024).toFixed(1);
@@ -1243,11 +1512,124 @@ function renderDijkstraSection(report, suiteReport) {
   return lines.join("\n");
 }
 
+function renderJsonSection(report, suiteReport) {
+  const mib = suiteReport.corpus.raw_bytes / (1024 * 1024);
+  const encMib = suiteReport.corpus.encoded_bytes / (1024 * 1024);
+  const sizeLabel = suiteReport.corpus.raw_bytes % (1024 * 1024) === 0
+    ? `${suiteReport.corpus.raw_bytes / (1024 * 1024)} MiB`
+    : `${(suiteReport.corpus.raw_bytes / 1024).toFixed(0)} KiB`;
+  const toMibS = (bytesMib, ms) => (bytesMib / (ms / 1000)).toFixed(1);
+  const langs = Object.keys(suiteReport.results);
+  const bestOf = (getter) => Math.min(...langs.map((l) => getter(suiteReport.results[l])).filter((v) => Number.isFinite(v) && v > 0));
+  const bestParse = bestOf((r) => r.speed.parse.median);
+  const bestDecode = bestOf((r) => r.speed.decode.median);
+  const bestEncode = bestOf((r) => r.speed.encode.median);
+
+  const lines = [
+    "# アルゴリズムベンチマーク: JSON (`benchmarks/algorithm/json`)",
+    "",
+    `- **測定日時**: \`${report.measured_at}\``,
+    `- **環境**: ${report.host.cpu} (${report.host.arch}, ${report.host.cores} cores, ${report.host.os} ${report.host.os_version}) / \`cpu_mode: ${report.cpu_mode}\``,
+    `- **入力コーパス**: **${suiteReport.corpus.raw_bytes.toLocaleString("en-US")} bytes** (ノード数: \`${suiteReport.corpus.node_count}\`, 注文数: \`${suiteReport.corpus.order_count}\`, エンコード長: \`${suiteReport.corpus.encoded_bytes}\` B) + JSON 境界検証 **${suiteReport.boundary_cases_verified} ケース全通過**`,
+    `- **反復数**: 処理速度 **${report.samples} サンプル中央値** / ビルド **${report.build_runs} 回中央値** / ピーク RSS **${report.rss_runs} 回中央値**`,
+    "",
+    `## 1. 処理速度（Execution Speed: ${sizeLabel} 注文 JSON コーパス中央値）`,
+    "",
+    "| 言語 | `json_parse` (ms) | Parse (MiB/s) | `json_decode` (ms) | Decode (MiB/s) | `json_encode` (ms) | Encode (MiB/s) | 3種目幾何平均 (ms) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ];
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    const pm = r.speed.parse.median;
+    const dm = r.speed.decode.median;
+    const em = r.speed.encode.median;
+    const geomean = Math.cbrt(pm * dm * em);
+    const fmtWin = (val, best) => Math.abs(val - best) <= 1e-6 ? `**${val.toFixed(3)}**` : val.toFixed(3);
+    lines.push(
+      `| **${LABELS[lang]}** | ${fmtWin(pm, bestParse)} | ${toMibS(mib, pm)} | ${fmtWin(dm, bestDecode)} | ${toMibS(mib, dm)} | ${fmtWin(em, bestEncode)} | ${toMibS(encMib, em)} | ${geomean.toFixed(3)} |`,
+    );
+  }
+
+  lines.push(
+    "",
+    "## 2. メモリ・SLOC・ビルド速度・バイナリサイズ（5 観点総合比較）",
+    "",
+    "| 言語 | ピーク RSS: Parse / Decode (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+  );
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    lines.push(formatCommonRow(r, r.memory.parse_rss, r.memory.decode_rss));
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+function renderBpTreeSection(report, suiteReport) {
+  const sizeLabel = suiteReport.corpus.raw_bytes % (1024 * 1024) === 0
+    ? `${suiteReport.corpus.raw_bytes / (1024 * 1024)} MiB`
+    : `${(suiteReport.corpus.raw_bytes / 1024).toFixed(0)} KiB`;
+  const recs = suiteReport.corpus.record_count;
+  const langs = Object.keys(suiteReport.results);
+  const bestOf = (getter) => Math.min(...langs.map((l) => getter(suiteReport.results[l])).filter((v) => Number.isFinite(v) && v > 0));
+  const bestUpd = bestOf((r) => r.speed.update.median);
+  const bestLkp = bestOf((r) => r.speed.lookup.median);
+  const bestScn = bestOf((r) => r.speed.scan.median);
+
+  const lines = [
+    "# アルゴリズムベンチマーク: B+ 木 (`benchmarks/algorithm/bptree`)",
+    "",
+    `- **測定日時**: \`${report.measured_at}\``,
+    `- **環境**: ${report.host.cpu} (${report.host.arch}, ${report.host.cores} cores, ${report.host.os} ${report.host.os_version}) / \`cpu_mode: ${report.cpu_mode}\``,
+    `- **入力コーパス**: **${suiteReport.corpus.raw_bytes.toLocaleString("en-US")} bytes** (${recs.toLocaleString("en-US")} 件: 挿入後 葉 \`${suiteReport.corpus.insert_leaves}\` / 高さ \`${suiteReport.corpus.insert_height}\`, 削除後 葉 \`${suiteReport.corpus.delete_leaves}\` / 高さ \`${suiteReport.corpus.delete_height}\`, 走査 \`${suiteReport.corpus.scan_count.toLocaleString("en-US")}\` 件) + B+ 木境界検証 **${suiteReport.boundary_cases_verified} ケース全通過**`,
+    `- **反復数**: 処理速度 **${report.samples} サンプル中央値** / ビルド **${report.build_runs} 回中央値** / ピーク RSS **${report.rss_runs} 回中央値**`,
+    "",
+    `## 1. 処理速度（Execution Speed: ${sizeLabel} 64 分岐 B+ 木コーパス中央値）`,
+    "",
+    "| 言語 | `bptree_update` (ms) | Update (kops/s) | `bptree_lookup` (ms) | Lookup (kops/s) | `bptree_scan` (ms) | Scan (kentries/s) | 3種目幾何平均 (ms) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ];
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    const um = r.speed.update.median;
+    const lm = r.speed.lookup.median;
+    const sm = r.speed.scan.median;
+    const geomean = Math.cbrt(um * lm * sm);
+    const fmtWin = (val, best) => Math.abs(val - best) <= 1e-6 ? `**${val.toFixed(3)}**` : val.toFixed(3);
+    const updKops = (((recs * 1.5) / um)).toFixed(0);
+    const lkpKops = (recs / lm).toFixed(0);
+    const scnKents = (suiteReport.corpus.scan_count / sm).toFixed(0);
+    lines.push(
+      `| **${LABELS[lang]}** | ${fmtWin(um, bestUpd)} | ${updKops} | ${fmtWin(lm, bestLkp)} | ${lkpKops} | ${fmtWin(sm, bestScn)} | ${scnKents} | ${geomean.toFixed(3)} |`,
+    );
+  }
+
+  lines.push(
+    "",
+    "## 2. メモリ・SLOC・ビルド速度・バイナリサイズ（5 観点総合比較）",
+    "",
+    "| 言語 | ピーク RSS: Update / Scan (MiB) | コア SLOC / 全体 SLOC | リリース `-O3` ビルド (ms) | デバッグ `-O0` ビルド (ms) | 成果物サイズ (`-O3` / Strip) | コード `__text` (KB) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+  );
+
+  for (const lang of langs) {
+    const r = suiteReport.results[lang];
+    lines.push(formatCommonRow(r, r.memory.update_rss, r.memory.scan_rss));
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
 export function renderMarkdownReport(report) {
   const sections = [];
   if (report.suites?.deflate) sections.push(renderDeflateSection(report, report.suites.deflate));
   if (report.suites?.regex) sections.push(renderRegexSection(report, report.suites.regex));
   if (report.suites?.dijkstra) sections.push(renderDijkstraSection(report, report.suites.dijkstra));
+  if (report.suites?.json) sections.push(renderJsonSection(report, report.suites.json));
+  if (report.suites?.bptree) sections.push(renderBpTreeSection(report, report.suites.bptree));
   return sections.join("\n---\n\n");
 }
 
@@ -1271,6 +1653,12 @@ export function runAlgorithmBenchmark(options) {
     }
     if (options.suites.includes("dijkstra")) {
       suites.dijkstra = runDijkstraSuite(options, tools, workDir, sharedCaches, context, metricRecords);
+    }
+    if (options.suites.includes("json")) {
+      suites.json = runJsonSuite(options, tools, workDir, sharedCaches, context, metricRecords);
+    }
+    if (options.suites.includes("bptree")) {
+      suites.bptree = runBpTreeSuite(options, tools, workDir, sharedCaches, context, metricRecords);
     }
 
     if (context && metricRecords.length > 0) {

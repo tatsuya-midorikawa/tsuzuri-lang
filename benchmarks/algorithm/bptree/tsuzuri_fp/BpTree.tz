@@ -1,0 +1,325 @@
+// Pure functional algebraic 64-ary B+ tree using owned `Vec` nodes and structural recursion.
+// Zero `let mut`, zero `ref mut`, zero `while`/`for`, zero `break`/`continue`, zero imperative `return`.
+
+const MAX_LEAF: i64 = 64
+const MIN_LEAF: i64 = 32
+const MAX_CHILDREN: i64 = 64
+const MIN_CHILDREN: i64 = 32
+const SCAN_QUERIES: i64 = 4096
+const SCAN_LIMIT: i64 = 100
+const FNV_OFFSET: i32u = 2166136261u
+const FNV_PRIME: i32u = 16777619u
+
+union Node =
+    | Leaf of (Vec<i64> * Vec<i64>)
+    | Internal of (Vec<i64> * Vec<Node>)
+
+record BpTree {
+    root: Node,
+    height: i64,
+    size: i64
+}
+
+record TreeStats {
+    count: i64,
+    leaves: i64,
+    height: i64,
+    checksum: i32u
+}
+
+private union InsRes =
+    | InsSame of (Node * bool)
+    | InsSplit of (Node * i64 * Node)
+
+pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h v -> (h ^ v) * FNV_PRIME
+
+pure def fnv1a_i64 :: own i32u -> own i64 -> i32u = \h v ->
+    let u = v as i64u
+    let h1 = fnv1a_step h ((u &&& 0xfffffffful) as i32u)
+    fnv1a_step h1 (((u >>> 32ul) &&& 0xfffffffful) as i32u)
+
+def empty :: own unit -> BpTree = \_unit ->
+    BpTree { root: Leaf (Vec.with_cap 65, Vec.with_cap 65), height: 1, size: 0 }
+
+private pure def lower_bound :: ref Vec<i64> -> own i64 -> i64 = \xs key ->
+    let rec go = \lo hi ->
+        | lo >= hi -> lo
+        | otherwise ->
+            let mid = (lo + hi) >>> 1
+            if xs[mid] < key then go (mid + 1) hi else go lo mid
+    go 0 (Vec.len xs)
+
+private pure def upper_bound :: ref Vec<i64> -> own i64 -> i64 = \xs key ->
+    let rec go = \lo hi ->
+        | lo >= hi -> lo
+        | otherwise ->
+            let mid = (lo + hi) >>> 1
+            if xs[mid] <= key then go (mid + 1) hi else go lo mid
+    go 0 (Vec.len xs)
+
+private def vec_pop_n_rev :: own i64 -> own Vec<'a> -> (Vec<'a> * Vec<'a>) = \count src ->
+    let rec go = \rem s acc ->
+        | rem <= 0 -> (s, Vec.reverse acc)
+        | otherwise ->
+            let (s1, m) = Vec.pop s
+            go (rem - 1) s1 (Vec.push_owned (Maybe.get m) acc)
+    go count src (Vec.with_cap count)
+
+private def vec_take_at :: own i64 -> own Vec<Node> -> (Vec<Node> * Node) = \idx xs ->
+    let last = Vec.len xs - 1
+    if idx == last then
+        let (xs1, m) = Vec.pop xs
+        (xs1, Maybe.get m)
+    else
+        let (xs1, m) = Vec.pop (Vec.swap idx last xs)
+        (xs1, Maybe.get m)
+
+private def vec_put_back :: own i64 -> own Node -> own Vec<Node> -> Vec<Node> = \idx item xs ->
+    let last = Vec.len xs
+    let xs1 = Vec.push_owned item xs
+    if idx == last then xs1 else Vec.swap idx last xs1
+
+private def vec_pop_first :: own Vec<Node> -> (Node * Vec<Node>) = \xs ->
+    let (rev1, m) = Vec.pop (Vec.reverse xs)
+    (Maybe.get m, Vec.reverse rev1)
+
+private def vec_pop_last :: own Vec<Node> -> (Vec<Node> * Node) = \xs ->
+    let (xs1, m) = Vec.pop xs
+    (xs1, Maybe.get m)
+
+private def vec_pop_first_i64 :: own Vec<i64> -> (i64 * Vec<i64>) = \xs ->
+    let first = xs[0]
+    (first, Vec.remove_at 0 xs)
+
+private def vec_pop_last_i64 :: own Vec<i64> -> (Vec<i64> * i64) = \xs ->
+    let (xs1, m) = Vec.pop xs
+    (xs1, Maybe.get m)
+
+private def rec insert_node :: own Node -> own i64 -> own i64 -> InsRes = \node key val ->
+    match node with
+    | Leaf (ks, vs) ->
+        let idx = lower_bound ks key
+        if idx < Vec.len ks && ks[idx] == key then
+            InsSame (Leaf (ks, Vec.set idx val vs), false)
+        else
+            let ks1 = Vec.insert idx key ks
+            let vs1 = Vec.insert idx val vs
+            if Vec.len ks1 <= MAX_LEAF then InsSame (Leaf (ks1, vs1), true)
+            else
+                let (lk, rk) = vec_pop_n_rev 32 ks1
+                let (lv, rv) = vec_pop_n_rev 32 vs1
+                let sep = rk[0]
+                InsSplit (Leaf (lk, lv), sep, Leaf (rk, rv))
+    | Internal (ks, chs) ->
+        let cidx = upper_bound ks key
+        let (chs1, child) = vec_take_at cidx chs
+        match insert_node child key val with
+        | InsSame (new_child, added) ->
+            InsSame (Internal (ks, vec_put_back cidx new_child chs1), added)
+        | InsSplit (left_c, sep, right_c) ->
+            let ks1 = Vec.insert cidx sep ks
+            let chs2 = vec_put_back cidx left_c chs1 |> Vec.insert (cidx + 1) right_c
+            if Vec.len chs2 <= MAX_CHILDREN then InsSame (Internal (ks1, chs2), true)
+            else
+                let (lk_with_sep, rk) = vec_pop_n_rev 31 ks1
+                let (lk, promoted) = vec_pop_last_i64 lk_with_sep
+                let (lch, rch) = vec_pop_n_rev 32 chs2
+                InsSplit (Internal (lk, lch), promoted, Internal (rk, rch))
+
+def insert :: own i64 -> own i64 -> own BpTree -> BpTree = \key val tree ->
+    match insert_node tree.root key val with
+    | InsSame (new_root, added) ->
+        BpTree {
+            root: new_root,
+            height: tree.height,
+            size: if added then tree.size + 1 else tree.size
+        }
+    | InsSplit (left_n, sep, right_n) ->
+        let ks = Vec.with_cap 64 |> Vec.push_owned sep
+        let chs = Vec.with_cap 65 |> Vec.push_owned left_n |> Vec.push_owned right_n
+        BpTree {
+            root: Internal (ks, chs),
+            height: tree.height + 1,
+            size: tree.size + 1
+        }
+
+private pure def is_underflow :: ref Node -> bool = \match
+    | Leaf (ks, _) -> Vec.len ks < MIN_LEAF
+    | Internal (_, chs) -> Vec.len chs < MIN_CHILDREN
+
+private pure def can_lend :: ref Node -> bool = \match
+    | Leaf (ks, _) -> Vec.len ks >= MIN_LEAF + 1
+    | Internal (_, chs) -> Vec.len chs >= MIN_CHILDREN + 1
+
+private def borrow_from_left :: own Node -> own i64 -> own Node -> (Node * i64 * Node) = \left sep child ->
+    match (left, child) with
+    | (Leaf (lk, lv), Leaf (ck, cv)) ->
+        let (lk1, moved_k) = vec_pop_last_i64 lk
+        let (lv1, moved_v) = vec_pop_last_i64 lv
+        let ck1 = Vec.insert 0 moved_k ck
+        let cv1 = Vec.insert 0 moved_v cv
+        let new_sep = ck1[0]
+        (Leaf (lk1, lv1), new_sep, Leaf (ck1, cv1))
+    | (Internal (lk, lch), Internal (ck, cch)) ->
+        let (lk1, new_sep) = vec_pop_last_i64 lk
+        let ck1 = Vec.insert 0 sep ck
+        let (lch1, moved_ch) = vec_pop_last lch
+        let cch1 = Vec.insert 0 moved_ch cch
+        (Internal (lk1, lch1), new_sep, Internal (ck1, cch1))
+    | (a, b) -> (a, sep, b)
+
+private def borrow_from_right :: own Node -> own i64 -> own Node -> (Node * i64 * Node) = \child sep right ->
+    match (child, right) with
+    | (Leaf (ck, cv), Leaf (rk, rv)) ->
+        let (moved_k, rk1) = vec_pop_first_i64 rk
+        let (moved_v, rv1) = vec_pop_first_i64 rv
+        let ck1 = Vec.push_owned moved_k ck
+        let cv1 = Vec.push_owned moved_v cv
+        let new_sep = rk1[0]
+        (Leaf (ck1, cv1), new_sep, Leaf (rk1, rv1))
+    | (Internal (ck, cch), Internal (rk, rch)) ->
+        let (new_sep, rk1) = vec_pop_first_i64 rk
+        let ck1 = Vec.push_owned sep ck
+        let (moved_ch, rch1) = vec_pop_first rch
+        let cch1 = Vec.push_owned moved_ch cch
+        (Internal (ck1, cch1), new_sep, Internal (rk1, rch1))
+    | (a, b) -> (a, sep, b)
+
+private def merge_nodes :: own Node -> own i64 -> own Node -> Node = \left sep right ->
+    match (left, right) with
+    | (Leaf (lk, lv), Leaf (rk, rv)) -> Leaf (lk |> Vec.append rk, lv |> Vec.append rv)
+    | (Internal (lk, lch), Internal (rk, rch)) ->
+        Internal (lk |> Vec.push_owned sep |> Vec.append rk, lch |> Vec.append rch)
+    | (a, _) -> a
+
+private def rebalance_child :: own Vec<i64> -> own Vec<Node> -> own i64 -> own Node -> Node = \ks chs cidx child ->
+    if !(is_underflow child) then Internal (ks, vec_put_back cidx child chs)
+    else
+        let chs_full = vec_put_back cidx child chs
+        let nch = Vec.len chs_full
+        if cidx > 0 && can_lend (ref chs_full[cidx - 1]) then
+            let (c1, cur) = vec_take_at cidx chs_full
+            let (c2, left) = vec_take_at (cidx - 1) c1
+            let (left1, new_sep, cur1) = borrow_from_left left ks[cidx - 1] cur
+            let c3 = vec_put_back (cidx - 1) left1 c2 |> vec_put_back cidx cur1
+            Internal (Vec.set (cidx - 1) new_sep ks, c3)
+        elif cidx + 1 < nch && can_lend (ref chs_full[cidx + 1]) then
+            let (c1, right) = vec_take_at (cidx + 1) chs_full
+            let (c2, cur) = vec_take_at cidx c1
+            let (cur1, new_sep, right1) = borrow_from_right cur ks[cidx] right
+            let c3 = vec_put_back cidx cur1 c2 |> vec_put_back (cidx + 1) right1
+            Internal (Vec.set cidx new_sep ks, c3)
+        elif cidx > 0 then
+            let (c1, cur) = vec_take_at cidx chs_full
+            let c2 = Vec.remove_at cidx (vec_put_back cidx (Leaf (Vec.empty(), Vec.empty())) c1)
+            let (c3, left) = vec_take_at (cidx - 1) c2
+            let merged = merge_nodes left ks[cidx - 1] cur
+            Internal (Vec.remove_at (cidx - 1) ks, vec_put_back (cidx - 1) merged c3)
+        else
+            let (c1, right) = vec_take_at (cidx + 1) chs_full
+            let c2 = Vec.remove_at (cidx + 1) (vec_put_back (cidx + 1) (Leaf (Vec.empty(), Vec.empty())) c1)
+            let (c3, cur) = vec_take_at cidx c2
+            let merged = merge_nodes cur ks[cidx] right
+            Internal (Vec.remove_at cidx ks, vec_put_back cidx merged c3)
+
+private def rec delete_node :: own Node -> own i64 -> (Node * bool) = \node key ->
+    match node with
+    | Leaf (ks, vs) ->
+        let idx = lower_bound ks key
+        if idx >= Vec.len ks || ks[idx] != key then (Leaf (ks, vs), false)
+        else (Leaf (Vec.remove_at idx ks, Vec.remove_at idx vs), true)
+    | Internal (ks, chs) ->
+        let cidx = upper_bound ks key
+        let (chs1, child) = vec_take_at cidx chs
+        let (child1, removed) = delete_node child key
+        if !removed then (Internal (ks, vec_put_back cidx child1 chs1), false)
+        else (rebalance_child ks chs1 cidx child1, true)
+
+def remove :: own i64 -> own BpTree -> BpTree = \key tree ->
+    let (root1, removed) = delete_node tree.root key
+    let size1 = if removed then tree.size - 1 else tree.size
+    match root1 with
+    | Internal (_, chs) when Vec.len chs == 1 ->
+        let (_, m) = Vec.pop chs
+        BpTree { root: Maybe.get m, height: tree.height - 1, size: size1 }
+    | other -> BpTree { root: other, height: tree.height, size: size1 }
+
+private def rec lookup_node :: ref Node -> own i64 -> Maybe<i64> = \node key ->
+    match node with
+    | Leaf (ks, vs) ->
+        let idx = lower_bound ks key
+        if idx < Vec.len ks && ks[idx] == key then Maybe.Some vs[idx] else Maybe.None
+    | Internal (ks, chs) ->
+        let cidx = upper_bound ks key
+        lookup_node (ref chs[cidx]) key
+
+def lookup :: own i64 -> ref BpTree -> Maybe<i64> = \key tree -> lookup_node (ref tree.root) key
+
+private def rec scan_node :: ref Node -> own i64 -> own i64 -> own i64 -> own i32u -> (i64 * i32u) = \node start_key taken limit h ->
+    if taken >= limit then (taken, h)
+    else
+        match node with
+        | Leaf (ks, vs) ->
+            let n = Vec.len ks
+            let idx0 = lower_bound ks start_key
+            let rec go = \i t cur_h ->
+                | i >= n || t >= limit -> (t, cur_h)
+                | otherwise ->
+                    let h1 = fnv1a_i64 (fnv1a_i64 cur_h ks[i]) vs[i]
+                    go (i + 1) (t + 1) h1
+            go idx0 taken h
+        | Internal (ks, chs) ->
+            let nch = Vec.len chs
+            let cidx0 = upper_bound ks start_key
+            let rec walk_children = \ci t cur_h ->
+                | ci >= nch || t >= limit -> (t, cur_h)
+                | otherwise ->
+                    let (t1, h1) = scan_node (ref chs[ci]) start_key t limit cur_h
+                    walk_children (ci + 1) t1 h1
+            walk_children cidx0 taken h
+
+def scan_into :: own i64 -> own i64 -> own i32u -> ref BpTree -> (i64 * i32u) = \start_key limit h0 tree ->
+    if limit <= 0 then (0il, h0)
+    else scan_node (ref tree.root) start_key 0 limit h0
+
+private def rec stats_walk :: ref Node -> own i64 -> own i64 -> own i32u -> (i64 * i64 * i32u) = \node count0 leaves0 h0 ->
+    match node with
+    | Leaf (ks, vs) ->
+        let n = Vec.len ks
+        let rec go = \i h ->
+            | i >= n -> (count0 + n, leaves0 + 1, h)
+            | otherwise -> go (i + 1) (fnv1a_i64 (fnv1a_i64 h ks[i]) vs[i])
+        go 0 h0
+    | Internal (_, chs) ->
+        let nch = Vec.len chs
+        let rec go = \i c l h ->
+            | i >= nch -> (c, l, h)
+            | otherwise ->
+                let (c1, l1, h1) = stats_walk (ref chs[i]) c l h
+                go (i + 1) c1 l1 h1
+        go 0 count0 leaves0 h0
+
+def stats :: ref BpTree -> TreeStats = \tree ->
+    let (count, leaves, checksum) = stats_walk (ref tree.root) 0 0 FNV_OFFSET
+    TreeStats { count, leaves, height: tree.height, checksum }
+
+def run_lookup_batch :: ref [i64] -> ref BpTree -> (i64 * i32u) = \keys tree ->
+    let n = keys.length
+    let rec go = \i misses h ->
+        | i >= n -> (misses, h)
+        | otherwise ->
+            let idx = (i * 40503) % n
+            match lookup keys[idx] tree with
+            | Maybe.None -> go (i + 1) (misses + 1) h
+            | Maybe.Some v -> go (i + 1) misses (fnv1a_i64 h v)
+    go 0 0 FNV_OFFSET
+
+def run_scan_batch :: ref [i64] -> ref BpTree -> (i64 * i32u) = \keys tree ->
+    let n = keys.length
+    let rec go = \j total h ->
+        | j >= SCAN_QUERIES -> (total, h)
+        | otherwise ->
+            let idx = (j * 40503 + 1) % n
+            let (cnt, h1) = scan_into keys[idx] SCAN_LIMIT h tree
+            go (j + 1) (total + cnt) h1
+    go 0 0 FNV_OFFSET

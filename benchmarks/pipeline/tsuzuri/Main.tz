@@ -1,0 +1,241 @@
+// Concurrent channel pipeline benchmark in Tsuzuri (PX13).
+// Implements `channel_transfer`, `log_aggregate`, and `shared_table` using
+// Channel, tzroutine, WaitGroup, Arc, Mutex, and HashMap.
+
+private const TRANSFER_CAP: i64 = 1024
+private const CHUNK_CAP: i64 = 64
+private const CHUNK_BYTES: i64 = 65536
+private const SHARD_COUNT: i64 = 64
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let res = File.read_all path
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def parse_i64 :: ref string -> i64 = \text ->
+    let parsed: Maybe<i64> = Parse.parse text
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    "[" + String.join "," parts + "]"
+
+private def mix_value :: own i64 -> i64 = \x ->
+    (x * 1664525il + 1013904223il) & 0x7fffffff
+
+private def run_channel_transfer :: own i64 -> own i64 -> i64 = \workers count ->
+    let jobs: Channel<i64> = Channel.make TRANSFER_CAP
+    let results: Channel<i64> = Channel.make workers
+    for _w in 0 ..< workers do
+        let job_rx = Channel.share jobs
+        let res_tx = Channel.share results
+        tzroutine {
+            let mut acc = 0il
+            for x in job_rx do
+                acc = acc + mix_value x
+            Channel.send res_tx acc
+        }
+    for i in 0 ..< count do
+        Channel.send jobs i
+    Channel.close jobs
+    let mut total = 0il
+    for _w in 0 ..< workers do
+        match Channel.recv results with
+        | Maybe.Some part -> total = total + part
+        | Maybe.None -> ()
+    total
+
+private def send_chunks :: ref [ubyte] -> ref Channel<(i64 * i64)> -> unit = \data jobs ->
+    let len = data.length
+    let mut pos = 0il
+    while pos < len do
+        let mut end = pos + CHUNK_BYTES
+        if end >= len then
+            end = len
+        else
+            while end < len && data[end] != 10uy do
+                end = end + 1
+            if end < len then
+                end = end + 1
+        Channel.send jobs (pos, end)
+        pos = end
+    Channel.close jobs
+
+private def add_amount :: own i64 -> own i64 -> ref mut HashMap<i64, i64> -> unit = \user_id amount table ->
+    HashMap.change_mut user_id (\prev -> Maybe.Some (Maybe.or 0il prev + amount)) table
+
+private def parse_line :: ref [ubyte] -> own i64 -> own i64 -> (i64 * i64 * i64) = \data pos end ->
+    let mut i = pos
+    let mut uid = 0il
+    while i < end && data[i] != 44uy do
+        uid = uid * 10 + ((data[i] as i64) - 48)
+        i = i + 1
+    if i < end then i = i + 1
+    while i < end && data[i] != 44uy do
+        i = i + 1
+    if i < end then i = i + 1
+    let mut amount = 0il
+    while i < end && data[i] != 10uy do
+        amount = amount * 10 + ((data[i] as i64) - 48)
+        i = i + 1
+    if i < end then i = i + 1
+    (uid, amount, i)
+
+private def parse_chunk_local :: ref [ubyte] -> own i64 -> own i64 -> ref mut HashMap<i64, i64> -> unit = \data start end table ->
+    let mut i = start
+    while i < end do
+        let (uid, amount, next_i) = parse_line data i end
+        add_amount uid amount table
+        i = next_i
+
+private def merge_into :: ref HashMap<i64, i64> -> ref mut HashMap<i64, i64> -> unit = \src dst ->
+    for (k, v) in HashMap.iter src do
+        add_amount (deref k) (deref v) dst
+
+private def map_checksum :: ref HashMap<i64, i64> -> i64 = \table ->
+    let mut total = 0il
+    for (k, v) in HashMap.iter table do
+        total = total + (deref k + 1) * deref v
+    total
+
+private def run_log_aggregate :: own i64 -> ref Arc<[ubyte]> -> i64 = \workers data_arc ->
+    let jobs: Channel<(i64 * i64)> = Channel.make CHUNK_CAP
+    let results: Channel<HashMap<i64, i64>> = Channel.make workers
+    for _w in 0 ..< workers do
+        let job_rx = Channel.share jobs
+        let res_tx = Channel.share results
+        let shared_data = Arc.share data_arc
+        tzroutine {
+            let mut local_map: HashMap<i64, i64> = HashMap.empty()
+            let buf = Arc.get shared_data
+            for chunk in job_rx do
+                match chunk with
+                | (start, end) -> parse_chunk_local buf start end local_map
+            Channel.send res_tx local_map
+        }
+    send_chunks (Arc.get data_arc) jobs
+    let mut merged: HashMap<i64, i64> = match Channel.recv results with
+        | Maybe.Some first -> first
+        | Maybe.None -> HashMap.empty()
+    for _w in 1 ..< workers do
+        match Channel.recv results with
+        | Maybe.Some part -> merge_into part merged
+        | Maybe.None -> ()
+    map_checksum merged
+
+private def parse_chunk_shared :: ref [ubyte] -> own i64 -> own i64 -> ref [Mutex<HashMap<i64, i64>>] -> unit = \data start end shards ->
+    let mut i = start
+    while i < end do
+        let (uid, amount, next_i) = parse_line data i end
+        let shard_idx = uid & 63
+        Mutex.with_lock (ref shards[shard_idx]) (\table -> add_amount uid amount table)
+        i = next_i
+
+private def run_shared_table :: own i64 -> ref Arc<[ubyte]> -> i64 = \workers data_arc ->
+    let shards: Arc<[Mutex<HashMap<i64, i64>>]> = Arc.new (new [Mutex<HashMap<i64, i64>>](SHARD_COUNT, \_i -> Mutex.create (HashMap.empty())))
+    let jobs: Channel<(i64 * i64)> = Channel.make CHUNK_CAP
+    let group = WaitGroup.create ()
+    for _w in 0 ..< workers do
+        WaitGroup.add group 1
+        let job_rx = Channel.share jobs
+        let shared_data = Arc.share data_arc
+        let shared_shards = Arc.share shards
+        let wg = WaitGroup.share group
+        tzroutine {
+            let buf = Arc.get shared_data
+            let table = Arc.get shared_shards
+            for chunk in job_rx do
+                match chunk with
+                | (start, end) -> parse_chunk_shared buf start end table
+            WaitGroup.done wg
+        }
+    send_chunks (Arc.get data_arc) jobs
+    WaitGroup.wait group
+    let table = Arc.get shards
+    let mut total = 0il
+    for i in 0 ..< SHARD_COUNT do
+        let part = Mutex.with_lock (ref table[i]) (\map -> map_checksum map)
+        total = total + part
+    total
+
+private def run_workload :: ref string -> own i64 -> own i64 -> ref Arc<[ubyte]> -> i64 = \workload workers count data_arc ->
+    if workload == "channel_transfer" then
+        run_channel_transfer workers count
+    elif workload == "log_aggregate" then
+        run_log_aggregate workers data_arc
+    else
+        run_shared_table workers data_arc
+
+private def is_valid_workload :: ref string -> bool = \workload ->
+    workload == "channel_transfer" || workload == "log_aggregate" || workload == "shared_table"
+
+private def load_bytes :: ref string -> ref string -> IO<[ubyte]> = \workload input ->
+    if workload == "channel_transfer" then
+        let empty: [ubyte] = []
+        IO { return empty }
+    else
+        must_read input
+
+private io def run_once :: ref [string] -> i32 = \args ->
+    if args.length != 5 then return 2
+    let workload = ref args[1]
+    if !(is_valid_workload workload) then return 2
+    let workers = parse_i64 (ref args[2])
+    if workers <= 0 then return 2
+    let expected = parse_i64 (ref args[4])
+    let count = if workload == "channel_transfer" then parse_i64 (ref args[3]) else 0il
+    let! raw = load_bytes workload (ref args[3])
+    let data_arc = Arc.new raw
+    let actual = run_workload workload workers count data_arc
+    if actual == expected then 0 else 1
+
+private io def run_bench :: ref [string] -> i32 = \args ->
+    if args.length != 6 then return 2
+    let workload = ref args[1]
+    if !(is_valid_workload workload) then return 2
+    let workers = parse_i64 (ref args[2])
+    if workers <= 0 then return 2
+    let warmups = parse_i64 (ref args[4])
+    let samples = parse_i64 (ref args[5])
+    if warmups < 0 || samples <= 0 then return 2
+    let count = if workload == "channel_transfer" then parse_i64 (ref args[3]) else 0il
+    let! raw = load_bytes workload (ref args[3])
+    let data_arc = Arc.new raw
+    let mut times: [f64] = Array.zero_create samples
+    let mut checksum = 0il
+    let mut has_checksum = false
+    for i in (0 - warmups) ..< samples do
+        let! t0 = now_ns ()
+        let got = run_workload workload workers count data_arc
+        let! t1 = now_ns ()
+        if has_checksum && got != checksum then return 1
+        checksum = got
+        has_checksum = true
+        if i >= 0 then
+            times[i] = ((t1 - t0) as f64) / 1000000.0
+    let ms_json = format_ms_array times
+    IO.puts ($"{{\"checksum\":{checksum},\"samples_ms\":{ms_json}}}")
+    0
+
+def main :: unit -> i32 = \() ->
+    let args = match Env.args () with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2
+    if args.length < 1 then return 2
+    let mode = ref args[0]
+    if mode == "once" then run_once args
+    elif mode == "bench" then run_bench args
+    else 2

@@ -1239,6 +1239,59 @@ Native `-O0`・`-O3`（C / C++ / Rust / Tsuzuri）および WebAssembly `-O0`・
 - `graph_bfs`: 2.904 ms（1.04× / 1.06× / 1.01×、7 確保）
 - `spectral_norm`: 7.401 ms（1.21× / 1.21× / 1.23×、41 確保）
 
+### Wave 47（`PW47`）多言語ベンチマーク計測の記録（`PX12`・`PX13`・`PX14`、Apple M1 Max・2027-01-03）
+
+- **計測機と条件（記録の規約 1・2・8）**: Apple M1 Max（10 コア、64 GiB RAM、macOS 27.3 arm64）、`cpu_mode: generic`。コンパイラは `origin/main` のクリーンビルド `tsuzuri 2027.1.1+stable.4`（コミット `1f91a6ae8742`、`dirty: false`、SHA-256 `551d07ea66ab22e626b95e5e7130effa946954d803b1dd2a41e62950a65bb2c4`、Apple Clang 21.0.0・`rustc 1.100.1`・`zig 0.16.0` `ReleaseSafe`・`go1.27.5`・.NET SDK `11.0.101`・Node.js `v26.15.1`・Python `3.14.11`）。生データは `target/perf/PX12-after`・`target/perf/PX13-after`・`target/perf/PX14-after` に保存した（計測開始時ロードアベレージ `77.12`、終了時 `9.31`、言語順序を変えた独立 3 試行 × 各 9 サンプルの中央値と最小〜最大を集計）。※ 2027-01-01 の Apple M3 一括計測とは別ホストであり、異ホスト間の直接比較は行わない。
+
+#### 1. 自作 `json`・`bptree` 10 実装比較（`benchmarks/algorithm/{json,bptree}`、1 MiB コーパス）
+
+- **`json`（35 境界ケース通過・`json_encode` 出力 `855,420 B` 全 10 実装バイト一致）**: 3 種目幾何平均（ms）は **Tsuzuri `1.425` (1.372〜1.445)**・Tsuzuri (FP) `1.592` (1.584〜1.593)・C++ `1.890` (1.884〜1.898)・C `1.904` (1.842〜1.908)・Rust `2.070` (2.069〜2.195)・Zig `2.399` (2.383〜2.411)・Go `4.876`・JavaScript `9.095`・C# `19.729`・Python `107.310`。命令型・純粋関数型の両方が 3 試行幅すべてで C / C++ / Rust / Zig を上回った。`json_decode` 単体のみ C++（**1.976 ms**）が Tsuzuri（`2.168 ms`）・Tsuzuri (FP)（`2.599 ms`）を上回った。
+- **`bptree`（26 境界ケース通過・`N=65,536` 挿入後葉数 `1,473` / 高さ `3` / FNV-1a `784606984`、削除後葉数 `830` / 高さ `3` / `2206625600` 全 10 実装一致）**: 3 種目幾何平均（ms）は Tsuzuri `4.370` (4.353〜4.509)・C++ `4.450` (4.384〜4.470)・C `4.484` (4.337〜4.485)・Rust `4.575` (4.506〜4.595)・Tsuzuri (FP) `4.656` (4.601〜4.727、コア **288 SLOC** で全 10 実装中最小)・Zig `4.711` (4.560〜4.732)・Go `5.538`・C# `8.348`・JavaScript `28.089`・Python `107.128`。
+- **純粋関数型プロファイル（`run-handoff.mjs --suite algorithm --profile`）**: `json` `tsuzuri_fp` は 1 サンプルあたり 146,387 確保 / 10.58 MiB（上位スタック: `tz.specialized` 30.3%・`parse_obj_loop` 10.8%・`parse_value` 10.2%・`tsuzuri_small_free_med` 7.6%・`drop.rec.Value` 7.6%・`tz.string.validate_utf8.portable` 7.2%）。`bptree` `tsuzuri_fp` は 317,919 確保 / 28.65 MiB（`insert_node` 36.4%・`_platform_memmove` 28.4%・`delete_node` 22.2%・`tsuzuri_small_free_med` 6.0%）。
+
+#### 2. 標準 JSON ライブラリ 7 言語比較（`benchmarks/libraries/json`、1 MiB コーパス）
+
+| ライブラリ | `tree_visit` (ms) | `typed_decode` (ms) | `typed_encode` (ms) | 出力サイズ (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Tsuzuri `std/Json` | 6.125 (6.093〜6.147) | 2.753 (2.751〜2.789) | 1.101 (1.080〜1.135) | 858,110 |
+| Rust `serde_json` | **5.062** (4.990〜5.174) | **2.454** (2.429〜2.462) | **1.010** (1.007〜1.041) | 858,110 |
+| Go `encoding/json` | 18.173 (17.972〜23.441) | 6.622 (6.524〜8.394) | 2.473 (2.338〜2.498) | 858,110 |
+| Go `encoding/json/v2` | 9.829 (9.769〜11.296) | 5.254 (5.248〜5.350) | 2.408 (2.348〜2.518) | 858,110 |
+| C# `System.Text.Json` | 24.743 (21.621〜25.072) | 12.797 (8.191〜13.010) | 3.802 (3.714〜3.888) | 937,038 |
+| Node.js `JSON` | 6.614 (6.607〜7.567) | – | 1.666 (1.648〜1.748) | 858,110 |
+| Python `json` | 26.961 (26.956〜27.031) | – | 7.935 (7.831〜8.054) | 858,110 |
+| Zig `std.json` | 19.776 (19.760〜19.776) | 4.789 (4.675〜4.795) | 2.154 (2.135〜2.215) | 858,110 |
+
+> 意味論の差（6 項目プローブ実測済）: 厳密な重複キー拒否をツリー・型付き両方で行うのは Tsuzuri `std/Json`・Go `encoding/json/v2`・Zig `std.json` のみ。深さ 257 を拒否するのは Tsuzuri・Rust `serde_json`・C# `System.Text.Json` のみ。C# の既定エスケープは非 ASCII を `\uXXXX` 化するため出力サイズが大きい（`937,038 B`）。Node.js は `i64` 最大値を `f64` へ丸め、Node.js・Python は型付きデコードを持たない。Tsuzuri `std/Json` と Rust `serde_json` の差（1.09〜1.21 倍）は [PS36](../_perfs/PS36-std-json-simd-span-strings-direct-field-dispatch-and-utf8-ascii-fastpath.md) へ起票した。
+
+#### 3. 並行チャネルパイプライン 5 言語比較（`benchmarks/pipeline`、ワーカー 1・4・8）
+
+- **`channel_transfer`（1,000,000 件 `i64`、容量 1,024）**: `w1` は Rust **26.461**・Go `31.218`・C# `69.252`・Zig `78.794`・Tsuzuri `87.050 ms`（CPU `160 ms`、RSS `1.69 MiB`）。`w4` は Go **47.094**・Tsuzuri `71.300`・Rust `71.311`・Zig `95.063`・C# `129.334 ms`。`w8` は Go **58.610**・Rust `71.056`・Tsuzuri `79.188`・Zig `183.267`・C# `186.588 ms`。
+- **`log_aggregate`（8 MiB ログ、64 KiB チャンク）**: `w1` は Rust **10.093**・Go `10.470`・Tsuzuri `13.180`・Zig `13.968`・C# `18.782 ms`。`w4` は Rust **3.391**・Go `3.570`・Tsuzuri `4.211`・Zig `4.458`・C# `7.324 ms`。`w8` は Rust **2.854**・Tsuzuri `3.518`・Go `3.532`・Zig `3.746`・C# `7.506 ms`（Tsuzuri は `w8` で Go・Zig・C# を上回った）。
+- **`shared_table`（64 シャードロック + ハッシュ表）**: `w1` は C# **10.624**・Go `12.016`・Rust `13.467`・Zig `14.798`・Tsuzuri `17.486 ms`。`w4` は Rust `17.552`・C# `18.126`・Zig `20.480`・Go `22.388`・Tsuzuri `22.590 ms`。`w8` は C# **20.075**・Zig `22.759`・Tsuzuri `24.688`・Go `29.140`・Rust `33.584 ms`（Tsuzuri は `w8` で Go・Rust を上回った）。`tzr_chan` のリング剰余とスカラ送受信・非競合 `Mutex.with_lock` の改善は [PS37](../_perfs/PS37-tzroutine-channel-fast-ring-wrap-scalar-send-recv-and-uncontended-mutex-with-lock.md) へ起票した。
+
+#### 4. 標準順序付きマップ 5 言語比較（`benchmarks/libraries/ordered_map`、N = 10k / 100k / 1M）
+
+| 規模 | ライブラリ | `insert_random` (ms) | `lookup_random` (ms) | `remove_random` (ms) | `insert_ascending` (ms) | ピーク RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | Tsuzuri `std/Map` | 1.028 | **0.316** | 0.949 | **0.051** | 2.06 |
+| 10,000 | Rust `BTreeMap` | **0.667** | 0.550 | **0.775** | 0.459 | **1.84** |
+| 10,000 | C++ `std::map` | 0.922 | 0.569 | 0.833 | 0.400 | 1.86 |
+| 10,000 | C# `SortedDictionary` | 5.531 | 0.914 | 6.339 | 5.377 | 39.59 |
+| 10,000 | Zig `std.Treap` | 1.039 | 0.726 | 0.879 | 0.427 | 2.05 |
+| 100,000 | Tsuzuri `std/Map` | 16.923 | **5.319** | 15.810 | **0.482** | **4.50** |
+| 100,000 | Rust `BTreeMap` | **9.033** | 7.969 | **10.424** | 5.365 | 4.92 |
+| 100,000 | C++ `std::map` | 13.952 | 9.958 | 13.480 | 4.764 | 6.69 |
+| 100,000 | C# `SortedDictionary` | 32.672 | 12.875 | 19.515 | 11.160 | 41.67 |
+| 100,000 | Zig `std.Treap` | 18.055 | 14.438 | 16.113 | 4.962 | 6.84 |
+| 1,000,000 | Tsuzuri `std/Map` | 327.577 | **167.732** | 367.373 | **4.997** | **31.06** |
+| 1,000,000 | Rust `BTreeMap` | **166.352** | 189.829 | **202.637** | 58.779 | 35.66 |
+| 1,000,000 | C++ `std::map` | 493.014 | 383.218 | 391.302 | 56.728 | 54.94 |
+| 1,000,000 | C# `SortedDictionary` | 907.655 | 503.875 | 585.903 | 167.589 | 102.38 |
+| 1,000,000 | Zig `std.Treap` | 719.356 | 701.753 | 570.306 | 54.273 | 54.94 |
+
+> 構造差の注記: Tsuzuri `std/Map` は最大 512 要素のソート済みチャンク配列、Rust `BTreeMap` は B 木、C++ `std::map` と C# `SortedDictionary` は赤黒木（1 エントリごとにノード確保）、Zig `std.Treap` は侵入型トレップ（ハーネス側で `N` ノードの事前確保プールを使用）である。`std/Map` は全規模の `lookup_random`・`insert_ascending`（1M で Rust 比 11.8 倍高速）および 100k/1M のピーク RSS で最速・最小であり、1M ランダム更新でも C++・Zig・C# を上回ったが、Rust `BTreeMap` とのランダム更新差（1.81〜1.97 倍）は [PS38](../_perfs/PS38-std-map-fence-key-directory-and-adaptive-chunk-size-for-random-mutations.md) へ起票した。
+
 ### PX01 形式の記録と公開値
 
 PX01 形式は `schema: 1` の決定論的 JSON Lines フォーマットです。各レコードは生サンプル配列、中央値、最小値、最大値、`run_id`、`commit`、`dirty` フラグ、ホスト環境（CPU・コア数・OS・Clang・`rustc`・Node.js）、および計測対象 `tsuzuri` バイナリの SHA-256 を保持します。生データは `target/perf/<run_id>/<suite>.jsonl` に出力し、公開集計データは [metrics.json](benchmarks-data/metrics.json) から `node scripts/gen-docs.mjs` によって以下のブロックへ自動展開されます。

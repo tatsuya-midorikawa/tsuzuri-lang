@@ -703,6 +703,9 @@ test('sync-pages and check-pages keep _pages versions, live spec metrics, 5-lang
     assert.match(specJs, /"extensionVersion": "2026\.1231\.3"/);
     assert.match(specJs, /"callersKgTokens": \d+/);
     assert.match(specJs, /"dijkstra": \[/);
+    assert.match(specJs, /"json": \[/);
+    assert.match(specJs, /"bptree": \[/);
+    assert.match(specJs, /"suiteMeta": \{/);
     assert.match(html, /v2026\.12\.31\+stable\.3/);
     assert.match(html, /VS Code Extension v2026\.1231\.3/);
     assert.match(html, /id="kg"/);

@@ -1,0 +1,264 @@
+// CLI benchmark harness for the imperative Tsuzuri 64-ary B+ tree engine.
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join sep parts + "]"
+
+private pure def read_i64_le :: ref [ubyte] -> own i64 -> i64 = \buf off ->
+    let b0 = buf[off] as i64u
+    let b1 = (buf[off + 1] as i64u) <<< 8ul
+    let b2 = (buf[off + 2] as i64u) <<< 16ul
+    let b3 = (buf[off + 3] as i64u) <<< 24ul
+    let b4 = (buf[off + 4] as i64u) <<< 32ul
+    let b5 = (buf[off + 5] as i64u) <<< 40ul
+    let b6 = (buf[off + 6] as i64u) <<< 48ul
+    let b7 = (buf[off + 7] as i64u) <<< 56ul
+    (b0 ||| b1 ||| b2 ||| b3 ||| b4 ||| b5 ||| b6 ||| b7) as i64
+
+private def decode_records :: ref [ubyte] -> ([i64] * [i64]) = \buf ->
+    let count = buf.length / 16
+    let mut keys: [i64] = Array.zero_create count
+    let mut vals: [i64] = Array.zero_create count
+    for i in 0 ..< count do
+        keys[i] = read_i64_le buf (i * 16)
+        vals[i] = read_i64_le buf (i * 16 + 8)
+    (keys, vals)
+
+private def next_token :: ref [ubyte] -> own i64 -> own i64 -> (i64 * i64) = \buf start stop ->
+    let mut p = start
+    while p < stop && (buf[p] == 32uy || buf[p] == 9uy || buf[p] == 13uy) do p += 1
+    let tstart = p
+    while p < stop && buf[p] != 32uy && buf[p] != 9uy && buf[p] != 13uy do p += 1
+    (tstart, p)
+
+private pure def parse_slice_i64 :: ref [ubyte] -> own i64 -> own i64 -> i64 = \buf start stop ->
+    let mut p = start
+    let mut neg = false
+    if p < stop && buf[p] == 45uy then
+        neg = true
+        p += 1
+    let mut acc: i64u = 0ul
+    while p < stop do
+        acc = acc * 10ul + ((buf[p] - 48uy) as i64u)
+        p += 1
+    if neg then (0ul - acc) as i64 else acc as i64
+
+private def run_boundary_line :: ref [ubyte] -> own i64 -> own i64 -> string = \buf start stop ->
+    let mut tree = BpTree.create 64
+    let mut op_h = 2166136261u
+    let mut p = start
+    while p < stop do
+        let (ts, te) = next_token buf p stop
+        if ts >= te then p = stop
+        else
+            p = te
+            let op0 = buf[ts]
+            let oplen = te - ts
+            if oplen == 1 && op0 == 73uy then
+                let (ks, ke) = next_token buf p stop
+                let (vs, ve) = next_token buf ke stop
+                p = ve
+                BpTree.insert (parse_slice_i64 buf ks ke) (parse_slice_i64 buf vs ve) tree
+            elif oplen == 1 && op0 == 82uy then
+                let (as0, ae0) = next_token buf p stop
+                let (bs0, be0) = next_token buf ae0 stop
+                let (ss0, se0) = next_token buf be0 stop
+                p = se0
+                let a = parse_slice_i64 buf as0 ae0
+                let b = parse_slice_i64 buf bs0 be0
+                let step = parse_slice_i64 buf ss0 se0
+                let mut k = a
+                if step > 0 then
+                    while k <= b do
+                        BpTree.insert k (k * 3 + 7) tree
+                        k += step
+                else
+                    while k >= b do
+                        BpTree.insert k (k * 3 + 7) tree
+                        k += step
+            elif oplen == 1 && op0 == 68uy then
+                let (ks, ke) = next_token buf p stop
+                p = ke
+                BpTree.remove (parse_slice_i64 buf ks ke) tree
+            elif oplen == 2 && op0 == 68uy && buf[ts + 1] == 82uy then
+                let (as0, ae0) = next_token buf p stop
+                let (bs0, be0) = next_token buf ae0 stop
+                let (ss0, se0) = next_token buf be0 stop
+                p = se0
+                let a = parse_slice_i64 buf as0 ae0
+                let b = parse_slice_i64 buf bs0 be0
+                let step = parse_slice_i64 buf ss0 se0
+                let mut k = a
+                if step > 0 then
+                    while k <= b do
+                        BpTree.remove k tree
+                        k += step
+                else
+                    while k >= b do
+                        BpTree.remove k tree
+                        k += step
+            elif oplen == 1 && op0 == 71uy then
+                let (ks, ke) = next_token buf p stop
+                p = ke
+                match BpTree.lookup (parse_slice_i64 buf ks ke) tree with
+                | Maybe.None -> op_h = BpTree.fnv1a_step op_h 0u
+                | Maybe.Some v -> op_h = BpTree.fnv1a_i64 (BpTree.fnv1a_step op_h 1u) v
+            elif oplen == 1 && op0 == 83uy then
+                let (ks, ke) = next_token buf p stop
+                let (ls, le) = next_token buf ke stop
+                p = le
+                let (cnt, sh) = BpTree.scan_into (parse_slice_i64 buf ks ke) (parse_slice_i64 buf ls le) 2166136261u tree
+                op_h = BpTree.fnv1a_step (BpTree.fnv1a_step op_h (cnt as i32u)) sh
+            else p = stop
+    let st = BpTree.stats tree
+    $"{st.count} {st.leaves} {st.height} {st.checksum} {op_h}"
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let n = buf.length
+    let mut p = 0
+    while p < n && buf[p] != 10uy do p += 1
+    let num_cases = parse_slice_i64 buf 0 p
+    p += 1
+    let mut lines: Vec<string> = Vec.with_cap num_cases
+    for _c in 0 ..< num_cases do
+        let start = p
+        while p < n && buf[p] != 10uy do p += 1
+        Vec.push_mut (run_boundary_line buf start p) lines
+        if p < n then p += 1
+    let line_arr = Vec.to_array lines
+    let nl = "\n"
+    let full = String.join nl line_arr + "\n"
+    Utf8String.to_bytes (Utf8String.of_str full)
+
+private def build_updated_tree :: ref [i64] -> ref [i64] -> BpTree = \keys vals ->
+    let n = keys.length
+    let mut tree = BpTree.create n
+    for i in 0 ..< n do BpTree.insert keys[i] vals[i] tree
+    let mut i = 0
+    while i < n do
+        BpTree.remove keys[i] tree
+        i += 2
+    tree
+
+def main :: unit -> i32 = \() ->
+    let args = match Env.args () with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2
+    if args.length < 1 then return 2
+
+    let cmd = ref args[0]
+    if cmd == "check" then
+        if args.length != 3 then return 2
+        let! bundle = must_read (ref args[1])
+        let out_bytes = run_check_bundle bundle
+        do! must_write (ref args[2]) out_bytes
+        return 0
+
+    if cmd == "rss" then
+        if args.length != 4 then return 2
+        let mode = ref args[1]
+        let! corpus = must_read (ref args[2])
+        let expected = parse_int (ref args[3])
+        let (keys, vals) = decode_records corpus
+        let tree = build_updated_tree keys vals
+        if mode == "update" then
+            let st = BpTree.stats tree
+            if st.leaves != expected then return 1
+            if st.checksum == 1u then return 3
+            return 0
+        else
+            let (sc_cnt, sc_h) = BpTree.run_scan_batch keys tree
+            if sc_cnt != expected then return 1
+            if sc_h == 1u then return 3
+            return 0
+
+    if cmd == "bench" then
+        if args.length != 4 then return 2
+        let! corpus = must_read (ref args[1])
+        let warmups = parse_int (ref args[2])
+        let samples = parse_int (ref args[3])
+        let (keys, vals) = decode_records corpus
+        let n = keys.length
+
+        let mut verify_tree = BpTree.create n
+        for i in 0 ..< n do BpTree.insert keys[i] vals[i] verify_tree
+        let ins_st = BpTree.stats verify_tree
+        let mut idx = 0
+        while idx < n do
+            BpTree.remove keys[idx] verify_tree
+            idx += 2
+        let del_st = BpTree.stats verify_tree
+
+        let mut t_update: [f64] = Array.zero_create samples
+        let mut t_lookup: [f64] = Array.zero_create samples
+        let mut t_scan: [f64] = Array.zero_create samples
+        let mut sink = 0il
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let tree = build_updated_tree keys vals
+            let! t1 = now_ns ()
+            sink ^= tree.size
+            if i >= 0 then t_update[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let mut lookup_misses = 0il
+        let mut lookup_csum = 0u
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (m, h) = BpTree.run_lookup_batch keys verify_tree
+            let! t1 = now_ns ()
+            lookup_misses = m
+            lookup_csum = h
+            sink ^= m ^ (h as i64)
+            if i >= 0 then t_lookup[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let mut scan_count = 0il
+        let mut scan_csum = 0u
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let (c, h) = BpTree.run_scan_batch keys verify_tree
+            let! t1 = now_ns ()
+            scan_count = c
+            scan_csum = h
+            sink ^= c ^ (h as i64)
+            if i >= 0 then t_scan[i] = ((t1 - t0) as f64) / 1000000.0
+
+        if sink == -9223372036854775807 then return 3
+        let s_upd = format_ms_array t_update
+        let s_lkp = format_ms_array t_lookup
+        let s_scn = format_ms_array t_scan
+        IO.puts ($"{{\"raw_bytes\":{corpus.length},\"record_count\":{n},\"insert_count\":{ins_st.count},\"insert_leaves\":{ins_st.leaves},\"insert_height\":{ins_st.height},\"insert_checksum\":{ins_st.checksum},\"delete_count\":{del_st.count},\"delete_leaves\":{del_st.leaves},\"delete_height\":{del_st.height},\"delete_checksum\":{del_st.checksum},\"lookup_misses\":{lookup_misses},\"lookup_checksum\":{lookup_csum},\"scan_count\":{scan_count},\"scan_checksum\":{scan_csum},\"update_ms\":{s_upd},\"lookup_ms\":{s_lkp},\"scan_ms\":{s_scn}}}")
+        return 0
+
+    2

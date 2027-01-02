@@ -1,0 +1,299 @@
+// Standard JSON library benchmark (`std/Json`) for `benchmarks/libraries/json`.
+
+const FNV_OFFSET: i32u = 2166136261u
+const FNV_PRIME: i32u = 16777619u
+
+record Customer {
+    id: i64,
+    name: utf8string,
+    email: utf8string
+} deriving (Encode, Decode)
+
+record Item {
+    sku: utf8string,
+    title: utf8string,
+    qty: i64,
+    unit_price: f64
+} deriving (Encode, Decode)
+
+record Order {
+    id: i64,
+    customer: Customer,
+    items: [Item],
+    status: utf8string,
+    note: utf8string,
+    created_at: i64,
+    paid: bool,
+    coupon: Maybe<utf8string>,
+    tags: [utf8string]
+} deriving (Encode, Decode)
+
+record DupProbe { a: i64 } deriving (Decode)
+
+private pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h val -> (h ^ val) * FNV_PRIME
+
+private pure def fnv1a_u64 :: own i32u -> own i64u -> i32u = \h u ->
+    let h1 = fnv1a_step h ((u &&& 0xfffffffful) as i32u)
+    fnv1a_step h1 (((u >>> 32ul) &&& 0xfffffffful) as i32u)
+
+private pure def fnv1a_i64 :: own i32u -> own i64 -> i32u = \h v -> fnv1a_u64 h (v as i64u)
+
+private pure def fnv1a_bytes :: own i32u -> ref [ubyte] -> i32u = \h0 bs ->
+    let mut h = fnv1a_step h0 (bs.length as i32u)
+    for i in 0 ..< bs.length do h = fnv1a_step h (bs[i] as i32u)
+    h
+
+private pure def fnv1a_str :: own i32u -> ref utf8string -> i32u = \h s ->
+    fnv1a_bytes h (Utf8String.as_bytes s)
+
+private def f64_bits :: own f64 -> i64u = \value ->
+    let sign: i64u = if Math.copysign 1.0 value < 0.0 then 9223372036854775808ul else 0ul
+    let magnitude = if value < 0.0 then 0.0 - value else value
+    if magnitude == 0.0 then sign
+    elif magnitude < 2.2250738585072014e-308 then
+        let mut scaled = magnitude
+        for _step in 1 ..= 16 do scaled = scaled * 18446744073709551616.0
+        for _step in 1 ..= 50 do scaled = scaled * 2.0
+        sign ||| (scaled as i64u)
+    else
+        let mut scaled = magnitude
+        let mut exponent = 0
+        while scaled >= 18446744073709551616.0 do
+            scaled = scaled / 18446744073709551616.0
+            exponent = exponent + 64
+        while scaled >= 2.0 do
+            scaled = scaled / 2.0
+            exponent = exponent + 1
+        while scaled < 1.0 / 18446744073709551616.0 do
+            scaled = scaled * 18446744073709551616.0
+            exponent = exponent - 64
+        while scaled < 1.0 do
+            scaled = scaled * 2.0
+            exponent = exponent - 1
+        let fraction = ((scaled - 1.0) * 4503599627370496.0) as i64u
+        sign ||| (((exponent + 1023) as i64u) <<< 52ul) ||| fraction
+
+private def utf8_len_of_str :: ref string -> i64 = \s ->
+    let u = Utf8String.of_str s
+    u.length
+
+private def rec visit_tree :: ref Json.Value -> own i64 -> own f64 -> own i64 -> (i64 * f64 * i64) = \v n0 s0 b0 ->
+    let n1 = n0 + 1
+    match v with
+    | Json.Null -> (n1, s0, b0)
+    | Json.Bool _ -> (n1, s0, b0)
+    | Json.Number num ->
+        let fv = match Json.to_f64 num with
+            | Result.Ok x -> x
+            | Result.Error _ -> 0.0
+        (n1, s0 + fv, b0)
+    | Json.Text t -> (n1, s0, b0 + utf8_len_of_str t)
+    | Json.Items items ->
+        let mut nc = n1
+        let mut ns = s0
+        let mut nb = b0
+        for i in 0 ..< items.length do
+            let (nc1, ns1, nb1) = visit_tree (ref items[i]) nc ns nb
+            nc = nc1
+            ns = ns1
+            nb = nb1
+        (nc, ns, nb)
+    | Json.Object entries ->
+        let mut nc = n1
+        let mut ns = s0
+        let mut nb = b0
+        for i in 0 ..< entries.length do
+            match ref entries[i] with
+            | (k, val) ->
+                let (nc1, ns1, nb1) = visit_tree val nc ns (nb + utf8_len_of_str k)
+                nc = nc1
+                ns = ns1
+                nb = nb1
+        (nc, ns, nb)
+
+private def hash_orders :: ref [Order] -> i32u = \orders ->
+    let mut h = fnv1a_step FNV_OFFSET (orders.length as i32u)
+    for i in 0 ..< orders.length do
+        let o = ref orders[i]
+        h = fnv1a_i64 h o.id
+        h = fnv1a_i64 h o.customer.id
+        h = fnv1a_str h (ref o.customer.name)
+        h = fnv1a_str h (ref o.customer.email)
+        h = fnv1a_step h (o.items.length as i32u)
+        for j in 0 ..< o.items.length do
+            let it = ref o.items[j]
+            h = fnv1a_str h (ref it.sku)
+            h = fnv1a_str h (ref it.title)
+            h = fnv1a_i64 h it.qty
+            h = fnv1a_u64 h (f64_bits it.unit_price)
+        h = fnv1a_str h (ref o.status)
+        h = fnv1a_str h (ref o.note)
+        h = fnv1a_i64 h o.created_at
+        h = fnv1a_step h (if o.paid then 1u else 0u)
+        match ref o.coupon with
+        | Maybe.None -> h = fnv1a_step h 0u
+        | Maybe.Some c -> h = fnv1a_str (fnv1a_step h 1u) c
+        h = fnv1a_step h (o.tags.length as i32u)
+        for j in 0 ..< o.tags.length do h = fnv1a_str h (ref o.tags[j])
+    h
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join sep parts + "]"
+
+private io def run_probe :: own unit -> i32 = \_unit ->
+    let bad_utf8: [ubyte] = [34uy, 0xffuy, 0xfeuy, 34uy]
+    let p_utf8 = match Utf8String.from_bytes bad_utf8 with
+        | Maybe.None -> "error(utf8_type)"
+        | Maybe.Some _ -> "accepted"
+
+    let lone_sur = u8"\"\\ud800\""
+    let p_sur = match Json.parse lone_sur with
+        | Result.Error _ -> "error"
+        | Result.Ok _ ->
+            let dec: Result<utf8string, Json.Error> = Json.decode_utf8 lone_sur
+            match dec with
+            | Result.Error _ -> "tree:ok typed_utf8:error"
+            | Result.Ok _ -> "accepted"
+
+    let max_text = u8"9223372036854775807"
+    let p_max =
+        let dec: Result<i64, Json.Error> = Json.decode_utf8 max_text
+        match dec with
+        | Result.Ok v -> $"ok:{v}"
+        | Result.Error _ -> "error"
+
+    let ovf_text = u8"9223372036854775808"
+    let p_ovf =
+        let tree_ok = match Json.parse ovf_text with
+            | Result.Ok _ -> "ok"
+            | Result.Error _ -> "error"
+        let dec: Result<i64, Json.Error> = Json.decode_utf8 ovf_text
+        let typed_ok = match dec with
+            | Result.Ok _ -> "ok"
+            | Result.Error _ -> "error"
+        $"tree:{tree_ok} typed_i64:{typed_ok}"
+
+    let mut d257_vec: Vec<ubyte> = Vec.with_cap 514
+    for _i in 0 ..< 257 do Vec.push_mut 91uy d257_vec
+    for _i in 0 ..< 257 do Vec.push_mut 93uy d257_vec
+    let d257 = Maybe.get (Utf8String.from_bytes (Vec.to_array d257_vec))
+    let p_d257 = match Json.parse d257 with
+        | Result.Ok _ -> "ok"
+        | Result.Error _ -> "error"
+
+    let dup_text = u8"{\"a\":1,\"a\":2}"
+    let dup_tree = match Json.parse dup_text with
+        | Result.Ok _ -> "ok"
+        | Result.Error _ -> "error"
+    let dup_typed_res: Result<DupProbe, Json.Error> = Json.decode_utf8 dup_text
+    let dup_typed = match dup_typed_res with
+        | Result.Ok x -> $"last:{x.a}"
+        | Result.Error _ -> "error"
+
+    IO.puts ($"{{\"invalid_utf8\":\"{p_utf8}\",\"lone_surrogate\":\"{p_sur}\",\"i64_max\":\"{p_max}\",\"i64_overflow\":\"{p_ovf}\",\"depth_257\":\"{p_d257}\",\"duplicate_keys\":\"tree:{dup_tree} typed:{dup_typed}\"}}")
+    0
+
+def main :: unit -> i32 = \() ->
+    let args = match Env.args () with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2
+    if args.length < 1 then return 2
+
+    let cmd = ref args[0]
+    if cmd == "probe" then return run_probe ()
+
+    if cmd == "bench" then
+        if args.length != 4 then return 2
+        let! raw = must_read (ref args[1])
+        let corpus = match Utf8String.from_bytes raw with
+            | Maybe.Some s -> s
+            | Maybe.None -> return 1
+        let warmups = parse_int (ref args[2])
+        let samples = parse_int (ref args[3])
+
+        let mut t_visit: [f64] = Array.zero_create samples
+        let mut t_decode: [f64] = Array.zero_create samples
+        let mut t_encode: [f64] = Array.zero_create samples
+
+        let mut node_count = 0il
+        let mut num_sum = 0.0
+        let mut str_bytes = 0il
+        let mut sink = 0il
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let parsed = Json.parse corpus
+            let (nc, ns, sb) = match parsed with
+                | Result.Ok tree -> visit_tree tree 0 0.0 0
+                | Result.Error _ -> return 1
+            let! t1 = now_ns ()
+            node_count = nc
+            num_sum = ns
+            str_bytes = sb
+            sink ^= nc ^ sb
+            if i >= 0 then t_visit[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let mut last_orders: [Order] = []
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let dec: Result<[Order], Json.Error> = Json.decode_utf8 corpus
+            let! t1 = now_ns ()
+            match dec with
+            | Result.Error _ -> return 1
+            | Result.Ok ords ->
+                sink ^= ords.length
+                last_orders = ords
+            if i >= 0 then t_decode[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let order_count = last_orders.length
+        let typed_csum = hash_orders last_orders
+
+        let mut last_enc = u8""
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let enc = Json.encode_utf8 last_orders
+            let! t1 = now_ns ()
+            match enc with
+            | Result.Error _ -> return 1
+            | Result.Ok text ->
+                sink ^= text.length
+                last_enc = text
+            if i >= 0 then t_encode[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let rt_dec: Result<[Order], Json.Error> = Json.decode_utf8 last_enc
+        let rt_csum = match rt_dec with
+            | Result.Ok ords -> hash_orders ords
+            | Result.Error _ -> return 1
+
+        if sink == -9223372036854775807 then return 3
+        let s_visit = format_ms_array t_visit
+        let s_decode = format_ms_array t_decode
+        let s_encode = format_ms_array t_encode
+        IO.puts ($"{{\"raw_bytes\":{corpus.length},\"node_count\":{node_count},\"num_sum\":{num_sum},\"str_bytes\":{str_bytes},\"order_count\":{order_count},\"typed_checksum\":{typed_csum},\"roundtrip_checksum\":{rt_csum},\"encoded_bytes\":{last_enc.length},\"tree_visit_ms\":{s_visit},\"typed_decode_ms\":{s_decode},\"typed_encode_ms\":{s_encode}}}")
+        return 0
+
+    2

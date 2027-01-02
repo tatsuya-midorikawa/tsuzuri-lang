@@ -1,0 +1,835 @@
+// Pure functional RFC 8259 i64-only UTF-8 JSON parser, typed order decoder, and canonical encoder.
+// Zero `let mut`, zero `ref mut`, zero `while`/`for`, zero `break`/`continue`, zero imperative `return`.
+
+const MAX_DEPTH: i64 = 256
+const FNV_OFFSET: i32u = 2166136261u
+const FNV_PRIME: i32u = 16777619u
+
+union Value =
+    | JNull
+    | JBool of bool
+    | JInt of i64
+    | JStr of utf8string
+    | JArr of [Value]
+    | JObj of [(utf8string * Value)]
+
+record Customer {
+    id: i64,
+    name: utf8string,
+    email: utf8string
+}
+
+record Item {
+    sku: utf8string,
+    title: utf8string,
+    qty: i64,
+    unit_price: i64
+}
+
+record Order {
+    id: i64,
+    customer: Customer,
+    items: [Item],
+    status: utf8string,
+    note: utf8string,
+    created_at: i64,
+    paid: bool,
+    coupon: Maybe<utf8string>,
+    tags: [utf8string]
+}
+
+private record CustAcc {
+    id: i64,
+    name: utf8string,
+    email: utf8string,
+    mask: i64
+}
+
+private record ItemAcc {
+    sku: utf8string,
+    title: utf8string,
+    qty: i64,
+    unit_price: i64,
+    mask: i64
+}
+
+private record OrderAcc {
+    id: i64,
+    customer: Customer,
+    items: [Item],
+    status: utf8string,
+    note: utf8string,
+    created_at: i64,
+    paid: bool,
+    coupon: Maybe<utf8string>,
+    tags: [utf8string],
+    mask: i64
+}
+
+private pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h val -> (h ^ val) * FNV_PRIME
+
+private pure def fnv1a_i64 :: own i32u -> own i64 -> i32u = \h v ->
+    let u = v as i64u
+    let h1 = fnv1a_step h ((u &&& 0xfffffffful) as i32u)
+    fnv1a_step h1 (((u >>> 32ul) &&& 0xfffffffful) as i32u)
+
+private pure def fnv1a_bytes :: own i32u -> ref [ubyte] -> i32u = \h0 bs ->
+    let n = bs.length
+    let rec go = \i h ->
+        | i >= n -> h
+        | otherwise -> go (i + 1) (fnv1a_step h (bs[i] as i32u))
+    go 0 (fnv1a_step h0 (n as i32u))
+
+private pure def fnv1a_str :: own i32u -> ref utf8string -> i32u = \h s ->
+    fnv1a_bytes h (Utf8String.as_bytes s)
+
+private pure def is_ws :: own ubyte -> bool = \b ->
+    b == 32uy || b == 9uy || b == 10uy || b == 13uy
+
+private pure def skip_ws :: ref [ubyte] -> own i64 -> i64 = \buf start ->
+    let n = buf.length
+    let rec go = \p ->
+        | p < n && is_ws buf[p] -> go (p + 1)
+        | otherwise -> p
+    go start
+
+private pure def hex_val :: own ubyte -> i64 = \b ->
+    if b >= 48uy && b <= 57uy then (b - 48uy) as i64
+    elif b >= 97uy && b <= 102uy then (b - 87uy) as i64
+    elif b >= 65uy && b <= 70uy then (b - 55uy) as i64
+    else -1
+
+private pure def parse_hex4 :: ref [ubyte] -> own i64 -> i64 = \buf pos ->
+    if pos + 4 > buf.length then -1
+    else
+        let h0 = hex_val buf[pos]
+        let h1 = hex_val buf[pos + 1]
+        let h2 = hex_val buf[pos + 2]
+        let h3 = hex_val buf[pos + 3]
+        if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 then -1
+        else (h0 <<< 12) ||| (h1 <<< 8) ||| (h2 <<< 4) ||| h3
+
+private def push_cp_utf8 :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \cp out ->
+    if cp <= 0x7f then Vec.push_owned (cp as ubyte) out
+    elif cp <= 0x7ff then
+        out
+        |> Vec.push_owned ((0xc0 ||| (cp >>> 6)) as ubyte)
+        |> Vec.push_owned ((0x80 ||| (cp &&& 0x3f)) as ubyte)
+    elif cp <= 0xffff then
+        out
+        |> Vec.push_owned ((0xe0 ||| (cp >>> 12)) as ubyte)
+        |> Vec.push_owned ((0x80 ||| ((cp >>> 6) &&& 0x3f)) as ubyte)
+        |> Vec.push_owned ((0x80 ||| (cp &&& 0x3f)) as ubyte)
+    else
+        out
+        |> Vec.push_owned ((0xf0 ||| (cp >>> 18)) as ubyte)
+        |> Vec.push_owned ((0x80 ||| ((cp >>> 12) &&& 0x3f)) as ubyte)
+        |> Vec.push_owned ((0x80 ||| ((cp >>> 6) &&& 0x3f)) as ubyte)
+        |> Vec.push_owned ((0x80 ||| (cp &&& 0x3f)) as ubyte)
+
+private pure def valid_utf8_len :: ref [ubyte] -> own i64 -> i64 = \buf pos ->
+    let n = buf.length
+    let b = buf[pos]
+    if b < 0x80uy then 1
+    elif b >= 0xc2uy && b <= 0xdfuy then
+        if pos + 1 < n && (buf[pos + 1] &&& 0xc0uy) == 0x80uy then 2 else 0
+    elif b >= 0xe0uy && b <= 0xefuy then
+        if pos + 2 >= n then 0
+        else
+            let b1 = buf[pos + 1]
+            let b2 = buf[pos + 2]
+            if (b1 &&& 0xc0uy) != 0x80uy || (b2 &&& 0xc0uy) != 0x80uy then 0
+            elif b == 0xe0uy && b1 < 0xa0uy then 0
+            elif b == 0xeduy && b1 >= 0xa0uy then 0
+            else 3
+    elif b >= 0xf0uy && b <= 0xf4uy then
+        if pos + 3 >= n then 0
+        else
+            let b1 = buf[pos + 1]
+            let b2 = buf[pos + 2]
+            let b3 = buf[pos + 3]
+            if (b1 &&& 0xc0uy) != 0x80uy || (b2 &&& 0xc0uy) != 0x80uy || (b3 &&& 0xc0uy) != 0x80uy then 0
+            elif b == 0xf0uy && b1 < 0x90uy then 0
+            elif b == 0xf4uy && b1 > 0x8fuy then 0
+            else 4
+    else 0
+
+private pure def scan_ascii_run :: ref [ubyte] -> own i64 -> i64 = \buf start ->
+    let n = buf.length
+    let rec go = \p ->
+        | p < n && buf[p] >= 32uy && buf[p] < 0x80uy && buf[p] != 34uy && buf[p] != 92uy -> go (p + 1)
+        | otherwise -> p
+    go start
+
+private def parse_escape_step :: ref [ubyte] -> own i64 -> own Vec<ubyte> -> Result<(Vec<ubyte> * i64), i64> = \buf p out ->
+    let n = buf.length
+    if p + 1 >= n then Result.Error p
+    else
+        let e = buf[p + 1]
+        if e == 34uy then Result.Ok (Vec.push_owned 34uy out, p + 2)
+        elif e == 92uy then Result.Ok (Vec.push_owned 92uy out, p + 2)
+        elif e == 47uy then Result.Ok (Vec.push_owned 47uy out, p + 2)
+        elif e == 98uy then Result.Ok (Vec.push_owned 8uy out, p + 2)
+        elif e == 102uy then Result.Ok (Vec.push_owned 12uy out, p + 2)
+        elif e == 110uy then Result.Ok (Vec.push_owned 10uy out, p + 2)
+        elif e == 114uy then Result.Ok (Vec.push_owned 13uy out, p + 2)
+        elif e == 116uy then Result.Ok (Vec.push_owned 9uy out, p + 2)
+        elif e == 117uy then
+            let u1 = parse_hex4 buf (p + 2)
+            if u1 < 0 then Result.Error p
+            else
+                let p1 = p + 6
+                if u1 >= 0xd800 && u1 <= 0xdbff then
+                    if p1 + 6 > n || buf[p1] != 92uy || buf[p1 + 1] != 117uy then Result.Error p1
+                    else
+                        let u2 = parse_hex4 buf (p1 + 2)
+                        if u2 < 0xdc00 || u2 > 0xdfff then Result.Error p1
+                        else
+                            let cp = 0x10000 + ((u1 - 0xd800) <<< 10) + (u2 - 0xdc00)
+                            Result.Ok (push_cp_utf8 cp out, p1 + 6)
+                elif u1 >= 0xdc00 && u1 <= 0xdfff then Result.Error p
+                else Result.Ok (push_cp_utf8 u1 out, p1)
+        else Result.Error p
+
+private def rec parse_string_escaped_loop :: ref [ubyte] -> own i64 -> own Vec<ubyte> -> Result<(utf8string * i64), i64> = \buf p out ->
+    let n = buf.length
+    if p >= n then Result.Error n
+    else
+        let b = buf[p]
+        if b == 34uy then
+            match Utf8String.from_bytes (Vec.to_array out) with
+            | Maybe.Some s -> Result.Ok (s, p + 1)
+            | Maybe.None -> Result.Error p
+        elif b < 32uy then Result.Error p
+        elif b == 92uy then
+            match parse_escape_step buf p out with
+            | Result.Error e -> Result.Error e
+            | Result.Ok (out1, p1) -> parse_string_escaped_loop buf p1 out1
+        elif b < 0x80uy then
+            let end_p = scan_ascii_run buf (p + 1)
+            let out1 = Vec.add_range (ref buf[p ..< end_p]) out
+            parse_string_escaped_loop buf end_p out1
+        else
+            let step = valid_utf8_len buf p
+            if step == 0 then Result.Error p
+            else
+                let out1 = Vec.add_range (ref buf[p ..< p + step]) out
+                parse_string_escaped_loop buf (p + step) out1
+
+private def parse_string :: ref [ubyte] -> own i64 -> Result<(utf8string * i64), i64> = \buf pos ->
+    let n = buf.length
+    if pos >= n || buf[pos] != 34uy then Result.Error pos
+    else
+        let start = pos + 1
+        let rec scan = \p ->
+            if p >= n then Result.Error n
+            else
+                let b = buf[p]
+                if b == 34uy then
+                    match Utf8String.from_slice (ref buf[start ..< p]) with
+                    | Maybe.Some s -> Result.Ok (s, p + 1)
+                    | Maybe.None -> Result.Error p
+                elif b == 92uy then
+                    let init_out =
+                        if p > start then Vec.add_range (ref buf[start ..< p]) (Vec.with_cap ((p - start) + 32))
+                        else Vec.with_cap 32
+                    parse_string_escaped_loop buf p init_out
+                elif b < 32uy then Result.Error p
+                elif b < 0x80uy then scan (p + 1)
+                else
+                    let step = valid_utf8_len buf p
+                    if step == 0 then Result.Error p else scan (p + step)
+        scan start
+
+private pure def parse_i64 :: ref [ubyte] -> own i64 -> Result<(i64 * i64), i64> = \buf pos ->
+    let n = buf.length
+    let neg = pos < n && buf[pos] == 45uy
+    let p0 = if neg then pos + 1 else pos
+    if p0 >= n then Result.Error p0
+    else
+        let first = buf[p0]
+        let max_last: i64u = if neg then 8ul else 7ul
+        let finish = \acc p_end ->
+            if p_end < n && (buf[p_end] == 46uy || buf[p_end] == 101uy || buf[p_end] == 69uy) then
+                Result.Error p_end
+            else
+                let val = if neg then (0ul - acc) as i64 else acc as i64
+                Result.Ok (val, p_end)
+        if first == 48uy then
+            let p1 = p0 + 1
+            if p1 < n && buf[p1] >= 48uy && buf[p1] <= 57uy then Result.Error p1
+            else finish 0ul p1
+        elif first >= 49uy && first <= 57uy then
+            let rec digits = \p acc ->
+                if p < n && buf[p] >= 48uy && buf[p] <= 57uy then
+                    let d = (buf[p] - 48uy) as i64u
+                    if acc > 922337203685477580ul || (acc == 922337203685477580ul && d > max_last) then
+                        Result.Error p
+                    else digits (p + 1) (acc * 10ul + d)
+                else finish acc p
+            digits p0 0ul
+        else Result.Error p0
+
+private pure def expect_true :: ref [ubyte] -> own i64 -> Result<i64, i64> = \buf p ->
+    if p + 4 <= buf.length && buf[p] == 116uy && buf[p + 1] == 114uy && buf[p + 2] == 117uy && buf[p + 3] == 101uy then
+        Result.Ok (p + 4)
+    else Result.Error p
+
+private pure def expect_false :: ref [ubyte] -> own i64 -> Result<i64, i64> = \buf p ->
+    if p + 5 <= buf.length && buf[p] == 102uy && buf[p + 1] == 97uy && buf[p + 2] == 108uy && buf[p + 3] == 115uy && buf[p + 4] == 101uy then
+        Result.Ok (p + 5)
+    else Result.Error p
+
+private pure def expect_null :: ref [ubyte] -> own i64 -> Result<i64, i64> = \buf p ->
+    if p + 4 <= buf.length && buf[p] == 110uy && buf[p + 1] == 117uy && buf[p + 2] == 108uy && buf[p + 3] == 108uy then
+        Result.Ok (p + 4)
+    else Result.Error p
+
+private pure def parse_bool :: ref [ubyte] -> own i64 -> Result<(bool * i64), i64> = \buf p ->
+    if p >= buf.length then Result.Error p
+    elif buf[p] == 116uy then Result.map (\p1 -> (true, p1)) (expect_true buf p)
+    elif buf[p] == 102uy then Result.map (\p1 -> (false, p1)) (expect_false buf p)
+    else Result.Error p
+
+private def rec parse_value :: ref [ubyte] -> own i64 -> own i64 -> Result<(Value * i64), i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    let n = buf.length
+    if p0 >= n then Result.Error p0
+    else
+        let b = buf[p0]
+        if b == 110uy then Result.map (\p1 -> (JNull, p1)) (expect_null buf p0)
+        elif b == 116uy then Result.map (\p1 -> (JBool true, p1)) (expect_true buf p0)
+        elif b == 102uy then Result.map (\p1 -> (JBool false, p1)) (expect_false buf p0)
+        elif b == 34uy then Result.map (\(s, p1) -> (JStr s, p1)) (parse_string buf p0)
+        elif b == 45uy || (b >= 48uy && b <= 57uy) then
+            Result.map (\(v, p1) -> (JInt v, p1)) (parse_i64 buf p0)
+        elif b == 91uy then
+            if depth + 1 > MAX_DEPTH then Result.Error p0
+            else
+                let p1 = skip_ws buf (p0 + 1)
+                if p1 < n && buf[p1] == 93uy then Result.Ok (JArr [], p1 + 1)
+                else parse_arr_loop buf p1 (depth + 1) (Vec.empty())
+        elif b == 123uy then
+            if depth + 1 > MAX_DEPTH then Result.Error p0
+            else
+                let p1 = skip_ws buf (p0 + 1)
+                if p1 < n && buf[p1] == 125uy then Result.Ok (JObj [], p1 + 1)
+                else parse_obj_loop buf p1 (depth + 1) (Vec.empty())
+        else Result.Error p0
+private def and parse_arr_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<Value> -> Result<(Value * i64), i64> = \buf pos depth acc ->
+    Result {
+        let! (v, p1) = parse_value buf pos depth
+        let acc1 = Vec.push_owned v acc
+        let p2 = skip_ws buf p1
+        if p2 >= buf.length then return! Result.Error p2
+        elif buf[p2] == 93uy then return (JArr (Vec.to_array acc1), p2 + 1)
+        elif buf[p2] == 44uy then return! parse_arr_loop buf (p2 + 1) depth acc1
+        else return! Result.Error p2
+    }
+private def and parse_obj_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<(utf8string * Value)> -> Result<(Value * i64), i64> = \buf pos depth acc ->
+    Result {
+        let pk = skip_ws buf pos
+        let! (k, p1) = parse_string buf pk
+        let p2 = skip_ws buf p1
+        let! p_colon = if p2 < buf.length && buf[p2] == 58uy then Result.Ok (p2 + 1) else Result.Error p2
+        let! (v, p3) = parse_value buf p_colon depth
+        let acc1 = Vec.push_owned (k, v) acc
+        let p4 = skip_ws buf p3
+        if p4 >= buf.length then return! Result.Error p4
+        elif buf[p4] == 125uy then return (JObj (Vec.to_array acc1), p4 + 1)
+        elif buf[p4] == 44uy then return! parse_obj_loop buf (p4 + 1) depth acc1
+        else return! Result.Error p4
+    }
+
+def parse :: ref [ubyte] -> Result<Value, i64> = \buf ->
+    Result {
+        let! (v, p1) = parse_value buf 0 0
+        let p2 = skip_ws buf p1
+        if p2 != buf.length then return! Result.Error p2 else return v
+    }
+
+private pure def skip_string :: ref [ubyte] -> own i64 -> Result<i64, i64> = \buf pos ->
+    let n = buf.length
+    if pos >= n || buf[pos] != 34uy then Result.Error pos
+    else
+        let rec go = \p ->
+            if p >= n then Result.Error n
+            else
+                let b = buf[p]
+                if b == 34uy then Result.Ok (p + 1)
+                elif b < 32uy then Result.Error p
+                elif b == 92uy then
+                    if p + 1 >= n then Result.Error p
+                    else
+                        let e = buf[p + 1]
+                        if e == 34uy || e == 92uy || e == 47uy || e == 98uy || e == 102uy || e == 110uy || e == 114uy || e == 116uy then
+                            go (p + 2)
+                        elif e == 117uy then
+                            let u1 = parse_hex4 buf (p + 2)
+                            if u1 < 0 then Result.Error p
+                            else
+                                let p1 = p + 6
+                                if u1 >= 0xd800 && u1 <= 0xdbff then
+                                    if p1 + 6 > n || buf[p1] != 92uy || buf[p1 + 1] != 117uy then Result.Error p1
+                                    else
+                                        let u2 = parse_hex4 buf (p1 + 2)
+                                        if u2 < 0xdc00 || u2 > 0xdfff then Result.Error p1
+                                        else go (p1 + 6)
+                                elif u1 >= 0xdc00 && u1 <= 0xdfff then Result.Error p
+                                else go p1
+                        else Result.Error p
+                elif b < 0x80uy then go (p + 1)
+                else
+                    let step = valid_utf8_len buf p
+                    if step == 0 then Result.Error p else go (p + step)
+        go (pos + 1)
+
+private pure def rec skip_value :: ref [ubyte] -> own i64 -> own i64 -> Result<i64, i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    let n = buf.length
+    if p0 >= n then Result.Error p0
+    else
+        let b = buf[p0]
+        if b == 110uy then expect_null buf p0
+        elif b == 116uy then expect_true buf p0
+        elif b == 102uy then expect_false buf p0
+        elif b == 34uy then skip_string buf p0
+        elif b == 45uy || (b >= 48uy && b <= 57uy) then Result.map (\(_, p1) -> p1) (parse_i64 buf p0)
+        elif b == 91uy then
+            if depth + 1 > MAX_DEPTH then Result.Error p0
+            else
+                let p1 = skip_ws buf (p0 + 1)
+                if p1 < n && buf[p1] == 93uy then Result.Ok (p1 + 1)
+                else skip_arr_loop buf p1 (depth + 1)
+        elif b == 123uy then
+            if depth + 1 > MAX_DEPTH then Result.Error p0
+            else
+                let p1 = skip_ws buf (p0 + 1)
+                if p1 < n && buf[p1] == 125uy then Result.Ok (p1 + 1)
+                else skip_obj_loop buf p1 (depth + 1)
+        else Result.Error p0
+private pure def and skip_arr_loop :: ref [ubyte] -> own i64 -> own i64 -> Result<i64, i64> = \buf pos depth ->
+    Result {
+        let! p1 = skip_value buf pos depth
+        let p2 = skip_ws buf p1
+        if p2 >= buf.length then return! Result.Error p2
+        elif buf[p2] == 93uy then return (p2 + 1)
+        elif buf[p2] == 44uy then return! skip_arr_loop buf (p2 + 1) depth
+        else return! Result.Error p2
+    }
+private pure def and skip_obj_loop :: ref [ubyte] -> own i64 -> own i64 -> Result<i64, i64> = \buf pos depth ->
+    Result {
+        let! p1 = skip_string buf (skip_ws buf pos)
+        let p2 = skip_ws buf p1
+        let! p_colon = if p2 < buf.length && buf[p2] == 58uy then Result.Ok (p2 + 1) else Result.Error p2
+        let! p3 = skip_value buf p_colon depth
+        let p4 = skip_ws buf p3
+        if p4 >= buf.length then return! Result.Error p4
+        elif buf[p4] == 125uy then return (p4 + 1)
+        elif buf[p4] == 44uy then return! skip_obj_loop buf (p4 + 1) depth
+        else return! Result.Error p4
+    }
+
+private def rec decode_customer_loop :: ref [ubyte] -> own i64 -> own i64 -> own CustAcc -> Result<(Customer * i64), i64> = \buf pos depth acc ->
+    Result {
+        let! (k, p1) = parse_string buf (skip_ws buf pos)
+        let p2 = skip_ws buf p1
+        let! p_val = if p2 < buf.length && buf[p2] == 58uy then Result.Ok (skip_ws buf (p2 + 1)) else Result.Error p2
+        let! (acc1, p3) =
+            if k == u8"id" then
+                Result.map (\(v, pn) -> ({ acc with id = v; mask = acc.mask ||| 1 }, pn)) (parse_i64 buf p_val)
+            elif k == u8"name" then
+                Result.map (\(v, pn) -> ({ acc with name = v; mask = acc.mask ||| 2 }, pn)) (parse_string buf p_val)
+            elif k == u8"email" then
+                Result.map (\(v, pn) -> ({ acc with email = v; mask = acc.mask ||| 4 }, pn)) (parse_string buf p_val)
+            else Result.map (\pn -> (acc, pn)) (skip_value buf p_val depth)
+        let p4 = skip_ws buf p3
+        if p4 >= buf.length then return! Result.Error p4
+        elif buf[p4] == 125uy then
+            if acc1.mask != 7 then return! Result.Error p4
+            else return (Customer { id: acc1.id, name: acc1.name, email: acc1.email }, p4 + 1)
+        elif buf[p4] == 44uy then return! decode_customer_loop buf (p4 + 1) depth acc1
+        else return! Result.Error p4
+    }
+
+private def decode_customer :: ref [ubyte] -> own i64 -> own i64 -> Result<(Customer * i64), i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    if p0 >= buf.length || buf[p0] != 123uy then Result.Error p0
+    elif depth + 1 > MAX_DEPTH then Result.Error p0
+    else
+        let p1 = skip_ws buf (p0 + 1)
+        if p1 < buf.length && buf[p1] == 125uy then Result.Error p1
+        else decode_customer_loop buf p1 (depth + 1) (CustAcc { id: 0, name: u8"", email: u8"", mask: 0 })
+
+private def rec decode_item_loop :: ref [ubyte] -> own i64 -> own i64 -> own ItemAcc -> Result<(Item * i64), i64> = \buf pos depth acc ->
+    Result {
+        let! (k, p1) = parse_string buf (skip_ws buf pos)
+        let p2 = skip_ws buf p1
+        let! p_val = if p2 < buf.length && buf[p2] == 58uy then Result.Ok (skip_ws buf (p2 + 1)) else Result.Error p2
+        let! (acc1, p3) =
+            if k == u8"sku" then
+                Result.map (\(v, pn) -> ({ acc with sku = v; mask = acc.mask ||| 1 }, pn)) (parse_string buf p_val)
+            elif k == u8"title" then
+                Result.map (\(v, pn) -> ({ acc with title = v; mask = acc.mask ||| 2 }, pn)) (parse_string buf p_val)
+            elif k == u8"qty" then
+                Result.map (\(v, pn) -> ({ acc with qty = v; mask = acc.mask ||| 4 }, pn)) (parse_i64 buf p_val)
+            elif k == u8"unit_price" then
+                Result.map (\(v, pn) -> ({ acc with unit_price = v; mask = acc.mask ||| 8 }, pn)) (parse_i64 buf p_val)
+            else Result.map (\pn -> (acc, pn)) (skip_value buf p_val depth)
+        let p4 = skip_ws buf p3
+        if p4 >= buf.length then return! Result.Error p4
+        elif buf[p4] == 125uy then
+            if acc1.mask != 15 then return! Result.Error p4
+            else return (Item { sku: acc1.sku, title: acc1.title, qty: acc1.qty, unit_price: acc1.unit_price }, p4 + 1)
+        elif buf[p4] == 44uy then return! decode_item_loop buf (p4 + 1) depth acc1
+        else return! Result.Error p4
+    }
+
+private def decode_item :: ref [ubyte] -> own i64 -> own i64 -> Result<(Item * i64), i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    if p0 >= buf.length || buf[p0] != 123uy then Result.Error p0
+    elif depth + 1 > MAX_DEPTH then Result.Error p0
+    else
+        let p1 = skip_ws buf (p0 + 1)
+        if p1 < buf.length && buf[p1] == 125uy then Result.Error p1
+        else decode_item_loop buf p1 (depth + 1) (ItemAcc { sku: u8"", title: u8"", qty: 0, unit_price: 0, mask: 0 })
+
+private def rec decode_items_loop :: ref [ubyte] -> own i64 -> own i64 -> own Vec<Item> -> Result<([Item] * i64), i64> = \buf pos depth acc ->
+    Result {
+        let! (it, p1) = decode_item buf pos depth
+        let acc1 = Vec.push_owned it acc
+        let p2 = skip_ws buf p1
+        if p2 >= buf.length then return! Result.Error p2
+        elif buf[p2] == 93uy then return (Vec.to_array acc1, p2 + 1)
+        elif buf[p2] == 44uy then return! decode_items_loop buf (p2 + 1) depth acc1
+        else return! Result.Error p2
+    }
+
+private def decode_items :: ref [ubyte] -> own i64 -> own i64 -> Result<([Item] * i64), i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    if p0 >= buf.length || buf[p0] != 91uy then Result.Error p0
+    elif depth + 1 > MAX_DEPTH then Result.Error p0
+    else
+        let p1 = skip_ws buf (p0 + 1)
+        if p1 < buf.length && buf[p1] == 93uy then Result.Ok ([], p1 + 1)
+        else decode_items_loop buf p1 (depth + 1) (Vec.with_cap 4)
+
+private def rec decode_tags_loop :: ref [ubyte] -> own i64 -> own Vec<utf8string> -> Result<([utf8string] * i64), i64> = \buf pos acc ->
+    Result {
+        let! (s, p1) = parse_string buf (skip_ws buf pos)
+        let acc1 = Vec.push_owned s acc
+        let p2 = skip_ws buf p1
+        if p2 >= buf.length then return! Result.Error p2
+        elif buf[p2] == 93uy then return (Vec.to_array acc1, p2 + 1)
+        elif buf[p2] == 44uy then return! decode_tags_loop buf (p2 + 1) acc1
+        else return! Result.Error p2
+    }
+
+private def decode_tags :: ref [ubyte] -> own i64 -> own i64 -> Result<([utf8string] * i64), i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    if p0 >= buf.length || buf[p0] != 91uy then Result.Error p0
+    elif depth + 1 > MAX_DEPTH then Result.Error p0
+    else
+        let p1 = skip_ws buf (p0 + 1)
+        if p1 < buf.length && buf[p1] == 93uy then Result.Ok ([], p1 + 1)
+        else decode_tags_loop buf p1 (Vec.with_cap 4)
+
+private def parse_coupon :: ref [ubyte] -> own i64 -> Result<(Maybe<utf8string> * i64), i64> = \buf pv ->
+    if pv < buf.length && buf[pv] == 110uy then Result.map (\pn -> (Maybe.None, pn)) (expect_null buf pv)
+    else Result.map (\(v, pn) -> (Maybe.Some v, pn)) (parse_string buf pv)
+
+private def rec decode_order_loop :: ref [ubyte] -> own i64 -> own i64 -> own OrderAcc -> Result<(Order * i64), i64> = \buf pos depth acc ->
+    Result {
+        let! (k, p1) = parse_string buf (skip_ws buf pos)
+        let p2 = skip_ws buf p1
+        let! p_val = if p2 < buf.length && buf[p2] == 58uy then Result.Ok (skip_ws buf (p2 + 1)) else Result.Error p2
+        let! (acc1, p3) =
+            if k == u8"id" then
+                Result.map (\(v, pn) -> ({ acc with id = v; mask = acc.mask ||| 1 }, pn)) (parse_i64 buf p_val)
+            elif k == u8"customer" then
+                Result.map (\(v, pn) -> ({ acc with customer = v; mask = acc.mask ||| 2 }, pn)) (decode_customer buf p_val depth)
+            elif k == u8"items" then
+                Result.map (\(v, pn) -> ({ acc with items = v; mask = acc.mask ||| 4 }, pn)) (decode_items buf p_val depth)
+            elif k == u8"status" then
+                Result.map (\(v, pn) -> ({ acc with status = v; mask = acc.mask ||| 8 }, pn)) (parse_string buf p_val)
+            elif k == u8"note" then
+                Result.map (\(v, pn) -> ({ acc with note = v; mask = acc.mask ||| 16 }, pn)) (parse_string buf p_val)
+            elif k == u8"created_at" then
+                Result.map (\(v, pn) -> ({ acc with created_at = v; mask = acc.mask ||| 32 }, pn)) (parse_i64 buf p_val)
+            elif k == u8"paid" then
+                Result.map (\(v, pn) -> ({ acc with paid = v; mask = acc.mask ||| 64 }, pn)) (parse_bool buf p_val)
+            elif k == u8"coupon" then
+                Result.map (\(v, pn) -> ({ acc with coupon = v; mask = acc.mask ||| 128 }, pn)) (parse_coupon buf p_val)
+            elif k == u8"tags" then
+                Result.map (\(v, pn) -> ({ acc with tags = v; mask = acc.mask ||| 256 }, pn)) (decode_tags buf p_val depth)
+            else Result.map (\pn -> (acc, pn)) (skip_value buf p_val depth)
+        let p4 = skip_ws buf p3
+        if p4 >= buf.length then return! Result.Error p4
+        elif buf[p4] == 125uy then
+            if acc1.mask != 511 then return! Result.Error p4
+            else
+                return (Order {
+                    id: acc1.id,
+                    customer: acc1.customer,
+                    items: acc1.items,
+                    status: acc1.status,
+                    note: acc1.note,
+                    created_at: acc1.created_at,
+                    paid: acc1.paid,
+                    coupon: acc1.coupon,
+                    tags: acc1.tags
+                }, p4 + 1)
+        elif buf[p4] == 44uy then return! decode_order_loop buf (p4 + 1) depth acc1
+        else return! Result.Error p4
+    }
+
+private def decode_order :: ref [ubyte] -> own i64 -> own i64 -> Result<(Order * i64), i64> = \buf pos depth ->
+    let p0 = skip_ws buf pos
+    if p0 >= buf.length || buf[p0] != 123uy then Result.Error p0
+    elif depth + 1 > MAX_DEPTH then Result.Error p0
+    else
+        let p1 = skip_ws buf (p0 + 1)
+        if p1 < buf.length && buf[p1] == 125uy then Result.Error p1
+        else
+            let init_acc = OrderAcc {
+                id: 0,
+                customer: Customer { id: 0, name: u8"", email: u8"" },
+                items: [],
+                status: u8"",
+                note: u8"",
+                created_at: 0,
+                paid: false,
+                coupon: Maybe.None,
+                tags: [],
+                mask: 0
+            }
+            decode_order_loop buf p1 (depth + 1) init_acc
+
+private def rec decode_orders_loop :: ref [ubyte] -> own i64 -> own Vec<Order> -> Result<[Order], i64> = \buf pos acc ->
+    Result {
+        let! (ord, p1) = decode_order buf pos 1
+        let acc1 = Vec.push_owned ord acc
+        let p2 = skip_ws buf p1
+        if p2 >= buf.length then return! Result.Error p2
+        elif buf[p2] == 93uy then
+            let p_end = skip_ws buf (p2 + 1)
+            if p_end != buf.length then return! Result.Error p_end else return (Vec.to_array acc1)
+        elif buf[p2] == 44uy then return! decode_orders_loop buf (p2 + 1) acc1
+        else return! Result.Error p2
+    }
+
+def decode_orders :: ref [ubyte] -> Result<[Order], i64> = \buf ->
+    let p0 = skip_ws buf 0
+    if p0 >= buf.length || buf[p0] != 91uy then Result.Error p0
+    else
+        let p1 = skip_ws buf (p0 + 1)
+        if p1 < buf.length && buf[p1] == 93uy then
+            let p_end = skip_ws buf (p1 + 1)
+            if p_end != buf.length then Result.Error p_end else Result.Ok []
+        else decode_orders_loop buf p1 (Vec.with_cap 64)
+
+private pure def hex_digit :: own i64 -> ubyte = \d ->
+    if d < 10 then (48 + d) as ubyte else (87 + d) as ubyte
+
+private def push_lit :: ref utf8string -> own Vec<ubyte> -> Vec<ubyte> = \s out ->
+    Vec.add_range (Utf8String.as_bytes s) out
+
+private def encode_u64_digits :: own i64u -> own Vec<ubyte> -> Vec<ubyte> = \mag out ->
+    let rec go = \m acc ->
+        let d = (48ul + (m % 10ul)) as ubyte
+        let next = m / 10ul
+        if next == 0ul then Vec.push_owned d acc else go next (Vec.push_owned d acc)
+    let rev = go mag (Vec.with_cap 20)
+    let len = Vec.len rev
+    let rec emit = \i o ->
+        | i < 0 -> o
+        | otherwise -> emit (i - 1) (Vec.push_owned rev[i] o)
+    emit (len - 1) out
+
+private def encode_i64_into :: own i64 -> own Vec<ubyte> -> Vec<ubyte> = \v out ->
+    if v == 0 then Vec.push_owned 48uy out
+    elif v < 0 then encode_u64_digits (0ul - (v as i64u)) (Vec.push_owned 45uy out)
+    else encode_u64_digits (v as i64u) out
+
+private def push_escaped_byte :: own ubyte -> own Vec<ubyte> -> Vec<ubyte> = \b out ->
+    if b == 34uy then push_lit u8"\\\"" out
+    elif b == 92uy then push_lit u8"\\\\" out
+    elif b == 8uy then push_lit u8"\\b" out
+    elif b == 12uy then push_lit u8"\\f" out
+    elif b == 10uy then push_lit u8"\\n" out
+    elif b == 13uy then push_lit u8"\\r" out
+    elif b == 9uy then push_lit u8"\\t" out
+    else
+        out
+        |> push_lit u8"\\u00"
+        |> Vec.push_owned (hex_digit (((b as i64) >>> 4) &&& 15))
+        |> Vec.push_owned (hex_digit ((b as i64) &&& 15))
+
+private def encode_str_into :: ref utf8string -> own Vec<ubyte> -> Vec<ubyte> = \s out ->
+    let bs = Utf8String.as_bytes s
+    let n = bs.length
+    let rec go = \p run acc ->
+        if p >= n then
+            let acc1 = if p > run then Vec.add_range (ref bs[run ..< p]) acc else acc
+            Vec.push_owned 34uy acc1
+        else
+            let b = bs[p]
+            if b == 34uy || b == 92uy || b < 32uy then
+                let acc1 = if p > run then Vec.add_range (ref bs[run ..< p]) acc else acc
+                go (p + 1) (p + 1) (push_escaped_byte b acc1)
+            else go (p + 1) run acc
+    go 0 0 (Vec.push_owned 34uy out)
+
+private def rec encode_value_into :: ref Value -> own Vec<ubyte> -> Vec<ubyte> = \v out ->
+    match v with
+    | JNull -> push_lit u8"null" out
+    | JBool b -> if b then push_lit u8"true" out else push_lit u8"false" out
+    | JInt n -> encode_i64_into n out
+    | JStr s -> encode_str_into s out
+    | JArr items ->
+        let rec go = \i acc ->
+            | i >= items.length -> Vec.push_owned 93uy acc
+            | otherwise ->
+                let acc1 = if i > 0 then Vec.push_owned 44uy acc else acc
+                go (i + 1) (encode_value_into (ref items[i]) acc1)
+        go 0 (Vec.push_owned 91uy out)
+    | JObj entries ->
+        let rec go = \i acc ->
+            | i >= entries.length -> Vec.push_owned 125uy acc
+            | otherwise ->
+                let acc1 = if i > 0 then Vec.push_owned 44uy acc else acc
+                match ref entries[i] with
+                | (k, val) ->
+                    let acc2 = encode_str_into k acc1 |> Vec.push_owned 58uy
+                    go (i + 1) (encode_value_into val acc2)
+        go 0 (Vec.push_owned 123uy out)
+
+def encode_value :: ref Value -> [ubyte] = \v ->
+    encode_value_into v (Vec.with_cap 64) |> Vec.to_array
+
+private def encode_item_into :: ref Item -> own Vec<ubyte> -> Vec<ubyte> = \it out ->
+    out
+    |> push_lit u8"{\"sku\":"
+    |> encode_str_into (ref it.sku)
+    |> push_lit u8",\"title\":"
+    |> encode_str_into (ref it.title)
+    |> push_lit u8",\"qty\":"
+    |> encode_i64_into it.qty
+    |> push_lit u8",\"unit_price\":"
+    |> encode_i64_into it.unit_price
+    |> Vec.push_owned 125uy
+
+private def encode_order_into :: ref Order -> own Vec<ubyte> -> Vec<ubyte> = \o out ->
+    let out1 =
+        out
+        |> push_lit u8"{\"id\":"
+        |> encode_i64_into o.id
+        |> push_lit u8",\"customer\":{\"id\":"
+        |> encode_i64_into o.customer.id
+        |> push_lit u8",\"name\":"
+        |> encode_str_into (ref o.customer.name)
+        |> push_lit u8",\"email\":"
+        |> encode_str_into (ref o.customer.email)
+        |> push_lit u8"},\"items\":["
+    let rec items_go = \j acc ->
+        | j >= o.items.length -> acc
+        | otherwise ->
+            let acc1 = if j > 0 then Vec.push_owned 44uy acc else acc
+            items_go (j + 1) (encode_item_into (ref o.items[j]) acc1)
+    let out2 =
+        items_go 0 out1
+        |> push_lit u8"],\"status\":"
+        |> encode_str_into (ref o.status)
+        |> push_lit u8",\"note\":"
+        |> encode_str_into (ref o.note)
+        |> push_lit u8",\"created_at\":"
+        |> encode_i64_into o.created_at
+        |> push_lit u8",\"paid\":"
+        |> push_lit (if o.paid then u8"true" else u8"false")
+        |> push_lit u8",\"coupon\":"
+    let out3 =
+        match ref o.coupon with
+        | Maybe.None -> push_lit u8"null" out2
+        | Maybe.Some c -> encode_str_into c out2
+    let rec tags_go = \j acc ->
+        | j >= o.tags.length -> push_lit u8"]}" acc
+        | otherwise ->
+            let acc1 = if j > 0 then Vec.push_owned 44uy acc else acc
+            tags_go (j + 1) (encode_str_into (ref o.tags[j]) acc1)
+    tags_go 0 (push_lit u8",\"tags\":[" out3)
+
+def encode_orders :: ref [Order] -> [ubyte] = \orders ->
+    let rec go = \i acc ->
+        | i >= orders.length -> Vec.push_owned 93uy acc |> Vec.to_array
+        | otherwise ->
+            let acc1 = if i > 0 then Vec.push_owned 44uy acc else acc
+            go (i + 1) (encode_order_into (ref orders[i]) acc1)
+    go 0 (Vec.push_owned 91uy (Vec.with_cap (orders.length * 460 + 16)))
+
+private def rec hash_value_acc :: ref Value -> own i64 -> own i32u -> (i64 * i32u) = \v count0 h0 ->
+    let count1 = count0 + 1
+    match v with
+    | JNull -> (count1, fnv1a_step h0 1u)
+    | JBool b -> (count1, fnv1a_step h0 (if b then 3u else 2u))
+    | JInt n -> (count1, fnv1a_i64 (fnv1a_step h0 4u) n)
+    | JStr s -> (count1, fnv1a_str (fnv1a_step h0 5u) s)
+    | JArr items ->
+        let rec go = \i c h ->
+            | i >= items.length -> (c, h)
+            | otherwise ->
+                let (c1, h1) = hash_value_acc (ref items[i]) c h
+                go (i + 1) c1 h1
+        go 0 count1 (fnv1a_step (fnv1a_step h0 6u) (items.length as i32u))
+    | JObj entries ->
+        let rec go = \i c h ->
+            | i >= entries.length -> (c, h)
+            | otherwise ->
+                match ref entries[i] with
+                | (k, val) ->
+                    let (c1, h1) = hash_value_acc val c (fnv1a_str h k)
+                    go (i + 1) c1 h1
+        go 0 count1 (fnv1a_step (fnv1a_step h0 7u) (entries.length as i32u))
+
+def hash_value :: ref Value -> (i64 * i32u) = \v -> hash_value_acc v 0 FNV_OFFSET
+
+private def hash_order :: own i32u -> ref Order -> i32u = \h0 o ->
+    let h1 =
+        h0
+        |> (\h -> fnv1a_i64 h o.id)
+        |> (\h -> fnv1a_i64 h o.customer.id)
+        |> (\h -> fnv1a_str h (ref o.customer.name))
+        |> (\h -> fnv1a_str h (ref o.customer.email))
+        |> (\h -> fnv1a_step h (o.items.length as i32u))
+    let rec items_go = \j h ->
+        | j >= o.items.length -> h
+        | otherwise ->
+            let it = ref o.items[j]
+            let h_it =
+                h
+                |> (\x -> fnv1a_str x (ref it.sku))
+                |> (\x -> fnv1a_str x (ref it.title))
+                |> (\x -> fnv1a_i64 x it.qty)
+                |> (\x -> fnv1a_i64 x it.unit_price)
+            items_go (j + 1) h_it
+    let h2 =
+        items_go 0 h1
+        |> (\h -> fnv1a_str h (ref o.status))
+        |> (\h -> fnv1a_str h (ref o.note))
+        |> (\h -> fnv1a_i64 h o.created_at)
+        |> (\h -> fnv1a_step h (if o.paid then 1u else 0u))
+    let h3 =
+        match ref o.coupon with
+        | Maybe.None -> fnv1a_step h2 0u
+        | Maybe.Some c -> fnv1a_str (fnv1a_step h2 1u) c
+    let rec tags_go = \j h ->
+        | j >= o.tags.length -> h
+        | otherwise -> tags_go (j + 1) (fnv1a_str h (ref o.tags[j]))
+    tags_go 0 (fnv1a_step h3 (o.tags.length as i32u))
+
+def hash_orders :: ref [Order] -> i32u = \orders ->
+    let rec go = \i h ->
+        | i >= orders.length -> h
+        | otherwise -> go (i + 1) (hash_order h (ref orders[i]))
+    go 0 (fnv1a_step FNV_OFFSET (orders.length as i32u))
+
+def hash_bytes :: ref [ubyte] -> i32u = \bs -> fnv1a_bytes FNV_OFFSET bs

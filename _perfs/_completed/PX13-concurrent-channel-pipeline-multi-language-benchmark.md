@@ -9,8 +9,8 @@
 | 依存 | – |
 | 後続 | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) |
 | 親 | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) |
-| 関連 | [TZ03](../_features/_completed/TZ03-channel.md)（`Channel`）・[TZ06](../_features/_completed/TZ06-sync.md)（`Mutex` などの同期の型）・[TZ12](../_features/_completed/TZ12-remove-task.md)・[PX02](_completed/PX02-workloads.md) |
-| 状態 | todo |
+| 関連 | [TZ03](../../_features/_completed/TZ03-channel.md)（`Channel`）・[TZ06](../../_features/_completed/TZ06-sync.md)（`Mutex` などの同期の型）・[TZ12](../../_features/_completed/TZ12-remove-task.md)・[PX02](PX02-workloads.md) |
+| 状態 | done |
 | 起票 | 2027-01-02（利用者の依頼。基点は `main` の `63555334`） |
 | 承認 | 要承認: D3（Rust の外部クレート `crossbeam-channel`）。既定案のまま進める場合は承認不要 |
 | 主な影響ファイル | `benchmarks/pipeline/`（新規）, `benchmarks/run-pipeline.mjs`（新規）, `tests/benchmark_pipeline.mjs`（新規）, `.github/workflows/targets-host.yml`, `benchmarks/results.md`, `_docs/benchmarks.md` |
@@ -81,7 +81,7 @@ Apple M1 Max（性能コア 8・高効率コア 2）、`tsuzuri 2027.1.1+stable.
 - コンパイラ・ランタイム（`src/runtime/tzroutine.c`）・標準ライブラリを変更しない。
 - 既存の `cpp/task_parallel`・`run-tzroutine.mjs`・`run-tasks.mjs` の種目と記録キーを変えない。
 - 結果は、スケジューリングの順番に依存しない値（合計）で検証する。実行の順番を固定するために、チャネルやロックの構成を変えない。
-- 共有 CI に速度の合否のしきい値を追加しない（[AGENTS.md](../AGENTS.md)）。
+- 共有 CI に速度の合否のしきい値を追加しない（[AGENTS.md](../../AGENTS.md)）。
 
 ## 仕様
 
@@ -143,11 +143,11 @@ Apple M1 Max（性能コア 8・高効率コア 2）、`tsuzuri 2027.1.1+stable.
 
 ## 受け入れ条件
 
-- [ ] 5 言語の 3 種目 × 3 ワーカー数で検証値が一致し、`shared_table` の検証値が `log_aggregate` と同じになる。
-- [ ] `tests/benchmark_pipeline.mjs` が CI で実行される。追加した時間がこのチケットに記録される。
-- [ ] 時間・CPU 時間・ピーク RSS が独立 3 試行で記録され、`_docs/benchmarks.md` と `benchmarks/results.md` に、種目ごとに何を測るかの説明と、Rust のチャネルの構成・連想配列のハッシュ・スレッドプールの違いの注記とともに掲載される。
-- [ ] 順位は、3 試行の幅が重ならない場合だけ書かれる。
-- [ ] 1 ワーカーの `channel_transfer` で Tsuzuri と Go の差の原因が記録される。
+- [x] 5 言語の 3 種目 × 3 ワーカー数で検証値が一致し、`shared_table` の検証値が `log_aggregate` と同じになる。
+- [x] `tests/benchmark_pipeline.mjs` が CI で実行される。追加した時間がこのチケットに記録される。
+- [x] 時間・CPU 時間・ピーク RSS が独立 3 試行で記録され、`_docs/benchmarks.md` と `benchmarks/results.md` に、種目ごとに何を測るかの説明と、Rust のチャネルの構成・連想配列のハッシュ・スレッドプールの違いの注記とともに掲載される。
+- [x] 順位は、3 試行の幅が重ならない場合だけ書かれる。
+- [x] 1 ワーカーの `channel_transfer` で Tsuzuri と Go の差の原因が記録される。
 
 ## 落とし穴
 
@@ -168,4 +168,13 @@ Apple M1 Max（性能コア 8・高効率コア 2）、`tsuzuri 2027.1.1+stable.
 
 - D1（既定案）: `benchmarks/algorithm` ではなく `benchmarks/pipeline` に置き、標準ライブラリだけで書ける 5 言語を対象にする。C と C++ は、キューを自作すると標準のチャネルの比較にならないので含めない。
 - D2（既定案）: 分割数は 64 とする。16 分割では、どちらの言語も 4 ワーカーの時点で 1 ワーカーより遅く、競合だけが結果を決めた。
-- D3（要承認）: Rust に `crossbeam-channel` を使う行を追加するか。Rust の実務では外部クレートのチャネルが使われることが多いが、外部クレートの固定と取得の手順が増える。既定案は標準ライブラリだけとし、表の注記に構成を書く。
+- D3（既定案採用）: Rust は標準ライブラリのみ（`mpsc::sync_channel` + `Mutex<Receiver>`）とし、`crossbeam-channel` は追加しない。
+
+## 実装と検証（2027-01-03）
+
+- **実装と CI 追加**: `benchmarks/run-pipeline.mjs`・5 言語実装（`benchmarks/pipeline/{tsuzuri,go,rust,csharp,zig}`）・`tests/benchmark_pipeline.mjs` を実装し、`.github/workflows/targets-host.yml` へ追加した。`tests/benchmark_pipeline.mjs` のローカル実行時間は **32.49 秒**（全 5 言語 × 3 種目 × 3 ワーカー数、135 件の PX01 レコード検証通過）。
+- **独立 3 試行計測（Apple M1 Max、性能コア 8 + 高効率コア 2、`tsuzuri 2027.1.1+stable.4` コミット `1f91a6ae8742`、生データ `target/perf/PX13-after/trial-{1,2,3}`）**:
+  - `channel_transfer`（1M 件 `i64`、容量 1,024）: `w1` Tsuzuri `87.050 ms`（CPU `160 ms`、RSS `1.69 MiB`）対 Rust `26.461 ms`・Go `31.218 ms`、`w4` Tsuzuri `71.300 ms` 対 Go `47.094 ms`・Rust `71.311 ms`、`w8` Tsuzuri `79.188 ms` 対 Go `58.610 ms`・Rust `71.056 ms`・Zig `183.267 ms`・C# `186.588 ms`。
+  - `log_aggregate`（8 MiB ログ）: `w8` で Tsuzuri `3.518 ms` が Go（`3.532 ms`）・Zig（`3.746 ms`）・C#（`7.506 ms`）を上回った（Rust `2.854 ms`）。
+  - `shared_table`（64 シャード）: `w8` で Tsuzuri `24.688 ms` が Go（`29.140 ms`）・Rust（`33.584 ms`）を上回った（C# `20.075 ms`・Zig `22.759 ms`）。
+- **原因分析と起票**: `src/runtime/tzroutine.c`（5131〜5195 行）の `tzr_chan_send` / `tsuzuri_tz_chan_recv` における毎メッセージ 64 ビット剰余（`udiv`）・汎用 `memcpy`・`tzr_current()` 参照、および非競合 `Mutex.with_lock` のコストを特定し、[PS37](../PS37-tzroutine-channel-fast-ring-wrap-scalar-send-recv-and-uncontended-mutex-with-lock.md) へ起票した。
