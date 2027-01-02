@@ -250,6 +250,17 @@ impl Plan {
             .any(|call| call.is_jump && call.passes[index] == pass)
     }
 
+    /// Whether every jumping self-tail call in this plan forwards parameter `index` unchanged as
+    /// `ParamPass::FunctionCarrier` (PS30).
+    pub(crate) fn forwards_carrier_on_all_jumps(&self, index: usize) -> bool {
+        self.has_jumps()
+            && self
+                .calls
+                .values()
+                .filter(|call| call.is_jump)
+                .all(|call| call.passes[index] == ParamPass::FunctionCarrier)
+    }
+
     pub(crate) fn has_jump_for(
         &self,
         function: &CheckedFunction,
@@ -536,39 +547,39 @@ pub(crate) fn self_call_args(
     extract_self_call_args(expression, function_id, false)
 }
 
-fn extract_self_call_args<'a>(
-    expression: &'a TypedExpr,
-    function_id: usize,
-    allow_generic: bool,
-) -> Option<(Vec<&'a TypedExpr>, bool)> {
+/// Extracts `(arguments_in_param_order, is_pipe)` for a direct or piped call expression.
+pub(crate) fn call_arguments(expression: &TypedExpr) -> Option<(Vec<&TypedExpr>, bool)> {
+    split_call_args(expression).map(|(_, args, is_pipe)| (args, is_pipe))
+}
+
+fn split_call_args(expression: &TypedExpr) -> Option<(&TypedExpr, Vec<&TypedExpr>, bool)> {
     match &expression.kind {
-        TypedExprKind::Call(callee, arguments)
-            if is_self_callee(callee, function_id, allow_generic) =>
-        {
-            Some((arguments.iter().collect(), false))
-        }
+        TypedExprKind::Call(callee, arguments) => Some((callee, arguments.iter().collect(), false)),
         TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
-            if is_self_callee(rhs, function_id, allow_generic) {
-                return Some((vec![lhs.as_ref()], true));
-            }
-            let mut groups: Vec<&'a [TypedExpr]> = Vec::new();
+            let mut groups: Vec<&[TypedExpr]> = Vec::new();
             let mut current = rhs.as_ref();
             while let TypedExprKind::Call(callee, arguments) = &current.kind {
                 groups.push(arguments.as_slice());
                 current = callee;
             }
-            if !groups.is_empty() && is_self_callee(current, function_id, allow_generic) {
-                let mut args = Vec::new();
-                for group in groups.into_iter().rev() {
-                    args.extend(group.iter());
-                }
-                args.push(lhs.as_ref());
-                return Some((args, true));
+            let mut args = Vec::new();
+            for group in groups.into_iter().rev() {
+                args.extend(group.iter());
             }
-            None
+            args.push(lhs.as_ref());
+            Some((current, args, true))
         }
         _ => None,
     }
+}
+
+fn extract_self_call_args(
+    expression: &TypedExpr,
+    function_id: usize,
+    allow_generic: bool,
+) -> Option<(Vec<&TypedExpr>, bool)> {
+    let (callee, args, is_pipe) = split_call_args(expression)?;
+    is_self_callee(callee, function_id, allow_generic).then_some((args, is_pipe))
 }
 
 fn build_plan(

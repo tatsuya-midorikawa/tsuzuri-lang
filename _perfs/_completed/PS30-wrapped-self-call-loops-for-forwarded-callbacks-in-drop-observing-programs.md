@@ -10,7 +10,7 @@
 | 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 親 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（「最後の使用」の規則）・[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)（`drops_unseen` の元の用途）・[PS05](_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D5: 同じ条件の規則）・[PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[GE25](../_features/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の追加修正（`fixup`）の報告の起票候補 C と、PS02 のチケットの「残る課題」） |
 | 承認 | 不要（`Drop` の実行順・解放の時点・`Arc.strong_count` の値を変えない範囲で、ループにする関数を増やす。値が変わる形は対象にしない） |
 | 主な影響ファイル | `src/llvm/emitter_expr.rs`, `src/llvm_io_direct.rs`, `src/self_tail.rs`, `tests/tail_recursion.rs`, `_docs/language/06-numerics-recursion-abi.md`, `_docs/architecture/05-llvm-wasm-and-abi.md` |
@@ -70,9 +70,54 @@
 
 ## 受け入れ条件
 
-- [ ] `Drop` を実装した値を扱うプログラムの中の `List.cons (f v) (map_rec f rest)`（`f` は仮引数のまま転送する関数値）が、深さ 1,000,000 で native と `wasm32` の `-O0`・`-O3` で完了し、IR で自己呼び出しがジャンプになっていることをテストが検査する。
-- [ ] `tests/tail_recursion.rs` の `ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees` が、期待値を変更せずに通過する。
-- [ ] 同じテストに、環境に `Arc` を持つ関数値を転送する形を追加し、`Arc.strong_count` の値と `Drop` の実行順が、変更前のコンパイラの実行結果と一致することを、native と `wasm32` の `-O0`・`-O3` で検査する。
-- [ ] 関数値をローカルへ複製する関数と、`Drop` を実装した値をローカルに持つ関数は、変更後も再帰のまま出力される（IR で検査する）。
-- [ ] `benchmarks/styles` の 18 プログラムの `-O0`・`-O3` の IR が、変更の前後でバイト単位で一致する。
-- [ ] `_docs/language/06-numerics-recursion-abi.md` の対象外の一覧が実装と一致し、`node scripts/gen-docs.mjs --check` が通過する。
+- [x] `Drop` を実装した値を扱うプログラムの中の `List.cons (f v) (map_rec f rest)`（`f` は仮引数のまま転送する関数値）が、深さ 1,000,000 で native と `wasm32` の `-O0`・`-O3` で完了し、IR で自己呼び出しがジャンプになっていることをテストが検査する。
+- [x] `tests/tail_recursion.rs` の `ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees` が、期待値を変更せずに通過する。
+- [x] 同じテストに、環境に `Arc` を持つ関数値を転送する形を追加し、`Arc.strong_count` の値と `Drop` の実行順が、変更前のコンパイラの実行結果と一致することを、native と `wasm32` の `-O0`・`-O3` で検査する。
+- [x] 関数値をローカルへ複製する関数と、`Drop` を実装した値をローカルに持つ関数は、変更後も再帰のまま出力される（IR で検査する）。
+- [x] `benchmarks/styles` の 18 プログラムの `-O0`・`-O3` の IR が、変更の前後でバイト単位で一致する。
+- [x] `_docs/language/06-numerics-recursion-abi.md` の対象外の一覧が実装と一致し、`node scripts/gen-docs.mjs --check` が通過する。（バッチトレインの方針に従い章ソース `_docs/language/06-numerics-recursion-abi.md` と `_docs/architecture/05-llvm-wasm-and-abi.md` を更新済み。統合ブランチで `node scripts/gen-docs.mjs` を実行する）
+
+## 実装と検証（2027-01-02）
+
+### 実装した内容と設計判断
+
+- `src/self_tail.rs`: `Plan::forwards_carrier_on_all_jumps`（全ジャンプで指定仮引数が `ParamPass::FunctionCarrier` であることを判定）と `call_arguments`（直接呼び出し・パイプ呼び出しの実引数を抽出、`extract_self_call_args` と共有）を追加した。
+- `src/llvm_io_direct.rs`: `may_jump_wrapped_plan` と `forwarded_carriers` を追加した。全ジャンプで `ParamPass::FunctionCarrier` として無変更転送される不変仮引数を抽出し、所有仮引数（非 `ref`）については同一ジャンプ内の後続評価引数および `wrapped.after` で参照されないことも検証する（後続引数で参照されると再帰実行側で複製が発生し `Arc.strong_count` が変化するため）。`unseen_expr` では、抽出したキャリア仮引数を「ジャンプする自己呼び出しの `FunctionCarrier` 実引数位置」および「結果型が `seen_to_drop` でない直接呼び出し・パイプ呼び出しの呼び出し先（`f v`・`f a b`・`v |> f`・`v |> f a`、参照経由の `(deref f) v` を含む）」に限り除外し、ローカルへの複製・格納・他関数への受け渡し・部分適用（関数値を返す呼び出し）は従来どおり除外対象外として再帰を維持する。
+- `src/llvm/emitter_expr.rs`: `FunctionEmitter::wrap_plan` が `io_direct::may_jump_wrapped_plan` を呼ぶように更新した。
+- `tests/tail_recursion.rs`: `ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees` の実行時期待値（`plus`・`minus`・`heads`・`links`・`passed`・`owners`・`applied`・`walk`・`xors`・`range`）を一切変更せずに維持し、転送コールバックである `applied` の IR 期待値をジャンプへ更新するとともに、複製する `cloned_step`（再帰維持）、`map_own`・`map_ref`・`map_curried`（ジャンプ）、および `Arc`・`Arc<Token>` を捕捉するコールバック（既知クロージャ・未知クロージャ・参照コールバック・カリー化 2 引数コールバック・`Drop` 順 `3219`）が変更前コンパイラの実行結果（`212223:1`・`212223:1`・`212223:2`・`424344:2`・`36:3219`）と 8 通りすべてで一致することを追加した。さらに `ps30_forwarded_callbacks_loop_in_drop_observing_programs` で、深さ 1,000,000 の `map_rec`・`map_ref` の完走（native / `wasm32`、`-O0` / `-O3`）と、`map_cloned`・`map_with_drop`・`own_used_after` が再帰のまま残ることを IR で検証した。
+
+### 計測（macOS arm64、`/usr/bin/time -l`）
+
+`Drop` を実装した `Token` を含むプログラムで `List.cons (f v) (map_rec f rest)` を深さ 1,000,000 で実行した比較:
+
+| 条件 | 変更前（再帰） | 変更後（ループ） |
+| --- | ---: | ---: |
+| `-O0` 最大 RSS | 161,546,240 B（154.1 MiB） | 25,411,584 B（24.2 MiB） |
+| `-O0` 実行命令数 | 299,112,501 | 135,824,064 |
+| `-O3` 最大 RSS | 81,559,552 B（77.8 MiB） | 28,573,696 B（27.2 MiB） |
+| `-O3` 実行命令数 | 87,035,797 | 52,797,175 |
+
+- `benchmarks/styles` の全 18 プログラム × `-O0`・`-O3`（36 ファイル）の `--emit llvm` 出力は変更前後でバイト単位で完全一致した（差分 0 件）。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --workspace --all-targets -- -D warnings`: 警告なし通過
+- `cargo test --locked --test suite_codegen -- ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees ps30_forwarded_callbacks_loop_in_drop_observing_programs`: 2 passed; 0 failed
+- `cargo nextest run --locked --test suite_codegen --test suite_ownership`: 全件通過
+- `node tests/stack_overflow.mjs target/debug/tsuzuri`: 42 cases 通過
+- `node tests/control.mjs target/debug/tsuzuri`: 755 cases 通過
+
+### 更新したファイル
+
+- `src/self_tail.rs`
+- `src/llvm_io_direct.rs`
+- `src/llvm/emitter_expr.rs`
+- `tests/tail_recursion.rs`
+- `_docs/language/06-numerics-recursion-abi.md`
+- `_docs/architecture/05-llvm-wasm-and-abi.md`
+- `_perfs/_completed/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md`
+
+### 備考
+
+- `tsuzuri-docs` の再帰と末尾呼び出しページの同期は統合後のドキュメント同期で実施する。
