@@ -12,7 +12,7 @@
 | 関連 | [D08](../_features/_completed/D08-json-serialization.md)・[D29](../_features/_completed/D29-direct-streaming-utf8-json-derive.md)（`std/Json` の設計と型付き UTF-8 の経路）・[PX02](_completed/PX02-workloads.md)・[PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)（`tests/benchmark_algorithm.mjs` を編集する） |
 | 状態 | todo |
 | 起票 | 2027-01-02（利用者の依頼。基点は `main` の `63555334`） |
-| 承認 | 要承認: D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）。D6（C / C++ の外部ライブラリ）は、既定案のまま進める場合は承認不要。Phase 1・2 と、Phase 3 の Rust 以外の行は承認不要 |
+| 承認 | 承認済み（2027-01-02、利用者が承認）: D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）。D6（C / C++ の外部ライブラリ）は、既定案のまま進める場合は承認不要 |
 | 主な影響ファイル | `benchmarks/algorithm/json/`（新規）, `benchmarks/algorithm/json_corpus.mjs`（新規）, `benchmarks/algorithm/run.mjs`, `benchmarks/algorithm/README.md`, `benchmarks/libraries/json/`（新規）, `benchmarks/run-libraries.mjs`（新規）, `benchmarks/run-handoff.mjs`, `benchmarks/results.md`, `benchmarks/results.html`, `tests/benchmark_algorithm.mjs`, `tests/benchmark_handoff.mjs`, `tests/benchmark_libraries.mjs`（新規）, `.github/workflows/targets-host.yml`, `.{claude,github,agents}/skills/compiler-release/`, `_pages/`, `_docs/benchmarks.md` |
 
 ## 実装者向け早見
@@ -159,13 +159,12 @@ Apple M1 Max、`tsuzuri 2027.1.1+stable.4`（`-O3 --cpu generic`）、`serde` 1.
 - 独立 3 試行を、言語の順番を変えて実行する。計測の条件と記録は `_docs/benchmarks.md` の「記録の規約」に従い、PX01 形式で `target/perf/PX12-after` に保存する。計測機と公開の時期は、PW47 の「計測と公開の共通条件」に従う。
 - 登録先の 5・6・8〜10 を更新し、`_docs/benchmarks.md` に記録を追加する。
 
-### Phase 3: 標準ライブラリの比較（Rust の行だけ D5 の承認後）
+### Phase 3: 標準ライブラリの比較
 
-- D5 の承認を待つ間と、承認されない場合は、Rust の行を除いて進め、表に対象外の理由を書く。後から Rust を追加するときは、全ライブラリを測り直す。
 - `benchmarks/libraries/json/` と `benchmarks/run-libraries.mjs`、`tests/benchmark_libraries.mjs` を追加する。
 - Rust は、ルートのワークスペースから切り離した Cargo プロジェクト（`Cargo.toml` に空の `[workspace]` を書く）とし、`Cargo.lock` をコミットする。ランナーは `cargo build --release --locked --offline` でビルドし、依存クレートが手元にないときは `cargo fetch` のコマンドを示して対象外にする。
 - 結果は `_docs/benchmarks.md` と `benchmarks/results.md` の §8 の末尾に追加する。§5 の下に置くと、公開ページの抽出が `#### 5.N.2` の見出しとして読む。
-- `tests/benchmark_libraries.mjs` を `.github/workflows/targets-host.yml` の手順「Benchmark correctness and metric records」に追加する。
+- `tests/benchmark_libraries.mjs` を `.github/workflows/targets-host.yml` の手順「Benchmark correctness and metric records」に追加する。同じ手順で、先に `cargo fetch --locked --manifest-path benchmarks/libraries/json/rust/Cargo.toml` を実行する。CI のキャッシュには、ルートの `Cargo.lock` のクレート（`serde` 1.0.229・`serde_json` 1.0.151）しか入っていない。取得しないと、Rust の行が対象外になり、検査されないまま CI が成功する。
 
 ## テスト計画
 
@@ -193,7 +192,7 @@ Phase 2:
 Phase 3:
 
 - [ ] `tree_visit`・`typed_decode`・`typed_encode` の結果が、ライブラリごとの入力の扱いの表とともに記録される。
-- [ ] `tests/benchmark_libraries.mjs` が CI で実行される。
+- [ ] `tests/benchmark_libraries.mjs` が CI で実行され、Rust の行も検査される。
 - [ ] `std/Json` が他のライブラリより遅い種目について、原因を IR かプロファイルで確認し、改善チケットを起票する。または差がないことを記録する。
 
 ## 落とし穴
@@ -215,5 +214,5 @@ Phase 3:
 - D2（既定案）: 自作スイートの数値を `i64` の整数に限る。C の標準ライブラリには、読み戻して同じ値になる最短の桁数で小数を書く関数がない。小数を含めると、全言語の出力をバイト一致にするために小数の変換を自作することになり、JSON の処理より小数の変換を測る種目になる。
 - D3（既定案）: `json_parse` は重複キーを検査しない。自作スイートでは全実装が同じ規則に従うので、検査の有無で順位は変わらない。
 - D4（既定案）: 標準ライブラリの比較では、解析だけの種目を測らず、解析後に全ノードを読む `tree_visit` を測る。
-- D5（要承認）: `serde`・`serde_json` を使う Cargo プロジェクトを `benchmarks/libraries/json/rust/` に置く。コンパイラと配布物の依存には含めない。[GUIDE](../_features/GUIDE.md) は使ってよいクレートを既存の `serde_json` と標準ライブラリに限っており、derive のために `serde` を直接の依存へ追加する点が例外になる。
+- D5（承認済み、2027-01-02、利用者が承認）: `serde`・`serde_json` を使う Cargo プロジェクトを `benchmarks/libraries/json/rust/` に置く。コンパイラと配布物の依存には含めない。[GUIDE](../_features/GUIDE.md) は使ってよいクレートを既存の `serde_json` と標準ライブラリに限っており、derive のために `serde` を直接の依存へ追加する点が例外になる。
 - D6（要承認）: C と C++ の外部ライブラリ（yyjson・simdjson など）を比較に加えるか。既定案は加えない。加える場合は、版を固定してソースを取得する手順と、ライセンスの記載が必要になる。

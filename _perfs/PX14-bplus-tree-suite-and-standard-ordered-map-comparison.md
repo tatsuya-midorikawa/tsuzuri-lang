@@ -21,7 +21,7 @@
   1. **自作スイート `bptree`**: 10 実装が、同じ分割・併合の規則で B+ 木を書きます。
   2. **標準ライブラリの比較**: `std/Map` を、Rust の `BTreeMap`・C++ の `std::map`・C# の `SortedDictionary`・Zig の `std.Treap` と比べます。
 - 全言語で B+ 木の形（葉の数と高さ）まで一致させます。この 2 つを検証値に含め、同じ仕事であることを確認します。
-- PX12 の「登録先」の表と `benchmarks/run-libraries.mjs` を使います。Phase 1 は PX12 の Phase 1 の後に、Phase 3 は PX12 の Phase 3 がランナーを追加した後に着手してください。PX12 の D5 の承認は待ちません。
+- PX12 の「登録先」の表と `benchmarks/run-libraries.mjs` を使います。Phase 1 は PX12 の Phase 1 の後に、Phase 3 は PX12 の Phase 3 がランナーを追加した後に着手してください。
 - 規模 L なので、指定がなければ Phase 1 だけを実装します。
 
 ## 目的

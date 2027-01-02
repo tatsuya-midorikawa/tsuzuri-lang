@@ -12,7 +12,7 @@
 | 子チケット | PX12, PX13, PX14 |
 | 状態 | todo |
 | 起票 | 2027-01-02（利用者の依頼。基点は `main` の `63555334`） |
-| 承認 | 一部要承認（`PX12` の D5 だけ。Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトを追加する。`PX12` の D6 と `PX13` の D3 は、既定案のまま進める場合は承認不要） |
+| 承認 | 承認済み（2027-01-02、利用者が承認）: `PX12` の D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）。`PX12` の D6 と `PX13` の D3 は、既定案のまま進める場合は承認不要 |
 | 主な影響ファイル | `benchmarks/algorithm/json/`（新規）, `benchmarks/algorithm/json_corpus.mjs`（新規）, `benchmarks/algorithm/bptree/`（新規）, `benchmarks/algorithm/bptree_corpus.mjs`（新規）, `benchmarks/algorithm/run.mjs`, `benchmarks/algorithm/README.md`, `benchmarks/pipeline/`（新規）, `benchmarks/run-pipeline.mjs`（新規）, `benchmarks/libraries/`（新規）, `benchmarks/run-libraries.mjs`（新規）, `benchmarks/ordered/Main.tz`, `benchmarks/run-handoff.mjs`, `benchmarks/results.md`, `benchmarks/results.html`, `tests/benchmark_algorithm.mjs`, `tests/benchmark_handoff.mjs`, `tests/benchmark_pipeline.mjs`（新規）, `tests/benchmark_libraries.mjs`（新規）, `.github/workflows/targets-host.yml`, `.{claude,github,agents}/skills/compiler-release/`, `_pages/`, `_docs/benchmarks.md`, `_docs/benchmarks-data/` |
 
 ## 実装者向け早見
@@ -37,9 +37,9 @@
 ## 着手条件と停止条件
 
 - **着手条件**:
-  - Stage A は、承認もほかの Wave の完了も待たずに着手できる。
+  - Stage A は、ほかの Wave の完了を待たずに着手できる。
   - Stage B は、Stage A を `main` へマージした後に着手する。
-  - Stage C は、Stage A の後であれば Stage B を待たずに着手できる。`PX12` の D5 の承認を待つのは Rust の行だけで、ほかの行と `PX14` の Phase 3 は先に進める。
+  - Stage C は、Stage A の後であれば Stage B を待たずに着手できる。
   - ほかの Wave の未完了のチケットも、次の 3 ファイルを編集する。先に `main` へ入った変更に合わせてリベースする。
     - `tests/benchmark_algorithm.mjs`: `PW41` の [PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)
     - `tests/benchmark_handoff.mjs`: `PW45` の [PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md)
@@ -53,7 +53,7 @@
 
 | ID | 領域 | 内容 | CI スコープ | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md) | JSON | `json_parse`・`json_decode`・`json_encode`（Phase 1・2）と、標準 JSON ライブラリの `tree_visit`・`typed_decode`・`typed_encode`（Phase 3） | `ci.yml`、Phase 3 は `ci:targets` | P1 | L | D5 だけ要承認 |
+| [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md) | JSON | `json_parse`・`json_decode`・`json_encode`（Phase 1・2）と、標準 JSON ライブラリの `tree_visit`・`typed_decode`・`typed_encode`（Phase 3） | `ci.yml`、Phase 3 は `ci:targets` | P1 | L | 承認済み（D5）。D6 は既定案のまま |
 | [PX13](PX13-concurrent-channel-pipeline-multi-language-benchmark.md) | 並行処理 | `channel_transfer`・`log_aggregate`・`shared_table` を、ワーカー数 1・4・8 で計測 | `ci:targets` | P2 | M | 不要（D3 は既定案のまま） |
 | [PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | 順序付きの索引 | `bptree_update`・`bptree_lookup`・`bptree_scan`（Phase 1・2）と、標準の順序付きマップの挿入・検索・削除（Phase 3） | `ci.yml`、Phase 3 は `ci:targets` | P2 | L | 不要 |
 
@@ -101,7 +101,7 @@ Stage ごとに 1 本のプルリクエストにまとめ、レビューの収�
 
 ## 受け入れ条件
 
-- [ ] 子チケット 3 件（`PX12`・`PX13`・`PX14`）が完了し、`_perfs/_completed/` へ移動されている。`PX12` の D5 が承認されていない場合は、Rust の行を対象外にした理由が表に書かれている。
+- [ ] 子チケット 3 件（`PX12`・`PX13`・`PX14`）が完了し、`_perfs/_completed/` へ移動されている。
 - [ ] 既存のスイートの種目名・コーパス・チェックサム・記録キーが変わっていない。
 - [ ] `json`・`bptree`・パイプラインの結果が、同じ計測機と、同じ `main` のコミットからビルドしたコンパイラで計測され、`_docs/benchmarks.md` と `benchmarks/results.md` に記録されている。
 - [ ] 自作の実装の表と標準ライブラリの表が分かれており、同じ仕事でない項目に注記がある。
