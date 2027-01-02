@@ -615,6 +615,54 @@ fn fusion_and_budgets_reports_are_empty_for_a_small_program() {
 }
 
 #[test]
+fn fusion_report_is_empty_for_ps29_owned_capture_shapes() {
+    let source = r#"
+@inline(never)
+def owned_index :: own i64 -> i64 = \k ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    t[k] * 100
+
+@inline(never)
+def owned_length :: own i64 -> i64 = \k ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    t.length * 10 + t[k]
+
+@inline(never)
+def owned_slice :: own i64 -> own i64 -> [i64] = \lo hi ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    deref (ref t[lo ..< hi])
+
+@inline(never)
+def owned_exit :: own i64 -> i64 = \want ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> 100 / (labels[0].length - i))
+    for v in t do
+        if v == want then return 1
+    0
+
+@inline(never)
+def owned_trap_fold :: own i64 -> i64 = \d ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels.length)
+    let mut total = 0
+    for v in t do total = total + 100 / (v + d)
+    total
+
+def main :: unit -> i32 = \() ->
+    IO.puts (owned_index 2 + owned_length 0 + (owned_slice 1 3).length + owned_exit 50 + owned_trap_fold 1)
+    0
+"#;
+    let directory = project("fusion_report_ps29_owned_captures", source);
+    assert_eq!(
+        report(&directory, "fusion", false),
+        "fusion report: 0 unfused producers\n"
+    );
+}
+
+#[test]
 fn specialization_report_flag_validation() {
     let directory = project("spec_report_flags", "def ok :: i64 -> i64\nfn ok x = x\n");
     for (arguments, message) in [
