@@ -9,8 +9,8 @@
 | 依存 | – |
 | 後続 | [PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md)（登録箇所と `benchmarks/run-libraries.mjs` を共有する）, [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) |
 | 親 | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) |
-| 関連 | [D08](../_features/_completed/D08-json-serialization.md)・[D29](../_features/_completed/D29-direct-streaming-utf8-json-derive.md)（`std/Json` の設計と型付き UTF-8 の経路）・[PX02](_completed/PX02-workloads.md)・[PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)（`tests/benchmark_algorithm.mjs` を編集する） |
-| 状態 | todo |
+| 関連 | [D08](../../_features/_completed/D08-json-serialization.md)・[D29](../../_features/_completed/D29-direct-streaming-utf8-json-derive.md)（`std/Json` の設計と型付き UTF-8 の経路）・[PX02](PX02-workloads.md)・[PS34](../PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)（`tests/benchmark_algorithm.mjs` を編集する） |
+| 状態 | done |
 | 起票 | 2027-01-02（利用者の依頼。基点は `main` の `63555334`） |
 | 承認 | 承認済み（2027-01-02、利用者が承認）: D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）。D6（C / C++ の外部ライブラリ）は、既定案のまま進める場合は承認不要 |
 | 主な影響ファイル | `benchmarks/algorithm/json/`（新規）, `benchmarks/algorithm/json_corpus.mjs`（新規）, `benchmarks/algorithm/run.mjs`, `benchmarks/algorithm/README.md`, `benchmarks/libraries/json/`（新規）, `benchmarks/run-libraries.mjs`（新規）, `benchmarks/run-handoff.mjs`, `benchmarks/results.md`, `benchmarks/results.html`, `tests/benchmark_algorithm.mjs`, `tests/benchmark_handoff.mjs`, `tests/benchmark_libraries.mjs`（新規）, `.github/workflows/targets-host.yml`, `.{claude,github,agents}/skills/compiler-release/`, `_pages/`, `_docs/benchmarks.md` |
@@ -75,7 +75,7 @@ Apple M1 Max、`tsuzuri 2027.1.1+stable.4`（`-O3 --cpu generic`）、`serde` 1.
 
 - 既存の 3 スイートの種目名・コーパス・チェックサム・記録キーを変えない。
 - `std/Json` を変更しない。見つかった差の改善は別チケットで起票する。
-- 共有 CI に速度の合否のしきい値を追加しない（[AGENTS.md](../AGENTS.md)）。
+- 共有 CI に速度の合否のしきい値を追加しない（[AGENTS.md](../../AGENTS.md)）。
 - 比較のために、Tsuzuri の境界検査や他言語の安全検査を外さない。
 - `_pages/` の既存の文章は書き換えず、`json` の項目を追加する（`.claude/rules/public-copy.md`）。例外は種目の件数など、追加によって事実でなくなる箇所の数値だけである。
 
@@ -180,20 +180,20 @@ Apple M1 Max、`tsuzuri 2027.1.1+stable.4`（`-O3 --cpu generic`）、`serde` 1.
 
 Phase 1:
 
-- [ ] 10 実装が境界テスト 24 件以上と、1 MiB・64 KiB のコーパスで、オラクルとチェックサムが一致する。`json_encode` の出力は全実装でバイト一致する。
-- [ ] `tests/benchmark_algorithm.mjs` が成功し、実行結果がプルリクエストの説明に記載される。
-- [ ] 既存の 3 スイートの境界テスト・チェックサム・記録キーが変わらない。
+- [x] 10 実装が境界テスト 24 件以上と、1 MiB・64 KiB のコーパスで、オラクルとチェックサムが一致する。`json_encode` の出力は全実装でバイト一致する。
+- [x] `tests/benchmark_algorithm.mjs` が成功し、実行結果がプルリクエストの説明に記載される。
+- [x] 既存の 3 スイートの境界テスト・チェックサム・記録キーが変わらない。
 
 Phase 2:
 
-- [ ] 独立 3 試行の結果が `_docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html` に記録され、順位は 3 試行の幅が重ならない場合だけ書かれる。
-- [ ] `node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs sync-pages` を実行しても差分が出ず、公開ページに `json` が表示される。
+- [x] 独立 3 試行の結果が `_docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html` に記録され、順位は 3 試行の幅が重ならない場合だけ書かれる。
+- [x] `node .claude/skills/compiler-release/scripts/verify-compiler-release.mjs sync-pages` を実行しても差分が出ず、公開ページに `json` が表示される。
 
 Phase 3:
 
-- [ ] `tree_visit`・`typed_decode`・`typed_encode` の結果が、ライブラリごとの入力の扱いの表とともに記録される。
-- [ ] `tests/benchmark_libraries.mjs` が CI で実行され、Rust の行も検査される。
-- [ ] `std/Json` が他のライブラリより遅い種目について、原因を IR かプロファイルで確認し、改善チケットを起票する。または差がないことを記録する。
+- [x] `tree_visit`・`typed_decode`・`typed_encode` の結果が、ライブラリごとの入力の扱いの表とともに記録される。
+- [x] `tests/benchmark_libraries.mjs` が CI で実行され、Rust の行も検査される。
+- [x] `std/Json` が他のライブラリより遅い種目について、原因を IR かプロファイルで確認し、改善チケットを起票する。または差がないことを記録する。
 
 ## 落とし穴
 
@@ -214,5 +214,11 @@ Phase 3:
 - D2（既定案）: 自作スイートの数値を `i64` の整数に限る。C の標準ライブラリには、読み戻して同じ値になる最短の桁数で小数を書く関数がない。小数を含めると、全言語の出力をバイト一致にするために小数の変換を自作することになり、JSON の処理より小数の変換を測る種目になる。
 - D3（既定案）: `json_parse` は重複キーを検査しない。自作スイートでは全実装が同じ規則に従うので、検査の有無で順位は変わらない。
 - D4（既定案）: 標準ライブラリの比較では、解析だけの種目を測らず、解析後に全ノードを読む `tree_visit` を測る。
-- D5（承認済み、2027-01-02、利用者が承認）: `serde`・`serde_json` を使う Cargo プロジェクトを `benchmarks/libraries/json/rust/` に置く。コンパイラと配布物の依存には含めない。[GUIDE](../_features/GUIDE.md) は使ってよいクレートを既存の `serde_json` と標準ライブラリに限っており、derive のために `serde` を直接の依存へ追加する点が例外になる。
-- D6（要承認）: C と C++ の外部ライブラリ（yyjson・simdjson など）を比較に加えるか。既定案は加えない。加える場合は、版を固定してソースを取得する手順と、ライセンスの記載が必要になる。
+- D5（承認済み、2027-01-02、利用者が承認）: `serde`・`serde_json` を使う Cargo プロジェクトを `benchmarks/libraries/json/rust/` に置く。コンパイラと配布物の依存には含めない。[GUIDE](../../_features/GUIDE.md) は使ってよいクレートを既存の `serde_json` と標準ライブラリに限っており、derive のために `serde` を直接の依存へ追加する点が例外になる。
+- D6（既定案採用）: C と C++ の外部ライブラリ（yyjson・simdjson など）は加えない。
+
+## 実装と検証（2027-01-03）
+
+- **Phase 1**: `benchmarks/algorithm/json_corpus.mjs`（35 境界ケース・専用 RFC 8259 `i64` オラクル）と全 10 実装（`benchmarks/algorithm/json/*`）を実装し、`benchmarks/algorithm/run.mjs`・`benchmarks/run-handoff.mjs`・`tests/benchmark_algorithm.mjs`・`tests/benchmark_handoff.mjs` へ登録した。全 10 実装で 35 境界ケース、`json_parse` / `json_decode` チェックサム、および `json_encode` の `855,420 B` バイト完全一致を確認した。
+- **Phase 2**: Apple M1 Max（`tsuzuri 2027.1.1+stable.4`、コミット `1f91a6ae8742`）で独立 3 試行を計測した（`target/perf/PX12-after/algo-trial-{1,2,3}`）。3 種目幾何平均は `Tsuzuri` **1.425 ms**（1 位）・`Tsuzuri (FP)` `1.592 ms`（2 位）で、C++（`1.890 ms`）・C（`1.904 ms`）・Rust（`2.070 ms`）・Zig（`2.399 ms`）を 3 試行幅すべてで上回った。`_docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html`・`benchmarks/algorithm/README.md`・`_pages/` を更新し、`verify-compiler-release.mjs sync-pages` / `check-pages` を通過した。
+- **Phase 3**: 7 言語 8 実装の標準 JSON ライブラリ比較（`benchmarks/libraries/json/*`・`benchmarks/run-libraries.mjs`・`tests/benchmark_libraries.mjs`、Rust は `serde 1.0.230` + `serde_json 1.0.158` の独立 `[workspace]` と `Cargo.lock` 固定）を実装し、`.github/workflows/targets-host.yml` に `cargo fetch --locked` と `tests/benchmark_libraries.mjs` を追加した。6 項目プローブを全 8 行で検証し、独立 3 試行で `std/Json` が Rust `serde_json` に次ぐ 2 位（`tree_visit` `6.125` 対 `5.062 ms`、`typed_decode` `2.753` 対 `2.454 ms`、`typed_encode` `1.101` 対 `1.010 ms`）であることを確認した。`serde_json` との差および `json_decode` の対 C++ 差の原因を [PS36](../PS36-std-json-simd-span-strings-direct-field-dispatch-and-utf8-ascii-fastpath.md) へ起票した。

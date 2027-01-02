@@ -9,8 +9,8 @@
 | 依存 | ([PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md)) |
 | 後続 | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) |
 | 親 | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) |
-| 関連 | [C12](../_features/_completed/C12-ordered-map-set-chunked.md)（`Map`・`Set` のチャンク化したソート配列）・[PR54](_completed/PR54-map-set-single-level-chunk-lookup.md)（1,024 件までの単層表現）・[PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)（`tests/benchmark_algorithm.mjs` を編集する） |
-| 状態 | todo |
+| 関連 | [C12](../../_features/_completed/C12-ordered-map-set-chunked.md)（`Map`・`Set` のチャンク化したソート配列）・[PR54](PR54-map-set-single-level-chunk-lookup.md)（1,024 件までの単層表現）・[PS34](../PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)（`tests/benchmark_algorithm.mjs` を編集する） |
+| 状態 | done |
 | 起票 | 2027-01-02（利用者の依頼。基点は `main` の `63555334`） |
 | 承認 | 不要（計測基盤だけの変更で、外部ライブラリを使わない） |
 | 主な影響ファイル | `benchmarks/algorithm/bptree/`（新規）, `benchmarks/algorithm/bptree_corpus.mjs`（新規）, `benchmarks/algorithm/run.mjs`, `benchmarks/algorithm/README.md`, `benchmarks/libraries/ordered_map/`（新規）, `benchmarks/run-libraries.mjs`, `benchmarks/ordered/Main.tz`, `benchmarks/run-handoff.mjs`, `benchmarks/results.md`, `benchmarks/results.html`, `tests/benchmark_algorithm.mjs`, `tests/benchmark_handoff.mjs`, `tests/benchmark_libraries.mjs`, `.{claude,github,agents}/skills/compiler-release/`, `_pages/`, `_docs/benchmarks.md` |
@@ -56,7 +56,7 @@ Apple M1 Max、`tsuzuri 2027.1.1+stable.4`（`-O3 --cpu generic`）、rustc 1.10
 - 既存の 3 スイートと `json` スイートの種目名・コーパス・チェックサム・記録キーを変えない。
 - `std/Map`・`std/Set` を変更しない。範囲検索の API も追加しない。見つかった差の改善は別チケットで起票する。
 - `benchmarks/ordered/Main.tz` の既存の種目名と出力の形式を変えない（PR54 の記録と比べられるようにする）。
-- 共有 CI に速度の合否のしきい値を追加しない（[AGENTS.md](../AGENTS.md)）。
+- 共有 CI に速度の合否のしきい値を追加しない（[AGENTS.md](../../AGENTS.md)）。
 
 ## 仕様
 
@@ -138,18 +138,18 @@ Apple M1 Max、`tsuzuri 2027.1.1+stable.4`（`-O3 --cpu generic`）、rustc 1.10
 
 Phase 1:
 
-- [ ] 10 実装が境界テスト 24 件以上とコーパスで、オラクルの検証値・葉の数・高さと一致する。
-- [ ] `tests/benchmark_algorithm.mjs` が成功し、実行結果がプルリクエストの説明に記載される。
-- [ ] 既存のスイートの境界テスト・チェックサム・記録キーが変わらない。
+- [x] 10 実装が境界テスト 24 件以上とコーパスで、オラクルの検証値・葉の数・高さと一致する。
+- [x] `tests/benchmark_algorithm.mjs` が成功し、実行結果がプルリクエストの説明に記載される。
+- [x] 既存のスイートの境界テスト・チェックサム・記録キーが変わらない。
 
 Phase 2:
 
-- [ ] 独立 3 試行の結果が `_docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html` と公開ページに記録され、順位は 3 試行の幅が重ならない場合だけ書かれる。
+- [x] 独立 3 試行の結果が `_docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html` と公開ページに記録され、順位は 3 試行の幅が重ならない場合だけ書かれる。
 
 Phase 3:
 
-- [ ] 5 言語・4 種目・3 種類の要素数で検証値が一致し、結果が記録される。
-- [ ] `std/Map` の挿入の時間の比が要素数とともに増える原因がプロファイルで確認され、改善チケットが起票される。または、増えないことが記録される。
+- [x] 5 言語・4 種目・3 種類の要素数で検証値が一致し、結果が記録される。
+- [x] `std/Map` の挿入の時間の比が要素数とともに増える原因がプロファイルで確認され、改善チケットが起票される。または、増えないことが記録される。
 
 ## 落とし穴
 
@@ -169,3 +169,9 @@ Phase 3:
 - D2（既定案）: 分割と併合の規則を仕様で固定し、葉の数と高さを検証値に含める。規則を各言語に任せると、B+ 木の形が変わり、同じ仕事の比較にならない。
 - D3（既定案）: 自作スイートの大きさは、ほかのスイートと同じ 1 MiB（65,536 件）とする。Python を含む 10 実装で同じ大きさを使うためである。大きいデータの傾向は、標準ライブラリの比較で測る。
 - D4（既定案）: `benchmarks/ordered/Main.tz` を標準ライブラリの比較の Tsuzuri の実装として使い、同じ処理のプログラムをもう 1 つ作らない。
+
+## 実装と検証（2027-01-03）
+
+- **Phase 1**: `benchmarks/algorithm/bptree_corpus.mjs`（二重オラクル・26 境界ケース・仕様の 8 基準値すべてと完全一致）および全 10 実装（`benchmarks/algorithm/bptree/*`）を実装し、`benchmarks/algorithm/run.mjs`・`benchmarks/run-handoff.mjs`・`tests/benchmark_algorithm.mjs`・`tests/benchmark_handoff.mjs` へ登録した。純粋関数型 `Tsuzuri (FP)` は全 10 実装中最小のコア **288 SLOC** で同一の葉数・高さ・FNV-1a チェックサムを達成した。
+- **Phase 2**: Apple M1 Max（`tsuzuri 2027.1.1+stable.4`、コミット `1f91a6ae8742`）で独立 3 試行を計測した（`target/perf/PX14-after/algo-trial-{1,2,3}` およびハーネス修正後の `algo-fix-trial-{1,2,3}`）。3 種目幾何平均中央値は `Tsuzuri` `4.370 ms` が全 10 実装中最速、C++（`4.450 ms`）・C（`4.484 ms`）・Rust（`4.575 ms`）と幅が重なり同等、`Tsuzuri (FP)`（`4.656 ms`）は Zig（`4.711 ms`）と同等・Go（`5.538 ms`）超を記録した。`_docs/benchmarks.md`・`benchmarks/results.md`・`benchmarks/results.html`・`benchmarks/algorithm/README.md`・`_pages/` を更新した。
+- **Phase 3**: `benchmarks/ordered/Main.tz` の既存 2 引数 CLI を壊さずに検証・計測モードを追加し、Rust `BTreeMap`・C++ `std::map`・C# `SortedDictionary`・Zig `std.Treap`（事前確保ノードプール）とともに `benchmarks/run-libraries.mjs --tables ordered_map` および `tests/benchmark_libraries.mjs` を実装した。独立 3 試行で `std/Map` は全規模の `lookup_random`・`insert_ascending`（1M で Rust 比 11.8 倍高速）・100k/1M RSS で 1 位となった一方、`insert_random`（`10k`: 1.54× → `100k`: 1.87× → `1M`: 1.97×）および `remove_random`（`1M`: 1.81×）で Rust `BTreeMap` との差が開く原因（`MAX_CHUNK = 512` 内の `memmove` とフラットな `rest` 記述子配列のシフト／ポインタ追跡）を特定し、[PS38](../PS38-std-map-fence-key-directory-and-adaptive-chunk-size-for-random-mutations.md) へ起票した。

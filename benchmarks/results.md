@@ -136,11 +136,11 @@
 
 ---
 
-## 5. アルゴリズム 9 言語 × 5 観点ベンチマーク（`benchmarks/algorithm`: `deflate` / `regex` / `dijkstra`）
+## 5. アルゴリズム 9 言語 × 5 観点ベンチマーク（`benchmarks/algorithm`: `deflate` / `regex` / `dijkstra` / `json` / `bptree`）
 
-外部ライブラリを一切使わず各言語の標準プリミティブ・SIMD・イディオムのみで自己完結実装した中規模アルゴリズム（`deflate`・`regex`・`dijkstra`）を、**処理速度・メモリ（ピーク RSS）・SLOC・ビルド速度・バイナリサイズ** の 5 観点で 9 言語・10 実装（命令型 `Tsuzuri` と純粋関数型 `Tsuzuri (FP)` を併記）横断比較した結果です（詳細: [algorithm/README.md](algorithm/README.md)）。
+外部ライブラリを一切使わず各言語の標準プリミティブ・SIMD・イディオムのみで自己完結実装した中規模アルゴリズム（`deflate`・`regex`・`dijkstra`・`json`・`bptree`）を、**処理速度・メモリ（ピーク RSS）・SLOC・ビルド速度・バイナリサイズ** の 5 観点で 9 言語・10 実装（命令型 `Tsuzuri` と純粋関数型 `Tsuzuri (FP)` を併記）横断比較した結果です（詳細: [algorithm/README.md](algorithm/README.md)）。
 
-全 3 スイート・全 10 実装を `2027-01-01` の同一環境で**言語順序を変えた独立 3 試行 × 9 サンプル**（生データ `target/perf/v2027-01-01-algorithm`・`algorithm-t2`・`algorithm-t3`、`dirty: false`）で計測しました。処理速度表の太字は [記録の規約 4](../_docs/benchmarks.md#記録の規約) に従い、全 10 実装と 3 試行の幅が重ならない厳密 1 位のみに付しています。
+`deflate`・`regex`・`dijkstra` は `2027-01-01` に Apple M3 で計測し（生データ `target/perf/v2027-01-01-algorithm`・`algorithm-t2`・`algorithm-t3`）、`json`・`bptree` は `2027-01-03` に Apple M1 Max で**言語順序を変えた独立 3 試行 × 9 サンプル**（生データ `target/perf/PX12-after`・`target/perf/PX14-after`、`dirty: false`）として別計測しました（記録の規約 8 に従い異ホスト間の比較は行いません）。処理速度表の太字は [記録の規約 4](../_docs/benchmarks.md#記録の規約) に従い、全 10 実装と 3 試行の幅が重ならない厳密 1 位のみに付しています。
 
 ### 5.1 `deflate`（RFC 1951 Raw DEFLATE：1 MiB 混合コーパス）
 
@@ -251,6 +251,82 @@
 | **Python 3.14** | 42.960 ms (42.947〜43.899) | 31.42 / 31.34 MiB | **300 / 406 行** | 134.2 / 0.0 ms（`py_compile`） | 12.8 KB（スクリプト、別途 CPython） |
 
 - **`dijkstra` 総括**: 命令型 `Tsuzuri` は 3 試行幾何平均 **2.686 ms**（2.666〜2.695 ms）で Rust（2.717 ms、2.711〜2.723 ms）・Zig・C#・Go・JS・Python を 3 試行幅すべてで上回ります。`PM34` 早期解放により双方向探索のピーク RSS は **4.75 MiB** と全 10 実装中で最小です。純粋関数型 `Tsuzuri (FP)`（コア **384 SLOC**）は 3 試行幾何平均 **3.939 ms** で Go（4.403 ms）・JS・Python より高速かつピーク RSS **4.61 / 4.88 MiB** です。
+
+### 5.4 `json`（RFC 8259 厳密 `i64` JSON パーサ・デコーダ・エンコーダ：1 MiB 注文 JSON コーパス、Apple M1 Max・2027-01-03 別計測）
+
+各言語の標準・外部 JSON ライブラリを使わずに実装した厳密 RFC 8259（深さ上限 256・UTF-8 検証・UTF-16 サロゲートペア・符号付き `i64` 整数のみ）のツリーパーサ・型付き注文デコーダ・正規化エンコーダ比較です（1 MiB 注文 JSON コーパス `1,048,576 B`、ノード数 `71,230`・注文数 `1,893`・正規化出力 `855,420 B`、35 境界ケースおよび全 10 実装の出力バイト列・FNV-1a チェックサム完全一致）。
+
+> **計測環境（別ホスト注記）**: Apple M1 Max（10 コア、64 GiB RAM、macOS 27.3 arm64）、`tsuzuri 2027.1.1+stable.4`（コミット `1f91a6ae8742`、`dirty: false`、SHA-256 `551d07ea…`）、`2027-01-03` 独立 3 試行 × 9 サンプル（生データ `target/perf/PX12-after/algo-trial-{1,2,3}`）。
+
+#### 5.4.1 処理速度比較（1 MiB 注文 JSON コーパス、Apple M1 Max・2027-01-03 独立 3 試行 × 9 サンプル）
+
+| 言語 | `json_parse`（ツリー構築） | `json_decode`（型付き変換） | `json_encode`（正規化出力） | 3 種目幾何平均 | 対 Tsuzuri 倍率（3 試行判定） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tsuzuri** | **2.198 ms** (2.139〜2.218, 455.0 MiB/s) | 2.168 ms (2.070〜2.176, 461.3 MiB/s) | 0.600 ms (0.583〜0.633, 1,359.7 MiB/s) | **1.425 ms** (1.372〜1.445) | `1.00x`（基準） |
+| **Tsuzuri (FP)** | 2.252 ms (2.249〜2.301, 444.0 MiB/s) | 2.599 ms (2.595〜2.633, 384.8 MiB/s) | 0.679 ms (0.677〜0.682, 1,201.5 MiB/s) | 1.592 ms (1.584〜1.593) | `1.12x`（Tz が高速） |
+| **C（C11）** | 3.935 ms (3.779〜3.936, 254.1 MiB/s) | 2.749 ms (2.650〜2.784, 363.8 MiB/s) | 0.634 ms (0.624〜0.638, 1,286.7 MiB/s) | 1.904 ms (1.842〜1.908) | `1.34x`（Tz が高速） |
+| **C++20** | 4.061 ms (4.017〜4.071, 246.2 MiB/s) | **1.976 ms** (1.959〜1.994, 506.1 MiB/s) | 0.843 ms (0.841〜0.849, 967.7 MiB/s) | 1.890 ms (1.884〜1.898) | `1.33x`（Tz が高速） |
+| **Rust** | 4.236 ms (4.192〜4.342, 236.1 MiB/s) | 3.506 ms (3.499〜3.664, 285.2 MiB/s) | 0.603 ms (0.599〜0.665, 1,352.9 MiB/s) | 2.070 ms (2.069〜2.195) | `1.45x`（Tz が高速） |
+| **Zig 0.16（`ReleaseSafe`）** | 3.830 ms (3.778〜3.841, 261.1 MiB/s) | 3.838 ms (3.827〜3.879, 260.6 MiB/s) | 0.937 ms (0.936〜0.944, 870.6 MiB/s) | 2.399 ms (2.383〜2.411) | `1.68x`（Tz が高速） |
+| **Go 1.27** | 17.421 ms (8.874〜18.821, 57.4 MiB/s) | 7.039 ms (2.727〜7.399, 142.1 MiB/s) | 0.946 ms (0.606〜1.382, 862.4 MiB/s) | 4.876 ms (2.447〜5.774) | `3.42x`（Tz が高速） |
+| **C#（.NET 11）** | 67.894 ms (29.846〜74.431, 14.7 MiB/s) | 16.943 ms (9.068〜21.595, 59.0 MiB/s) | 6.676 ms (3.866〜11.701, 122.2 MiB/s) | 19.729 ms (13.557〜19.914) | `13.8x`（Tz が高速） |
+| **JavaScript（Node.js v26）** | 27.860 ms (15.910〜41.134, 35.9 MiB/s) | 7.817 ms (7.698〜7.927, 127.9 MiB/s) | 3.406 ms (3.122〜19.539, 239.5 MiB/s) | 9.095 ms (7.258〜18.453) | `6.38x`（Tz が高速） |
+| **Python 3.14** | 221.015 ms (187.919〜266.480, 4.5 MiB/s) | 149.060 ms (133.273〜150.026, 6.7 MiB/s) | 33.431 ms (21.213〜37.509, 24.4 MiB/s) | 107.310 ms (80.992〜110.152) | `75.3x`（Tz が高速） |
+
+#### 5.4.2 メモリ・SLOC・ビルド速度・バイナリサイズ 総合比較（`json` 5 観点一覧・Apple M1 Max・2027-01-03 独立 3 試行）
+
+| 言語 | 処理速度（3 試行幾何平均） | ピーク RSS（Parse / Decode） | SLOC（コア / 全体） | ビルド時間（`-O3` / `-O0`） | 成果物サイズ（`-O3` / Strip, `__text`） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tsuzuri** | **1.425 ms** (1.372〜1.445) | 7.78 / 3.66 MiB | 840 / 993 行 | 1,328.4 / 261.2 ms（std・ランタイム warm） | 121.1 / 116.6 KB（`__text` 83.6 KB、Apple ld 開発構成） |
+| **Tsuzuri (FP)** | 1.592 ms (1.584〜1.593) | 7.81 / 3.66 MiB | 773 / 939 行 | 1,658.1 / 519.6 ms（std・ランタイム warm） | 138.8 / 132.8 KB（`__text` 91.4 KB） |
+| **C（C11）** | 1.904 ms (1.842〜1.908) | 8.75 / 3.70 MiB | 1,136 / 1,319 行 | 422.8 / 147.7 ms | **51.0 / 50.4 KB**（`__text` 24.6 KB） |
+| **C++20** | 1.890 ms (1.884〜1.898) | **7.03** / 3.98 MiB | 842 / 997 行 | 2,699.7 / 1,626.7 ms | 100.6 / 86.3 KB（`__text` 46.7 KB） |
+| **Rust** | 2.070 ms (2.069〜2.195) | 8.42 / 4.22 MiB | 988 / 1,151 行 | 2,425.2 / 344.3 ms | 475.7 / 381.3 KB（`__text` 255.5 KB） |
+| **Zig 0.16** | 2.399 ms (2.383〜2.411) | 7.28 / 4.22 MiB | 954 / 1,126 行 | 14,006.9 / 2,656.7 ms | 535.0 / 298.1 KB（`__text` 331.9 KB） |
+| **Go 1.27** | 4.876 ms (2.447〜5.774) | 18.75 / 7.19 MiB | 1,145 / 1,325 行 | 209.8 / 288.5 ms | 2,489.2 / 1,631.8 KB（`__text` 663.8 KB） |
+| **C#（.NET 11）** | 19.729 ms (13.557〜19.914) | 51.83 / 41.83 MiB | 829 / 982 行 | 655.0 / 619.2 ms | 21.0 KB（`.dll`、別途 .NET Runtime） |
+| **JavaScript** | 9.095 ms (7.258〜18.453) | 75.44 / 55.80 MiB | **663 / 771 行** | 115.2 / 0.0 ms（構文検査） | 25.5 KB（スクリプト、別途 Node/V8） |
+| **Python 3.14** | 107.310 ms (80.992〜110.152) | 38.89 / 27.47 MiB | 807 / 936 行 | 296.1 / 0.0 ms（`py_compile`） | 30.1 KB（スクリプト、別途 CPython） |
+
+- **`json` 総括**: 命令型 `Tsuzuri`（**1.425 ms**）と純粋関数型 `Tsuzuri (FP)`（**1.592 ms**、コア 773 SLOC）の両方が、3 試行幅すべてで C++（1.890 ms）・C（1.904 ms）・Rust（2.070 ms）・Zig（2.399 ms）を上回ります。`json_decode` 単体で C++（1.976 ms）が Tsuzuri（2.168 ms）を上回った差の原因（UTF-8 検証のスカラ経路など）は [PS36](../_perfs/PS36-std-json-simd-span-strings-direct-field-dispatch-and-utf8-ascii-fastpath.md) へ記録しました。
+
+### 5.5 `bptree`（64 分岐メモリ B+ 木：1 MiB バイナリレコードコーパス、Apple M1 Max・2027-01-03 別計測）
+
+各言語の標準順序付きマップを使わず、葉最大 64 キー・内部最大 64 子・33/32 分割・32 未満での借用／結合を同一不変条件で実装した 64 分岐メモリ B+ 木比較です（1 MiB SplitMix64 バイナリレコード `N=65,536`、挿入後葉数 `1,473` / 高さ `3` / FNV-1a `784606984`、半数削除後葉数 `830` / 高さ `3` / `2206625600`、検索未検出 `32,768` / `2526322117`、256 回範囲走査 `408,966` 件 / `1501501761`、26 境界ケース全 10 実装完全一致）。
+
+> **計測環境（別ホスト注記）**: `5.4 json` と同一の Apple M1 Max（`tsuzuri 2027.1.1+stable.4`、コミット `1f91a6ae8742`、`2027-01-03` 独立 3 試行 × 9 サンプル、生データ `target/perf/PX14-after/algo-trial-{1,2,3}`）。
+
+#### 5.5.1 処理速度比較（1 MiB レコードコーパス、Apple M1 Max・2027-01-03 独立 3 試行 × 9 サンプル）
+
+| 言語 | `bptree_update`（65k 挿入 + 32k 削除） | `bptree_lookup`（65k 点検索） | `bptree_scan`（256 回範囲走査） | 3 種目幾何平均 | 対 Tsuzuri 倍率（3 試行判定） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tsuzuri** | 10.274 ms (10.268〜10.469) | 3.682 ms (3.648〜3.775) | 2.208 ms (2.200〜2.319) | 4.370 ms (4.353〜4.509) | `1.00x`（基準） |
+| **Tsuzuri (FP)** | 11.779 ms (11.773〜12.336) | 3.684 ms (3.573〜3.690) | 2.321 ms (2.316〜2.326) | 4.656 ms (4.601〜4.727) | `1.07x`（Tz が高速） |
+| **C（C11）** | 10.474 ms (10.292〜10.552) | 3.671 ms (3.584〜3.674) | 2.327 ms (2.212〜2.344) | 4.484 ms (4.337〜4.485) | 同等（1.03x） |
+| **C++20** | 10.523 ms (10.332〜10.543) | 3.636 ms (3.612〜3.723) | 2.303 ms (2.213〜2.322) | 4.450 ms (4.384〜4.470) | 同等（1.02x） |
+| **Rust** | 10.591 ms (10.567〜10.737) | 3.958 ms (3.901〜3.993) | 2.263 ms (2.214〜2.289) | 4.575 ms (4.506〜4.595) | 同等（1.05x） |
+| **Zig 0.16（`ReleaseSafe`）** | 11.398 ms (11.201〜11.553) | 4.020 ms (3.830〜4.022) | 2.280 ms (2.210〜2.282) | 4.711 ms (4.560〜4.732) | `1.08x`（Tz が高速） |
+| **Go 1.27** | 10.855 ms (10.729〜16.576) | 6.299 ms (6.204〜6.516) | 2.505 ms (2.484〜2.706) | 5.538 ms (5.504〜6.636) | `1.27x`（Tz が高速） |
+| **C#（.NET 11）** | 25.701 ms (25.630〜25.723) | 6.233 ms (6.154〜6.437) | 3.632 ms (3.484〜3.714) | 8.348 ms (8.201〜8.493) | `1.91x`（Tz が高速） |
+| **JavaScript（Node.js v26）** | 27.152 ms (17.767〜33.671) | 12.673 ms (11.115〜25.256) | 32.317 ms (30.119〜53.849) | 28.089 ms (18.118〜28.430) | `6.43x`（Tz が高速） |
+| **Python 3.14** | 76.718 ms (76.119〜77.597) | 48.948 ms (48.546〜49.442) | 328.721 ms (326.684〜329.236) | 107.128 ms (106.977〜107.736) | `24.5x`（Tz が高速） |
+
+#### 5.5.2 メモリ・SLOC・ビルド速度・バイナリサイズ 総合比較（`bptree` 5 観点一覧・Apple M1 Max・2027-01-03 独立 3 試行）
+
+| 言語 | 処理速度（3 試行幾何平均） | ピーク RSS（Update / Scan） | SLOC（コア / 全体） | ビルド時間（`-O3` / `-O0`） | 成果物サイズ（`-O3` / Strip, `__text`） |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Tsuzuri** | 4.370 ms (4.353〜4.509) | 5.16 / 5.16 MiB | 437 / 677 行 | 833.8 / 203.5 ms（std・ランタイム warm） | 120.4 / 116.6 KB（`__text` 77.0 KB、Apple ld 開発構成） |
+| **Tsuzuri (FP)** | 4.656 ms (4.601〜4.727) | 5.89 / 5.89 MiB | **288 / 518 行** | 942.5 / 217.3 ms（std・ランタイム warm） | 121.0 / 116.6 KB（`__text` 85.7 KB） |
+| **C（C11）** | 4.484 ms (4.337〜4.485) | 4.86 / 4.86 MiB | 451 / 703 行 | 244.8 / 97.3 ms | **34.1 / 34.0 KB**（`__text` 12.4 KB） |
+| **C++20** | 4.450 ms (4.384〜4.470) | 4.86 / 4.86 MiB | 426 / 625 行 | 1,309.0 / 1,041.9 ms | 60.0 / 56.5 KB（`__text` 20.7 KB） |
+| **Rust** | 4.575 ms (4.506〜4.595) | 5.06 / 5.06 MiB | 512 / 735 行 | 1,532.4 / 175.7 ms | 475.5 / 381.3 KB（`__text` 251.3 KB） |
+| **Zig 0.16** | 4.711 ms (4.560〜4.732) | 6.08 / 6.08 MiB | 389 / 600 行 | 7,931.5 / 1,629.2 ms | 500.4 / 266.0 KB（`__text` 300.6 KB） |
+| **Go 1.27** | 5.538 ms (5.504〜6.636) | 8.13 / 8.09 MiB | 411 / 633 行 | 156.9 / 150.7 ms | 2,489.8 / 1,631.8 KB（`__text` 656.2 KB） |
+| **C#（.NET 11）** | 8.348 ms (8.201〜8.493) | 43.83 / 43.86 MiB | 416 / 593 行 | 240.8 / 593.4 ms | 17.5 KB（`.dll`、別途 .NET Runtime） |
+| **JavaScript** | 28.089 ms (18.118〜28.430) | 54.83 / 54.98 MiB | 374 / 519 行 | 100.0 / 0.0 ms（構文検査） | 16.2 KB（スクリプト、別途 Node/V8） |
+| **Python 3.14** | 107.128 ms (106.977〜107.736) | 32.38 / 32.39 MiB | 295 / 457 行 | 206.9 / 0.0 ms（`py_compile`） | 16.1 KB（スクリプト、別途 CPython） |
+
+- **`bptree` 総括**: 命令型 `Tsuzuri` は 3 種目幾何平均中央値 **4.370 ms** で全 10 実装中最速の中央値を記録し、C++（4.450 ms）・C（4.484 ms）・Rust（4.575 ms）と幅が重なり同等、Zig・Go・C#・JavaScript・Python を上回ります。純粋関数型 `Tsuzuri (FP)` は全 10 実装中最小のコア **288 SLOC**（Python 295 行未満）で 3 種目幾何平均 **4.656 ms** を達成し、Zig（4.711 ms）と同等、Go（5.538 ms）・C#・JS・Python を上回ります。
 
 ---
 
@@ -381,6 +457,65 @@
 | **`Gpu.matmul_relaxed`（1024²）** | `1024 × 1024` `f32` 行列積（Vulkan / `Gpu.Auto`・PR51） | 18.02 ms（CPU 並列 `Linalg`） | **2.96 ms**（warm）/ **3.43 ms**（roundtrip）/ **`Gpu.Auto` 3.32 ms（Vulkan）** | CPU 並列比 **6.09 倍高速（Vulkan warm）** / **`Gpu.Auto` 5.43 倍高速**（`2048²` warm **17.50 ms**・roundtrip **19.05 ms**） |
 | **`Gpu`（Vulkan）** | 1,048,576 要素 `f32` `reduce_relaxed` / `map2_relaxed` | 0.14 ms / 0.23 ms（`CpuReference`） | 1.44 ms / 1.87 ms（Vulkan） | 1M 要素の軽量 1-lane 演算は転送費により CPU 参照が高速（`v2027-01-01-core/gpu-ops.jsonl`） |
 
+### 8.4 並行チャネルパイプライン 5 言語比較（`benchmarks/pipeline`、Apple M1 Max・2027-01-03 独立 3 試行）
+
+有界チャネル・並列ワーカー・64 シャード共有ハッシュ表による 3 種目（`channel_transfer`: 1,000,000 件 `i64`・容量 1,024、`log_aggregate` / `shared_table`: 8 MiB SplitMix64 ログ・64 KiB チャンク）をワーカー数 `1`・`4`・`8` で比較しました（Apple M1 Max・`tsuzuri 2027.1.1+stable.4` コミット `1f91a6ae8742`、生データ `target/perf/PX13-after/trial-{1,2,3}`）。
+
+| 種目 | ワーカー | Tsuzuri | Go 1.27 | Rust 1.100 | C# (.NET 11) | Zig 0.16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `channel_transfer` (Wall ms / RSS MiB) | 1 | 87.050 / 1.69 | 31.218 / 3.91 | **26.461** / 1.66 | 69.252 / 40.06 | 78.794 / **1.59** |
+| `channel_transfer` (Wall ms / RSS MiB) | 4 | 71.300 / 1.80 | **47.094** / 4.11 | 71.311 / 1.73 | 129.334 / 42.52 | 95.063 / 1.73 |
+| `channel_transfer` (Wall ms / RSS MiB) | 8 | 79.188 / 1.92 | **58.610** / 4.45 | 71.056 / 1.81 | 186.588 / 46.17 | 183.267 / 1.88 |
+| `log_aggregate` (Wall ms / RSS MiB) | 1 | 13.180 / 10.45 | 10.470 / 13.22 | **10.093** / 10.30 | 18.782 / 48.50 | 13.968 / 10.23 |
+| `log_aggregate` (Wall ms / RSS MiB) | 4 | 4.211 / 12.19 | 3.570 / 15.23 | **3.391** / 11.70 | 7.324 / 52.03 | 4.458 / 11.70 |
+| `log_aggregate` (Wall ms / RSS MiB) | 8 | 3.518 / 14.25 | 3.532 / 18.31 | **2.854** / 13.28 | 7.506 / 55.31 | 3.746 / 13.36 |
+| `shared_table` (Wall ms / RSS MiB) | 1 | 17.486 / 10.69 | 12.016 / 13.22 | 13.467 / 10.36 | **10.624** / 49.00 | 14.798 / 10.28 |
+| `shared_table` (Wall ms / RSS MiB) | 4 | 22.590 / 10.88 | 22.388 / 13.38 | 17.552 / 10.41 | 18.126 / 49.22 | 20.480 / 10.39 |
+| `shared_table` (Wall ms / RSS MiB) | 8 | 24.688 / 11.02 | 29.140 / 13.77 | 33.584 / 10.48 | **20.075** / 49.38 | 22.759 / 10.56 |
+
+- `log_aggregate`（8 ワーカー）で Tsuzuri（3.518 ms）は Go・Zig・C# を上回り、`shared_table`（8 ワーカー）でも Tsuzuri（24.688 ms）は Go（29.140 ms）・Rust（33.584 ms）を上回りました。`channel_transfer` 1 ワーカーおよび非競合ロック経路の差は [PS37](../_perfs/PS37-tzroutine-channel-fast-ring-wrap-scalar-send-recv-and-uncontended-mutex-with-lock.md) へ起票しました。
+
+### 8.5 標準 JSON ライブラリ 7 言語比較（`benchmarks/libraries/json`、Apple M1 Max・2027-01-03 独立 3 試行）
+
+1 MiB 注文 JSON コーパス（`1,048,576 B`、小数価格付き、生データ `target/perf/PX12-after/lib-trial-{1,2,3}`）での各言語標準 JSON ライブラリ（Rust は承認済み `serde` + `serde_json`）比較です。自作 `5.4 json` とは別の表として記録しています。
+
+| ライブラリ | `tree_visit` (ms) | `typed_decode` (ms) | `typed_encode` (ms) | 出力サイズ (B) |
+| --- | ---: | ---: | ---: | ---: |
+| Tsuzuri `std/Json` | 6.125 (6.093〜6.147) | 2.753 (2.751〜2.789) | 1.101 (1.080〜1.135) | 858,110 |
+| Rust `serde_json` | **5.062** (4.990〜5.174) | **2.454** (2.429〜2.462) | **1.010** (1.007〜1.041) | 858,110 |
+| Go `encoding/json` | 18.173 (17.972〜23.441) | 6.622 (6.524〜8.394) | 2.473 (2.338〜2.498) | 858,110 |
+| Go `encoding/json/v2` | 9.829 (9.769〜11.296) | 5.254 (5.248〜5.350) | 2.408 (2.348〜2.518) | 858,110 |
+| C# `System.Text.Json` | 24.743 (21.621〜25.072) | 12.797 (8.191〜13.010) | 3.802 (3.714〜3.888) | 937,038 |
+| Node.js `JSON` | 6.614 (6.607〜7.567) | – | 1.666 (1.648〜1.748) | 858,110 |
+| Python `json` | 26.961 (26.956〜27.031) | – | 7.935 (7.831〜8.054) | 858,110 |
+| Zig `std.json` | 19.776 (19.760〜19.776) | 4.789 (4.675〜4.795) | 2.154 (2.135〜2.215) | 858,110 |
+
+- **入力の扱い（6 項目プローブ実測）**: 不正 UTF-8 は Go v1・Node.js が U+FFFD 置換、他 6 行はエラー。孤立サロゲートは Tsuzuri（ツリー受理・UTF-8 型付き拒否）・Node.js・Python（受理）・Go v1（置換）、他はエラー。`i64` 最大値は Node.js のみ `f64` 丸め（`9223372036854776000`）。深さ 257 は Tsuzuri・Rust・C# のみエラー。重複キーは Tsuzuri・Go v2・Zig がツリー／型付きともエラー（Rust はツリー後勝ち・型付きエラー）。C# は既定で非 ASCII を `\uXXXX` 化するため出力サイズが大きい。`std/Json` と `serde_json` の差は [PS36](../_perfs/PS36-std-json-simd-span-strings-direct-field-dispatch-and-utf8-ascii-fastpath.md) へ起票しました。
+
+### 8.6 標準順序付きマップ 5 言語比較（`benchmarks/libraries/ordered_map`、Apple M1 Max・2027-01-03 独立 3 試行）
+
+自作 `5.5 bptree` とは別に、各言語の標準順序付きマップを `N = 10,000` / `100,000` / `1,000,000` 件で比較しました（生データ `target/perf/PX14-after/lib-trial-{1,2,3}`）。Zig `std.Treap` はハーネス側で `N` ノードの事前確保プールを使用しており、C++ `std::map`・C# `SortedDictionary` は赤黒木（ノード個別確保）、Rust `BTreeMap` は B 木、Tsuzuri `std/Map` は最大 512 要素のソート済みチャンク配列です。
+
+| 規模 | ライブラリ | `insert_random` (ms) | `lookup_random` (ms) | `remove_random` (ms) | `insert_ascending` (ms) | ピーク RSS (MiB) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | Tsuzuri `std/Map` | 1.028 | **0.316** | 0.949 | **0.051** | 2.06 |
+| 10,000 | Rust `BTreeMap` | **0.667** | 0.550 | **0.775** | 0.459 | **1.84** |
+| 10,000 | C++ `std::map` | 0.922 | 0.569 | 0.833 | 0.400 | 1.86 |
+| 10,000 | C# `SortedDictionary` | 5.531 | 0.914 | 6.339 | 5.377 | 39.59 |
+| 10,000 | Zig `std.Treap` | 1.039 | 0.726 | 0.879 | 0.427 | 2.05 |
+| 100,000 | Tsuzuri `std/Map` | 16.923 | **5.319** | 15.810 | **0.482** | **4.50** |
+| 100,000 | Rust `BTreeMap` | **9.033** | 7.969 | **10.424** | 5.365 | 4.92 |
+| 100,000 | C++ `std::map` | 13.952 | 9.958 | 13.480 | 4.764 | 6.69 |
+| 100,000 | C# `SortedDictionary` | 32.672 | 12.875 | 19.515 | 11.160 | 41.67 |
+| 100,000 | Zig `std.Treap` | 18.055 | 14.438 | 16.113 | 4.962 | 6.84 |
+| 1,000,000 | Tsuzuri `std/Map` | 327.577 | **167.732** | 367.373 | **4.997** | **31.06** |
+| 1,000,000 | Rust `BTreeMap` | **166.352** | 189.829 | **202.637** | 58.779 | 35.66 |
+| 1,000,000 | C++ `std::map` | 493.014 | 383.218 | 391.302 | 56.728 | 54.94 |
+| 1,000,000 | C# `SortedDictionary` | 907.655 | 503.875 | 585.903 | 167.589 | 102.38 |
+| 1,000,000 | Zig `std.Treap` | 719.356 | 701.753 | 570.306 | 54.273 | 54.94 |
+
+- `std/Map` は全規模の `lookup_random`・`insert_ascending`（100 万件で Rust 比 11.8 倍高速）および 100k/1M のピーク RSS で最速・最小を記録しました。ランダム更新で Rust `BTreeMap` に先行された差（1.81〜1.97 倍）は [PS38](../_perfs/PS38-std-map-fence-key-directory-and-adaptive-chunk-size-for-random-mutations.md) へ起票しました。
+
 ---
 
 ## 9. AI エージェント作業コスト（37 タスク、下位中央値）
@@ -418,9 +553,11 @@ node benchmarks/run-managed.mjs target/release/tsuzuri --no-report --scale 0.1 -
 node benchmarks/run-managed.mjs target/release/tsuzuri --no-report --scale 0.1 --artifacts target/perf/latest-managed-3
 node benchmarks/report.mjs target/perf/latest-managed-1/result.json target/perf/latest-managed-2/result.json target/perf/latest-managed-3/result.json
 node benchmarks/run-apps.mjs target/release/tsuzuri --metrics target/perf/latest-apps
-node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --languages tsuzuri,tsuzuri_fp,c,cpp,rust,go,zig,csharp,javascript,python --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm/result.json --markdown target/perf/latest-algorithm/report.md --metrics target/perf/latest-algorithm
-node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --languages rust,zig,c,cpp,tsuzuri,tsuzuri_fp,go,csharp,javascript,python --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm-t2/result.json --markdown target/perf/latest-algorithm-t2/report.md --metrics target/perf/latest-algorithm-t2
-node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra --languages c,cpp,zig,rust,go,csharp,javascript,python,tsuzuri_fp,tsuzuri --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm-t3/result.json --markdown target/perf/latest-algorithm-t3/report.md --metrics target/perf/latest-algorithm-t3
+node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra,json,bptree --languages tsuzuri,tsuzuri_fp,c,cpp,rust,go,zig,csharp,javascript,python --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm/result.json --markdown target/perf/latest-algorithm/report.md --metrics target/perf/latest-algorithm
+node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra,json,bptree --languages rust,zig,c,cpp,tsuzuri,tsuzuri_fp,go,csharp,javascript,python --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm-t2/result.json --markdown target/perf/latest-algorithm-t2/report.md --metrics target/perf/latest-algorithm-t2
+node benchmarks/run-algorithm.mjs target/release/tsuzuri --suites deflate,regex,dijkstra,json,bptree --languages c,cpp,zig,rust,go,csharp,javascript,python,tsuzuri_fp,tsuzuri --samples 9 --build-runs 9 --rss-runs 9 --out target/perf/latest-algorithm-t3/result.json --markdown target/perf/latest-algorithm-t3/report.md --metrics target/perf/latest-algorithm-t3
+node benchmarks/run-pipeline.mjs target/release/tsuzuri --workers 1,4,8 --metrics target/perf/latest-pipeline --out target/perf/latest-pipeline/result.json --markdown target/perf/latest-pipeline/report.md
+node benchmarks/run-libraries.mjs target/release/tsuzuri --tables json,ordered_map --metrics target/perf/latest-libraries --out target/perf/latest-libraries/result.json --markdown target/perf/latest-libraries/report.md
 # 上記 3 試行の result.json (latest-algorithm{,-t2,-t3}/result.json) から各実装の試行中央値 3 件の中央値と最小〜最大を集計し、
 # 記録の規約 4 に従い 3 試行の幅が重ならない厳密 1 位のみ太字にする。
 

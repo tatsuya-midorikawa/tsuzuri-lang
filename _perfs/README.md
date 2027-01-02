@@ -40,7 +40,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 各領域の最新実測は [benchmarks/results.md](../benchmarks/results.md) および [_docs/benchmarks.md](../_docs/benchmarks.md) に収録します（以下は代表値と出所リンクのみ）。
 
 - **横断ランタイム・実アプリ（[results.md §3](../benchmarks/results.md#3-多言語横断マイクロベンチマーク38-ワークロード--7-言語)・[§4](../benchmarks/results.md#4-実アプリケーションベンチマークapps-11-ワークロード--6-言語)）**: マイクロベンチ 38 種目のうち相対性能 `>= 0.99` が 33/38 種目・`>= 0.96` が 38/38 種目（`59c13af5` 値）。実アプリ（`Tsuzuri` は Wave 6 の `PW06-after`、参照実装は `PW03-after`、`dirty: false`）は 11 種目幾何平均 **4.28 ms**・ピーク RSS **5.25 MiB**（従来 10 種目 **5.24 ms** / **4.96 MiB**）。Wave 6 の前後で、`Tsuzuri` の 11 種目のうち ±1% を超えて動いたのは 4 種目（`map_count` +6.4%、`tree_transform` +1.5%、`graph_bfs` −1.2%、`format_join` +1.1%）で、参照実装の C・C++・Rust・Go も同じ程度、動きました。
-- **アルゴリズム 5 観点比較（[results.md §5](../benchmarks/results.md#5-アルゴリズム-9-言語--5-観点ベンチマークbenchmarksalgorithm-deflate--regex--dijkstra)）**: Wave 6 `PW06-after`（`dirty: false`、静かな時間に取り直した 9 サンプル中央値、`target/perf/PW06-after`。`Tsuzuri` と `Tsuzuri (FP)` だけを測り直し、他 8 言語は前の計測値のまま）で、命令型 `Tsuzuri` は 3 種目の幾何平均で `deflate` **2.557 ms**（`-O3` ビルド 817.5 ms・Strip 115.6 KB）・`regex` **0.881 ms**・`dijkstra` **3.078 ms** です。1 サンプルあたりの実行命令数は Wave 6 の前後で ±0.2% で、時間の差は計測のゆらぎとして扱います。純粋関数型 `Tsuzuri (FP)` は [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) により、`regex` が **`1.654 → 1.187 ms`（−28.2%。1 サンプルあたり 95.84 M → 42.52 M 命令、`free(NULL)` は 1,868,137 回 → 0 回）**、`deflate` が **`3.433 → 3.188 ms`（−7.1%）**、`dijkstra` が **`4.944 → 4.624 ms`（−6.5%）** になりました（Before は着手時の `main` のコンパイラの測り直しで、Wave 4 の `PW04-after` とは別の計測です）。命令型との時間の比は、`regex` が 2.00 倍から 1.35 倍（41 サンプルの定常値は 1.11〜1.21 倍）、`deflate` が 1.35 倍から 1.25 倍、`dijkstra` が 1.76 倍から 1.50 倍です。
+- **アルゴリズム 5 観点比較（[results.md §5](../benchmarks/results.md#5-アルゴリズム-9-言語--5-観点ベンチマークbenchmarksalgorithm-deflate--regex--dijkstra--json--bptree)）**: Wave 6 `PW06-after`（`dirty: false`、静かな時間に取り直した 9 サンプル中央値、`target/perf/PW06-after`。`Tsuzuri` と `Tsuzuri (FP)` だけを測り直し、他 8 言語は前の計測値のまま）で、命令型 `Tsuzuri` は 3 種目の幾何平均で `deflate` **2.557 ms**（`-O3` ビルド 817.5 ms・Strip 115.6 KB）・`regex` **0.881 ms**・`dijkstra` **3.078 ms** です。1 サンプルあたりの実行命令数は Wave 6 の前後で ±0.2% で、時間の差は計測のゆらぎとして扱います。純粋関数型 `Tsuzuri (FP)` は [PW06](_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) により、`regex` が **`1.654 → 1.187 ms`（−28.2%。1 サンプルあたり 95.84 M → 42.52 M 命令、`free(NULL)` は 1,868,137 回 → 0 回）**、`deflate` が **`3.433 → 3.188 ms`（−7.1%）**、`dijkstra` が **`4.944 → 4.624 ms`（−6.5%）** になりました（Before は着手時の `main` のコンパイラの測り直しで、Wave 4 の `PW04-after` とは別の計測です）。命令型との時間の比は、`regex` が 2.00 倍から 1.35 倍（41 サンプルの定常値は 1.11〜1.21 倍）、`deflate` が 1.35 倍から 1.25 倍、`dijkstra` が 1.76 倍から 1.50 倍です。
 - **メモリ・成果物サイズ（[results.md §7](../benchmarks/results.md#7-メモリレイアウトバイナリサイズthinlto)・[_docs/benchmarks.md](../_docs/benchmarks.md#スタックとフレームの大きさ)）**: Apple の `ld` でリンクする開発構成（`PW03-after`、全単一スレッド実行ファイルで `writable_data_bytes = 0`）の `examples/hello` は Native `-O0` **34,328 B**・`-O3` **33,768 B**（`__text` **404 B**、`--strip` **33,736 B**、実行時ピーク RSS **1.64 MiB**）、`wasm32` は [PM26](_completed/PM26-wasm-write-only-module-allocator-exports.md) により `-O0` **2,102 B** / **`-O3`・`-Os`・`-Oz` すべて 194 B**（`CODE` **82 B**、`DATA` **0 B**、Wave 2 比 −95.7%）。中規模バイナリ（`--strip`）は `deflate` **115.6 KiB**・`regex` **132.2 KiB**・`dijkstra` **99.4 KiB**。ASCII `File.reads` は [PM27](_completed/PM27-os-decode-ascii-buffer-adoption.md) により読み込みバッファをゼロコピー引き継ぎ（100 MiB 読み込みピーク RSS `201.8 → 101.8 MiB`）。
 - **ビルド速度・高精度数値・`dyn`・GPU（[results.md §6](../benchmarks/results.md#6-コンパイルビルドlsp-応答性能)・[§8.2](../benchmarks/results.md#82-高精度数値プリミティブ--ディスパッチ方式比較)・[§8.3](../benchmarks/results.md#83-線形代数混合基数-fftgpu-アクセラレーション)・[_docs/benchmarks.md](../_docs/benchmarks.md#ビルド時間の計測条件)）**: 合成 20 モジュール多言語比較（PX05 + [PB50](_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md) Phase 1 `-O3` 編集列）は `std・ランタイム warm` で `-O0` **254.3 ms** / `-O3` **708.3 ms** / 無変更ウォーム **20.2 ms** / 本体編集 `-O0` **276.1 ms** / 本体編集 `-O3` **422.1 ms**（200 モジュール **992.8 ms**）。埋め込みランタイムは [PB48](_completed/PB48-numeric-runtime-family-partition-for-embedded-builds.md) で 6 族分割（`examples/io -g -O3` −22.1%）。[PR53](_completed/PR53-closed-world-dyn-devirtualization.md) により `dyn Shape` は `15.354 →` **4.600 ms**（3.34 倍高速、`dyn_random` 6.030 ms、`dyn_many` 15.639 ms）。GPU（MoltenVK 1.4.2、`PW03-after`）は [PR51](_completed/PR51-gpu-matmul-register-blocked-tiles.md) の 64×64 タイルにより `Gpu.matmul_relaxed` 512² Vulkan **0.859 ms**、1024² **`Gpu.Auto` 3.031 ms（Vulkan 自動選択、warm 3.068 ms・roundtrip 4.134 ms）**、`2048²` warm **16.927 ms**。
 - **AI 作業コスト（[results.md §9](../benchmarks/results.md#9-ai-エージェント作業コスト37-タスク下位中央値)・[_docs/ai-cost.md](../_docs/ai-cost.md)）**: `impact` は `tsuzuri kg tests-for` **84 トークン・1 回**（6/6 完了）、`callers` は `tsuzuri kg callers` **98 トークン・1 回**（6/6 完了）。
@@ -103,7 +103,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW44 | [Wave 44: ビルド・テスト・カバレッジ・最適化デバッグ条件（`-O0`・`tsuzuri test`・`--coverage`・`-g -O1`〜`-O3`）での簡約・融合・DWARF 引数表示の総仕上げ（3 件）](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) | P2 | L | (PW41), (PW42), GE35, PB60, PB61 | todo |
 | PW45 | [Wave 45: マルチホストスタック予約（`test`／`bench`・Linux `RLIMIT_STACK`）、Clang 17〜20 `datalayout` 互換、およびスタイル計測基盤・arm64 ループ配置・WASI IR 検査（6 件）](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) | P2 | XL | (PW41), (PW43), (PW44), GE22, GE23, PX11, PS27, GE24, GE28 | todo |
 | PW46 | [Wave 46: AI エージェント向け MCP 性能警告（`perf`・`stack_escape`）、文書検査スクリプトの古いコンパイラ防止、およびローカル Node 26／Python 3.9 互換（3 件）](PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) | P3 | M | GE32, GE33, GE36 | todo |
-| PW47 | [Wave 47: JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件）](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | P1 | XL | PX12, PX13, PX14 | todo |
+| PW47 | [Wave 47: JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件）](_completed/PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | P1 | XL | PX12, PX13, PX14 | done（2027-01-03。子チケット 3 件完了。Apple M1 Max・`1f91a6ae8742` クリーンビルドで全 5 グループ独立 3 試行を計測し、`_docs/benchmarks.md`・`benchmarks/results.md`・`results.html`・`_pages/`（スイート別 `suiteMeta`）を更新。改善課題を `PS36`・`PS37`・`PS38` へ起票） |
 
 ### PX. 計測基盤
 
@@ -120,9 +120,9 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PX09 | [スタイル比較ベンチマークの 48 グループ拡張、ビルド 6 条件プロファイル、中央値実行時間・チェックサム検証、および微小改善の命令数検証規約](_completed/PX09-expand-style-benchmarks-build-profiles-and-median-timing.md) | P0 | M | – | done（2026-12-31。`benchmarks/styles` を 74 グループ・174 バリアントへ拡張し、`--profiles`（`--trap-info`・`-g`・`--lto full`・`--lto thin`）、`--time`、`--merge`、チェックサム照合を追加した） |
 | PX10 | [マルチプラットフォーム `styles` 比較、`algorithm` 関数型残差プロファイル、および融合ループ SIMD ベクトル化自動検査](_completed/PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md) | P1 | M | (PX09) | done（2026-12-31。macOS arm64 で `styles`・`algorithm` の残差・融合ループの SIMD 検査（`--check-simd`）を実装した。Linux と Windows の実機での計測は未実施で、受け入れ条件 3 は未達） |
 | PX11 | [書き方の対のベンチマークで基準の命令数がノイズ以下になる 2 グループの反復回数、`counting` と `measured` の解放回数の差、および Windows の CI での実行](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md) | P2 | M | PX09, PX10 | todo |
-| PX12 | [自作の JSON スイート（`benchmarks/algorithm/json`）と、標準 JSON ライブラリの比較（`benchmarks/libraries/json`）の追加](PX12-json-algorithm-suite-and-standard-json-library-comparison.md) | P1 | L | – | todo |
-| PX13 | [チャネルとワーカーによる並行パイプラインの多言語ベンチマーク（`benchmarks/pipeline`）の追加](PX13-concurrent-channel-pipeline-multi-language-benchmark.md) | P2 | M | – | todo |
-| PX14 | [B+ 木の自作スイート（`benchmarks/algorithm/bptree`）と、標準の順序付きマップの比較（`benchmarks/libraries/ordered_map`）の追加](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | P2 | L | (PX12) | todo |
+| PX12 | [自作の JSON スイート（`benchmarks/algorithm/json`）と、標準 JSON ライブラリの比較（`benchmarks/libraries/json`）の追加](_completed/PX12-json-algorithm-suite-and-standard-json-library-comparison.md) | P1 | L | – | done（2027-01-03。自作 10 実装 35 境界ケース・`Tsuzuri` 1.425 ms 1 位・`FP` 1.592 ms 2 位、標準 JSON 7 言語 8 行・6 項目プローブ完了。対 `serde_json` / `json_decode` 差を `PS36` へ起票） |
+| PX13 | [チャネルとワーカーによる並行パイプラインの多言語ベンチマーク（`benchmarks/pipeline`）の追加](_completed/PX13-concurrent-channel-pipeline-multi-language-benchmark.md) | P2 | M | – | done（2027-01-03。5 言語 × 3 種目 × w1/4/8、`targets-host.yml` 追加（32.49s）。`log_aggregate` / `shared_table` 8w で Go 超、1w `channel_transfer` 差を `PS37` へ起票） |
+| PX14 | [B+ 木の自作スイート（`benchmarks/algorithm/bptree`）と、標準の順序付きマップの比較（`benchmarks/libraries/ordered_map`）の追加](_completed/PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | P2 | L | (PX12) | done（2027-01-03。自作 10 実装 26 境界ケース・8 基準値一致、`Tsuzuri` 4.370 ms 最速中央値・`FP` 288 SLOC 最小。標準 `std/Map` は全規模検索・昇順挿入・100k/1M RSS 1 位、ランダム更新差を `PS38` へ起票） |
 
 ### PR. 実行速度
 
@@ -261,6 +261,9 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PS33 | [`std/HashMap.tz`／`HashSet.tz` の `sip13` コールド分離・探査ヘルパのインライン展開・反射的 `Eq` 自己比較消去・スカラキー探査軽量化](PS33-hashmap-cold-sip13-outline-reflexive-eq-elision-and-scalar-probe.md) | P1 | M | PS16, PM14 | todo |
 | PS34 | [純粋関数型制約を維持した `deflate`／`dijkstra`／`regex`（`tsuzuri_fp`）のデータ表現・線形再利用・単一パススキャナ改善](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md) | P2 | L | (PS31), (PS32), (PS33), (PS35), (PM44), (D35) | todo |
 | PS35 | [ガード付きアームを持つ `match` を対象式の各分岐へ移す簡約（`src/llvm_simplify.rs` の Rule H の拡張）](PS35-guarded-match-arms-pushed-into-scrutinee-tails.md) | P1 | M | PR70 | todo |
+| PS36 | [`std/Json` の SIMD ASCII スパン文字列デコード・直接フィールドディスパッチおよび UTF-8 検証高速経路](PS36-std-json-simd-span-strings-direct-field-dispatch-and-utf8-ascii-fastpath.md) | P2 | M | PX12 | todo |
+| PS37 | [`tzroutine` チャネルの高速リング折り返し・スカラ送受信特殊化と非競合 `Mutex.with_lock` の軽量化](PS37-tzroutine-channel-fast-ring-wrap-scalar-send-recv-and-uncontended-mutex-with-lock.md) | P2 | M | PX13 | todo |
+| PS38 | [`std/Map` のフェンスキー索引配列化とランダム更新向けチャンク容量調整](PS38-std-map-fence-key-directory-and-adaptive-chunk-size-for-random-mutations.md) | P2 | M | PX14 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -410,11 +413,11 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 
 ### 第23フェーズ（Wave 47：JSON・並行パイプライン・B+ 木の多言語ベンチマークの追加）の実装方針（2027-01-02）
 
-業務アプリケーションで使う 3 つの処理（JSON の解析と生成、チャネルを使う並行処理、順序付きの索引）を、多言語で比べる種目として `benchmarks/` に追加します。3 件のチケットを親チケット [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) にまとめました。コンパイラ・ランタイム・標準ライブラリは変更しません。
+業務アプリケーションで使う 3 つの処理（JSON の解析と生成、チャネルを使う並行処理、順序付きの索引）を、多言語で比べる種目として `benchmarks/` に追加しました。3 件のチケットを親チケット [PW47](_completed/PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) にまとめて完了しています（コンパイラ・ランタイム・標準ライブラリは変更せず、改善課題を [PS36](PS36-std-json-simd-span-strings-direct-field-dispatch-and-utf8-ascii-fastpath.md)・[PS37](PS37-tzroutine-channel-fast-ring-wrap-scalar-send-recv-and-uncontended-mutex-with-lock.md)・[PS38](PS38-std-map-fence-key-directory-and-adaptive-chunk-size-for-random-mutations.md) へ起票）。
 
 | Wave | 親 | 子チケット | CI スコープ | 承認 |
 | --- | --- | --- | --- | --- |
-| 47. JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件） | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md)・[PX13](PX13-concurrent-channel-pipeline-multi-language-benchmark.md)・[PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | `ci:targets`（計測と公開だけのプルリクエストは `ci.yml`） | 承認済み（`PX12` の D5） |
+| 47. JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件） | [PW47](_completed/PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | [PX12](_completed/PX12-json-algorithm-suite-and-standard-json-library-comparison.md)・[PX13](_completed/PX13-concurrent-channel-pipeline-multi-language-benchmark.md)・[PX14](_completed/PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | `ci:targets` | 承認済み（`PX12` の D5） |
 
 - 実装（Stage A）を `main` へマージしてから、計測と公開（Stage B）と標準ライブラリの比較（Stage C）に進みます。`json` と `bptree` の公開は、全スイートの再計測と同じ回に行います（`PW47` の D3）。
 - ほかの Wave の完了を待たずに着手できます。
@@ -1343,8 +1346,6 @@ graph LR
 
 | チケット | 要承認の決定 |
 | --- | --- |
-| PX12 | 承認済み（2027-01-02、利用者が承認）: D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）。D6（C / C++ の外部 JSON ライブラリ。既定案は加えず、そのまま進める場合は承認不要） |
-| PX13 | D3（Rust に `crossbeam-channel` の行を追加するか。既定案は標準ライブラリだけで、そのまま進める場合は承認不要） |
 | PM45 | D1（Phase 2: 単一スレッド実行ファイルの大ブロック保持上限を `64 KiB` 超・最大 `2 MiB` へ拡大する既定切り替え。Phase 1 の A/B 計測は承認不要） |
 | PS32 | D2（Phase 4: キューの所有権を受け取る `pop`・`pop_push`・`push_pop` へ単一パスのシフトを適用する方法。Phase 1〜3 は承認不要） |
 | PS34 | D2（B.1 と B.4: FP 版の CSV パーサと頂点 ID の表を、標準ライブラリの部品から手書きのコードへ置き換える。他の項目は承認不要） |

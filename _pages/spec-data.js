@@ -73,8 +73,32 @@ globalThis.TSUZURI_SPEC = {
     "algorithmSuites": [
       "dijkstra",
       "regex",
-      "deflate"
+      "deflate",
+      "json",
+      "bptree"
     ],
+    "suiteMeta": {
+      "dijkstra": {
+        "cpu": "Apple M3",
+        "measuredDate": "2027-01-01"
+      },
+      "regex": {
+        "cpu": "Apple M3",
+        "measuredDate": "2027-01-01"
+      },
+      "deflate": {
+        "cpu": "Apple M3",
+        "measuredDate": "2027-01-01"
+      },
+      "json": {
+        "cpu": "Apple M1 Max",
+        "measuredDate": "2027-01-03"
+      },
+      "bptree": {
+        "cpu": "Apple M1 Max",
+        "measuredDate": "2027-01-03"
+      }
+    },
     "algorithms": {
       "dijkstra": [
         {
@@ -350,6 +374,190 @@ globalThis.TSUZURI_SPEC = {
           "rssMib": 26.53,
           "rssDisplay": "26.53",
           "coreSloc": 832
+        }
+      ],
+      "json": [
+        {
+          "key": "tsuzuri",
+          "label": "Tsuzuri",
+          "timeMs": 1.43,
+          "timeDisplay": "1.43",
+          "rssMib": 7.78,
+          "rssDisplay": "7.78",
+          "coreSloc": 840
+        },
+        {
+          "key": "tsuzuri_fp",
+          "label": "Tsuzuri (FP)",
+          "timeMs": 1.59,
+          "timeDisplay": "1.59",
+          "rssMib": 7.81,
+          "rssDisplay": "7.81",
+          "coreSloc": 773
+        },
+        {
+          "key": "c",
+          "label": "C11",
+          "timeMs": 1.9,
+          "timeDisplay": "1.90",
+          "rssMib": 8.75,
+          "rssDisplay": "8.75",
+          "coreSloc": 1136
+        },
+        {
+          "key": "cpp",
+          "label": "C++20",
+          "timeMs": 1.89,
+          "timeDisplay": "1.89",
+          "rssMib": 7.03,
+          "rssDisplay": "7.03",
+          "coreSloc": 842
+        },
+        {
+          "key": "rust",
+          "label": "Rust",
+          "timeMs": 2.07,
+          "timeDisplay": "2.07",
+          "rssMib": 8.42,
+          "rssDisplay": "8.42",
+          "coreSloc": 988
+        },
+        {
+          "key": "zig",
+          "label": "Zig",
+          "timeMs": 2.4,
+          "timeDisplay": "2.40",
+          "rssMib": 7.28,
+          "rssDisplay": "7.28",
+          "coreSloc": 954
+        },
+        {
+          "key": "go",
+          "label": "Go",
+          "timeMs": 4.88,
+          "timeDisplay": "4.88",
+          "rssMib": 18.75,
+          "rssDisplay": "18.75",
+          "coreSloc": 1145
+        },
+        {
+          "key": "csharp",
+          "label": "C#",
+          "timeMs": 19.73,
+          "timeDisplay": "19.73",
+          "rssMib": 51.83,
+          "rssDisplay": "51.83",
+          "coreSloc": 829
+        },
+        {
+          "key": "javascript",
+          "label": "JavaScript",
+          "timeMs": 9.1,
+          "timeDisplay": "9.10",
+          "rssMib": 75.44,
+          "rssDisplay": "75.44",
+          "coreSloc": 663
+        },
+        {
+          "key": "python",
+          "label": "Python",
+          "timeMs": 107.31,
+          "timeDisplay": "107.31",
+          "rssMib": 38.89,
+          "rssDisplay": "38.89",
+          "coreSloc": 807
+        }
+      ],
+      "bptree": [
+        {
+          "key": "tsuzuri",
+          "label": "Tsuzuri",
+          "timeMs": 4.37,
+          "timeDisplay": "4.37",
+          "rssMib": 5.16,
+          "rssDisplay": "5.16",
+          "coreSloc": 437
+        },
+        {
+          "key": "tsuzuri_fp",
+          "label": "Tsuzuri (FP)",
+          "timeMs": 4.66,
+          "timeDisplay": "4.66",
+          "rssMib": 5.89,
+          "rssDisplay": "5.89",
+          "coreSloc": 288
+        },
+        {
+          "key": "c",
+          "label": "C11",
+          "timeMs": 4.48,
+          "timeDisplay": "4.48",
+          "rssMib": 4.86,
+          "rssDisplay": "4.86",
+          "coreSloc": 451
+        },
+        {
+          "key": "cpp",
+          "label": "C++20",
+          "timeMs": 4.45,
+          "timeDisplay": "4.45",
+          "rssMib": 4.86,
+          "rssDisplay": "4.86",
+          "coreSloc": 426
+        },
+        {
+          "key": "rust",
+          "label": "Rust",
+          "timeMs": 4.58,
+          "timeDisplay": "4.58",
+          "rssMib": 5.06,
+          "rssDisplay": "5.06",
+          "coreSloc": 512
+        },
+        {
+          "key": "zig",
+          "label": "Zig",
+          "timeMs": 4.71,
+          "timeDisplay": "4.71",
+          "rssMib": 6.08,
+          "rssDisplay": "6.08",
+          "coreSloc": 389
+        },
+        {
+          "key": "go",
+          "label": "Go",
+          "timeMs": 5.54,
+          "timeDisplay": "5.54",
+          "rssMib": 8.13,
+          "rssDisplay": "8.13",
+          "coreSloc": 411
+        },
+        {
+          "key": "csharp",
+          "label": "C#",
+          "timeMs": 8.35,
+          "timeDisplay": "8.35",
+          "rssMib": 43.86,
+          "rssDisplay": "43.86",
+          "coreSloc": 416
+        },
+        {
+          "key": "javascript",
+          "label": "JavaScript",
+          "timeMs": 28.09,
+          "timeDisplay": "28.09",
+          "rssMib": 54.98,
+          "rssDisplay": "54.98",
+          "coreSloc": 374
+        },
+        {
+          "key": "python",
+          "label": "Python",
+          "timeMs": 107.13,
+          "timeDisplay": "107.13",
+          "rssMib": 32.39,
+          "rssDisplay": "32.39",
+          "coreSloc": 295
         }
       ]
     }
