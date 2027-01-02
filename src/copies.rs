@@ -507,6 +507,28 @@ pub fn warnings(module: &CheckedModule) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Collects the opt-in performance and memory warnings (`W1006`, `W1016`, `W1015`) in the fixed
+/// D-55 order (`implicit-copy`, `perf`, `stack-escape`) so CLI `check` and MCP `tz_check` match.
+pub fn collect_opt_in_warnings(
+    module: &CheckedModule,
+    sources: &[crate::driver::SourceFile],
+    implicit_copy: bool,
+    perf: bool,
+    stack_escape: bool,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if implicit_copy {
+        out.extend(warnings(module));
+    }
+    if perf {
+        out.extend(quadratic_warnings(module));
+    }
+    if stack_escape {
+        out.extend(stack_escape_warnings(module, sources));
+    }
+    out
+}
+
 pub(crate) fn cost(module: &CheckedModule, ty: &Type) -> CopyCost {
     let types = module.types();
     // Copy types are never recursive, so the walk ends.

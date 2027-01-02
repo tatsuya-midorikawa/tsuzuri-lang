@@ -67,6 +67,16 @@
           "type": "boolean",
           "default": false,
           "description": "Also report W1006, the implicit copies of arrays and lists."
+        },
+        "perf": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also report W1016, quadratic-time accumulation and list-indexing sites."
+        },
+        "stack_escape": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also report W1015, values promoted from the stack to the heap."
         }
       },
       "additionalProperties": false

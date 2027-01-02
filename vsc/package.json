@@ -142,6 +142,8 @@
             "path": {"type": "string", "maxLength": 4096, "description": "File or directory relative to the project root."},
             "warnings": {"type": "boolean", "description": "Include warnings (default true)."},
             "implicit_copy": {"type": "boolean", "description": "Also report W1006 implicit array/list copies."},
+            "perf": {"type": "boolean", "description": "Also report W1016 quadratic-time accumulation and list-indexing sites."},
+            "stack_escape": {"type": "boolean", "description": "Also report W1015 values promoted from the stack to the heap."},
             "project": {"type": "string", "description": "Optional Tsuzuri project directory path."}
           }
         }

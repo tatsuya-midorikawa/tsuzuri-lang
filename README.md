@@ -666,7 +666,7 @@ tsuzuri fix app/
 
 ### MCP サーバー (`tsuzuri mcp`)
 
-Claude Code・VS Code・Copilot CLI・Cursor などの AI エージェントから使える、標準入出力の Model Context Protocol サーバーです。型検査の診断（`tz_check`）、言語の案内、診断の説明、知識グラフの照会（宣言・呼び出し元・最短チェーン・型での検索）、版の比較、修正の計画、図を、読み取り専用の 12 の型付きツールで返します。ファイルを書かず、子プロセスもネットワークも使いません（[MCP サーバー](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/mcp.md)）。
+Claude Code・VS Code・Copilot CLI・Cursor などの AI エージェントから使える、標準入出力の Model Context Protocol サーバーです。型検査の診断（`tz_check`。省略可能な真偽値引数 `implicit_copy` で `W1006`、`perf` で `W1016`、`stack_escape` で `W1015` の追加警告を取得可能）、言語の案内、診断の説明、知識グラフの照会（宣言・呼び出し元・最短チェーン・型での検索）、版の比較、修正の計画、図を、読み取り専用の 12 の型付きツールで返します。ファイルを書かず、子プロセスもネットワークも使いません（[MCP サーバー](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/mcp.md)）。
 
 ```sh
 claude mcp add --transport stdio tsuzuri -- tsuzuri mcp
