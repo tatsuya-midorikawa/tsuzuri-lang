@@ -7,8 +7,8 @@
 | 優先度 | P2（PS05 の受け入れ条件 1「`table/read-capture` の時間比 1.10 以下」が、命令数比 1.00 のまま時間比 1.14〜1.20 で未達になっている。同じ現象は、処理と関係のないコードの追加でどのループにも発生し得るため、時間比で判定する受け入れ条件の再現性が下がる） |
 | 規模 | S |
 | 依存 | [PS05](PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md), ([PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md)) |
-| 後続 | [PW45](../PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
-| 親 | [PW45](../PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 後続 | [PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
 | 関連 | [fp-perf-100x-improvement-plan-probes.md](../../_reports/fp-perf-100x-improvement-plan-probes.md)（2.9 節のプローブ `fn2`）・[PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)・[PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS05 の実装報告の起票候補 3 と、PS05 の受け入れ条件 1 の未達分） |

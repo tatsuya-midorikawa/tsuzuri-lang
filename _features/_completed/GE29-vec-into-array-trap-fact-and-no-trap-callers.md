@@ -7,8 +7,8 @@
 | 優先度 | P2（`@no_trap` の関数から、終端が `Vec.__into_array` の標準ライブラリ関数を呼ぶと `E1031` になる。PS04 は `List.prefix` の終端を `Vec.to_array` へ戻して回避した。PS16 は `Vec.__into_array` を終端にするビルダを増やす計画で、同じ `E1031` が起こり得る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 後続 | [PW42](../../_perfs/_completed/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](../../_perfs/_completed/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
 | 関連 | [PS04](../_perfs/_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md)（「統合時の修正」の 1、決定事項 7）・[PS15](../_perfs/_completed/PS15-vec-early-return-fusion-bulk-slice-ops-and-vec-string-bounds-proofs.md)（FP-I23）・[PS16](../_perfs/_completed/PS16-hashmap-replace-in-fingerprints-and-map-set-chunk-producer-merges.md)（FP-J11・FP-J12）・[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（D4: `Vec.__push_within`）・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 4 と、PS04 の「統合時の修正」の 1） |

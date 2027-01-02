@@ -7,9 +7,9 @@
 | 優先度 | P2（`-O0` で確保 0 回の関数が `-O3` で 1 回確保する。PS04 より前からある動作で、実行結果は正しい。PS04 のビューと残余ループは、配列・文字列・クロージャをキャプチャする内包表記に適用されない） |
 | 規模 | M |
 | 依存 | [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), ([GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md)) |
-| 後続 | [PW42](../PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 関連 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md)（`--report fusion`）・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](../PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
+| 後続 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 関連 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md)（`--report fusion`）・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 1・2・7 と、PS04 の決定事項 10、PS04 の「統合時の修正」の 3。PS04 より前からある既存の問題） |
 | 承認 | 不要（確保回数を減らす内部の変更で、`Drop` の実行順と解放の時点を変えない。変わる形が見つかった場合は、その形を対象外にする） |

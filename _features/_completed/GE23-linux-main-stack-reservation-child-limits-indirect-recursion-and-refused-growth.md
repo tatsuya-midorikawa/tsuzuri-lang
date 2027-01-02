@@ -7,8 +7,8 @@
 | 優先度 | P2（macOS・Windows では既定で 256 MiB が予約されるプログラムが、Linux では 8 MiB のままになる場合がある。Linux の arm64 では、予約の範囲内の再帰が `trap: stack overflow` になる確率が約 3% と見積もられている。どちらも Linux で実行して確認していない。拡張の拒否とハードリミットの経路を実行するテストもない） |
 | 規模 | M |
 | 依存 | [PM36](../../_perfs/_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md), ([GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)) |
-| 後続 | [PW45](../../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
-| 親 | [PW45](../../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 後続 | [PW45](../../_perfs/_completed/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](../../_perfs/_completed/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
 | 関連 | [GB28](GB28-main-stack-overflow-without-report.md)・[E14](E14-trap-boundary.md)・[GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PM36 の実装報告の起票候補 3〜5、PM36 の決定事項 D4、PM36 の統合時のレビューで残った指摘 2 件と修正時の起票候補） |

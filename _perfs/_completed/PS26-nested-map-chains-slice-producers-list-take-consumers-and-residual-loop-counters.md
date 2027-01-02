@@ -6,10 +6,10 @@
 | 分類 | 実行速度（`src/fusion_law.rs` のストリーム融合で、中間コレクションまたは余分な命令が残る 4 つの形） |
 | 優先度 | P2（関数呼び出しを入れ子で書いた 3 段以上の `Array.map` は、`let` で 1 段ずつ束縛した同じ処理と違って中間配列が残る。`Array.take k xs \|> Array.map f` と `List.map f xs \|> List.take k` は PS04 で実装しなかった形である） |
 | 規模 | M |
-| 依存 | [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md), ([GE29](../../_features/GE29-vec-into-array-trap-fact-and-no-trap-callers.md)), ([GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md)), ([PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)) |
-| 後続 | [PW42](../PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A06、FP-D05、FP-D09、FP-H21）・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS07](PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)・[PS12](PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[PB59](../PB59-long-let-chain-fusion-codegen-time.md)・[PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)・[GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) |
+| 依存 | [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md), ([GE29](../../_features/_completed/GE29-vec-into-array-trap-fact-and-no-trap-callers.md)), ([GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md)), ([PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)) |
+| 後続 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A06、FP-D05、FP-D09、FP-H21）・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS07](PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)・[PS12](PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[PB59](PB59-long-let-chain-fusion-codegen-time.md)・[PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)・[GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04・GE19 の実装報告の起票候補 1〜4。候補 1 は `origin/main` の `bc6d547fc` でも同じ IR になる既存の制限で、候補 2〜4 は PS04 の決定事項 9 と実測の残り） |
 | 承認 | 不要（トラップの種別・位置・順序と WebAssembly のヒープ上限の検査を保つ内部最適化） |
@@ -77,7 +77,7 @@
 
 ### Phase 1: 入れ子の `Array.map` 連鎖
 - 再現プログラムの融合前の中間形（簡約パスが `Array.map` を展開した後の束縛の列）を出力し、3 段目に `E1`、最も内側に `E6` が付く理由を特定する。
-- 入れ子の呼び出しを、`let` で 1 段ずつ束縛した形と同じ束縛の列へ正規化してから融合する。`fusion passes`（8 回）の上限に達する深い入れ子の扱いは、[PB59](../PB59-long-let-chain-fusion-codegen-time.md) の計測と合わせて決める。
+- 入れ子の呼び出しを、`let` で 1 段ずつ束縛した形と同じ束縛の列へ正規化してから融合する。`fusion passes`（8 回）の上限に達する深い入れ子の扱いは、[PB59](PB59-long-let-chain-fusion-codegen-time.md) の計測と合わせて決める。
 
 ### Phase 2: スライスのプロデューサと `List.take` のコンシューマ
 - スライス（`Array.take`・`Array.skip`・`Array.sub`・`ref xs[a ..< b]`）を、添字の範囲を持つプロデューサとして `fusion_law.rs` に登録する。`fuse-prefix/take-map` で確認する。

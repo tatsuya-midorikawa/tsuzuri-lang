@@ -7,9 +7,9 @@
 | 優先度 | P3（生成コードは正しい。知識グラフは定数スタックで実行される関数を通常の再帰と表示し、複写の診断は実行時に確保しない位置を複写として報告する） |
 | 規模 | M |
 | 依存 | [PS02](../../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](../../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), [PS30](../../_perfs/_completed/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md), [PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md) |
-| 後続 | [PW43](../../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 親 | [PW43](../../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 関連 | [GE19](GE19-fusion-and-optimization-budget-diagnostic-reports.md)・[GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[GE21](../GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md)・[GE31](../GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS30](../../_perfs/_completed/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)・[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
+| 後続 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 関連 | [GE19](GE19-fusion-and-optimization-budget-diagnostic-reports.md)・[GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md)・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS30](../../_perfs/_completed/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)・[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02・PS03 の実装報告の起票候補 1・5 と、PS02 の決定事項 D2、PS03 の決定事項 D8） |
 | 承認 | 知識グラフの `recursion` に新しい値を追加する場合は要承認（出力の形式が変わる）。既存の値 `self_tail` に含める場合と、複写の診断の変更は不要 |
@@ -40,7 +40,7 @@
 - ループにならない形（浮動小数点の加算、`@checked`、オーバーフローレポートが有効なときの `+`・`*`）は PS02 の決定事項 D3 が定める。オーバーフローレポートの有無によって、同じ関数がループになるかどうかが変わる。
 - PS02 の決定事項 D10: `Rc`・`Arc`（弱参照を含む）、`Drop` を実装した値、Objective-C・COM のオブジェクトのどれかを扱うプログラム（`io_direct::watches`）で、関数がこれらの値、関数値、または `dyn C` の値を持つ型の仮引数・ローカル変数・一時値を持つとき（`io_direct::drops_unseen` が偽）、`FunctionEmitter::wrap_plan`（`src/llvm/emitter_expr.rs`）は計画を返さない。同じ関数が、同じプログラムのほかの宣言（`Drop` の実装の有無など）によって、ループになる場合と再帰のままの場合に分かれる。
 - `wrap_plan` は、早期 `return` を持つ関数と、保証された末尾呼び出しを持つ関数でも計画を返さない（PS02 の決定事項 D8）。`plan_wrapped` は、これらの条件を判定しない。
-- GE20 の `--warn perf` が使う `self_tail::copied_array_parts` も、`plan_wrapped` と同じ計画を `wrap_plan` の条件なしで使う。この不整合は [GE31](../GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) が扱う。
+- GE20 の `--warn perf` が使う `self_tail::copied_array_parts` も、`plan_wrapped` と同じ計画を `wrap_plan` の条件なしで使う。この不整合は [GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) が扱う。
 
 ### 複写の診断
 
@@ -62,7 +62,7 @@
 
 ### Phase 1: 知識グラフの再帰分類
 - `plan_for_kg` が、演算を 1 つ適用する自己呼び出しの計画を参照できるようにする。`plan_wrapped` と `plan_for_kg` の引数の差（`mutated`、`GenericFunction` の照合、`node_budget`）を `build_plan` の引数で吸収し、判定を複製しない。
-- `FunctionEmitter::wrap_plan` が計画を採用する条件（早期 `return`、保証された末尾呼び出し、D10 の `io_direct::watches` と `io_direct::drops_unseen`）を、コード生成の外から呼び出せる 1 つの関数にまとめ、`wrap_plan` と知識グラフの両方から呼び出す。[GE31](../GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) の Phase 1 も同じ関数を必要とするので、先に着手したチケットがこの関数を用意する。
+- `FunctionEmitter::wrap_plan` が計画を採用する条件（早期 `return`、保証された末尾呼び出し、D10 の `io_direct::watches` と `io_direct::drops_unseen`）を、コード生成の外から呼び出せる 1 つの関数にまとめ、`wrap_plan` と知識グラフの両方から呼び出す。[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) の Phase 1 も同じ関数を必要とするので、先に着手したチケットがこの関数を用意する。
 - 分類の値を決める。候補は、既存の `"self_tail"` に含める形と、新しい値（定数スタックで実行されるが末尾呼び出しではない再帰）を追加する形である。新しい値を追加する場合は、`tsuzuri kg` の利用者向けの文書と MCP の出力を同じ変更で更新する。
 - オーバーフローレポートが有効なときにループにならない形（`+`・`*`）の分類は、ビルドオプションに依存しない規則（既定のビルドでの結果を表示する、など）で決める。
 

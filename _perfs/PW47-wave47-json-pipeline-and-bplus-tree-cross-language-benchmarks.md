@@ -8,7 +8,7 @@
 | 規模 | XL（子チケット 3 件：`PX12` L・`PX13` M・`PX14` L） |
 | 依存 | [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md), [PX13](PX13-concurrent-channel-pipeline-multi-language-benchmark.md), [PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) |
 | 後続 | – |
-| 関連 | [PX02](_completed/PX02-workloads.md)・[PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)（`PS34`）・[PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md)（`PX11`・`GE23`） |
+| 関連 | [PX02](_completed/PX02-workloads.md)・[PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)（`PS34`）・[PW45](_completed/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md)（`PX11`・`GE23`） |
 | 子チケット | PX12, PX13, PX14 |
 | 状態 | todo |
 | 起票 | 2027-01-02（利用者の依頼。基点は `main` の `63555334`） |
@@ -42,8 +42,8 @@
   - Stage C は、Stage A の後であれば Stage B を待たずに着手できる。
   - ほかの Wave の未完了のチケットも、次の 3 ファイルを編集する。先に `main` へ入った変更に合わせてリベースする。
     - `tests/benchmark_algorithm.mjs`: `PW41` の [PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md)
-    - `tests/benchmark_handoff.mjs`: `PW45` の [PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md)
-    - `.github/workflows/targets-host.yml`: `PW45` の [GE23](../_features/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md)
+    - `tests/benchmark_handoff.mjs`: `PW45` の [PX11](_completed/PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md)
+    - `.github/workflows/targets-host.yml`: `PW45` の [GE23](../_features/_completed/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md)
 - **停止条件**:
   - **S1**: 既存のスイートの種目名・コーパス・チェックサム・記録キーのどれかが変わった場合。
   - **S2**: 実装の途中で、コンパイラ・ランタイム・標準ライブラリの修正が必要になった場合。再現コードを添えて別のチケットを起票し、修正が `main` に入るまで、該当する種目の計測と公開を止める。

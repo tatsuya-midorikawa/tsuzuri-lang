@@ -7,8 +7,8 @@
 | 優先度 | P3（コンパイラと生成物は正しい。開発者とエージェントが、自分の変更と関係のない 950 件以上のエラーの調査に時間を使う） |
 | 規模 | S |
 | 依存 | ([GE32](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md)) |
-| 後続 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 親 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 後続 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 親 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
 | 関連 | [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)（作業中に検出したチケット）・[AGENTS.md](../../AGENTS.md)（Verification の T2） |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 3） |

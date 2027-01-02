@@ -7,9 +7,9 @@
 | 優先度 | P3（CLI では `--warn perf`・`--warn stack-escape` を指定できる。MCP だけを使うエージェントは `W1016`・`W1015` を取得できず、`tsuzuri guide` も `--warn perf` を案内しない） |
 | 規模 | S |
 | 依存 | [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
-| 後続 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 親 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 関連 | [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md)（`--warn stack-escape`、`W1015`）・[GE31](../GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) |
+| 後続 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 親 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 関連 | [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md)（`--warn stack-escape`、`W1015`）・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 1・2 と、GE20 の決定事項 D9） |
 | 承認 | 不要（`tools.json` へ省略可能な引数のキーを追加する。`_docs/stability.md` は、キーの削除と改名を互換のない変更とし、キーの追加は互換のない変更に含めていない） |

@@ -1937,6 +1937,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 | `Array.of_seq` | $O(n)$ | - | - |
 | `Array.to_seq` | $O(1)$ | - | `Array.to_seqr` |
 | `Array.to_seqr` | $O(1)$ | - | `Array.to_seq` |
+| `Array.into_iter` | $O(n)$ | 0.1.0 | `Vec.into_iter` |
 | `Array.distinct` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
 | `Array.distinct_by` | 平均 $O(n)$、最悪 $O(n \cdot n)$ | - | - |
 | `Array.except` | 平均 $O(n + m)$、最悪 $O(n \cdot n + m \cdot m)$ | - | - |

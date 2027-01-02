@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。Wave 33〜35 の実装・レビューで検出されたストリーム融合の残余パターン・捕捉束縛・コード生成計算量・トラップ網羅テストと、`@no_alloc`／`@no_trap` エフェクト検査および関数型 `E1003` 表記の一括編成） |
 | 優先度 | P1（`@no_alloc` が受理した未知関数値の多引数呼び出しが実行時にクロージャを確保する唯一の未着手 P1 不具合 `GE21` を先頭で解消し、`@no_trap` の過剰拒否 `GE29`、ストリーム融合の未対応 4 形・捕捉余剰確保・トラップ網羅・長大 `let` 連鎖の非線形時間を `ci.yml` のみの高速スコープで完結させる） |
 | 規模 | XL（子チケット 7 件：`GE21` M・`GE29` S・`GE30` S・`PS29` M・`PS26` M・`PB59` S・`GE27` S） |
-| 依存 | ([PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), [GE21](../_features/GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md), [GE29](../_features/GE29-vec-into-array-trap-fact-and-no-trap-callers.md), [GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md), [PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md), [PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md), [PB59](PB59-long-let-chain-fusion-codegen-time.md), [GE27](../_features/GE27-e1003-displays-unflattened-function-types-distinctly.md) |
+| 依存 | ([PW41](../PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), [GE21](../../_features/_completed/GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md), [GE29](../../_features/_completed/GE29-vec-into-array-trap-fact-and-no-trap-callers.md), [GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md), [PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md), [PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md), [PB59](PB59-long-let-chain-fusion-codegen-time.md), [GE27](../../_features/_completed/GE27-e1003-displays-unflattened-function-types-distinctly.md) |
 | 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md), [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[PW33](_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)・[PW34](_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)・[PW37](_completed/PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md)・[PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)・[PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)・[PW37](PW37-wave37-small-allocator-noalias-and-stream-fusion-expansion.md)・[PW41](../PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
 | 子チケット | GE21, GE29, GE30, PS29, PS26, PB59, GE27 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2027-01-02（Wave 33〜35 実装・レビュー検出チケットの領域・CI スコープ別棚卸しに基づき起票） |
 | 承認 | 一部要承認（`GE21` Phase 2 の未知関数値多引数呼び出しに対する `@no_alloc` 判定規則のみ、`std/`・`tests/`・`benchmarks/` での新規 `E1031` 件数計測値を添えて要承認。`GE21` Phase 1、`GE29`、`GE30`、`PS29`、`PS26`、`PB59`、`GE27` はすべて承認不要で先行着手可能） |
 | 主な影響ファイル | `src/effects.rs`, `src/call_specialization.rs`, `src/fusion_law.rs`, `src/llvm_escape.rs`, `src/llvm_simplify.rs`, `src/llvm_bulk.rs`, `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/optimization_report.rs`, `src/check.rs`, `std/List.tz`, `tests/effects_alloc.rs`, `tests/effects_higher_order.rs`, `tests/effects_trap.rs`, `tests/fusion_law.rs`, `tests/features.mjs`, `tests/fixtures/fusion_traps/Main.tz`, `tests/primitives.mjs`, `tests/anonymous_unions.rs`, `_docs/language/05-control-and-expressions.md`, `_docs/language/07-diagnostics.md`, `_docs/architecture/04-ownership-and-lowering.md` |
@@ -50,13 +50,13 @@
 
 | ID | 領域 | 内容 | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- |
-| [GE21](../_features/GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) | エフェクト検査（`@no_alloc`） | 未知関数値の多引数呼び出し・パイプ適用・名前付き関数の局所別名に対する `@no_alloc` 判定と実行時確保の一致化 | P1 | M | Phase 2 のみ要承認 |
-| [GE29](../_features/GE29-vec-into-array-trap-fact-and-no-trap-callers.md) | エフェクト検査（`@no_trap`） | `Vec.__into_array` のトラップ有無検証と `builtin_facts` 登録・`std/List.tz` 上限付きビルダ終端の見直し | P2 | S | 不要 |
-| [GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) | 融合トラップ網羅テスト | `fusion_traps` スイートへの `forall`・`skip`・`sub`・`tail`・`map2`・`zip` 追加と `--trap-info` 融合 IR 検査 | P2 | S | 不要 |
+| [GE21](../../_features/_completed/GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) | エフェクト検査（`@no_alloc`） | 未知関数値の多引数呼び出し・パイプ適用・名前付き関数の局所別名に対する `@no_alloc` 判定と実行時確保の一致化 | P1 | M | 承認済み（2027-01-02、委任決定） |
+| [GE29](../../_features/_completed/GE29-vec-into-array-trap-fact-and-no-trap-callers.md) | エフェクト検査（`@no_trap`） | `Vec.__into_array` のトラップ有無検証と `builtin_facts` 登録・`std/List.tz` 上限付きビルダ終端の見直し | P2 | S | 不要 |
+| [GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) | 融合トラップ網羅テスト | `fusion_traps` スイートへの `forall`・`skip`・`sub`・`tail`・`map2`・`zip` 追加と `--trap-info` 融合 IR 検査 | P2 | S | 不要 |
 | [PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md) | ストリーム融合・エスケープ解析 | デストラクタを持つ値を捕捉する内包表記の `cap_bindings` 借用化、`-O3` 余剰確保解消、`--report fusion` 理由整理 | P2 | M | 不要 |
 | [PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) | ストリーム融合拡大 | 3 段以上の入れ子 `Array.map` 正規化、スライス生成側、`List.take` 消費側、および残余ループ誘導変数の 1 本化 | P2 | M | 不要 |
 | [PB59](PB59-long-let-chain-fusion-codegen-time.md) | ビルド速度（簡約・融合） | 数百〜2,000 個の `let` 連鎖パイプラインにおける簡約・融合時間のプロファイル特定と線形化・走査回数単体テスト | P3 | S | 不要 |
-| [GE27](../_features/GE27-e1003-displays-unflattened-function-types-distinctly.md) | 型表示・診断メッセージ | 結果が修飾子なし関数型となる非平坦化関数型（`pure (i64 -> (i64 -> i64))`）の括弧付き区別表記 | P3 | S | 不要 |
+| [GE27](../../_features/_completed/GE27-e1003-displays-unflattened-function-types-distinctly.md) | 型表示・診断メッセージ | 結果が修飾子なし関数型となる非平坦化関数型（`pure (i64 -> (i64 -> i64))`）の括弧付き区別表記 | P3 | S | 不要 |
 
 ## 仕様・レーン構成（G70）
 
@@ -78,7 +78,7 @@
 
 ## 受け入れ条件
 
-- [ ] 全子チケット（`GE21`・`GE29`・`GE30`・`PS29`・`PS26`・`PB59`・`GE27`）が完了し、`_completed/` へ移動されている。
-- [ ] `@no_alloc`・`@no_trap` で受理される関数が native・`wasm32` の `-O0`・`-O3` 全構成でコントラクトどおり動作し、直接呼び出しとパイプライン呼び出しの判定不一致が 0 件である。
-- [ ] `PS26`・`PS29` の対象パイプラインで中間配列／余剰ヒープ確保が解消され、`fusion_traps`（`--trap-info` 有無の両構成）および `PB59` の走査回数線形性テストが通過する。
-- [ ] `_docs/language.md`・`_docs/architecture.md`（および必要な `tsuzuri-docs` ページ）が同期され、`node scripts/check-pr-ready.mjs`・全 Rust テスト・対象 Node スイートが通過する。
+- [x] 全子チケット（`GE21`・`GE29`・`GE30`・`PS29`・`PS26`・`PB59`・`GE27`）が完了し、`_completed/` へ移動されている。
+- [x] `@no_alloc`・`@no_trap` で受理される関数が native・`wasm32` の `-O0`・`-O3` 全構成でコントラクトどおり動作し、直接呼び出しとパイプライン呼び出しの判定不一致が 0 件である。
+- [x] `PS26`・`PS29` の対象パイプラインで中間配列／余剰ヒープ確保が解消され、`fusion_traps`（`--trap-info` 有無の両構成）および `PB59` の走査回数線形性テストが通過する。
+- [x] `_docs/language.md`・`_docs/architecture.md`（および必要な `tsuzuri-docs` ページ）が同期され、`node scripts/check-pr-ready.mjs`・全 Rust テスト・対象 Node スイートが通過する。

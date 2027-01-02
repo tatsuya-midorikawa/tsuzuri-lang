@@ -7,8 +7,8 @@
 | 優先度 | P1（`@no_alloc` は、関数がヒープを確保しないことを検査する属性である。受理された関数が実行時にクロージャを確保するため、属性が検査する性質が成り立たない） |
 | 規模 | M |
 | 依存 | [GE18](_completed/GE18-pipeline-function-call-no-alloc-effect-parity.md), [PS05](../_perfs/_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md), ([GE29](GE29-vec-into-array-trap-fact-and-no-trap-callers.md)) |
-| 後続 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 後続 | [PW42](../../_perfs/_completed/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](../../_perfs/_completed/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-N14）・[PS06](../_perfs/_completed/PS06-wrapped-dynamic-record-and-stdlib-function-value-specialization.md)（FP-C05: 分岐で選ぶ関数値）・[PS23](../_perfs/_completed/PS23-immediate-packed-captures-field-projection-and-fastcc-closure-abi.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE18・PS05 の実装報告の起票候補 1・2 と、GE18 の決定事項 D2・D3。直接呼び出し側の検査漏れは `origin/main` の `bc6d547fc` にもある既存の不具合） |

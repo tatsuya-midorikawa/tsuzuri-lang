@@ -9,7 +9,7 @@
 | 依存 | [PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), ([PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)) |
 | 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 親 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の改善案 2）・[PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)・[PS21](_completed/PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の改善案 2）・[PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE22](../../_features/_completed/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)・[PS21](_completed/PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の実装報告の起票候補 2 と、PS02 のチケットの「残る課題」。基点は `origin/main` の `bc6d547fc`） |
 | 承認 | 要承認（Phase 2 は、再帰の深さに比例するヒープ確保を新しく追加する。`Alloc` で観測できる確保回数が変わるため、対象と上限を計測値とともに確認する） |
@@ -33,7 +33,7 @@
 - PS02 の決定事項 D3 は、アキュムレータの対象を折り返し整数の `+`・`*`・`&`・`|`・`^` に限った。浮動小数点・固定小数点・10 進浮動小数点（丸めの順序）、`-`・`/`・`%`・シフト（結合則なし）、`@checked`（例外の位置）、オーバーフローレポートが有効なときの `+`・`*`（演算ごとの報告）は対象外である。該当する判定は `src/self_tail.rs` の `Wraps::site`（`Wrap::Accumulate(_) => expression.ty.is_integer()`）にある。
 - PS02 のチケットの「残る課題」は、浮動小数点の演算、`@checked`、オーバーフローレポートが有効なときの `+`・`*`、`Int.min`・`Int.max` を介した再帰が深さに比例してスタックを使うこと、オペランドをヒープへ記録して元の順序で適用するループにすれば順序を変えずに定数スタックにできることを記録している。
 - 再現: `def rec f :: i64 -> i64` の本体を `1 + f (n - 1)` の形で書き、深さ 1,000,000 で `tsuzuri test` から実行すると、スタックオーバーフローになる。通常のビルド（`tsuzuri run`・`tsuzuri build`）ではループになるため完了する。言語仕様（`_docs/language/06-numerics-recursion-abi.md` の「再帰とスタック」）は、オーバーフローレポートが有効なビルド（`tsuzuri test` と `--overflow-report`）では `+` と `*` の形がループにならないと明記している。
-- `tsuzuri test` の実行ファイルには PM36 のメインスレッドの予約（既定 256 MiB）が適用されず、OS の既定のスタックで実行される（PM36 の決定事項 D7。[GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) が扱う）。
+- `tsuzuri test` の実行ファイルには PM36 のメインスレッドの予約（既定 256 MiB）が適用されず、OS の既定のスタックで実行される（PM36 の決定事項 D7。[GE22](../../_features/_completed/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) が扱う）。
 - PS02 の決定事項 D10: 結果に演算を適用する自己呼び出しをジャンプにすると、反復のローカル値・仮引数・一時値の解放が「自己呼び出しから戻った後」から「次の反復へ進む前」へ移る。そのため `FunctionEmitter::wrap_plan`（`src/llvm/emitter_expr.rs`）は、プログラムが解放の時点を観測できる値を扱い（`Globals::consuming_calls` が偽）、`io_direct::drops_unseen`（`src/llvm_io_direct.rs`）が偽のとき、計画を返さない。`wrap_plan` は、早期 `return` を持つ関数、保証された末尾呼び出しを持つ関数、オーバーフローレポートが有効なときの `+`・`*` でも計画を返さない。
 - PS02 のテストは、対象外の演算の現在の動作を固定している。
   - `tests/tail_recursion.rs` の `ps02_wrapped_self_calls_jump_and_order_sensitive_operations_stay_calls` は、順序に依存する演算の自己呼び出しが通常の呼び出しのまま出力されることを IR で検査する。

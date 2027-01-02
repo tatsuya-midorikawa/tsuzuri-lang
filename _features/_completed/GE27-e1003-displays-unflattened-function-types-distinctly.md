@@ -7,9 +7,9 @@
 | 優先度 | P3（型検査の判定は正しい。メッセージから原因を読み取れないため、利用者が修正方法を判断できない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW42](../../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 関連 | [PS05](../../_perfs/_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D4: 結果が純粋性の異なる関数になる型）・[GE21](../GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
+| 後続 | [PW42](../../_perfs/_completed/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](../../_perfs/_completed/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 関連 | [PS05](../../_perfs/_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D4: 結果が純粋性の異なる関数になる型）・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS05 の追加修正（`fixup`）の報告の起票候補。PS05 より前からある既存の不具合） |
 | 承認 | 不要（診断メッセージとホバーの型の表記の修正。型検査の規則は変えない） |

@@ -7,8 +7,8 @@
 | 優先度 | P3（`[string]` などの所有配列を `[s, ..rest] -> f rest` で走査する再帰は `E1012` になり、現行の言語仕様では書けない。`Copy` 要素の配列の同じ走査は、PS03 で確保 0 回になった） |
 | 規模 | L |
 | 依存 | [PS03](../../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), ([GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)) |
-| 後続 | [PW43](../../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 親 | [PW43](../../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 後続 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [A44](A44-byte-string-and-slice-rest-patterns.md)・[C29](C29-vec-consuming-iter-fold-array-fold-map-and-list-count.md)（FP-I25: 所有 `Vec` を先頭から消費するイテレータ）・[fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)（FP-A07） |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS03 の実装報告の起票候補 4、PS03 の「残る課題」と、対象外にした受け入れ条件 2 件） |

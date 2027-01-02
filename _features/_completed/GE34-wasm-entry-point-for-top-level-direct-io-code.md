@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | – |
-| 関連 | [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)（原因の変更）・[E08](E08-os-api.md)（`IO<i32>` の終了コード）・[GD59](GD59-debug-info-lost-with-trap-info-in-wrappers.md)（失敗しているテスト）・[GE24](../GE24-emit-llvm-with-wasm-host-wasi.md) |
+| 関連 | [E40](E40-stdlib-direct-io-def-and-shared-borrow-os-apis.md)（原因の変更）・[E08](E08-os-api.md)（`IO<i32>` の終了コード）・[GD59](GD59-debug-info-lost-with-trap-info-in-wrappers.md)（失敗しているテスト）・[GE24](GE24-emit-llvm-with-wasm-host-wasi.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の検証で `tests/debug_info.mjs` が失敗した原因。`origin/main` の `bc6d547fc` にもある既存の不具合） |
 | 承認 | 承認済み（2026-12-31。決定事項 D1 の案 A を利用者が承認した） |

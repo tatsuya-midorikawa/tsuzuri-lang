@@ -7,8 +7,8 @@
 | 優先度 | P3（opt-in の警告で、生成コードには影響しない。報告されない形は利用者が 2 乗時間に気付けず、1 chunk のリストへの報告は不要な書き換えを促す） |
 | 規模 | M |
 | 依存 | [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md), ([GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md)) |
-| 後続 | [PW43](../../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 親 | [PW43](../../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 後続 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [PS02](../../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)（決定事項 D8・D10）・[PS03](../../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md)（規則 8）・[GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md)・[PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS28](../../_perfs/PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md)・[PB57](../../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 4・6、GE20 の追加修正（`fixup`）の報告の起票候補、PS02 の追加修正の報告の起票候補 D） |

@@ -9,7 +9,7 @@
 | 依存 | [PS01](_completed/PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md), ([PB58](_completed/PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md)), ([GE20](../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)) |
 | 後続 | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
 | 親 | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A01 の改善案 1 のうち自己末尾再帰の部分、FP-A02、FP-H04）・[PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md)（`-O0` の簡約の既定化）・[PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS12](_completed/PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[GE31](../_features/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A01 の改善案 1 のうち自己末尾再帰の部分、FP-A02、FP-H04）・[PB60](_completed/PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md)（`-O0` の簡約の既定化）・[PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS12](_completed/PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[GE31](../_features/_completed/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS01 の実装報告の起票候補 6〜9、PS01 の「範囲外として残したもの」、PS01 の決定事項 D9 の修正の後に残った 2 つの形） |
 | 承認 | 不要（PS01 の決定事項 D5 で承認済みの「ループ実行中だけバッファ容量が最大 2 倍になる」変更を、同じ規則で別の形へ適用する。`-O0` の扱いは PB60 の承認の対象で、このチケットでは変えない） |
@@ -24,7 +24,7 @@
   4. **`cons`＋`rev` の昇格後に残る往復**: `List.to_array (List.rev ls)` は、昇格後も配列からリストを作り、そのリストを配列へ戻します。
   5. **オペランドがアキュムレータを読む更新**: `$"{out}{out.length}"` や `Array.append (ref acc) (ref [acc[acc.length - 1] + 1])` のように、オペランドがアキュムレータを読んで新しい値を作る形です。昇格パスは `Refusal::SelfReference` で対象外にします。
   6. **2 番目以降のオペランドが反復を抜ける更新**: `out = $"{out}<{i}>" + { if i == 3 then break; "b" }` の形です。昇格パスは `Refusal::Interrupted` で対象外にします。
-- `-O0` は対象にしません。`-O0` の既定では簡約が実行されず、`TSUZURI_SIMPLIFY=light` を指定しても昇格パスは実行されません（PB58）。`-O0` の既定を変えるかどうかは [PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md) で判断します。
+- `-O0` は対象にしません。`-O0` の既定では簡約が実行されず、`TSUZURI_SIMPLIFY=light` を指定しても昇格パスは実行されません（PB58）。`-O0` の既定を変えるかどうかは [PB60](_completed/PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md) で判断します。
 - 昇格の判定は `accumulate::candidates`・`accumulate::judge`・`accumulate::Refusal` にまとまっています（PS01 の決定事項 D8）。GE20 の `W1016`（`--warn perf`）は、昇格が終わったモジュールに残った追記を `accumulate::kept_appends` で読み、自己呼び出しの引数への追記を `accumulate::appends_to` で判定します（GE20 の決定事項 D3）。昇格の対象を広げるときは、警告の対象が同じ変更で狭まることを確認します。
 
 ## 目的

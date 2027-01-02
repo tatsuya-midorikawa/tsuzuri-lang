@@ -9,7 +9,7 @@
 | 依存 | [PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md) |
 | 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 親 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 関連 | [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（「最後の使用」の規則）・[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)（`drops_unseen` の元の用途）・[PS05](_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D5: 同じ条件の規則）・[PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[GE25](../_features/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) |
+| 関連 | [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（「最後の使用」の規則）・[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)（`drops_unseen` の元の用途）・[PS05](_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D5: 同じ条件の規則）・[PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[GE25](../../_features/_completed/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の追加修正（`fixup`）の報告の起票候補 C と、PS02 のチケットの「残る課題」） |
 | 承認 | 不要（`Drop` の実行順・解放の時点・`Arc.strong_count` の値を変えない範囲で、ループにする関数を増やす。値が変わる形は対象にしない） |
@@ -57,7 +57,7 @@
 
 ### Phase 2: 判定の変更
 - `drops_unseen` の仮引数の判定に、「計画が転送と分類した仮引数は、解放が観測されない」条件を追加する。本体の式の判定（`unseen`）は、転送する引数の位置にあるローカルの読み取りを、関数が所有する値として数えない。
-- 判定は `FunctionEmitter::wrap_plan` の 1 か所にまとめる（[GE25](../_features/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) の Phase 1 が、同じ条件をコード生成の外から呼び出せる関数にする場合は、その関数を変更する）。
+- 判定は `FunctionEmitter::wrap_plan` の 1 か所にまとめる（[GE25](../../_features/_completed/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) の Phase 1 が、同じ条件をコード生成の外から呼び出せる関数にする場合は、その関数を変更する）。
 - `_docs/language/06-numerics-recursion-abi.md` の対象外の一覧と、`_docs/architecture/05-llvm-wasm-and-abi.md` の `wrap_plan` の説明を更新し、`node scripts/gen-docs.mjs` で再生成する。`tsuzuri-docs` の再帰と末尾呼び出しのページも更新する。
 
 ## テスト計画
