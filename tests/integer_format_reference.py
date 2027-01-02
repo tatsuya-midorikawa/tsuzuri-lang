@@ -16,7 +16,8 @@ import random
 import re
 import sys
 
-sys.set_int_max_str_digits(0)
+if hasattr(sys, "set_int_max_str_digits"):
+    sys.set_int_max_str_digits(0)
 TYPES = [(bits, signed) for bits in (8, 16, 32, 64, 128) for signed in (True, False)]
 
 
