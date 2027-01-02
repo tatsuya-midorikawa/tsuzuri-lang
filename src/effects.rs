@@ -1260,9 +1260,12 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // B10: the closure's traps stay inside the domain, so the call itself never traps (D-53).
         DomainRun => facts(Some(Effect::Task), true, false, false, true, false, None),
         // PR71 Phase 4 / PS20: `Seq.__state` and `Seq.__state_mut` allocate one state box.
+        // GE29: `Vec.__into_array` frees when empty, transfers when exact-fit, or shrinks an
+        // already-allocated buffer with `@tz.realloc`, so it allocates without logical traps.
         | SeqState
         | SeqStateMut
-        | DomainMessage => facts(None, true, false, false, false, false, None),
+        | DomainMessage
+        | VecIntoArray => facts(None, true, false, false, false, false, None),
         // B38: the growing `Vec` operations, which check their index or length (C16: the range that
         // `extend_from_within` copies; D31: `ByteWriter` vec formatters).
         VecSetCapacity
@@ -1271,7 +1274,6 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecInsertAt
         | VecSplitOff
         | VecAppend
-        | VecIntoArray
         | ListSkipCopy
         | ListAppend
         | ListConcat
