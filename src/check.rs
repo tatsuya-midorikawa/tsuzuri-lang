@@ -678,23 +678,31 @@ impl Type {
                 std::sync::Arc::make_mut(parameters).purity = FnPurity::Normal;
                 format!("{keyword} ({})", ordinary.display_with(names))
             }
-            Self::Function(parameters, result) if parameters.is_empty() => {
-                format!("fn() -> {}", result.display_with(names))
-            }
             Self::Function(parameters, result) => {
-                let mut parts: Vec<_> = parameters
-                    .iter()
-                    .map(|parameter| {
-                        let text = parameter.display_with(names);
-                        if matches!(parameter, Self::Function(..)) {
-                            format!("({text})")
-                        } else {
-                            text
-                        }
-                    })
-                    .collect();
-                parts.push(result.display_with(names));
-                parts.join(" -> ")
+                let res = result.display_with(names);
+                let result_text = if matches!(&**result, Self::Function(p, _) if p.purity.is_normal())
+                {
+                    format!("({res})")
+                } else {
+                    res
+                };
+                if parameters.is_empty() {
+                    format!("fn() -> {result_text}")
+                } else {
+                    let mut parts: Vec<_> = parameters
+                        .iter()
+                        .map(|parameter| {
+                            let text = parameter.display_with(names);
+                            if matches!(parameter, Self::Function(..)) {
+                                format!("({text})")
+                            } else {
+                                text
+                            }
+                        })
+                        .collect();
+                    parts.push(result_text);
+                    parts.join(" -> ")
+                }
             }
         }
     }
