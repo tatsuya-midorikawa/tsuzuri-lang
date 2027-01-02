@@ -51,7 +51,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
 Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。Wave 9 の子チケットは、`PW08` ではなく完了済みの `PW05` に依存します。Wave 5 の機能を直すか広げるチケットで、Wave 6〜8 の変更を前提にしないためです（`PW09` の D2）。Wave 10 の子チケットは、`PW09` ではなく完了済みの `PW08` に依存します。Wave 8 と同じコードの不具合の修正を、Wave 9 の完了まで待たないためです（`PW10` の D2）。Wave 11 の子チケットは、`PW10` ではなく完了済みの `PW06` に依存します。Wave 6 の統合で見つけた、無関係なコードの不具合の修正を、Wave 7 の完了まで待たないためです（`PW11` の D2）。Wave 12〜28 の子チケットは、どの Wave の親にも依存しません。「依存」に書いた子チケットどうしの順番のほかは、互いに独立した不具合・改善で、Wave ごとのバッチトレインでも 1 件ずつでも着地できるためです（`PW12` の D2。macOS CI 経過観察中で `blocked` の [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) 1 件のみ Wave 外に置く）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA59、GA62〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD99・GE01〜GE33・GE35〜GE36、C25〜C29、D33〜D35）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)、[第14フェーズ（Wave 11）](#第14フェーズwave-11wave-6-の実装とレビューで見つけた問題の修正の実装方針2026-12-19)、[第15フェーズ（Wave 12〜28）](#第15フェーズwave-1228lean-4-と-f-の形式モデル検証で見つけた欠陥の修正の実装方針2026-12-24)、[第16フェーズ（Wave 29）](#第16フェーズwave-29blood-横断ベンチマーク比較からの性能省メモリ単発増分検査の改善の実装方針2026-12-25)、[第17フェーズ（Wave 30）](#第17フェーズwave-30bloodrust-比較に基づく所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの実装方針2026-12-29)、[第18フェーズ（Wave 31）](#第18フェーズwave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の実装方針2026-12-29)、[第19フェーズ（Wave 32）](#第19フェーズwave-32ストリーム融合の要素インスタンスエフェクト検査の補完pr-408-標準ライブラリデグレ修正完了済み付録整理macos-ci-異常終了ログ監査の実装方針2026-12-30)、[第20フェーズ（Wave 33〜40）](#第20フェーズwave-3340関数型スタイルの性能改善計画全-238-提案の体系的実装の実装方針2026-12-30)、[第21フェーズ（Wave 41）](#第21フェーズwave-41純粋関数型アルゴリズム残差の汎用コンパイラ標準ライブラリ高速化と純粋関数型実装スキャナ-api-改善の実装方針2027-01-02)、[第22フェーズ（Wave 42〜46）](#第22フェーズwave-4246wave-3335-実装レビュー検出課題の領域ci-スコープ別編成の実装方針2027-01-02)にあります。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA59、GA62〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD99・GE01〜GE33・GE35〜GE36、C25〜C29、D33〜D35）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)、[第14フェーズ（Wave 11）](#第14フェーズwave-11wave-6-の実装とレビューで見つけた問題の修正の実装方針2026-12-19)、[第15フェーズ（Wave 12〜28）](#第15フェーズwave-1228lean-4-と-f-の形式モデル検証で見つけた欠陥の修正の実装方針2026-12-24)、[第16フェーズ（Wave 29）](#第16フェーズwave-29blood-横断ベンチマーク比較からの性能省メモリ単発増分検査の改善の実装方針2026-12-25)、[第17フェーズ（Wave 30）](#第17フェーズwave-30bloodrust-比較に基づく所有権コントラクト透明化opt-in-線形リソース検査付きゼロコピービューの実装方針2026-12-29)、[第18フェーズ（Wave 31）](#第18フェーズwave-31直接実行-io-def標準-osio-api-の共有借用化os-パス変換スタック小バッファ化の実装方針2026-12-29)、[第19フェーズ（Wave 32）](#第19フェーズwave-32ストリーム融合の要素インスタンスエフェクト検査の補完pr-408-標準ライブラリデグレ修正完了済み付録整理macos-ci-異常終了ログ監査の実装方針2026-12-30)、[第20フェーズ（Wave 33〜40）](#第20フェーズwave-3340関数型スタイルの性能改善計画全-238-提案の体系的実装の実装方針2026-12-30)、[第21フェーズ（Wave 41）](#第21フェーズwave-41純粋関数型アルゴリズム残差の汎用コンパイラ標準ライブラリ高速化と純粋関数型実装スキャナ-api-改善の実装方針2027-01-02)、[第22フェーズ（Wave 42〜46）](#第22フェーズwave-4246wave-3335-実装レビュー検出課題の領域ci-スコープ別編成の実装方針2027-01-02)、[第23フェーズ（Wave 47）](#第23フェーズwave-47json並行パイプラインb-木の多言語ベンチマークの追加の実装方針2027-01-02)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -103,6 +103,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW44 | [Wave 44: ビルド・テスト・カバレッジ・最適化デバッグ条件（`-O0`・`tsuzuri test`・`--coverage`・`-g -O1`〜`-O3`）での簡約・融合・DWARF 引数表示の総仕上げ（3 件）](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) | P2 | L | (PW41), (PW42), GE35, PB60, PB61 | todo |
 | PW45 | [Wave 45: マルチホストスタック予約（`test`／`bench`・Linux `RLIMIT_STACK`）、Clang 17〜20 `datalayout` 互換、およびスタイル計測基盤・arm64 ループ配置・WASI IR 検査（6 件）](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) | P2 | XL | (PW41), (PW43), (PW44), GE22, GE23, PX11, PS27, GE24, GE28 | todo |
 | PW46 | [Wave 46: AI エージェント向け MCP 性能警告（`perf`・`stack_escape`）、文書検査スクリプトの古いコンパイラ防止、およびローカル Node 26／Python 3.9 互換（3 件）](PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) | P3 | M | GE32, GE33, GE36 | todo |
+| PW47 | [Wave 47: JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件）](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | P1 | XL | PX12, PX13, PX14 | todo |
 
 ### PX. 計測基盤
 
@@ -119,6 +120,9 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PX09 | [スタイル比較ベンチマークの 48 グループ拡張、ビルド 6 条件プロファイル、中央値実行時間・チェックサム検証、および微小改善の命令数検証規約](_completed/PX09-expand-style-benchmarks-build-profiles-and-median-timing.md) | P0 | M | – | done（2026-12-31。`benchmarks/styles` を 74 グループ・174 バリアントへ拡張し、`--profiles`（`--trap-info`・`-g`・`--lto full`・`--lto thin`）、`--time`、`--merge`、チェックサム照合を追加した） |
 | PX10 | [マルチプラットフォーム `styles` 比較、`algorithm` 関数型残差プロファイル、および融合ループ SIMD ベクトル化自動検査](_completed/PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md) | P1 | M | (PX09) | done（2026-12-31。macOS arm64 で `styles`・`algorithm` の残差・融合ループの SIMD 検査（`--check-simd`）を実装した。Linux と Windows の実機での計測は未実施で、受け入れ条件 3 は未達） |
 | PX11 | [書き方の対のベンチマークで基準の命令数がノイズ以下になる 2 グループの反復回数、`counting` と `measured` の解放回数の差、および Windows の CI での実行](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md) | P2 | M | PX09, PX10 | todo |
+| PX12 | [自作の JSON スイート（`benchmarks/algorithm/json`）と、標準 JSON ライブラリの比較（`benchmarks/libraries/json`）の追加](PX12-json-algorithm-suite-and-standard-json-library-comparison.md) | P1 | L | – | todo |
+| PX13 | [チャネルとワーカーによる並行パイプラインの多言語ベンチマーク（`benchmarks/pipeline`）の追加](PX13-concurrent-channel-pipeline-multi-language-benchmark.md) | P2 | M | – | todo |
+| PX14 | [B+ 木の自作スイート（`benchmarks/algorithm/bptree`）と、標準の順序付きマップの比較（`benchmarks/libraries/ordered_map`）の追加](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | P2 | L | (PX12) | todo |
 
 ### PR. 実行速度
 
@@ -403,6 +407,17 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第23フェーズ（Wave 47：JSON・並行パイプライン・B+ 木の多言語ベンチマークの追加）の実装方針（2027-01-02）
+
+業務アプリケーションで使う 3 つの処理（JSON の解析と生成、チャネルを使う並行処理、順序付きの索引）を、多言語で比べる種目として `benchmarks/` に追加します。3 件のチケットを親チケット [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) にまとめました。コンパイラ・ランタイム・標準ライブラリは変更しません。
+
+| Wave | 親 | 子チケット | CI スコープ | 承認 |
+| --- | --- | --- | --- | --- |
+| 47. JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件） | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md)・[PX13](PX13-concurrent-channel-pipeline-multi-language-benchmark.md)・[PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | `ci:targets`（計測と公開だけのプルリクエストは `ci.yml`） | `PX12` Phase 3 の Rust の行（D5）のみ要承認 |
+
+- 実装（Stage A）を `main` へマージしてから、計測と公開（Stage B）と標準ライブラリの比較（Stage C）に進みます。`json` と `bptree` の公開は、全スイートの再計測と同じ回に行います（`PW47` の D3）。
+- ほかの Wave の完了を待たずに着手できます。
 
 ### 第22フェーズ（Wave 42〜46：Wave 33〜35 実装・レビュー検出課題の領域・CI スコープ別編成）の実装方針（2027-01-02）
 
@@ -1328,6 +1343,8 @@ graph LR
 
 | チケット | 要承認の決定 |
 | --- | --- |
+| PX12 | D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）、D6（C / C++ の外部 JSON ライブラリ。既定案は加えず、そのまま進める場合は承認不要）。Phase 1・2 と、Phase 3 の Rust 以外の行は承認不要 |
+| PX13 | D3（Rust に `crossbeam-channel` の行を追加するか。既定案は標準ライブラリだけで、そのまま進める場合は承認不要） |
 | PM45 | D1（Phase 2: 単一スレッド実行ファイルの大ブロック保持上限を `64 KiB` 超・最大 `2 MiB` へ拡大する既定切り替え。Phase 1 の A/B 計測は承認不要） |
 | PS32 | D2（Phase 4: キューの所有権を受け取る `pop`・`pop_push`・`push_pop` へ単一パスのシフトを適用する方法。Phase 1〜3 は承認不要） |
 | PS34 | D2（B.1 と B.4: FP 版の CSV パーサと頂点 ID の表を、標準ライブラリの部品から手書きのコードへ置き換える。他の項目は承認不要） |
