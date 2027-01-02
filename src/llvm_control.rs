@@ -2503,7 +2503,7 @@ impl FunctionEmitter<'_, '_> {
                         && binding.provenance == crate::syntax::Provenance::User
                         && binding.name != "_"
                         && let Some(pointer) = self.locals.get(&binding.id).cloned()
-                        && let Some((variable, location)) =
+                        && let Some((_, _, variable, location)) =
                             self.globals
                                 .debug_variable(self.module, scope, binding, None)
                     {

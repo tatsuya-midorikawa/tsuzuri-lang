@@ -7,6 +7,12 @@ use crate::optimization_report::{self, Exclusion};
 /// Inline stack capacity (in elements) for `WrapSlots::Defer` before spilling to heap (PS25).
 const DEFER_INLINE_CAP: u64 = 32;
 
+/// GE35: resolved debug intrinsic binding for a substituted inlined parameter.
+enum ParamDebugBinding {
+    Declare(String),
+    Value { operand: String, expr: &'static str },
+}
+
 /// Where a function whose wrapped self calls jump (PS02, PS25) keeps what its rounds set aside. No
 /// `return` leaves such a function and a trap runs no drop, so nothing else owns the values here.
 #[derive(Clone)]
@@ -356,6 +362,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             debug_declarations: Vec::new(),
             debug_scope: None,
             debug_switch: false,
+            debug_allocas: BTreeSet::new(),
+            debug_local_types: BTreeMap::new(),
+            emitted_debug_instances: BTreeSet::new(),
+            emitted_inlined_chains: BTreeSet::new(),
+            declared_inlined_params: BTreeSet::new(),
             locals: BTreeMap::new(),
             ssa_locals: BTreeMap::new(),
             scalar_param_values: BTreeMap::new(),
@@ -1560,6 +1571,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let slot = self.fresh();
         self.allocas
             .push(format!("{slot} = alloca {}, align {align}", self.ty(ty)));
+        if self.debug_scope.is_some() {
+            self.debug_allocas.insert(slot.clone());
+        }
         slot
     }
 
@@ -2234,48 +2248,234 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         index: usize,
         pointer: &str,
     ) {
-        if let Some(scope) = self.debug_scope
-            && parameter.provenance == crate::syntax::Provenance::User
-            && parameter.name != "_"
-            && let Some((variable, location)) =
-                self.globals
-                    .debug_variable(self.module, scope, parameter, Some(index + 1))
-        {
-            let dbg_slot = self.fresh();
-            self.allocas
-                .push(format!("{dbg_slot} = alloca ptr, align 8"));
-            self.lines
-                .push(format!("  store ptr {pointer}, ptr {dbg_slot}"));
-            self.intrinsics
-                .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
-            self.debug_declarations.push(format!(
-                "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
-            ));
+        if let Some(scope) = self.debug_scope {
+            self.debug_local_types
+                .insert(parameter.id, parameter.ty.clone());
+            if parameter.provenance == crate::syntax::Provenance::User
+                && parameter.name != "_"
+                && let Some((_, _, variable, location)) =
+                    self.globals
+                        .debug_variable(self.module, scope, parameter, Some(index + 1))
+            {
+                let dbg_slot = self.fresh();
+                self.allocas
+                    .push(format!("{dbg_slot} = alloca ptr, align 8"));
+                self.lines
+                    .push(format!("  store ptr {pointer}, ptr {dbg_slot}"));
+                self.intrinsics
+                    .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
+                self.debug_declarations.push(format!(
+                    "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
+                ));
+            }
         }
+    }
+
+    /// GE35: returns the 1-based parameter position when `local` is a bound parameter of an
+    /// inlined callee (placed in the callee's copy instance).
+    fn inlined_parameter_index(&self, local: &Local) -> Option<usize> {
+        let crate::inlined::Origin::Function(callee_id) = self.module.inlined.origin(local.span)
+        else {
+            return None;
+        };
+        let written = self.module.inlined.written(local.span);
+        if written == Span::default() {
+            return None;
+        }
+        let callee = self.module.functions.get(callee_id)?;
+        callee
+            .parameters
+            .iter()
+            .enumerate()
+            .find(|(_, param)| {
+                param.provenance == crate::syntax::Provenance::User
+                    && param.name != "_"
+                    && param.name == local.name
+                    && param.span == written
+                    && codegen_identity(&param.ty) == codegen_identity(&local.ty)
+            })
+            .map(|(index, _)| index + 1)
     }
 
     /// Declares `local`, whose value is in `slot`, for a debugger.
     pub(in crate::llvm) fn declare_debug_slot(&mut self, local: &Local, slot: &str) {
-        if let Some(scope) = self.debug_scope
-            && local.provenance == crate::syntax::Provenance::User
-            && local.name != "_"
-        {
-            let parameter = self
-                .function
+        let Some(scope) = self.debug_scope else {
+            return;
+        };
+        self.debug_local_types.insert(local.id, local.ty.clone());
+        if local.name == "_" {
+            return;
+        }
+        let parameter = if self.module.inlined.is_instance(local.span) {
+            match self.inlined_parameter_index(local) {
+                Some(arg) => Some(arg),
+                None if local.provenance == crate::syntax::Provenance::User => None,
+                None => return,
+            }
+        } else if local.provenance == crate::syntax::Provenance::User {
+            self.function
                 .parameters
                 .iter()
                 .position(|parameter| parameter.id == local.id)
-                .map(|index| index + 1);
-            if let Some((variable, location)) =
-                self.globals
-                    .debug_variable(self.module, scope, local, parameter)
+                .map(|index| index + 1)
+        } else {
+            return;
+        };
+        if let Some((frame_scope, inlined_at, variable, location)) =
+            self.globals
+                .debug_variable(self.module, scope, local, parameter)
+        {
+            if let Some(arg) = parameter
+                && inlined_at.is_some()
+                && !self
+                    .declared_inlined_params
+                    .insert((frame_scope, inlined_at, arg))
             {
-                self.intrinsics
-                    .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
-                self.debug_declarations.push(format!(
-                    "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
-                ));
+                return;
             }
+            self.intrinsics
+                .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
+            self.debug_declarations.push(format!(
+                "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
+            ));
+        }
+    }
+
+    /// GE35: emits `llvm.dbg.declare` / `llvm.dbg.value` for any substituted parameters recorded
+    /// on the inlined frames surrounding `span` when first entering that copy instance.
+    fn emit_inlined_debug_args(&mut self, span: Span) {
+        let Some(scope) = self.debug_scope else {
+            return;
+        };
+        if !self.module.inlined.has_params() {
+            return;
+        }
+        let Some(instance) = span
+            .source
+            .filter(|_| self.module.inlined.is_instance(span))
+        else {
+            return;
+        };
+        if !self.emitted_debug_instances.insert(instance) {
+            return;
+        }
+        let frames = self.module.inlined.frames(span);
+        for start in (0..frames.len()).rev() {
+            let suffix = &frames[start..];
+            let chain: Vec<usize> = suffix.iter().map(|frame| frame.copy).collect();
+            let Some(params) = self.module.inlined.params_for(&chain) else {
+                continue;
+            };
+            if !self.emitted_inlined_chains.insert(chain) {
+                continue;
+            }
+            for param in params {
+                let Some(binding) = self.resolve_param_debug_binding(param) else {
+                    continue;
+                };
+                let Some((frame_scope, inlined_at, variable, location)) = self
+                    .globals
+                    .debug_inlined_param(self.module, scope, suffix, param)
+                else {
+                    continue;
+                };
+                if !self
+                    .declared_inlined_params
+                    .insert((frame_scope, inlined_at, param.arg))
+                {
+                    continue;
+                }
+                match binding {
+                    ParamDebugBinding::Declare(slot) => {
+                        self.intrinsics.insert(
+                            "declare void @llvm.dbg.declare(metadata, metadata, metadata)".into(),
+                        );
+                        self.debug_declarations.push(format!(
+                            "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
+                        ));
+                    }
+                    ParamDebugBinding::Value { operand, expr } => {
+                        self.intrinsics.insert(
+                            "declare void @llvm.dbg.value(metadata, metadata, metadata)".into(),
+                        );
+                        self.lines.push(format!(
+                            "  call void @llvm.dbg.value(metadata {operand}, metadata !{variable}, metadata !DIExpression({expr})), !dbg !{location}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn current_block_terminated(&self) -> bool {
+        self.lines.last().is_some_and(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("br ")
+                || trimmed.starts_with("ret ")
+                || trimmed.starts_with("unreachable")
+                || trimmed.starts_with("switch ")
+        })
+    }
+
+    fn resolve_param_debug_binding(
+        &self,
+        param: &crate::inlined::InlinedParam,
+    ) -> Option<ParamDebugBinding> {
+        let value_binding = |operand: String, expr: &'static str| {
+            (!self.current_block_terminated()).then_some(ParamDebugBinding::Value { operand, expr })
+        };
+        match &param.value {
+            crate::inlined::ParamValue::Local(id) => {
+                if let Some(outer_ty) = self.debug_local_types.get(id)
+                    && codegen_identity(outer_ty) != codegen_identity(&param.ty)
+                {
+                    return None;
+                }
+                if let Some(slot) = self.locals.get(id).cloned() {
+                    if self.debug_allocas.contains(&slot) {
+                        Some(ParamDebugBinding::Declare(slot))
+                    } else {
+                        value_binding(format!("ptr {slot}"), "DW_OP_deref")
+                    }
+                } else {
+                    let val = self.ssa_locals.get(id)?.clone();
+                    let ty = self.ty(&param.ty);
+                    value_binding(format!("{ty} {val}"), "")
+                }
+            }
+            crate::inlined::ParamValue::BorrowLocal { id, pointee } => {
+                if let Some(outer_ty) = self.debug_local_types.get(id)
+                    && codegen_identity(outer_ty) != codegen_identity(pointee)
+                {
+                    return None;
+                }
+                if param.ty.is_descriptor_ref() && *pointee == Type::Utf8String && self.uses_sso() {
+                    return None;
+                }
+                let slot = self.locals.get(id)?.clone();
+                if param.ty.is_descriptor_ref() {
+                    if self.debug_allocas.contains(&slot) {
+                        Some(ParamDebugBinding::Declare(slot))
+                    } else {
+                        value_binding(format!("ptr {slot}"), "DW_OP_deref")
+                    }
+                } else {
+                    value_binding(format!("ptr {slot}"), "")
+                }
+            }
+            crate::inlined::ParamValue::Int(value) => {
+                let ty = self.ty(&param.ty);
+                value_binding(format!("{ty} {value}"), "")
+            }
+            crate::inlined::ParamValue::Float(value) => {
+                let ty = self.ty(&param.ty);
+                value_binding(format!("{ty} {value}"), "")
+            }
+            crate::inlined::ParamValue::Bool(value) => {
+                let lit = if *value { "1" } else { "0" };
+                value_binding(format!("i1 {lit}"), "")
+            }
+            crate::inlined::ParamValue::Unit => value_binding("i8 0".into(), ""),
         }
     }
 
@@ -3939,6 +4139,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn tail(&mut self, expression: &TypedExpr) {
         let previous = std::mem::replace(&mut self.current_span, expression.span);
+        self.emit_inlined_debug_args(expression.span);
         let base = self.temporaries.len();
         self.emit_tail(expression);
         // What follows is another branch, where an early `return` drops only what that branch made.
@@ -4681,6 +4882,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn emit_expr_into_sret_tail(&mut self, expression: &TypedExpr, dest: &str, in_tail: bool) {
+        self.emit_inlined_debug_args(expression.span);
         if let Some(sat) = call_specialization::as_saturated_direct_call(expression, self.module)
             && self.can_direct_sret_call(&sat)
         {
@@ -5223,6 +5425,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         take: bool,
     ) -> String {
         let previous = std::mem::replace(&mut self.current_span, expression.span);
+        self.emit_inlined_debug_args(expression.span);
         let base = self.temporaries.len();
         let value = self.emit_expression_mode(expression, take);
         self.temporaries.truncate(base);

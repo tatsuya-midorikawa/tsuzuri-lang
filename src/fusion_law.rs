@@ -4217,6 +4217,43 @@ impl<'a> FusionCtx<'a> {
 
     /// A copy of the body of the callback `fn_id` in place of the calls that the comprehension
     /// at `site` makes.
+    /// GE35: records a callback parameter substituted during fusion in `-g` builds.
+    fn record_fused_substituted_param(&mut self, param: &Local, replacement: &TypedExpr) {
+        let Some(value) = crate::inlined::param_value_from_expr(replacement) else {
+            return;
+        };
+        let frames = self.inlined.frames(param.span);
+        let Some(first) = frames.first() else {
+            return;
+        };
+        let written = self.inlined.written(param.span);
+        let Some(arg) = self.module.functions[first.callee]
+            .parameters
+            .iter()
+            .enumerate()
+            .find(|(_, orig)| {
+                orig.provenance == Provenance::User
+                    && orig.name != "_"
+                    && orig.name == param.name
+                    && orig.span == written
+            })
+            .map(|(index, _)| index + 1)
+        else {
+            return;
+        };
+        let chain: Vec<usize> = frames.iter().map(|frame| frame.copy).collect();
+        self.inlined.record_params(
+            chain,
+            vec![crate::inlined::InlinedParam {
+                arg,
+                name: param.name.clone(),
+                span: written,
+                ty: param.ty.clone(),
+                value,
+            }],
+        );
+    }
+
     fn copy_of_callback(&mut self, fn_id: usize, site: Span) -> usize {
         let inherits = traps::inherits_position(&self.module.functions[fn_id]);
         self.inlined.copy(fn_id, inherits, site)
@@ -4283,9 +4320,11 @@ impl<'a> FusionCtx<'a> {
                 let mut mutated = BTreeSet::new();
                 let mut cap_bindings = Vec::new();
                 let mut aliased_drop_timing = DropTiming::Unaffected;
-                for (param, cap) in func.parameters[..captures.len()]
+                let mut debug_params = Vec::new();
+                for (param_idx, (param, cap)) in func.parameters[..captures.len()]
                     .iter()
                     .zip(captures.iter())
+                    .enumerate()
                 {
                     let init = unborrow_operand(cap.clone());
                     // PS29: when an owned capture with a destructor (`needs_drop`) reads an
@@ -4311,6 +4350,18 @@ impl<'a> FusionCtx<'a> {
                         if allow_mutated_local || timing != DropTiming::Observable {
                             aliased_drop_timing = aliased_drop_timing.max(timing);
                             map.insert(param.id, orig_id);
+                            if self.options.debug
+                                && param.provenance == Provenance::User
+                                && param.name != "_"
+                            {
+                                debug_params.push(crate::inlined::InlinedParam {
+                                    arg: param_idx + 1,
+                                    name: param.name.clone(),
+                                    span: param.span,
+                                    ty: param.ty.clone(),
+                                    value: crate::inlined::ParamValue::Local(orig_id),
+                                });
+                            }
                             continue;
                         }
                     }
@@ -4336,6 +4387,12 @@ impl<'a> FusionCtx<'a> {
                 }
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
+                if self.options.debug {
+                    let chain = self.inlined.copy_chain(copy, fn_expr.span);
+                    self.inlined.record_params(chain, debug_params);
+                    self.inlined
+                        .remap_nested_params(copy, fn_expr.span, &func.body, &map, |_| None);
+                }
                 self.inlined.place(copy, &mut body);
                 Some(InstantiatedCallback {
                     params: param_locals,
@@ -4368,6 +4425,10 @@ impl<'a> FusionCtx<'a> {
                 }
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
+                if self.options.debug {
+                    self.inlined
+                        .remap_nested_params(copy, fn_expr.span, &func.body, &map, |_| None);
+                }
                 self.inlined.place(copy, &mut body);
                 Some(InstantiatedCallback {
                     params: param_locals,
@@ -5036,14 +5097,21 @@ impl<'a> FusionCtx<'a> {
                 let mut step_binds = Vec::new();
                 let st_param = &params[0];
                 let el_param = &params[1];
+                let st_init = local_at(&state_local, site);
                 if st_param.mutable {
-                    step_binds.push((st_param.clone(), local_at(&state_local, site)));
+                    step_binds.push((st_param.clone(), st_init));
                 } else {
-                    substitute_local(&mut fbody, st_param.id, &local_at(&state_local, site));
+                    if self.options.debug {
+                        self.record_fused_substituted_param(st_param, &st_init);
+                    }
+                    substitute_local(&mut fbody, st_param.id, &st_init);
                 }
                 if el_param.mutable {
                     step_binds.push((el_param.clone(), item_ref));
                 } else {
+                    if self.options.debug {
+                        self.record_fused_substituted_param(el_param, &item_ref);
+                    }
                     substitute_local(&mut fbody, el_param.id, &item_ref);
                 }
                 if step_binds.is_empty() {

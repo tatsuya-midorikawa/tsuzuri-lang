@@ -153,6 +153,9 @@ pub(super) struct Options {
     /// The integer overflow report is on (PB57): fusion keeps the arithmetic that the report
     /// covers in the order that it runs without fusion.
     pub overflow: bool,
+    /// `-g` debug information is on (GE35): record replaced inlined parameter bindings so
+    /// debuggers can display them in inlined frames without changing non-debug IR.
+    pub debug: bool,
     pub effort: Effort,
 }
 
@@ -5352,6 +5355,27 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut ctor_known_entries: Vec<(usize, (usize, Known))> = Vec::new();
         let mut field_arg_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut subst_entries: Vec<(usize, TypedExpr)> = Vec::new();
+        let mut substituted_debug_params: Vec<crate::inlined::InlinedParam> = Vec::new();
+        let mut pre_slot_param_index: BTreeMap<usize, usize> = BTreeMap::new();
+        let debug_params = self.options.debug;
+        let record_subst_param = |out: &mut Vec<crate::inlined::InlinedParam>,
+                                  param: &Local,
+                                  param_idx: usize,
+                                  expr: &TypedExpr| {
+            if debug_params
+                && param.provenance == Provenance::User
+                && param.name != "_"
+                && let Some(value) = crate::inlined::param_value_from_expr(expr)
+            {
+                out.push(crate::inlined::InlinedParam {
+                    arg: param_idx + 1,
+                    name: param.name.clone(),
+                    span: param.span,
+                    ty: param.ty.clone(),
+                    value,
+                });
+            }
+        };
         let mut drop_binding_count: usize = 0;
         let mut kind5_drop_count: usize = 0;
         let mut saw_kind6 = false;
@@ -5360,7 +5384,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut added_record_locals: Vec<usize> = Vec::new();
 
         // Bind already-bound arguments from `known.bound`.
-        for (param, b_arg) in func.parameters[..bound_len].iter().zip(known.bound) {
+        for (param_idx, (param, b_arg)) in func.parameters[..bound_len]
+            .iter()
+            .zip(known.bound)
+            .enumerate()
+        {
             let fresh = self.fresh_local_id();
             remap.insert(param.id, fresh);
             match b_arg {
@@ -5381,17 +5409,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         && (matches!(atom, Atom::Local(..))
                             || !param_is_directly_borrowed(&func.body, param.id)) =>
                 {
-                    subst_entries.push((fresh, atom.to_expr()));
+                    let expr = atom.to_expr();
+                    record_subst_param(&mut substituted_debug_params, param, param_idx, &expr);
+                    subst_entries.push((fresh, expr));
                 }
                 KnownArg::ReadOnlyLocal(id, ty, span) if !param.mutable => {
-                    subst_entries.push((
-                        fresh,
-                        TypedExpr {
-                            kind: TypedExprKind::Local(id),
-                            ty,
-                            span,
-                        },
-                    ));
+                    let expr = TypedExpr {
+                        kind: TypedExprKind::Local(id),
+                        ty,
+                        span,
+                    };
+                    record_subst_param(&mut substituted_debug_params, param, param_idx, &expr);
+                    subst_entries.push((fresh, expr));
                 }
                 KnownArg::ReadOnlyLocal(id, ty, span) | KnownArg::ScopedLocal(id, ty, span) => {
                     let local = Local {
@@ -5408,6 +5437,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     if param.ty.needs_drop(&self.module.types()) {
                         drop_binding_count += 1;
                         saw_kind6 = true;
+                    }
+                    if self.options.debug
+                        && param.provenance == Provenance::User
+                        && param.name != "_"
+                    {
+                        pre_slot_param_index.insert(fresh, param_idx + 1);
                     }
                     pre_slots.push(Some((
                         local,
@@ -5430,6 +5465,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     if param.mutable {
                         added_mutated.push(fresh);
                     }
+                    if self.options.debug
+                        && param.provenance == Provenance::User
+                        && param.name != "_"
+                    {
+                        pre_slot_param_index.insert(fresh, param_idx + 1);
+                    }
                     pre_slots.push(Some((local, atom.to_expr())));
                 }
                 KnownArg::Known(k) => {
@@ -5449,6 +5490,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         drop_binding_count += 1;
                         saw_kind6 = true;
                     }
+                    if self.options.debug
+                        && param.provenance == Provenance::User
+                        && param.name != "_"
+                    {
+                        pre_slot_param_index.insert(fresh, param_idx + 1);
+                    }
                     pre_slots.push(Some((local, mat)));
                 }
             }
@@ -5457,7 +5504,8 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         // Bind call arguments in exact evaluation order (Rules D 1-6).
         let mut arg_opts: Vec<Option<TypedExpr>> = args.into_iter().map(Some).collect();
         for &arg_idx in eval_order {
-            let param = &func.parameters[bound_len + arg_idx];
+            let param_idx = bound_len + arg_idx;
+            let param = &func.parameters[param_idx];
             let arg = arg_opts[arg_idx].take()?;
             if drop_binding_count > 0 && expr_may_jump(&arg, state.caught) {
                 return None;
@@ -5580,7 +5628,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && (matches!(atom, Atom::Local(..))
                     || !param_is_directly_borrowed(&func.body, param.id))
             {
-                subst_entries.push((fresh, atom.to_expr()));
+                let expr = atom.to_expr();
+                record_subst_param(&mut substituted_debug_params, param, param_idx, &expr);
+                subst_entries.push((fresh, expr));
                 continue;
             }
 
@@ -5610,6 +5660,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 && !param_is_directly_borrowed(&func.body, param.id)
             {
+                record_subst_param(
+                    &mut substituted_debug_params,
+                    param,
+                    param_idx,
+                    &borrow_expr,
+                );
                 subst_entries.push((fresh, borrow_expr));
                 continue;
             }
@@ -5645,21 +5701,25 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     provenance: Provenance::Generated,
                 };
                 pre_slots.push(Some((t_local, *inner)));
-                subst_entries.push((
-                    fresh,
-                    TypedExpr {
-                        kind: TypedExprKind::Borrow(
-                            Box::new(TypedExpr {
-                                kind: TypedExprKind::Local(t_id),
-                                ty: t_ty,
-                                span: arg.span,
-                            }),
-                            false,
-                        ),
-                        ty: arg.ty,
-                        span: arg.span,
-                    },
-                ));
+                let borrow_expr = TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(t_id),
+                            ty: t_ty,
+                            span: arg.span,
+                        }),
+                        false,
+                    ),
+                    ty: arg.ty,
+                    span: arg.span,
+                };
+                record_subst_param(
+                    &mut substituted_debug_params,
+                    param,
+                    param_idx,
+                    &borrow_expr,
+                );
+                subst_entries.push((fresh, borrow_expr));
                 continue;
             }
 
@@ -5760,6 +5820,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             if record_arg {
                 added_record_locals.push(fresh);
             }
+            if self.options.debug && param.provenance == Provenance::User && param.name != "_" {
+                pre_slot_param_index.insert(fresh, param_idx + 1);
+            }
             pre_slots.push(Some((local, arg)));
         }
 
@@ -5851,6 +5914,15 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
             }
         }
+        let subst_debug_map: BTreeMap<usize, Option<crate::inlined::ParamValue>> =
+            if self.options.debug && self.inlined.has_params() {
+                subst_entries
+                    .iter()
+                    .map(|(id, expr)| (*id, crate::inlined::param_value_from_expr(expr)))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
         let mut saved_subst = Vec::new();
         for (id, expr) in subst_entries {
             saved_subst.push((id, state.env_subst.insert(id, expr)));
@@ -6075,10 +6147,30 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && !live.contains(&local.id)
                 && self.is_pure_binding_init(&init, state)
             {
+                if self.options.debug
+                    && let Some(&arg) = pre_slot_param_index.get(&local.id)
+                    && let Some(value) = crate::inlined::param_value_from_expr(&init)
+                {
+                    substituted_debug_params.push(crate::inlined::InlinedParam {
+                        arg,
+                        name: local.name,
+                        span: self.inlined.written(local.span),
+                        ty: local.ty,
+                        value,
+                    });
+                }
                 continue;
             }
             collect_locals(&init, &mut live);
             kept_rev.push((local, init));
+        }
+        if self.options.debug {
+            let chain = self.inlined.copy_chain(copy, call_span);
+            self.inlined.record_params(chain, substituted_debug_params);
+            self.inlined
+                .remap_nested_params(copy, call_span, &func.body, &remap, |fresh_id| {
+                    subst_debug_map.get(&fresh_id).cloned()
+                });
         }
         kept_rev.reverse();
         let rewritten_body = self.fold_rule_f_block_match(&mut kept_rev, rewritten_body, state);

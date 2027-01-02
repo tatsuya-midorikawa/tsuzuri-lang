@@ -543,6 +543,7 @@ pub fn build_debug_runner(
     } else {
         options.backend
     };
+    let simplify_mode = llvm::SimplifyMode::from_environment()?;
     let mut text = project.with_trap_sources(|sources| {
         llvm::emit_test_runner_with(
             module,
@@ -551,6 +552,7 @@ pub fn build_debug_runner(
                 seed: options.seed,
                 allocator: debug_allocator,
                 debug: Some((sources, options.optimization != 0)),
+                simplify: options.optimization != 0 && simplify_mode != llvm::SimplifyMode::Off,
                 f16: f16_path_for(
                     effective_debug_backend,
                     platform,

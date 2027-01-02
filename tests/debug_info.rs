@@ -1060,29 +1060,49 @@ def main :: unit -> i32 = \() ->
 "#,
     )
     .unwrap();
-    let emit = |optimization: &str| {
-        let output = root.join(format!("module{optimization}.ll"));
+    let emit_with = |args: &[&str], tag: &str| {
+        let output = root.join(format!("module{tag}.ll"));
         let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
             .arg("build")
             .arg(&project)
-            .args(["-g", optimization, "--emit", "llvm", "--no-cache", "-o"])
+            .args(args)
+            .args(["--emit", "llvm", "--no-cache", "-o"])
             .arg(&output)
             .env_remove("TSUZURI_SIMPLIFY")
             .output()
             .unwrap();
         assert!(
             built.status.success(),
-            "{optimization}: {}",
+            "{tag}: {}",
             String::from_utf8_lossy(&built.stderr)
         );
         fs::read_to_string(output).unwrap()
     };
+    let emit = |optimization: &str| emit_with(&["-g", optimization], optimization);
 
     // `-g -O0` keeps every call and every binding in a slot of its own: no copied body, and the
     // new state of `step` comes back through an `sret`.
     let unoptimized = emit("-O0");
     assert!(!unoptimized.contains("inlinedAt:"));
+    assert!(!unoptimized.contains("@llvm.dbg.value("));
     assert!(definition(&unoptimized, "tz.fn.Main.step")[0].contains("sret("));
+
+    // `-O3` without `-g` emits no debug info and fuses `total` to the same calls as `-g -O3`.
+    let release = emit_with(&["-O3"], "-O3-plain");
+    assert!(!release.contains("!dbg"));
+    assert!(!release.contains("@llvm.dbg."));
+    let calls_of = |ir: &str, name: &str| -> Vec<String> {
+        definition(ir, name)
+            .into_iter()
+            .filter_map(|line| {
+                let start = line.find("@tz.")?;
+                let rest = &line[start..];
+                let end = rest.find('(')?;
+                Some(rest[..end].to_owned())
+            })
+            .collect()
+    };
+    let release_total_calls = calls_of(&release, "tz.fn.Main.total");
 
     for optimization in ["-O1", "-O3"] {
         let ir = emit(optimization);
@@ -1106,6 +1126,7 @@ def main :: unit -> i32 = \() ->
         let mut function = None;
         let mut copied_instructions = 0;
         let mut copied_declarations = 0;
+        let mut declared_vars: Vec<(&str, &str)> = Vec::new();
         for line in ir.lines() {
             if line.starts_with("define ") {
                 function = node_after(line, "!dbg !");
@@ -1117,23 +1138,61 @@ def main :: unit -> i32 = \() ->
             let frames = frames(location);
             assert_eq!(frames.last().unwrap().1, function, "{optimization}: {line}");
             copied_instructions += usize::from(frames.len() > 1);
-            if line.contains("@llvm.dbg.declare(") {
-                let variable = nodes[node_after(line, "metadata !").unwrap()];
+            if line.contains("@llvm.dbg.declare(") || line.contains("@llvm.dbg.value(") {
+                let var_id = node_after(line, ", metadata !").unwrap();
+                let variable = nodes[var_id];
                 assert_eq!(
                     node_after(variable, "scope: !"),
                     Some(frames[0].1),
                     "{optimization}: {line}"
                 );
                 copied_declarations += usize::from(frames.len() > 1);
+                declared_vars.push((frames[0].1, variable));
             }
         }
         assert!(copied_instructions > 0, "{optimization}");
         assert!(copied_declarations > 0, "{optimization}");
 
+        // GE35: inlined parameters with runtime values/slots are declared with `arg:` in their
+        // inlined subprogram scopes, while runtime-less function values (`transform`) are omitted.
+        let lambda = subprogram("Main.total.lambda@11:21");
+        let mapr = subprogram("Array.mapr");
+        let foldr = subprogram("Array.foldr");
+        assert!(
+            declared_vars.iter().any(|&(scope, var)| {
+                scope == lambda && var.contains("!DILocalVariable(name: \"v\", arg: 1,")
+            }),
+            "{optimization}: missing `v` arg in {lambda}"
+        );
+        assert!(
+            declared_vars.iter().any(|&(scope, var)| {
+                scope == mapr && var.contains("!DILocalVariable(name: \"values\", arg: 2,")
+            }),
+            "{optimization}: missing `values` arg in {mapr}"
+        );
+        assert!(
+            !declared_vars.iter().any(|&(scope, var)| {
+                scope == mapr && var.contains("!DILocalVariable(name: \"transform\",")
+            }),
+            "{optimization}: runtime-less `transform` should not be declared"
+        );
+        assert!(
+            declared_vars.iter().any(|&(scope, var)| {
+                scope == foldr && var.contains("!DILocalVariable(name: \"initial\", arg: 2,")
+            }),
+            "{optimization}: missing substituted constant `initial` arg in {foldr}"
+        );
+        if optimization == "-O3" {
+            assert_eq!(
+                calls_of(&ir, "tz.fn.Main.total"),
+                release_total_calls,
+                "-g -O3 must keep the exact same fused calls as -O3"
+            );
+        }
+
         // The lambda of `total` exists only as copies: no function has its subprogram, and each
         // of its locations leads through the function of `std` that called it to line 11 of
         // `total`.
-        let lambda = subprogram("Main.total.lambda@11:21");
         let total = subprogram("Main.total");
         assert!(
             !ir.lines()

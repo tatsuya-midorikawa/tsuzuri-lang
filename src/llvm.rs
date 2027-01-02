@@ -3894,6 +3894,7 @@ fn lower_std_builders<'a>(
             memory64: instrumentation.memory64,
             coverage: cover,
             overflow: overflow.is_some(),
+            debug: instrumentation.debug.is_some(),
             effort: simplify::Effort::current(),
         };
         // The passes move operands; the report names the operator between the ones of the
@@ -12375,6 +12376,16 @@ struct FunctionEmitter<'a, 'b> {
     debug_declarations: Vec<String>,
     debug_scope: Option<usize>,
     debug_switch: bool,
+    /// GE35: stack allocas in `entry:` (valid targets for `llvm.dbg.declare` in `entry:`).
+    debug_allocas: BTreeSet<String>,
+    /// GE35: source types of bound locals when `debug_scope` is active.
+    debug_local_types: BTreeMap<usize, Type>,
+    /// GE35: `Span::source` instance IDs whose substituted inlined parameters have been visited.
+    emitted_debug_instances: BTreeSet<usize>,
+    /// GE35: copy chains whose substituted inlined parameters have been emitted.
+    emitted_inlined_chains: BTreeSet<Vec<usize>>,
+    /// GE35: `(frame_scope, inlined_at, arg_1based)` already declared in this function.
+    declared_inlined_params: BTreeSet<(usize, Option<usize>, usize)>,
     /// The slot, or the storage that a loop or a `match` lends, of each local that has an address.
     locals: BTreeMap<usize, String>,
     /// The value of each local that has no slot (PB16): an immutable binding of a register type
