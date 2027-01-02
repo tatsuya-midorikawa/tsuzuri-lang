@@ -6,9 +6,19 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { checkBlocks, createContext } from './gen-docs.mjs';
+import { resolveCompilerBin } from './compiler-bin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const compiler = resolve(process.env.TSUZURI_BIN ?? join(root, 'target/release/tsuzuri'));
+let compiler;
+try {
+    compiler = resolveCompilerBin({ root, scriptName: 'check-docs' });
+} catch (error) {
+    if (error.code === 'ENOENT_COMPILER') {
+        console.error(error.message);
+        process.exit(2);
+    }
+    throw error;
+}
 const referenceDir = process.env.TSUZURI_REFERENCE_DIR ? resolve(process.env.TSUZURI_REFERENCE_DIR) : null;
 const temporary = mkdtempSync(join(tmpdir(), 'tsuzuri-docs-'));
 const requested = process.argv.slice(2).map(path => resolve(path));
@@ -110,7 +120,7 @@ try {
                         env: { ...process.env, TSUZURI_KG: '0' },
                     });
                 } catch (error) {
-                    throw new Error(`${context}: ${error.stderr ?? error.message}`, { cause: error });
+                    throw new Error(`${context} (${compiler}): ${error.stderr ?? error.message}`, { cause: error });
                 }
             };
             const input = join(directory, project.files.has('Main.tz') ? 'Main.tz' : project.files.keys().next().value);

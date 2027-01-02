@@ -9,7 +9,7 @@
 | 依存 | – |
 | 後続 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
 | 親 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 関連 | [GE33](../GE33-doc-check-scripts-default-to-a-stale-release-compiler.md)（手元の検査だけで起こる失敗） |
+| 関連 | [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md)（手元の検査だけで起こる失敗） |
 | 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレインの最終検証で検出） |
 | 承認 | 不要（テストコードだけの変更） |

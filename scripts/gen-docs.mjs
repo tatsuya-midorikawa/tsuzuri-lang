@@ -10,6 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { renderMetricsBlock, renderSummaryBlock, validateMetrics, validateSummary } from '../benchmarks/render.mjs';
+import { resolveCompilerBin } from './compiler-bin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -278,20 +279,20 @@ export function createContext({ root: base, compiler }) {
         catalog() {
             if (!catalog) {
                 const result = explainCatalog();
-                if (result.status !== 0) throw new Error(`explain --catalog --json failed: ${result.stderr}`);
+                if (result.status !== 0) throw new Error(`explain --catalog --json failed (${compiler}): ${result.stderr}`);
                 catalog = result.stdout.split('\n').filter(Boolean);
             }
             return catalog;
         },
-        std() { return (std ??= readStd(base, run)); },
+        std() { return (std ??= readStd(base, run, compiler)); },
     };
 }
-export function readStd(base, run) {
+export function readStd(base, run, compiler = 'tsuzuri') {
     const out = join(base, 'target/gen-docs/std-doc');
     rmSync(out, { recursive: true, force: true });
     mkdirSync(dirname(out), { recursive: true });
     const result = run(['doc', join(base, 'std'), '-o', out]);
-    if (result.status !== 0) throw new Error(`tsuzuri doc std failed: ${result.stderr}`);
+    if (result.status !== 0) throw new Error(`tsuzuri doc std failed (${compiler}): ${result.stderr}`);
     const modules = {};
     for (const file of readdirSync(out)) if (file.endsWith('.md') && file !== 'index.md') modules[file.slice(0, -3)] = parseStdPage(readFileSync(join(out, file), 'utf8'));
     return modules;
@@ -302,13 +303,13 @@ const USAGE = 'usage: node scripts/gen-docs.mjs [--check] [--list] [--only NAME]
 const skipLine = (name) => `skip ${name}: this compiler has no 'explain --catalog --json' (G23); the block is not checked`;
 
 export function main(argv) {
-    const options = { check: false, list: false, only: [], bin: process.env.TSUZURI_BIN ?? join(root, 'target/release/tsuzuri') };
+    const options = { check: false, list: false, only: [], bin: null };
     for (let index = 0; index < argv.length; index += 1) {
         const argument = argv[index];
         if (argument === '--check') options.check = true;
         else if (argument === '--list') options.list = true;
         else if (argument === '--only' && index + 1 < argv.length) options.only.push(argv[++index]);
-        else if (argument === '--bin' && index + 1 < argv.length) options.bin = resolve(argv[++index]);
+        else if (argument === '--bin' && index + 1 < argv.length) options.bin = argv[++index];
         else {
             console.error(`gen-docs: unknown option '${argument}'\n${USAGE}`);
             return 2;
@@ -323,11 +324,17 @@ export function main(argv) {
         console.error(`gen-docs: no block named '${unknown}'`);
         return 2;
     }
-    if (!existsSync(options.bin)) {
-        console.error(`gen-docs: compiler not found: ${options.bin}`);
-        return 2;
+    let compiler;
+    try {
+        compiler = resolveCompilerBin({ root, explicit: options.bin, scriptName: 'gen-docs' });
+    } catch (error) {
+        if (error.code === 'ENOENT_COMPILER') {
+            console.error(error.message);
+            return 2;
+        }
+        throw error;
     }
-    const context = createContext({ root, compiler: options.bin });
+    const context = createContext({ root, compiler });
     try {
         if (options.check) {
             const chapterStale = options.only.length === 0 ? assembleChapters(root, { check: true }) : [];

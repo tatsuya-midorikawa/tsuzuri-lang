@@ -181,7 +181,8 @@ test('resolveMissingStdNames rejects compiler crashes, signals, and non-JSON fai
             chmodSync(emptyFail, 0o755);
             assert.throws(
                 () => resolveMissingStdNames(emptyFail, ['BigInt.of_i64']),
-                /tsuzuri check failed with status 1 \(without JSON diagnostics\)/,
+                error => /tsuzuri check failed with status 1 \(without JSON diagnostics\)/.test(error.message)
+                    && error.message.includes(emptyFail),
             );
 
             const statusTwo = join(dir, 'status-two.sh');
