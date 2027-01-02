@@ -114,6 +114,8 @@ assert.deepEqual(GROUPS.filter((entry) => entry.reference.kernel !== undefined)
   .map((entry) => [entry.group, entry.formulations.filter((item) => item.kernel !== undefined).length]),
 [["reduce", 6], ["dot", 3], ["build", 3], ["count", 1], ["max", 2], ["fuse-for", 3], ["fuse-len", 3], ["fuse-three", 1], ["fuse-init", 2], ["fuse-build", 2]]);
 assert.deepEqual(Object.keys(SIMD_TARGETS), ["neon", "sse2", "avx2", "simd128"]);
+assert.equal(SIMD_TARGETS.simd128.ir, "wasm32");
+assert.deepEqual(SIMD_TARGETS.simd128.flags, ["--target=wasm32", "-msimd128"]);
 
 const generated3 = budgetSource(3);
 assert.ok(generated3.includes("def k2 ::"), "budgetSource(3) defines k2");

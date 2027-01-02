@@ -1701,11 +1701,12 @@ impl BuildOptions {
             ));
         }
         if self.wasm_host.is_some()
-            && (self.target != Target::Wasm32 || !matches!(self.emit, Emit::Object | Emit::Wasm))
+            && (self.target != Target::Wasm32
+                || !matches!(self.emit, Emit::Llvm | Emit::Object | Emit::Wasm))
         {
             return Err(driver_error_of(
                 DiagnosticKind::OptionRequiresBuild,
-                "--wasm-host wasi requires wasm32 object or WASM output",
+                "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output",
             ));
         }
         if self.wasm_host.is_some() && self.wasm_threads {
@@ -6996,8 +6997,9 @@ fn build_complete_keyed_inner(
     // Only a WASM module with a `tsuzuri_main` is a WASI command; objects leave `_start` to the embedder.
     let wasi_command = options.emit == Emit::Wasm && llvm::host_entry(module);
     // With `--wasm-host wasi` the standard IO, the OS APIs, and a command's `_start` come from
-    // src/runtime/os-wasi.c.
+    // src/runtime/os-wasi.c (skipped for `--emit llvm`, where WASI runtime functions remain `declare`s).
     let wasi_runtime = options.wasm_host == Some(WasmHost::Wasi)
+        && matches!(options.emit, Emit::Object | Emit::Wasm)
         && (io_runtime || os_runtime || arguments_runtime || wasi_command);
     // Only objects, libraries and bitcode embed it: a host that links the LLVM output provides src/runtime/trap.c itself.
     // B10: so do the executables, objects and libraries of a program with failure domains.

@@ -222,7 +222,7 @@ match Random.pcg_next_u32 generator with
 
 `build --target wasm32 --wasm-host wasi` オプションを指定した場合、標準入出力および OS API は WASI preview1（`wasi_snapshot_preview1`）の公式インポート関数へと lowering されます。
 
-- 対象となるのは wasm32 のオブジェクトファイルおよびスタンドアロン WASM 出力モードです。指定可能なホスト種別は `wasi` のみであり、`--wasm-feature threads`、wasm64 ターゲット、`--emit llvm`、`--emit header`、ならびに `run` サブコマンドとの併用は `E2000` エラーとなります（`--emit llvm` は、WASI ランタイム `src/runtime/os-wasi.c` を静的結合できず未解決インポートが残存してしまうため拒否されます）。
+- 対象となるのは wasm32 の LLVM IR（`--emit llvm`）・オブジェクトファイル（`--emit object`）・スタンドアロン WASM（`--emit wasm`）出力モードです。指定可能なホスト種別は `wasi` のみであり、`--wasm-feature threads`、wasm64 ターゲット、`--emit header`、ならびに `run` サブコマンドとの併用は `E2000` エラーとなります。`--emit llvm` では、WASI ランタイム（`src/runtime/os-wasi.c`）はコンパイル・リンクされず、ランタイム関数の呼び出しは `declare` のまま出力されるため、出力された IR 単体では実行可能なモジュールになりません（IR の検査や、利用者が WASI ランタイムと別途リンクする用途向けです）。
 - 到達可能性解析によって実際に使用された操作のインポートのみが出力され、`def main` または `IO` のエントリーポイントが存在する場合にのみ WASI の `_start` 関数が定義されます。`def main` および `IO<i32>` の非ゼロの戻り値は、WASI の `proc_exit` を通じてホストへ安全に通知されます。`def main :: Array<string> -> i32` は、WASI ホストから渡されたコマンドライン引数を正しく受け取ります。
 - `Os.Error.code` には WASI 仕様の errno 番号が格納されます。ファイルパスは、preopen されたディレクトリのうちスラッシュ `/` 境界で最長一致するプレフィックスを起点として解決され、いずれにも一致しないパスは最初の preopen ディレクトリからの相対パスとして扱われます。`Env.cwd ()` は最初の preopen ディレクトリ名（例: `/work`）を返し、`Process.run`、`Env.os` および `Env.exe` は `Other` エラー（`ENOSYS` = 52）となります。
 - 動作は Node.js の `node:wasi` 実装を用いて検証されており、システム固有のエラーコード番号の差異を除いてネイティブ環境の実行結果と完全に一致します（なお、WASI preview2 および WebAssembly コンポーネントモデルは現時点で未対応です）。
