@@ -6985,6 +6985,10 @@ pub fn has_recursion(ir: &str) -> bool {
     host_abi::has_recursion(ir)
 }
 
+pub fn has_indirect_calls(ir: &str) -> bool {
+    host_abi::has_indirect_calls(ir)
+}
+
 pub fn large_stack_allocas(sections: &[&str]) -> bool {
     host_abi::large_stack_allocas(sections)
 }

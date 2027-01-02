@@ -1242,6 +1242,40 @@ pub(super) fn has_recursion(ir: &str) -> bool {
     false
 }
 
+/// GE23: whether any program function (`@tz.fn.*`, `@tz.specialized.*`, `@tz.apply.*`,
+/// `@tz.test.*`, `@tz.bench.*`, `@tsuzuri_main`, `@main`) contains an indirect call (`call ... %f(...)`),
+/// such as a closure or function-pointer call. Runtime ABI scaffolding (`@tz.abi.*`) is excluded so
+/// small non-recursive executables like `hello` still omit `stack.c`.
+pub(super) fn has_indirect_calls(ir: &str) -> bool {
+    let is_program_fn = |name: &str| {
+        [
+            "@tz.fn.",
+            "@tz.specialized.",
+            "@tz.apply.",
+            "@tz.test.",
+            "@tz.bench.",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+            || matches!(name, "@tsuzuri_main" | "@main")
+    };
+    let mut in_program_fn = false;
+    for line in ir.lines() {
+        if line.starts_with("define ") {
+            in_program_fn =
+                super::traps::callable(line, true).is_some_and(|call| is_program_fn(call.name));
+        } else if line == "}" {
+            in_program_fn = false;
+        } else if in_program_fn
+            && line.contains("call ")
+            && super::traps::callable(line, false).is_some_and(|call| call.name.starts_with('%'))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 const LARGE_STACK_ALLOCA_THRESHOLD: u64 = 1024 * 1024;
 
 /// GB28: whether the sum of `entry:` block `alloca` sizes across all defined functions in

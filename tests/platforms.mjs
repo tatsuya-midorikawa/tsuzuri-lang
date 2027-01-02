@@ -555,6 +555,7 @@ const REQUIRED_CI_SUITES = {
   ],
   'targets.yml': [
     { suite: 'allocator' },
+    { suite: 'stack_overflow' },
   ],
 };
 for (const entries of Object.values(REQUIRED_CI_SUITES)) {
@@ -729,6 +730,9 @@ jobs:
       - name: allocator
         if: \${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         run: node tests/allocator.mjs target/release/tsuzuri
+      - name: stack overflow
+        if: \${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
+        run: node tests/stack_overflow.mjs target/release/tsuzuri
 `;
 assert.ok(checkFeatureSuiteCoverage({ suites: sampleSuites, workflows: { 'ci.yml': validRequiredCi, 'targets.yml': validRequiredTargets }, required: REQUIRED_CI_SUITES }).ok);
 
@@ -740,6 +744,18 @@ const missingAllocatorResult = checkFeatureSuiteCoverage({
 });
 assert.equal(missingAllocatorResult.ok, false, 'dropping allocator from targets.yml must fail');
 assert.ok(missingAllocatorResult.errors.includes('targets.yml lacks tests/allocator.mjs execution'), missingAllocatorResult.errors.join('\n'));
+
+const missingStackOverflowTargets = validRequiredTargets.replace(/^.*node tests\/stack_overflow\.mjs.*\n/m, '');
+const missingStackOverflowTargetsResult = checkFeatureSuiteCoverage({
+  suites: sampleSuites,
+  workflows: { 'ci.yml': validRequiredCi, 'targets.yml': missingStackOverflowTargets },
+  required: REQUIRED_CI_SUITES,
+});
+assert.equal(missingStackOverflowTargetsResult.ok, false, 'dropping stack_overflow from targets.yml must fail');
+assert.ok(
+  missingStackOverflowTargetsResult.errors.includes('targets.yml lacks tests/stack_overflow.mjs execution'),
+  missingStackOverflowTargetsResult.errors.join('\n'),
+);
 
 for (const suite of ['stack_overflow', 'cpu_kernels', 'cpu_dispatch', 'bindings']) {
   const dropped = validRequiredCi.replace(new RegExp(`^.*node tests/${suite}\\.mjs.*\\n`, 'm'), '');

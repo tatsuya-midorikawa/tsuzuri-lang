@@ -514,6 +514,22 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
             "define internal i64 @tz.fn.A(i64 %x) {\nentry:\n  %v = call i64 @tz.apply.B(i64 %x)\n  ret i64 %v\n}\n\
              define internal i64 @tz.apply.B(i64 %x) {\nentry:\n  %v = tail call i64 @tz.fn.A(i64 %x)\n  ret i64 %v\n}\n"
         ));
+        // GE23: indirect/closure calls in program functions trigger `has_indirect_calls`,
+        // while leaf programs and runtime ABI scaffolding (`@tz.abi.*`) do not.
+        let indirect =
+            |source: &str| has_indirect_calls(&emit(&checked(source), Entry::Console).unwrap());
+        assert!(!indirect("export fn run() -> i64 { 6 * 7 }\nrun()"));
+        assert!(indirect(
+            "record Knot { f: Knot -> i64 -> i64 }
+             def step :: Knot -> i64 -> i64 = \\k n ->
+                 if n == 0 then 0 else (k.f k (n - 1) * 3 + n) % 1000003
+             def main :: unit -> i32 = \\() ->
+                 let k = Knot { f: step }
+                 (k.f k 10) as i32"
+        ));
+        assert!(!has_indirect_calls(
+            "define internal ptr @tz.abi.alloc(i64 %size) {\nentry:\n  %p = call ptr %allocate(i64 %size)\n  ret ptr %p\n}\n"
+        ));
     }
 
     #[test]

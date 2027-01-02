@@ -196,6 +196,8 @@ static size_t tz_stdin_take_buffered(unsigned char *dst, size_t limit) {
 #include "os-windows.h"
 #else
 #include <fcntl.h>
+#include <limits.h>
+#include <paths.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -206,11 +208,15 @@ static size_t tz_stdin_take_buffered(unsigned char *dst, size_t limit) {
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <crt_externs.h>
-#include <limits.h>
-#include <paths.h>
 #include <sys/random.h>
 #define TZ_OS_ENVIRON (*_NSGetEnviron())
 #else
+#if defined(__linux__)
+#include <sys/resource.h>
+/* GE23: overridden by src/runtime/stack.c when linked and non-zero when RLIMIT_STACK was raised. */
+__attribute__((weak, visibility("hidden")))
+uint64_t tsuzuri_saved_rlimit_stack_plus1;
+#endif
 extern char **environ;
 #define TZ_OS_ENVIRON environ
 #endif
@@ -1565,6 +1571,129 @@ static int tz_os_spawn_program(pid_t *child, const char *name, const posix_spawn
 }
 #endif
 
+#if defined(__linux__)
+// GE23: spawns a child process with RLIMIT_STACK restored to the pre-raise soft limit without
+// mutating the parent's RLIMIT_STACK (thread-safe across concurrent spawns and preserves GC98
+// FD_CLOEXEC guarantees). Captures PATH and environ before fork and calls execve directly in the
+// child so only async-signal-safe operations run after fork and ENOEXEC never falls back to /bin/sh.
+static int tz_os_linux_fork_exec_restore_stack(pid_t *child, const char *program, char *const argv[], int stdin_fd, int stdout_fd, int stderr_fd, uint64_t saved_stack_plus1) {
+    int exec_err[2] = {-1, -1};
+    if (pipe2(exec_err, O_CLOEXEC) != 0) return errno;
+    struct rlimit restored;
+    int have_rlimit = getrlimit(RLIMIT_STACK, &restored) == 0;
+    if (have_rlimit) {
+        rlim_t saved = (rlim_t)(saved_stack_plus1 - 1u);
+        if (restored.rlim_max != RLIM_INFINITY && saved > restored.rlim_max) saved = restored.rlim_max;
+        restored.rlim_cur = saved;
+    }
+    int has_slash = strchr(program, '/') != NULL;
+    const char *directories = NULL;
+    size_t name_length = 0;
+    if (!has_slash) {
+        directories = getenv("PATH");
+        if (directories == NULL) directories = _PATH_DEFPATH;
+        name_length = strlen(program);
+    }
+    char *const *environment = TZ_OS_ENVIRON;
+    pid_t pid = fork();
+    if (pid < 0) {
+        int error = errno;
+        tz_os_close_pipe(exec_err);
+        return error;
+    }
+    if (pid == 0) {
+        close(exec_err[0]);
+        // Relocate any pipe end occupying 0, 1, or 2 above 2 first (error pipe first) so dup2
+        // never clobbers another end and always leaves 0, 1, 2 without FD_CLOEXEC.
+        int fds[4] = {stdin_fd, stdout_fd, stderr_fd, exec_err[1]};
+        for (int index = 3; index >= 0; index--) {
+            if (fds[index] <= 2) {
+                int moved = fcntl(fds[index], F_DUPFD_CLOEXEC, 3);
+                if (moved < 0) {
+                    int err = errno;
+                    (void)!write(fds[3], &err, sizeof err);
+                    _exit(127);
+                }
+                close(fds[index]);
+                fds[index] = moved;
+            }
+        }
+        for (int target = 0; target < 3; target++) {
+            while (dup2(fds[target], target) < 0) {
+                if (errno == EINTR) continue;
+                int err = errno;
+                (void)!write(fds[3], &err, sizeof err);
+                _exit(127);
+            }
+            close(fds[target]);
+        }
+        if (have_rlimit) (void)setrlimit(RLIMIT_STACK, &restored);
+        int err = ENOENT;
+        if (has_slash) {
+            execve(program, argv, environment);
+            err = errno;
+        } else {
+            char path[PATH_MAX];
+            const char *cursor = directories;
+            for (;;) {
+                size_t length = 0;
+                while (cursor[length] != '\0' && cursor[length] != ':') length++;
+                const char *directory = length == 0 ? "." : cursor;
+                size_t directory_length = length == 0 ? 1 : length;
+                if (directory_length + name_length + 2 <= sizeof path) {
+                    memcpy(path, directory, directory_length);
+                    path[directory_length] = '/';
+                    memcpy(path + directory_length + 1, program, name_length + 1);
+                    execve(path, argv, environment);
+                    int step_err = errno;
+                    if (step_err == EACCES) {
+                        err = EACCES;
+                    } else if (step_err != ENOENT && step_err != ENOTDIR && step_err != ELOOP && step_err != ENAMETOOLONG) {
+                        err = step_err;
+                        break;
+                    }
+                }
+                if (cursor[length] == '\0') break;
+                cursor += length + 1;
+            }
+        }
+        size_t written = 0;
+        const unsigned char *bytes = (const unsigned char *)&err;
+        while (written < sizeof err) {
+            ssize_t step = write(fds[3], bytes + written, sizeof err - written);
+            if (step <= 0) {
+                if (step < 0 && errno == EINTR) continue;
+                break;
+            }
+            written += (size_t)step;
+        }
+        _exit(127);
+    }
+    close(exec_err[1]);
+    int child_err = 0;
+    size_t received = 0;
+    unsigned char *bytes = (unsigned char *)&child_err;
+    while (received < sizeof child_err) {
+        ssize_t step = read(exec_err[0], bytes + received, sizeof child_err - received);
+        if (step == 0) break;
+        if (step < 0) {
+            if (errno == EINTR) continue;
+            child_err = errno;
+            received = sizeof child_err;
+            break;
+        }
+        received += (size_t)step;
+    }
+    close(exec_err[0]);
+    if (received == sizeof child_err) {
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        return child_err;
+    }
+    *child = pid;
+    return 0;
+}
+#endif
+
 // Runs a program without a shell: `arguments` is the NUL-terminated argument list after the program name,
 // `input` goes to its standard input, which is then closed. The result is two little-endian i32 (the exit
 // code, or -1 and then the signal that ended it), two little-endian u64 (the lengths of the output and the
@@ -1617,29 +1746,37 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const void *program,
         tz_os_path_free(&prog_buf);
         return tz_os_error(error);
     }
-    error = posix_spawn_file_actions_init(&actions);
-    if (error == 0) {
-#if defined(__APPLE__)
-        // macOS lacks pipe2, SOCK_CLOEXEC, accept4, and kqueue1, so POSIX_SPAWN_CLOEXEC_DEFAULT closes every
-        // parent descriptor except 0, 1, and 2 set up in `actions`, including any descriptor between creation
-        // and fcntl(FD_CLOEXEC) on another thread (G98).
-        posix_spawnattr_t attributes;
-        error = posix_spawnattr_init(&attributes);
+#if defined(__linux__)
+    uint64_t saved_stack_plus1 = tsuzuri_saved_rlimit_stack_plus1;
+    if (saved_stack_plus1 != 0) {
+        error = tz_os_linux_fork_exec_restore_stack(&child, prog_buf.ptr, argv, standard_input[0], standard_output[1], standard_error[1], saved_stack_plus1);
+    } else
+#endif
+    {
+        error = posix_spawn_file_actions_init(&actions);
         if (error == 0) {
-            error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
-            if (error == 0) error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
+#if defined(__APPLE__)
+            // macOS lacks pipe2, SOCK_CLOEXEC, accept4, and kqueue1, so POSIX_SPAWN_CLOEXEC_DEFAULT closes every
+            // parent descriptor except 0, 1, and 2 set up in `actions`, including any descriptor between creation
+            // and fcntl(FD_CLOEXEC) on another thread (G98).
+            posix_spawnattr_t attributes;
+            error = posix_spawnattr_init(&attributes);
+            if (error == 0) {
+                error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
+                if (error == 0) error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
+                if (error == 0) error = tz_os_spawn_stdio(&actions, standard_output[1], 1);
+                if (error == 0) error = tz_os_spawn_stdio(&actions, standard_error[1], 2);
+                if (error == 0) error = tz_os_spawn_program(&child, prog_buf.ptr, &actions, &attributes, argv, TZ_OS_ENVIRON);
+                posix_spawnattr_destroy(&attributes);
+            }
+#else
+            error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
             if (error == 0) error = tz_os_spawn_stdio(&actions, standard_output[1], 1);
             if (error == 0) error = tz_os_spawn_stdio(&actions, standard_error[1], 2);
-            if (error == 0) error = tz_os_spawn_program(&child, prog_buf.ptr, &actions, &attributes, argv, TZ_OS_ENVIRON);
-            posix_spawnattr_destroy(&attributes);
-        }
-#else
-        error = tz_os_spawn_stdio(&actions, standard_input[0], 0);
-        if (error == 0) error = tz_os_spawn_stdio(&actions, standard_output[1], 1);
-        if (error == 0) error = tz_os_spawn_stdio(&actions, standard_error[1], 2);
-        if (error == 0) error = posix_spawnp(&child, prog_buf.ptr, &actions, NULL, argv, TZ_OS_ENVIRON);
+            if (error == 0) error = posix_spawnp(&child, prog_buf.ptr, &actions, NULL, argv, TZ_OS_ENVIRON);
 #endif
-        posix_spawn_file_actions_destroy(&actions);
+            posix_spawn_file_actions_destroy(&actions);
+        }
     }
     close(standard_input[0]);
     close(standard_output[1]);

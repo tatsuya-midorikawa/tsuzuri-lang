@@ -272,8 +272,8 @@ Build options:
                          for the stack of the main thread (default 256MiB; a multiple of 64KiB from
                          1MiB to 512MiB). Memory is used only where the stack is touched. Linux
                          raises the soft stack limit to SIZE when the program starts, in a program
-                         that reports its stack overflows (one that recurses, holds large locals or
-                         spawns)
+                         that reports its stack overflows (one that recurses, calls closures, holds
+                         large locals, spawns, or sets --stack-size)
     --tzroutine-stack-size SIZE
                            Native executable (build, run, test, or bench): the stack of a tzroutine
                          that has no static bound, such as one that recurses (default 8MiB; a

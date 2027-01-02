@@ -3807,6 +3807,36 @@ char *tz_test_strdup(const char *);
     const result = run(executable, scratch("tracked", optimization), { args: ["one", "two"], env: { TZ_E08: "tracked-value" } });
     assert.equal(lines(result).length, 16 * 64);
   }
+  // GE23: on Linux (and POSIX generally), a default-reserved recursive executable that raises
+  // RLIMIT_STACK to 256 MiB must restore the pre-raise soft limit in child processes spawned by
+  // Process.run so children observe the parent shell's `ulimit -s`, not 262144, and must never
+  // fall back to /bin/sh on ENOEXEC for a headerless executable.
+  const childLimitProg = program("ge23-child-ulimit", `
+def rec depth :: i64 -> i64
+fn rec depth n = if n == 0 then 0 else (depth (n - 1) * 3 + n) % 1000003
+
+def main :: unit -> i32 = \\() ->
+    let _ = depth 10
+    match Process.run "/bin/sh" ["-c", "ulimit -s"] [] with
+    | Result.Ok out ->
+        match Os.decode out.stdout with
+        | Result.Ok text -> IO.puts (String.trim (ref text))
+        | Result.Error _ -> IO.puts "bad-utf8"
+    | Result.Error e -> IO.puts (Os.message (ref e))
+    match Process.run "./headerless" [] [] with
+    | Result.Ok _ -> IO.puts "ran-shell"
+    | Result.Error _ -> IO.puts "enoexec-ok"
+    0
+`);
+  for (const optimization of optimizations) {
+    const cwd = scratch("ge23-child-ulimit", optimization);
+    const headerless = join(cwd, "headerless");
+    writeFileSync(headerless, "echo ran-through-shell\n", { mode: 0o755 });
+    const bin = childLimitProg(optimization);
+    const res = execute("/bin/sh", ["-c", 'ulimit -S -s 8192 && exec "$0"', bin], { cwd });
+    assert.deepEqual(lines(res), ["8192", "enoexec-ok"], `GE23 child ulimit/enoexec -O${optimization}: ${res.stdout}\n${res.stderr}`);
+  }
+
   // GC15: EINTR retries in opendir/readdir/mkdir/rmdir/getcwd/stat/lstat/unlink on macOS.
   if (process.platform === "darwin") {
     const eintrC = join(root, "gc15_eintr.c");

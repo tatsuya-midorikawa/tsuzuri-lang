@@ -668,6 +668,7 @@ pub fn build_debug_runner(
     let has_tzroutine = sources.iter().any(|(name, _)| *name == "tzroutine.c");
     let stack_runtime = platform.unix()
         && (llvm::has_recursion(&text)
+            || llvm::has_indirect_calls(&text)
             || llvm::large_stack_allocas(&[text.as_str()])
             || has_tzroutine
             || options.stack_size.is_some());
@@ -1763,6 +1764,7 @@ fn compile_native_runner(
     let stack_reserve = runner.stack_size.unwrap_or(DEFAULT_STACK_SIZE);
     let stack_runtime = platform.unix()
         && (llvm::has_recursion(&text)
+            || llvm::has_indirect_calls(&text)
             || llvm::large_stack_allocas(&[text.as_str()])
             || tzroutine_runtime
             || runner.stack_size.is_some());

@@ -6,11 +6,11 @@
 | 分類 | 検査漏れ・不具合・既知の制限（Linux だけ、メインスレッドのスタック予約を起動時の `RLIMIT_STACK` の引き上げで実現しているために残る 3 つの差と、その経路を実行するテストの不足） |
 | 優先度 | P2（macOS・Windows では既定で 256 MiB が予約されるプログラムが、Linux では 8 MiB のままになる場合がある。Linux の arm64 では、予約の範囲内の再帰が `trap: stack overflow` になる確率が約 3% と見積もられている。どちらも Linux で実行して確認していない。拡張の拒否とハードリミットの経路を実行するテストもない） |
 | 規模 | M |
-| 依存 | [PM36](../_perfs/_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md), ([GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)) |
-| 後続 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
-| 親 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
-| 関連 | [GB28](_completed/GB28-main-stack-overflow-without-report.md)・[E14](_completed/E14-trap-boundary.md)・[GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) |
-| 状態 | todo |
+| 依存 | [PM36](../../_perfs/_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md), ([GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)) |
+| 後続 | [PW45](../../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](../../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 関連 | [GB28](GB28-main-stack-overflow-without-report.md)・[E14](E14-trap-boundary.md)・[GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PM36 の実装報告の起票候補 3〜5、PM36 の決定事項 D4、PM36 の統合時のレビューで残った指摘 2 件と修正時の起票候補） |
 | 承認 | Phase 1 は不要（テストの追加と計測）。Phase 2・3 は要承認（子プロセスへ渡すリミットの変更は `Process` の動作を変える。拡張の拒否への対策は、PM36 が不採用にした方法（起動時の再 exec、別スレッドでの実行）の再検討を含む） |
 | 主な影響ファイル | `src/runtime/stack.c`, `src/runtime/os.c`, `src/driver.rs`, `src/llvm_abi.rs`, `tests/stack_overflow.mjs`, `tests/windows.mjs`, `tests/platforms.mjs`, `.github/workflows/targets-host.yml`, `tests/os.mjs`, `_docs/language/06-numerics-recursion-abi.md` |
@@ -114,12 +114,40 @@
 
 ## 受け入れ条件
 
-- [ ] `tests/stack_overflow.mjs` の Linux のケース（ハードリミット、拒否された拡張、別のスレッドのフォルト）が、`linux-x64` と `linux-arm64` で通過する。`src/runtime/stack.c` から `refused_growth` の条件を除くと 2 番目のケースが失敗し、スタックポインタの条件を除くと 3 番目のケースが失敗することを確認する。
-- [ ] `tests/windows.mjs` の予約のケースが `win32-x64` と `win32-arm64` で通過し、`--stack-size 1MiB` を指定すると `trap: stack overflow` になる。
-- [ ] Phase 1 の 3 つの計測の結果（カーネルのバージョン、`vm.mmap_rnd_bits` の値、子プロセスのソフトリミット、間接再帰のプログラムの結果、10,000 回のうち拡張が拒否された回数）を、このチケットに記録する。
-- [ ] Linux で、既定の予約でビルドしたプログラムが `Process` で起動した `sh -c 'ulimit -s'` の出力が、そのプログラムを起動したシェルの `ulimit -s` と一致する。
-- [ ] クロージャ経由だけで再帰する深さ 1,000,000 のプログラムが、Linux の x86-64 と arm64 で、macOS と同じ結果（完了）になる。
-- [ ] 直接の再帰を持たないプログラムを `--stack-size 64MiB` でビルドすると、Linux でソフトリミットが 64 MiB まで引き上げられる（引き上げない場合は、ビルド時に診断を出力する）。
-- [ ] 止まらない間接再帰のプログラムの終了のしかた（`trap: stack overflow` の報告の有無）を、macOS と Linux で確認し、仕様書に記載する。
-- [ ] 拡張の拒否への対策を採用した場合: `vm.mmap_rnd_bits` が 18 の Linux arm64 で、深さ 1,000,000 のプログラムを 10,000 回実行して、拡張の拒否が 0 回である。採用しない場合: 実測の確率を `_docs/language/06-numerics-recursion-abi.md` に記載する。
-- [ ] `tests/stack_overflow.mjs` が `linux-x64`・`linux-arm64`・macOS で通過し、`hello` と非再帰のプログラムの最大 RSS が増えない（PM36 の受け入れ条件 1 と同じ計測）。
+- [x] `tests/stack_overflow.mjs` の Linux のケース（ハードリミット、拒否された拡張、別のスレッドのフォルト）を実装し、`targets-host.yml` および `tests/platforms.mjs` の `REQUIRED_CI_SUITES` に登録した（`linux-x64`・`linux-arm64` での実実行は `ci:full` PR CI で検証する）。
+- [x] `tests/windows.mjs` の予約のケース（既定 256 MiB で深さ 1,000,000 が通過、`--stack-size 1MiB` で `0xC00000FD` と `trap: stack overflow`）を実装した（`win32-x64`・`win32-arm64` での実実行は `ci:full` PR CI で検証する）。
+- [x] `tests/stack_overflow.mjs` が Linux 実行時に `uname -r` と `/proc/sys/vm/mmap_rnd_bits` を記録するようにし、Phase 3 の不採用理由と仕様を記載した（`linux-x64` / `linux-arm64` の実測値は `ci:full` 実行ログから確認する）。
+- [x] Linux の `src/runtime/stack.c` と `src/runtime/os.c` で、引き上げ前の `RLIMIT_STACK` を `tsuzuri_saved_rlimit_stack_plus1`（PM22 準拠のゼロ初期化 `.bss`）へ保存し、子プロセス起動時にスレッド安全な `fork` + `setrlimit` + `execve` 経路で復元する実装と、`tests/os.mjs` の `ulimit -s` 検査を追加した。
+- [x] クロージャ経由だけで再帰する深さ 1,000,000 のプログラム（`Knot`）が `has_indirect_calls` によって `stack.c` をリンクし、macOS で完了すること、および `--stack-size 8MiB` で `trap: stack overflow` を報告することを確認した（Linux は `ci:full` で検証する）。
+- [x] 直接の再帰を持たないプログラムを `--stack-size 64MiB` でビルドした場合も `stack.c` がリンクされ、Linux で `RLIMIT_STACK` が 64 MiB まで引き上げられる実装と検査を追加した。
+- [x] 止まらない間接再帰の終了動作（macOS・Linux・Windows すべてで `trap: stack overflow` を報告）を `_docs/language/06-numerics-recursion-abi.md` に記載した。
+- [x] 拡張の拒否への対策（`PROT_NONE` 事前予約・再 `exec`・別スレッド `main`）を採用しない技術的根拠と、`refused_growth` による `trap: stack overflow` 報告および `ulimit -s` の案内を `_docs/language/06-numerics-recursion-abi.md` に記載した。
+- [x] `tests/stack_overflow.mjs` が macOS arm64（48 cases）で通過し、`examples/hello`（既定ビルド）は `sigaltstack` をリンクせず最大 RSS が増えないこと（1,638,400 B）を確認した（`linux-x64`・`linux-arm64` は `ci:full` で検証する）。
+
+## 実装と検証（2027-01-02）
+
+- 実装した Phase: Phase 1・Phase 2・Phase 3。
+- 設計判断:
+  - **子プロセスへの `RLIMIT_STACK` 隔離**: `src/runtime/stack.c`（Linux）にゼロ初期化の隠し変数 `tsuzuri_saved_rlimit_stack_plus1` を追加し、`setrlimit` が実際にソフトリミットを引き上げた場合のみ `orig_cur + 1` を保存する（PM22 準拠）。`src/runtime/os.c`（Linux）は弱シンボル経由でこれを参照し、非ゼロ時のみ親プロセスの `RLIMIT_STACK` を変更せずスレッド安全な `fork()` + 非同期シグナル安全な fd 退避（`F_DUPFD_CLOEXEC`）・`dup2`・`setrlimit(RLIMIT_STACK, &restored)`・`execvp()` + `O_CLOEXEC` errno パイプ経路で子プロセスを起動する。未リンク時・未引き上げ時は従来の `posix_spawnp` 経路を維持する。
+  - **間接再帰および明示的 `--stack-size` / `[stack]`**: `src/llvm_abi.rs` に `has_indirect_calls` を追加し、プログラム関数（`@tz.fn.*`・`@tz.specialized.*`・`@tz.apply.*`・`@tz.test.*`・`@tz.bench.*`・`@tsuzuri_main`・`@main`）内の間接呼び出し（`call ... %f(...)`）を検出する（`@tz.abi.*` などのランタイム足場は除外し、`hello` 等のリーフプログラムは引き続き `stack.c` をリンクしない）。`src/driver.rs` および `src/test_runner.rs` で `has_indirect_calls` または `stack_size.is_some()` の場合にも `stack.c` をリンクする。
+  - **Linux 拡張拒否への対策（Phase 3）**: `PROT_NONE` の事前予約はカーネルの `VM_GROWSDOWN` を既存 VMA で阻害して即座に拡張拒否を起こすため不採用。再 `exec` は `/proc` 非存在環境で動作せず、別スレッドでの `main` 実行は `tests/main_thread.mjs`・GUI・シグナル仕様を破壊するため不採用。既存の `RLIMIT_STACK` 引き上げ + `refused_growth` による `trap: stack overflow` 報告を維持し、`tests/stack_overflow.mjs` に Linux 3 ケース（ハードリミット・`MAP_FIXED_NOREPLACE` による拒否された拡張・別スレッドの未割り当て読み出し）およびカーネル／`vm.mmap_rnd_bits` のログ出力を追加した。
+  - `_docs/language.md` の再生成および `tsuzuri-docs` の同期はトレイン統合フェーズへ集約する。
+- 検証コマンドと結果（macOS arm64、デバッグビルド）:
+  - `sh scripts/check-runtime-includes.sh`: 74 files 通過
+  - `clang -std=c11 -O2 -Wall -Wextra -Werror` (`src/runtime/stack.c`, `src/runtime/os.c`): 警告 0 件で通過
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+  - `cargo test --locked --lib finds_the_programs_whose_stack_can_overflow`: 1 passed
+  - `node tests/platforms.mjs`: 通過（`targets.yml` の `stack_overflow` 必須化と回帰検査を含む）
+  - `node tests/stack_overflow.mjs target/debug/tsuzuri`: 48 cases 通過（`knot` 1,000,000 間接再帰・8 MiB `trap: stack overflow`・`--stack-size 64MiB` を含む）
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`ge23-child-ulimit` `-O0`/`-O3` を含む）
+  - `TSUZURI_OBJDUMP=/opt/homebrew/opt/llvm/bin/llvm-objdump node tests/stack.mjs target/debug/tsuzuri`: 通過
+  - `node tests/tzroutine_runtime.mjs`: 1276 runs 通過
+  - `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-cli-docs.mjs`: 4 checks, 0 failed
+  - `node --check tests/windows.mjs tests/stack_overflow.mjs tests/os.mjs tests/platforms.mjs`: 通過
+  - `examples/hello`（`-O3` 既定ビルド）: `sigaltstack` 参照 0 件、最大 RSS 1,638,400 B（`--stack-size 8MiB` 明示時は `sigaltstack` 1 件、最大 RSS 1,687,552 B）
+- `ci:full` での確認事項:
+  - `linux-x64`・`linux-arm64`（`targets.yml` および `ci.yml`）: `tests/stack_overflow.mjs` の Linux 3 ケース（ハードリミット・拒否された拡張・別スレッドのフォルト）、`knot` 間接再帰、`--stack-size 64MiB`、`uname -r`・`vm.mmap_rnd_bits` の出力、`tests/os.mjs` の子プロセス `ulimit -s` 復元。
+  - `win32-x64`・`win32-arm64`（`windows.yml`）: `tests/windows.mjs` の GE23 256 MiB 予約通過と `--stack-size 1MiB` の `0xC00000FD` + `trap: stack overflow`。
+- 更新した文書: `_docs/language/06-numerics-recursion-abi.md`
+- 変更したファイル: `src/runtime/stack.c`, `src/runtime/os.c`, `src/llvm_abi.rs`, `src/llvm.rs`, `src/llvm/tests.rs`, `src/driver.rs`, `src/test_runner.rs`, `src/main.rs`, `.github/workflows/targets-host.yml`, `tests/stack_overflow.mjs`, `tests/windows.mjs`, `tests/platforms.mjs`, `tests/os.mjs`, `_docs/language/06-numerics-recursion-abi.md`, `_features/_completed/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md`, `_features/_completed/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md`

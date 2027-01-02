@@ -7019,20 +7019,29 @@ fn build_complete_keyed_inner(
         trap_runtime,
         other_native_runtime,
     );
-    // Native executables of programs that can recurse or hold large local stack frames report a
-    // stack overflow themselves (E14 Phase 3, GB28); objects leave the host's signals alone, and
-    // small non-recursive programs skip linking stack.c to keep builds fast. A tzroutine's stack
-    // is smaller than a thread's, so a program with tzroutines reports its overflows too (TZ02).
+    // Native executables of programs that can recurse (directly or via indirect/closure calls),
+    // hold large local stack frames, spawn tzroutines, or explicitly request `--stack-size` /
+    // `[stack] main` link `stack.c` so stack overflows are reported and Linux raises `RLIMIT_STACK`
+    // (E14 Phase 3, GB28, PM36, GE23). Objects leave the host's signals alone, and small leaf
+    // programs without explicit stack settings still skip `stack.c` to keep builds fast and lean.
     let stack_runtime = options.target == Target::Native
         && options.emit == Emit::Executable
         && platform.unix()
-        && (match &direct_sections {
-            Some(secs) => {
-                let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
-                secs.iter().any(|s| llvm::has_recursion(s)) || llvm::large_stack_allocas(&refs)
-            }
-            None => llvm::has_recursion(&text) || llvm::large_stack_allocas(&[text.as_str()]),
-        } || tzroutine_runtime);
+        && (options.stack_size.is_some()
+            || tzroutine_runtime
+            || match &direct_sections {
+                Some(secs) => {
+                    let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                    secs.iter()
+                        .any(|s| llvm::has_recursion(s) || llvm::has_indirect_calls(s))
+                        || llvm::large_stack_allocas(&refs)
+                }
+                None => {
+                    llvm::has_recursion(&text)
+                        || llvm::has_indirect_calls(&text)
+                        || llvm::large_stack_allocas(&[text.as_str()])
+                }
+            });
     // TZ10 Phase 2: an executable that spawns stops a tzroutine that runs generated code without a
     // check with SIGURG (macOS and Linux). The generated code goes into its own section, which tells
     // the signal handler where it may stop a thread; the runtime is built with the handler. Objects
@@ -11972,7 +11981,9 @@ fn native_c_args(cfg: &NativeCConfig<'_>) -> Result<Vec<OsString>, Diagnostic> {
     if cfg.trap_runtime {
         args.push(OsString::from("-DTZ_TRAP_BOUNDARY"));
     }
-    if cfg.stack_runtime {
+    // Only tzroutine.c reads TZ_STACK_GUARD; keeping io.c/cpu.c-only units free of it preserves
+    // prebuilt runtime object matching when stack.c is linked without tzroutines (GE23).
+    if cfg.stack_runtime && cfg.tzroutine_runtime {
         args.push(OsString::from("-DTZ_STACK_GUARD"));
     }
     // M19: only a unit with a C runtime that reports (tzroutine.c, cpu.c, mainthread-darwin.c). A unit
