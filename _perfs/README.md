@@ -97,7 +97,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW38 | [Wave 38: 標準ライブラリ（`List`・`Array`・`Vec`・`HashMap`/`Map`/`Set`・`String`・`PriorityQueue`・計算式）の全面高速化と公開 API 拡充（フェーズ 5：11 件）](_completed/PW38-wave38-stdlib-collections-strings-computations-and-lazy-apis.md) | P1 | XL | (PW37), PS12, PS13, PS14, PS15, PS16, PS17, PS18, PS19, C27, C28, C29 | done（2027-01-01。子チケット 11 件完了。`PS12`〜`PS19` と公開 API 48 関数・7 封印レコード `C27`〜`C29` を実装し `_docs/language.md`・`tsuzuri-docs` を同期） |
 | PW39 | [Wave 39: `Seq` パイプライン静的脱仮想化、分割統治・2 段リスト再帰・決定木 `match`、再帰共用体セル再利用拡張、および `small` アロケータ解放高速化（フェーズ 6：5 件）](_completed/PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md) | P1 | XL | (PW38), PS20, PS21, PS22, PM41, PM42 | done（2027-01-01。子チケット 5 件完了。`seq/seq-map-filter` 22.1→1.64 倍、`range/seq-unfold` 20.4→1.43 倍、`lists-owned/sum-rec` 同等、`apps/tree_transform` 7.024 ms） |
 | PW40 | [Wave 40: エスケープクロージャの即時パック・射影キャプチャ・`fastcc` ABI、複合型 `noundef`・ニッチ圧縮、および最終総合再計測（フェーズ 7：3 件）](_completed/PW40-wave40-closure-abi-aggregate-noundef-and-fast-backend-polish.md) | P2 | L | (PW39), PS23, PS24, PM43 | done（2027-01-01。子チケット 3 件完了＋静穏 `PW40-after` を `_docs/benchmarks.md` へ記録。`-O3` 命令数幾何平均 1.66→1.09、時間幾何平均 1.59→0.81、未完走 0・100 倍超 0・2N 2 乗 0） |
-| PW41 | [Wave 41: 純粋関数型アルゴリズム残差（`deflate`・`dijkstra`・`regex_dfa`）の汎用コンパイラ／標準ライブラリ高速化と純粋関数型実装・スキャナ API 改善（7 件＋既存 `PS28`）](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) | P1 | XL | (PW40), PS28, PS31, PS32, PS33, PM44, PM45, D35, PS34 | todo |
+| PW41 | [Wave 41: 純粋関数型アルゴリズム残差（`deflate`・`dijkstra`・`regex_dfa`）の汎用コンパイラ／標準ライブラリ高速化と純粋関数型実装・スキャナ API 改善（8 件＋既存 `PS28`）](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) | P1 | XL | (PW40), PS28, PS31, PS32, PS33, PS35, PM44, PM45, D35, PS34 | todo |
 | PW42 | [Wave 42: ストリーム融合の残余パターン・捕捉束縛借用・線形コード生成時間とエフェクト検査（`@no_alloc`・`@no_trap`）・関数型診断表記の整合（7 件）](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) | P1 | XL | (PW41), GE21, GE29, GE30, PS29, PS26, PB59, GE27 | todo |
 | PW43 | [Wave 43: ラップ自己呼び出しの順序保持・コールバック転送定数スタック化、非 `Copy` 所有配列分解、および知識グラフ・複写／2 乗警告（`W1006`・`W1016`）整合（5 件）](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) | P2 | XL | (PW41), (PW42), PS30, PS25, GE25, GE31, GE26 | todo |
 | PW44 | [Wave 44: ビルド・テスト・カバレッジ・最適化デバッグ条件（`-O0`・`tsuzuri test`・`--coverage`・`-g -O1`〜`-O3`）での簡約・融合・DWARF 引数表示の総仕上げ（3 件）](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) | P2 | L | (PW41), (PW42), GE35, PB60, PB61 | todo |
@@ -253,9 +253,10 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PS29 | [デストラクタを持つ値をキャプチャする内包表記の融合で、キャプチャの束縛を移動から借用へ変え、`-O3` で増えるヒープ確保をなくす](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md) | P2 | M | PS04, (GE30) | todo |
 | PS30 | [解放の時点を観測できるプログラムで、関数値を転送するだけの関数の「結果に演算を 1 つ適用する自己呼び出し」をループにする](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) | P2 | M | PS02 | todo |
 | PS31 | [`@tz.bytes.repeat_copy` の非重複短一致レジスタ直接複写化と `Bytes.find`／`find_from` の短スパン SWAR 高速経路](PS31-bytes-repeat-copy-short-match-registers-and-short-span-find-swar.md) | P1 | M | D18, D24, D25, (PS11) | todo |
-| PS32 | [`std/PriorityQueue.tz` のループ内境界検査消去と小サイズ平坦 `Copy` 要素向け単一パス 4 分ヒープシフト](PS32-priority-queue-loop-bounds-proofs-and-flat-copy-single-pass-sift.md) | P1 | M | PS18, PR98 | todo |
-| PS33 | [`std/HashMap.tz`／`HashSet.tz` の `sip13` コールド分離・反射的 `Eq` 自己比較消去・スカラキー探査軽量化](PS33-hashmap-cold-sip13-outline-reflexive-eq-elision-and-scalar-probe.md) | P1 | M | PS16, PM14 | todo |
-| PS34 | [純粋関数型制約を維持した `deflate`／`dijkstra`（`tsuzuri_fp`）のデータ表現・線形再利用・単一パススキャナ改善](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md) | P1 | L | (PS31), (PS32), (PS33), (PM44), (D35) | todo |
+| PS32 | [`std/PriorityQueue.tz` の子選択での優先度再読み込みの除去・ループ内境界検査消去と小サイズ平坦 `Copy` 要素向け単一パス 4 分ヒープシフト](PS32-priority-queue-loop-bounds-proofs-and-flat-copy-single-pass-sift.md) | P1 | M | PS18, PR98 | todo |
+| PS33 | [`std/HashMap.tz`／`HashSet.tz` の `sip13` コールド分離・探査ヘルパのインライン展開・反射的 `Eq` 自己比較消去・スカラキー探査軽量化](PS33-hashmap-cold-sip13-outline-reflexive-eq-elision-and-scalar-probe.md) | P1 | M | PS16, PM14 | todo |
+| PS34 | [純粋関数型制約を維持した `deflate`／`dijkstra`／`regex`（`tsuzuri_fp`）のデータ表現・線形再利用・単一パススキャナ改善](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md) | P2 | L | (PS31), (PS32), (PS33), (PS35), (PM44), (D35) | todo |
+| PS35 | [ガード付きアームを持つ `match` を対象式の各分岐へ移す簡約（`src/llvm_simplify.rs` の Rule H の拡張）](PS35-guarded-match-arms-pushed-into-scrutinee-tails.md) | P1 | M | PR70 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -420,13 +421,14 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 
 ### 第21フェーズ（Wave 41：純粋関数型アルゴリズム残差の汎用コンパイラ／標準ライブラリ高速化と純粋関数型実装・スキャナ API 改善）の実装方針（2027-01-02）
 
-Wave 40（`PW40`）完了後の `benchmarks/algorithm` 全 9 種目プロファイル（`regex` `1.10×` に対し `deflate` `1.28×`・`dijkstra` `1.47×`・`regex/dfa` `1.27×`）から特定したボトルネックを、(A) `tsuzuri_fp` のソース無変更で効くコンパイラ・標準ライブラリ側の汎用改善（新規 `PS31`〜`PS33`・`PM44`・`D35` Phase 1 および既存未着手の `PS28`）と、(B) 純粋関数型制約を 100% 維持した `tsuzuri_fp` データ表現／スキャナ API 改善および大ブロック保持キャッシュ評価（`D35` Phase 2・`PS34`・`PM45`）の 2 段に分け、親チケット [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) に束ねました。
+Wave 40（`PW40`）完了後の `benchmarks/algorithm` 全 9 種目プロファイル（`regex` `1.10×` に対し `deflate` `1.28×`・`dijkstra` `1.47×`・`regex/dfa` `1.27×`）から特定したボトルネックを、(A) `tsuzuri_fp` のソースを変更せずに効果が出るコンパイラ・標準ライブラリ側の汎用改善（新規 `PS31`〜`PS33`・`PS35`・`PM44`・`D35` Phase 1 および既存未着手の `PS28`）と、(B) 純粋関数型制約を 100% 維持した `tsuzuri_fp` データ表現／スキャナ API 改善および大ブロック保持キャッシュ評価（`D35` Phase 2・`PS34`・`PM45`）の 2 段に分け、親チケット [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) に束ねました。
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
-| 41. 純粋関数型アルゴリズム残差（`deflate`・`dijkstra`・`regex_dfa`）の汎用コンパイラ／標準ライブラリ高速化と純粋関数型実装・スキャナ API 改善（新規 7 件＋既存 `PS28`） | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) | [PS28](PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md)・[PS31](PS31-bytes-repeat-copy-short-match-registers-and-short-span-find-swar.md)・[PS32](PS32-priority-queue-loop-bounds-proofs-and-flat-copy-single-pass-sift.md)・[PS33](PS33-hashmap-cold-sip13-outline-reflexive-eq-elision-and-scalar-probe.md)・[PM44](PM44-unpack-helper-slot-forwarding-and-multi-scalar-union-tag-packing.md)・[PM45](PM45-single-threaded-large-buffer-delayed-free-cache-evaluation.md)・[D35](../_features/D35-bytes-32bit-ascii-integer-scanners-and-fast-digit-loops.md)・[PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md) | `D35` Phase 2 と `PM45` Phase 2 のみ要承認（他はすべて不要） |
+| 41. 純粋関数型アルゴリズム残差（`deflate`・`dijkstra`・`regex_dfa`）の汎用コンパイラ／標準ライブラリ高速化と純粋関数型実装・スキャナ API 改善（新規 8 件＋既存 `PS28`） | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) | [PS28](PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md)・[PS31](PS31-bytes-repeat-copy-short-match-registers-and-short-span-find-swar.md)・[PS32](PS32-priority-queue-loop-bounds-proofs-and-flat-copy-single-pass-sift.md)・[PS33](PS33-hashmap-cold-sip13-outline-reflexive-eq-elision-and-scalar-probe.md)・[PS35](PS35-guarded-match-arms-pushed-into-scrutinee-tails.md)・[PM44](PM44-unpack-helper-slot-forwarding-and-multi-scalar-union-tag-packing.md)・[PM45](PM45-single-threaded-large-buffer-delayed-free-cache-evaluation.md)・[D35](../_features/D35-bytes-32bit-ascii-integer-scanners-and-fast-digit-loops.md)・[PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md) | `D35` Phase 2、`PM45` Phase 2、`PS32` Phase 4、`PS34` の B.1 と B.4 のみ要承認（他はすべて不要） |
 
-- Stage A（`PS31`・`PS32`・`PS33`・`PM44`・`PS28`・`D35` Phase 1）を統合した時点で `tsuzuri_fp` 無変更の中間計測を行い、続いて Stage B（`D35` Phase 2・`PS34`・`PM45`）を統合して最終 `PW41-after` を記録します。
+- Stage A（`PS31`・`PS32`・`PS33`・`PS35`・`PM44`・`PS28`・`D35` Phase 1）を統合した時点で `tsuzuri_fp` を変更しない状態の中間計測を実施し、続いて Stage B（`D35` Phase 2・`PS34`・`PM45`）を統合して最終 `PW41-after` を記録します。
+- 子チケットの一部は起票と同じ日に試作して計測済みです。`PS35`（`deflate/default` が 12.4% 短縮）と `PS32` Phase 1（`dijkstra/sssp` が 8.7% 短縮）の効果が大きいため、レーンを並列に実行できない場合はこの 2 件から着手します。`PS34` は `tsuzuri_fp` のソースだけを変更し、他のプログラムを速くしないため、優先度を P2 にしています。計測値と種目ごとの到達見込みは `PW41` の「試作計測」の節にあります。
 
 ### 第20フェーズ（Wave 33〜40：関数型スタイルの性能改善計画・全 238 提案の体系的実装）の実装方針（2026-12-30）
 
@@ -1327,6 +1329,8 @@ graph LR
 | チケット | 要承認の決定 |
 | --- | --- |
 | PM45 | D1（Phase 2: 単一スレッド実行ファイルの大ブロック保持上限を `64 KiB` 超・最大 `2 MiB` へ拡大する既定切り替え。Phase 1 の A/B 計測は承認不要） |
+| PS32 | D2（Phase 4: キューの所有権を受け取る `pop`・`pop_push`・`push_pop` へ単一パスのシフトを適用する方法。Phase 1〜3 は承認不要） |
+| PS34 | D2（B.1 と B.4: FP 版の CSV パーサと頂点 ID の表を、標準ライブラリの部品から手書きのコードへ置き換える。他の項目は承認不要） |
 | PS25 | Phase 2（再帰の深さに比例するヒープ確保の追加） |
 | PB60 | D1〜D3（チケット全体。`-O0` のビルドと `tsuzuri test` の既定の動作とビルド時間） |
 | PB61 | D1（型付き AST へのカウンタのノードの追加） |

@@ -11,7 +11,7 @@
 | 関連 | [PW39](_completed/PW39-wave39-seq-devirtualization-recursion-reuse-and-allocator-caches.md)・[PM15](_completed/PM15-default-compact-strings-and-small-allocator-on-native-exe.md) |
 | 親 | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
 | 状態 | todo |
-| 起票 | 2027-01-02（`benchmarks/algorithm/deflate` における 1 MiB 出力配列確保・解放のカーネル `madvise` プロファイルから起票。`tsuzuri 2027.1.1+stable.4`） |
+| 起票 | 2027-01-02（`benchmarks/algorithm/deflate` における 1 MiB 出力配列確保・解放のカーネル `madvise` プロファイルから起票。`tsuzuri 2027.1.1+stable.4`。同日、別のプロファイルの値を追記し、手続き型版の出力バッファの記述を訂正） |
 | 承認 | Phase 1（試作と A/B 実測・採否記録）は不要。Phase 2（既定の保持上限を `64 KiB` 超へ拡大する切り替え）はピーク RSS を最大 +2 MiB 増加させ得るため **要承認**（`src/runtime/` を変更する場合のみ `ci:full` 対象） |
 | 主な影響ファイル | `src/runtime/heap-small.c`, `src/runtime/heap-small.ll`, `src/runtime/heap-small-native.ll`, `src/runtime/generate_heap.py`, `tests/small_allocator.mjs` |
 
@@ -43,7 +43,8 @@
   - `fast`: `65` 回（`1,284,800 B`）、CPU のうち `madvise` `1.6%`。
   - `default`: `65` 回（`1,284,688 B`）。
   - `inflate`: `47` 回（`2,192,384 B`）、CPU のうち `madvise` `6.1%`＋`__bzero` `1.0%`＝**`7.1%`**。
-- 手続き型 `deflate` は呼び出し間で `Scratch` 内の出力 `Vec<ubyte>` を `Vec.clear_mut` で再利用しているため、計測反復中の OS アロケータ呼び出しは `0` 回である。
+- 手続き型 `deflate` は、圧縮と展開のどちらも、呼び出し側が計測の前に 1 回だけ確保した出力スライス（`ref mut [ubyte..]`）へ書き込む（`benchmarks/algorithm/deflate/tsuzuri/Main.tz` の `Array.zero_create`）。作業領域は `Scratch` に保持するため、計測反復中の OS アロケータ呼び出しは `0` 回である。
+- 別の計測（Apple M1 Max、[PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) の「試作計測」の節の条件）では、FP 版 `inflate` のサンプルのうち `madvise` が 3.8%、`__bzero` が 1.2%（合計 5.0%）で、手続き型版のプロファイルにはどちらも現れない。このキャッシュで `inflate` から削減できる量は、この 5.0%（1 反復あたり約 `0.2 M` サイクル）が目安になる。`PS34` の A.3（`InflateScratch` による出力バッファの再利用）は、ランタイムを変更せずに同じコストを取り除く。
 
 ## 変えてはいけない意味
 
