@@ -4,12 +4,30 @@ use super::inplace::{Convention, PreparedCall};
 use super::*;
 use crate::optimization_report::{self, Exclusion};
 
-/// Where a function whose wrapped self calls jump (PS02) keeps what its rounds set aside. No
+/// Inline stack capacity (in elements) for `WrapSlots::Defer` before spilling to heap (PS25).
+const DEFER_INLINE_CAP: u64 = 32;
+
+/// Where a function whose wrapped self calls jump (PS02, PS25) keeps what its rounds set aside. No
 /// `return` leaves such a function and a trap runs no drop, so nothing else owns the values here.
 #[derive(Clone)]
 pub(in crate::llvm) enum WrapSlots {
     /// The slot of the operands that the rounds have folded with `opcode`.
     Accumulate { opcode: &'static str, slot: String },
+    /// PS25 Phase 1: the slot of the operands folded with `@llvm.{s|u}{min|max}.{ty}`.
+    MinMax { intrinsic: String, slot: String },
+    /// PS25 Phase 2: order-preserving deferred operand buffer (inline stack buffer spilling to a
+    /// capacity-doubling heap buffer, replayed LIFO at the exit).
+    Defer {
+        kind: crate::self_tail::DeferKind,
+        op: BinaryOp,
+        call_on_right: bool,
+        site: Option<(Span, usize, usize)>,
+        inline: String,
+        buf: String,
+        len: String,
+        cap: String,
+        elem_bytes: u64,
+    },
     /// The slot of the `Vec` of the heads that wait, in the order of the rounds.
     Cons(String),
     /// The slot of the first node, and the slot of the address that the next node or the value of
@@ -3987,33 +4005,34 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    /// The plan in which the wrapped self calls of this function jump too (PS02), if its body lets
-    /// every exit of the loop apply their operation (`io_direct::may_jump_wrapped`):
+    /// The plan in which the wrapped self calls of this function jump too (PS02, PS25), if its
+    /// body lets every exit of the loop apply their operation (`io_direct::may_jump_wrapped_plan`):
     /// - a guaranteed tail call hands its result on unchanged (PM09);
-    /// - under the overflow report every `+` and `*` reports its own operands (A23).
+    /// - under the overflow report `+` and `*` use an order-preserving deferred loop when allowed
+    ///   (and stay calls under `@no_alloc` or `wasm_limited_heap`) (A23, PS25).
     fn wrap_plan(&self) -> Option<crate::self_tail::Plan> {
         if self.has_guaranteed_tail_in(&self.function.body) {
             return None;
         }
+        let allow_defer = !self.globals.wasm_limited_heap
+            && !self.globals.no_alloc_functions.contains(&self.function_id);
         let plan = crate::self_tail::plan_wrapped(
             self.function_id,
             self.function,
             self.module,
             &self.mutated_locals,
+            crate::self_tail::WrapOptions {
+                overflow_counted: self.overflow_counted,
+                allow_defer,
+            },
         )?;
-        let reported = matches!(
-            plan.wrap(),
-            Some(crate::self_tail::Wrap::Accumulate(
-                BinaryOp::Add | BinaryOp::Multiply
-            ))
-        ) && self.overflow_counted;
-        let jumps = super::io_direct::may_jump_wrapped_plan(
+        super::io_direct::may_jump_wrapped_plan(
             self.function,
             &self.module.types(),
             self.globals.consuming_calls,
             &plan,
-        );
-        (!reported && jumps).then_some(plan)
+        )
+        .then_some(plan)
     }
 
     /// Makes the slots of the wrapped self calls and gives them the state before the first round.
@@ -4041,6 +4060,61 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.entry_lines
                     .push(format!("store {ty} {neutral}, ptr {slot}"));
                 WrapSlots::Accumulate { opcode, slot }
+            }
+            crate::self_tail::Wrap::IntMin | crate::self_tail::Wrap::IntMax => {
+                let Type::Integer(bits, signed) = result else {
+                    unreachable!("`Int.min` / `Int.max` return an integer")
+                };
+                let is_min = wrap == crate::self_tail::Wrap::IntMin;
+                let order = if signed { "s" } else { "u" };
+                let operation = if is_min { "min" } else { "max" };
+                let intrinsic = format!("@llvm.{order}{operation}.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {intrinsic}({ty}, {ty})"));
+                let neutral = match (is_min, signed) {
+                    (true, true) => format!("{}", (1u128 << (bits - 1)) - 1),
+                    (true, false) => "-1".to_owned(),
+                    (false, true) => format!("-{}", 1u128 << (bits - 1)),
+                    (false, false) => "0".to_owned(),
+                };
+                let slot = self.slot(&result);
+                self.entry_lines
+                    .push(format!("store {ty} {neutral}, ptr {slot}"));
+                WrapSlots::MinMax { intrinsic, slot }
+            }
+            crate::self_tail::Wrap::Defer {
+                kind,
+                op,
+                call_on_right,
+                site,
+            } => {
+                let elem_bytes = match result {
+                    Type::Integer(bits, _) | Type::Binary(bits) => u64::from(bits) / 8,
+                    _ => unreachable!("deferred wrap operates on integer or binary float"),
+                };
+                let inline = self.fresh();
+                self.allocas.push(format!(
+                    "{inline} = alloca [{DEFER_INLINE_CAP} x {ty}], align 16"
+                ));
+                let buf = self.slot(&Type::Reference(Box::new(result), true));
+                let len = self.slot(&Type::Integer(64, true));
+                let cap = self.slot(&Type::Integer(64, true));
+                self.entry_lines
+                    .push(format!("store ptr {inline}, ptr {buf}"));
+                self.entry_lines.push(format!("store i64 0, ptr {len}"));
+                self.entry_lines
+                    .push(format!("store i64 {DEFER_INLINE_CAP}, ptr {cap}"));
+                WrapSlots::Defer {
+                    kind,
+                    op,
+                    call_on_right,
+                    site,
+                    inline,
+                    buf,
+                    len,
+                    cap,
+                    elem_bytes,
+                }
             }
             crate::self_tail::Wrap::Cons => {
                 let Type::List(element) = result else {
@@ -4110,6 +4184,77 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let folded = self.value(format!("load {ty}, ptr {slot}"));
                 let folded = self.value(format!("{opcode} {ty} {folded}, {}", operands[0]));
                 self.instruction(format!("store {ty} {folded}, ptr {slot}"));
+            }
+            WrapSlots::MinMax { intrinsic, slot } => {
+                let folded = self.value(format!("load {ty}, ptr {slot}"));
+                let folded = self.value(format!(
+                    "call {ty} {intrinsic}({ty} {folded}, {ty} {})",
+                    operands[0]
+                ));
+                self.instruction(format!("store {ty} {folded}, ptr {slot}"));
+            }
+            WrapSlots::Defer {
+                inline,
+                buf,
+                len,
+                cap,
+                elem_bytes,
+                ..
+            } => {
+                let cur_len = self.value(format!("load i64, ptr {len}"));
+                let cur_cap = self.value(format!("load i64, ptr {cap}"));
+                let cur_buf = self.value(format!("load ptr, ptr {buf}"));
+                let before_grow = self.block.clone();
+                let full = self.value(format!("icmp eq i64 {cur_len}, {cur_cap}"));
+                let grow = self.label();
+                let store_blk = self.label();
+                self.branch(&full, &grow, &store_blk);
+                self.begin(&grow);
+                let max_cap = (i64::MAX as u64 / 2) / elem_bytes;
+                let ok = self.value(format!("icmp ule i64 {cur_cap}, {max_cap}"));
+                self.guard(&ok, TrapKind::AllocationSize);
+                let new_cap = self.value(format!("shl i64 {cur_cap}, 1"));
+                let old_bytes = self.value(format!("mul i64 {cur_cap}, {elem_bytes}"));
+                let new_bytes = self.value(format!("mul i64 {new_cap}, {elem_bytes}"));
+                let is_inline = self.value(format!("icmp eq ptr {cur_buf}, {inline}"));
+                let spill = self.label();
+                let realloc_blk = self.label();
+                let grown = self.label();
+                self.branch(&is_inline, &spill, &realloc_blk);
+                self.begin(&spill);
+                self.intrinsics.insert(
+                    "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)".into(),
+                );
+                let fresh = self.value(format!("call nonnull ptr @tz.alloc(i64 {new_bytes})"));
+                self.instruction(format!(
+                    "call void @llvm.memcpy.p0.p0.i64(ptr {fresh}, ptr {inline}, i64 {old_bytes}, i1 false)"
+                ));
+                let spill_end = self.block.clone();
+                self.jump(&grown);
+                self.begin(&realloc_blk);
+                let moved = self.value(format!(
+                    "call ptr @tz.realloc(ptr {cur_buf}, i64 {old_bytes}, i64 {new_bytes})"
+                ));
+                let realloc_end = self.block.clone();
+                self.jump(&grown);
+                self.begin(&grown);
+                let next_buf = self.value(format!(
+                    "phi ptr [ {fresh}, %{spill_end} ], [ {moved}, %{realloc_end} ]"
+                ));
+                self.instruction(format!("store ptr {next_buf}, ptr {buf}"));
+                self.instruction(format!("store i64 {new_cap}, ptr {cap}"));
+                let grown_end = self.block.clone();
+                self.jump(&store_blk);
+                self.begin(&store_blk);
+                let active_buf = self.value(format!(
+                    "phi ptr [ {cur_buf}, %{before_grow} ], [ {next_buf}, %{grown_end} ]"
+                ));
+                let dst = self.value(format!(
+                    "getelementptr inbounds {ty}, ptr {active_buf}, i64 {cur_len}"
+                ));
+                self.instruction(format!("store {ty} {}, ptr {dst}", operands[0]));
+                let next_len = self.value(format!("add i64 {cur_len}, 1"));
+                self.instruction(format!("store i64 {next_len}, ptr {len}"));
             }
             WrapSlots::Cons(slot) => {
                 let Type::List(element) = &expression.ty else {
@@ -4183,6 +4328,139 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             Some(WrapSlots::Accumulate { opcode, slot }) => {
                 let folded = self.value(format!("load {ty}, ptr {slot}"));
                 self.value(format!("{opcode} {ty} {folded}, {value}"))
+            }
+            Some(WrapSlots::MinMax { intrinsic, slot }) => {
+                let folded = self.value(format!("load {ty}, ptr {slot}"));
+                self.value(format!(
+                    "call {ty} {intrinsic}({ty} {folded}, {ty} {value})"
+                ))
+            }
+            Some(WrapSlots::Defer {
+                kind,
+                op,
+                call_on_right,
+                site,
+                inline,
+                buf,
+                len,
+                ..
+            }) => {
+                let acc_slot = self.slot(&result);
+                self.instruction(format!("store {ty} {value}, ptr {acc_slot}"));
+                let cur_buf = self.value(format!("load ptr, ptr {buf}"));
+                let check_blk = self.label();
+                let body_blk = self.label();
+                let cleanup_blk = self.label();
+                let free_blk = self.label();
+                let done_blk = self.label();
+                self.jump(&check_blk);
+                self.begin(&check_blk);
+                let rem = self.value(format!("load i64, ptr {len}"));
+                let more = self.value(format!("icmp ne i64 {rem}, 0"));
+                self.branch(&more, &body_blk, &cleanup_blk);
+                self.begin(&body_blk);
+                let prev = self.value(format!("sub i64 {rem}, 1"));
+                self.instruction(format!("store i64 {prev}, ptr {len}"));
+                let elem_ptr = self.value(format!(
+                    "getelementptr inbounds {ty}, ptr {cur_buf}, i64 {prev}"
+                ));
+                let recorded = self.value(format!("load {ty}, ptr {elem_ptr}"));
+                let acc = self.value(format!("load {ty}, ptr {acc_slot}"));
+                let (lhs, rhs) = if call_on_right {
+                    (recorded, acc)
+                } else {
+                    (acc, recorded)
+                };
+                let next_acc = match kind {
+                    crate::self_tail::DeferKind::Float => {
+                        if matches!(result, Type::Binary(16)) {
+                            if self.globals.f16.arithmetic() {
+                                self.half_binary(op, &lhs, &rhs)
+                            } else {
+                                let a = self.spill(&result, &lhs);
+                                let b = self.spill(&result, &rhs);
+                                let nk = numeric_kind(&result);
+                                let op_code = match op {
+                                    BinaryOp::Add => 0,
+                                    BinaryOp::Subtract => 1,
+                                    BinaryOp::Multiply => 2,
+                                    BinaryOp::Divide => 3,
+                                    _ => unreachable!("deferred float op"),
+                                };
+                                let out = self.slot(&result);
+                                self.instruction(format!(
+                                    "call void @tsuzuri_soft_op(ptr {out}, ptr {a}, ptr {b}, i32 {nk}, i32 {op_code})"
+                                ));
+                                self.value(format!("load {ty}, ptr {out}"))
+                            }
+                        } else {
+                            let insn = match op {
+                                BinaryOp::Add => "fadd",
+                                BinaryOp::Subtract => "fsub",
+                                BinaryOp::Multiply => "fmul",
+                                BinaryOp::Divide => "fdiv",
+                                _ => unreachable!("deferred float op"),
+                            };
+                            self.value(format!("{insn} {ty} {lhs}, {rhs}"))
+                        }
+                    }
+                    crate::self_tail::DeferKind::Checked => {
+                        let Type::Integer(bits, signed) = result else {
+                            unreachable!("checked defer operates on integers")
+                        };
+                        let prev_span = self.current_span;
+                        if let Some((site_span, _, _)) = site {
+                            self.current_span = site_span;
+                        }
+                        let op_name = match op {
+                            BinaryOp::Add => "add",
+                            BinaryOp::Subtract => "sub",
+                            BinaryOp::Multiply => "mul",
+                            _ => unreachable!("checked defer op"),
+                        };
+                        let (res, ovf) =
+                            self.checked_integer_arithmetic(bits, signed, op_name, &lhs, &rhs);
+                        let fail_blk = self.label();
+                        let free_fail_blk = self.label();
+                        let raise_blk = self.label();
+                        let ok_blk = self.label();
+                        self.branch(&ovf, &fail_blk, &ok_blk);
+                        self.begin(&fail_blk);
+                        let is_heap = self.value(format!("icmp ne ptr {cur_buf}, {inline}"));
+                        self.branch(&is_heap, &free_fail_blk, &raise_blk);
+                        self.begin(&free_fail_blk);
+                        self.instruction(format!("call void @tz.free(ptr {cur_buf})"));
+                        self.jump(&raise_blk);
+                        self.begin(&raise_blk);
+                        self.raise("0");
+                        self.jump(&ok_blk);
+                        self.begin(&ok_blk);
+                        self.current_span = prev_span;
+                        res
+                    }
+                    crate::self_tail::DeferKind::Reported => {
+                        let (site_span, left_end, right_start) =
+                            site.expect("reported defer has site");
+                        let (ovf_op, sym, insn) = match op {
+                            BinaryOp::Add => (overflow::Operation::Add, "+", "add"),
+                            BinaryOp::Multiply => (overflow::Operation::Multiply, "*", "mul"),
+                            _ => unreachable!("reported defer op"),
+                        };
+                        let anchor = self.overflow_anchor(site_span, left_end, right_start, sym);
+                        self.overflow_check(ovf_op, &result, site_span, anchor, &lhs, &rhs);
+                        self.value(format!("{insn} {ty} {lhs}, {rhs}"))
+                    }
+                };
+                self.instruction(format!("store {ty} {next_acc}, ptr {acc_slot}"));
+                self.jump(&check_blk);
+                self.begin(&cleanup_blk);
+                let is_heap = self.value(format!("icmp ne ptr {cur_buf}, {inline}"));
+                self.branch(&is_heap, &free_blk, &done_blk);
+                self.begin(&free_blk);
+                self.instruction(format!("call void @tz.free(ptr {cur_buf})"));
+                self.jump(&done_blk);
+                self.begin(&done_blk);
+                self.value(format!("load {ty}, ptr {acc_slot}"))
             }
             Some(WrapSlots::Cons(slot)) => {
                 let pending = self.value(format!("load %tz.vec, ptr {slot}"));

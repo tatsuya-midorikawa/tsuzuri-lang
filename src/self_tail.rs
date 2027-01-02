@@ -53,14 +53,50 @@ pub(crate) enum ParamRole {
     Carried,
 }
 
+/// The deferred order-preserving operation family of a `Wrap::Defer` loop (PS25 Phase 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeferKind {
+    /// Binary float (`f16`/`f32`/`f64`) `+`, `*`, `-`, `/`.
+    Float,
+    /// `@checked` integer `+`, `*`, `-`, `/`.
+    Checked,
+    /// Overflow-report-enabled integer `+`, `*`.
+    Reported,
+}
+
+/// Policy flags controlling which `Wrap` shapes `plan_wrapped` accepts (PS25).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WrapOptions {
+    /// Whether integer `+` and `*` must report per-operation overflow (A23).
+    pub(crate) overflow_counted: bool,
+    /// Whether Phase 2 heap-spilling deferred operand loops are permitted (`false` for `@no_alloc`
+    /// functions or limited-heap WebAssembly).
+    pub(crate) allow_defer: bool,
+}
+
 /// The operation that a function applies to the result of a self call which is the last thing it
-/// evaluates (PS02). The emitter makes a jump of such a call too: every round sets its operands
-/// aside, and the exits of the loop apply what the rounds have gathered to the value they return.
+/// evaluates (PS02, PS25). The emitter makes a jump of such a call too: every round sets its
+/// operands aside, and the exits of the loop apply what the rounds have gathered to the value they
+/// return.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Wrap {
     /// `x + f ..` or `f .. + x` of integers with `+`, `*`, `&`, `|` or `^`. The operators wrap, so
     /// they are associative and commutative and the rounds fold their operands in the order they run.
     Accumulate(BinaryOp),
+    /// `Int.min x (f ..)` or `Int.min (f ..) x` of integers (PS25 Phase 1).
+    IntMin,
+    /// `Int.max x (f ..)` or `Int.max (f ..) x` of integers (PS25 Phase 1).
+    IntMax,
+    /// Order-preserving deferred operand buffer loop (PS25 Phase 2): float `+`/`*`/`-`/`/`,
+    /// `@checked` integer `+`/`*`/`-`/`/`, or overflow-report integer `+`/`*`.
+    /// `call_on_right` records whether the self-call is the right operand (`x op f(..)`);
+    /// `site` carries `(span, left_end, right_start)` for `@checked` and overflow-reported ops.
+    Defer {
+        kind: DeferKind,
+        op: BinaryOp,
+        call_on_right: bool,
+        site: Option<(Span, usize, usize)>,
+    },
     /// `List.cons x (f ..)`: the rounds collect the heads.
     Cons,
     /// `Case (.., f .., ..)` of a recursive union: every round makes its node and leaves the field
@@ -68,7 +104,7 @@ pub(crate) enum Wrap {
     Construct,
 }
 
-/// A wrapped self call (PS02) and the other operands of the expression that takes its result.
+/// A wrapped self call (PS02, PS25) and the other operands of the expression that takes its result.
 pub(crate) struct Wrapped<'a> {
     pub(crate) wrap: Wrap,
     /// The operands that the expression evaluates before the arguments of the call.
@@ -79,56 +115,111 @@ pub(crate) struct Wrapped<'a> {
 }
 
 impl<'a> Wrapped<'a> {
-    /// Splits `expression` by its shape alone; `is_call` tells the wrapped call. The call of two
-    /// in a constructor or an operator is the one that the expression evaluates last.
-    fn split(expression: &'a TypedExpr, is_call: impl Fn(&TypedExpr) -> bool) -> Option<Self> {
-        match &expression.kind {
-            TypedExprKind::Binary(
-                operator @ (BinaryOp::Add
-                | BinaryOp::Multiply
-                | BinaryOp::BitAnd
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor),
-                left,
-                right,
-            ) => {
-                let (left, right) = (
-                    std::slice::from_ref(&**left),
-                    std::slice::from_ref(&**right),
-                );
-                let wrap = Wrap::Accumulate(*operator);
-                if is_call(&right[0]) {
-                    Some(Self {
-                        wrap,
-                        before: left,
-                        call: &right[0],
-                        after: &[],
-                    })
+    /// Splits `expression` when it matches the specific `wrap` shape chosen for the function's
+    /// plan; `is_call` tells the jumping self call.
+    fn split_for(
+        expression: &'a TypedExpr,
+        wrap: Wrap,
+        is_call: impl Fn(&TypedExpr) -> bool,
+    ) -> Option<Self> {
+        let split_pair =
+            |left: &'a TypedExpr, right: &'a TypedExpr, call_on_right: Option<bool>| {
+                let (left, right) = (std::slice::from_ref(left), std::slice::from_ref(right));
+                if call_on_right != Some(false) && is_call(&right[0]) {
+                    Some((left, &right[0], &[][..]))
+                } else if call_on_right != Some(true) && is_call(&left[0]) {
+                    Some((&[][..], &left[0], right))
                 } else {
-                    is_call(&left[0]).then_some(Self {
+                    None
+                }
+            };
+        match wrap {
+            Wrap::Accumulate(expected) => {
+                let TypedExprKind::Binary(operator, left, right) = &expression.kind else {
+                    return None;
+                };
+                if *operator != expected {
+                    return None;
+                }
+                let (before, call, after) = split_pair(left, right, None)?;
+                Some(Self {
+                    wrap,
+                    before,
+                    call,
+                    after,
+                })
+            }
+            Wrap::IntMin | Wrap::IntMax => {
+                let TypedExprKind::Call(_, arguments) = &expression.kind else {
+                    return None;
+                };
+                let [left, right] = arguments.as_slice() else {
+                    return None;
+                };
+                let (before, call, after) = split_pair(left, right, None)?;
+                Some(Self {
+                    wrap,
+                    before,
+                    call,
+                    after,
+                })
+            }
+            Wrap::Defer {
+                kind,
+                op: expected,
+                call_on_right,
+                site,
+            } => {
+                if site.is_some_and(|(span, _, _)| span != expression.span) {
+                    return None;
+                }
+                let binary = if kind == DeferKind::Checked {
+                    let TypedExprKind::Checked(inner) = &expression.kind else {
+                        return None;
+                    };
+                    inner.as_ref()
+                } else {
+                    expression
+                };
+                let TypedExprKind::Binary(operator, left, right) = &binary.kind else {
+                    return None;
+                };
+                if *operator != expected {
+                    return None;
+                }
+                let (before, call, after) = split_pair(left, right, Some(call_on_right))?;
+                Some(Self {
+                    wrap,
+                    before,
+                    call,
+                    after,
+                })
+            }
+            Wrap::Cons => {
+                let TypedExprKind::Call(_, arguments) = &expression.kind else {
+                    return None;
+                };
+                match arguments.as_slice() {
+                    [_, call] if is_call(call) => Some(Self {
                         wrap,
-                        before: &[],
-                        call: &left[0],
-                        after: right,
-                    })
+                        before: &arguments[..1],
+                        call,
+                        after: &[],
+                    }),
+                    _ => None,
                 }
             }
-            TypedExprKind::Call(_, arguments) => match arguments.as_slice() {
-                [_, call] if is_call(call) => Some(Self {
-                    wrap: Wrap::Cons,
-                    before: &arguments[..1],
-                    call,
-                    after: &[],
-                }),
-                _ => None,
-            },
-            TypedExprKind::Construct {
-                payload: Some(payload),
-                ..
-            } => {
+            Wrap::Construct => {
+                let TypedExprKind::Construct {
+                    payload: Some(payload),
+                    ..
+                } = &expression.kind
+                else {
+                    return None;
+                };
                 if is_call(payload) {
                     return Some(Self {
-                        wrap: Wrap::Construct,
+                        wrap,
                         before: &[],
                         call: payload,
                         after: &[],
@@ -139,13 +230,12 @@ impl<'a> Wrapped<'a> {
                 };
                 let hole = fields.iter().rposition(is_call)?;
                 Some(Self {
-                    wrap: Wrap::Construct,
+                    wrap,
                     before: &fields[..hole],
                     call: &fields[hole],
                     after: &fields[hole + 1..],
                 })
             }
-            _ => None,
         }
     }
 }
@@ -240,7 +330,7 @@ impl Plan {
     /// The parts of `expression` if it applies the operation of this plan to a self call that jumps.
     pub(crate) fn wrapped<'a>(&self, expression: &'a TypedExpr) -> Option<Wrapped<'a>> {
         let wrap = self.wrap?;
-        Wrapped::split(expression, |call| self.is_jump(call)).filter(|found| found.wrap == wrap)
+        Wrapped::split_for(expression, wrap, |call| self.is_jump(call))
     }
 
     /// Whether a jumping self-tail call passes parameter `index` as `pass`.
@@ -378,17 +468,58 @@ pub(crate) fn plan(
     plan.has_jumps().then_some(plan)
 }
 
+/// Function IDs in `module` that are marked `@no_alloc` or directly reachable from a `@no_alloc`
+/// function (PS25). Phase 2 heap-spilling deferred loops are skipped for these functions so
+/// `@no_alloc` callers and callees perform zero heap allocations.
+pub(crate) fn no_alloc_functions(module: &CheckedModule) -> BTreeSet<usize> {
+    let mut no_alloc = BTreeSet::new();
+    let mut queue = Vec::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if function
+            .origin
+            .asserts
+            .contains(crate::syntax::EffectKind::NoAlloc)
+        {
+            no_alloc.insert(id);
+            queue.push(id);
+        }
+    }
+    if queue.is_empty() {
+        return no_alloc;
+    }
+    while let Some(id) = queue.pop() {
+        let mut stack = vec![&module.functions[id].body];
+        while let Some(expression) = stack.pop() {
+            match &expression.kind {
+                TypedExprKind::Function(FunctionRef::User(callee))
+                | TypedExprKind::Closure(callee, _)
+                    if no_alloc.insert(*callee) =>
+                {
+                    queue.push(*callee);
+                }
+                _ => {}
+            }
+            stack.extend(expression.children());
+        }
+    }
+    no_alloc
+}
+
 /// The plan of `plan` in which the self calls whose result one operation takes (`Wrap`) jump as
-/// well (PS02), or `None` if no such call can jump. `mutated` holds the locals of `function` whose
-/// value changes (`call_specialization::mutated_locals`). Only the emitter asks for this plan: to
-/// every other analysis those calls are the ordinary calls of `plan`.
+/// well (PS02, PS25), or `None` if no such call can jump. `mutated` holds the locals of `function`
+/// whose value changes (`call_specialization::mutated_locals`).
 pub(crate) fn plan_wrapped(
     function_id: usize,
     function: &CheckedFunction,
     module: &CheckedModule,
     mutated: &BTreeSet<usize>,
+    options: WrapOptions,
 ) -> Option<Plan> {
-    let wraps = Wraps { module, mutated };
+    let wraps = Wraps {
+        module,
+        mutated,
+        options,
+    };
     let plan = build_plan(
         function_id,
         function,
@@ -413,7 +544,15 @@ pub(crate) fn copied_array_parts(
     mutated: &BTreeSet<usize>,
     wraps: bool,
 ) -> Vec<Span> {
-    let wraps = wraps.then_some(Wraps { module, mutated });
+    let options = WrapOptions {
+        overflow_counted: false,
+        allow_defer: !no_alloc_functions(module).contains(&function_id),
+    };
+    let wraps = wraps.then_some(Wraps {
+        module,
+        mutated,
+        options,
+    });
     build_plan(
         function_id,
         function,
@@ -436,54 +575,173 @@ pub(crate) fn plan_for_kg(
     build_plan(function_id, function, types, true, Some(node_budget), None)
 }
 
-/// What tells the wrapped self calls of a function (PS02).
+/// What tells the wrapped self calls of a function (PS02, PS25).
 struct Wraps<'a> {
     module: &'a CheckedModule,
     mutated: &'a BTreeSet<usize>,
+    options: WrapOptions,
+}
+
+fn called_builtin_of(callee: &TypedExpr, module: &CheckedModule) -> Option<Builtin> {
+    match &callee.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) => {
+            builtin_wrapper(&module.functions[*id]).map(|instance| instance.builtin)
+        }
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => Some(instance.builtin),
+        _ => None,
+    }
 }
 
 impl Wraps<'_> {
     /// The parts of `expression`, a tail position of `function`, if a loop can apply its operation
-    /// to the result of the self call in it:
-    /// - the integer operators wrap (`@checked` arithmetic is another node), and floating-point
-    ///   arithmetic, whose rounding depends on the order, is not taken;
-    /// - `List.cons` and the constructor of a recursive union only store their operands;
-    /// - an operand that the expression evaluates after the call is a literal or a local that
-    ///   nothing changes, so the jump can read it before the next round runs.
+    /// to the result of the self call in it (PS02, PS25):
+    /// - wrapping integer `+`, `*`, `&`, `|`, `^` and `Int.min`/`Int.max` accumulate in a zero-alloc
+    ///   slot (under `overflow_counted`, integer `+` and `*` use an order-preserving deferred loop
+    ///   when `allow_defer` is set, and stay calls otherwise);
+    /// - when `allow_defer` is set, binary float (`f16`/`f32`/`f64`) `+`, `*`, `-`, `/` and
+    ///   `@checked` integer `+`, `*`, `-`, `/` record operands and replay in reverse order;
+    /// - `List.cons` and the constructor of a recursive union store their operands;
+    /// - an operand evaluated after the call must be a literal or an unchanged local.
     fn site<'e>(
         &self,
         expression: &'e TypedExpr,
         function_id: usize,
         function: &CheckedFunction,
     ) -> Option<Wrapped<'e>> {
-        let wrapped = Wrapped::split(expression, |call| {
+        let is_call = |call: &TypedExpr| {
             matches!(
                 &call.kind,
                 TypedExprKind::Call(callee, arguments)
                     if is_self_callee(callee, function_id, false)
                         && arguments.len() == function.parameters.len()
             )
-        })?;
-        let operation = match wrapped.wrap {
-            Wrap::Accumulate(_) => expression.ty.is_integer(),
-            Wrap::Cons => matches!(
-                &expression.kind,
-                TypedExprKind::Call(callee, _)
-                    if matches!(
-                        callee.kind,
-                        TypedExprKind::Function(FunctionRef::User(id))
-                            if builtin_wrapper(&self.module.functions[id])
-                                .is_some_and(|instance| instance.builtin == Builtin::ListCons)
+        };
+        let split_pair = |left: &'e TypedExpr, right: &'e TypedExpr| {
+            let (left, right) = (std::slice::from_ref(left), std::slice::from_ref(right));
+            if is_call(&right[0]) {
+                Some((left, &right[0], &[][..], true))
+            } else if is_call(&left[0]) {
+                Some((&[][..], &left[0], right, false))
+            } else {
+                None
+            }
+        };
+        let wrapped = match &expression.kind {
+            TypedExprKind::Binary(operator, left, right) => {
+                let (before, call, after, call_on_right) = split_pair(left, right)?;
+                let wrap = if expression.ty.is_integer() {
+                    match operator {
+                        BinaryOp::Add | BinaryOp::Multiply if self.options.overflow_counted => {
+                            if !self.options.allow_defer {
+                                return None;
+                            }
+                            Wrap::Defer {
+                                kind: DeferKind::Reported,
+                                op: *operator,
+                                call_on_right,
+                                site: Some((expression.span, left.span.end, right.span.start)),
+                            }
+                        }
+                        BinaryOp::Add
+                        | BinaryOp::Multiply
+                        | BinaryOp::BitAnd
+                        | BinaryOp::BitOr
+                        | BinaryOp::BitXor => Wrap::Accumulate(*operator),
+                        _ => return None,
+                    }
+                } else if self.options.allow_defer
+                    && matches!(expression.ty, Type::Binary(16 | 32 | 64))
+                    && matches!(
+                        operator,
+                        BinaryOp::Add | BinaryOp::Multiply | BinaryOp::Subtract | BinaryOp::Divide
                     )
-            ),
-            Wrap::Construct => self.module.types().recursive(&expression.ty),
+                {
+                    Wrap::Defer {
+                        kind: DeferKind::Float,
+                        op: *operator,
+                        call_on_right,
+                        site: None,
+                    }
+                } else {
+                    return None;
+                };
+                Wrapped {
+                    wrap,
+                    before,
+                    call,
+                    after,
+                }
+            }
+            TypedExprKind::Checked(inner) => {
+                if !self.options.allow_defer || !expression.ty.is_integer() {
+                    return None;
+                }
+                let TypedExprKind::Binary(
+                    operator @ (BinaryOp::Add | BinaryOp::Multiply | BinaryOp::Subtract),
+                    left,
+                    right,
+                ) = &inner.kind
+                else {
+                    return None;
+                };
+                let (before, call, after, call_on_right) = split_pair(left, right)?;
+                Wrapped {
+                    wrap: Wrap::Defer {
+                        kind: DeferKind::Checked,
+                        op: *operator,
+                        call_on_right,
+                        site: Some((expression.span, left.span.end, right.span.start)),
+                    },
+                    before,
+                    call,
+                    after,
+                }
+            }
+            TypedExprKind::Call(callee, arguments) => {
+                let builtin = called_builtin_of(callee, self.module)?;
+                match builtin {
+                    Builtin::ListCons => match arguments.as_slice() {
+                        [_, call] if is_call(call) => Wrapped {
+                            wrap: Wrap::Cons,
+                            before: &arguments[..1],
+                            call,
+                            after: &[],
+                        },
+                        _ => return None,
+                    },
+                    Builtin::IntMin | Builtin::IntMax if expression.ty.is_integer() => {
+                        let [left, right] = arguments.as_slice() else {
+                            return None;
+                        };
+                        let (before, call, after, _) = split_pair(left, right)?;
+                        Wrapped {
+                            wrap: if builtin == Builtin::IntMin {
+                                Wrap::IntMin
+                            } else {
+                                Wrap::IntMax
+                            },
+                            before,
+                            call,
+                            after,
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            TypedExprKind::Construct { .. } if self.module.types().recursive(&expression.ty) => {
+                Wrapped::split_for(expression, Wrap::Construct, is_call)?
+            }
+            _ => return None,
         };
         let fixed = |operand: &TypedExpr| match operand.kind {
-            TypedExprKind::Int(_) | TypedExprKind::Bool(_) | TypedExprKind::Unit => true,
+            TypedExprKind::Int(_)
+            | TypedExprKind::Float(_)
+            | TypedExprKind::Bool(_)
+            | TypedExprKind::Unit => true,
             TypedExprKind::Local(id) => !self.mutated.contains(&id),
             _ => false,
         };
-        (operation && wrapped.after.iter().all(fixed)).then_some(wrapped)
+        wrapped.after.iter().all(fixed).then_some(wrapped)
     }
 }
 
