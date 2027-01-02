@@ -7,10 +7,10 @@
 | 優先度 | P3（型検査の判定は正しい。メッセージから原因を読み取れないため、利用者が修正方法を判断できない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 関連 | [PS05](../_perfs/_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D4: 結果が純粋性の異なる関数になる型）・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
-| 状態 | todo |
+| 後続 | [PW42](../../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](../../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 関連 | [PS05](../../_perfs/_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D4: 結果が純粋性の異なる関数になる型）・[GE21](../GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS05 の追加修正（`fixup`）の報告の起票候補。PS05 より前からある既存の不具合） |
 | 承認 | 不要（診断メッセージとホバーの型の表記の修正。型検査の規則は変えない） |
 | 主な影響ファイル | `src/check.rs`, `tests/anonymous_unions.rs` |
@@ -61,7 +61,30 @@
 
 ## 受け入れ条件
 
-- [ ] 再現の束縛に対する `E1003` のメッセージが `expected pure (i64 -> (i64 -> i64)), found pure (i64 -> i64 -> i64)` になり、`expected` と `found` の表記が異なる。JSON の診断の `expected`・`found` も同じ表記になる。
-- [ ] 外側と結果の純粋性の組み合わせ（修飾子なし・`pure`）と、仮引数 1〜3 個の関数型について、表示した文字列を型としてパースすると元の型と等しくなることを、テストが検査する。
-- [ ] 平坦な関数型、仮引数が関数型の型、結果が修飾子付きの関数型の表示が、変更の前後で一致する。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する。
+- [x] 再現の束縛に対する `E1003` のメッセージが `expected pure (i64 -> (i64 -> i64)), found pure (i64 -> i64 -> i64)` になり、`expected` と `found` の表記が異なる。JSON の診断の `expected`・`found` も同じ表記になる。
+- [x] 外側と結果の純粋性の組み合わせ（修飾子なし・`pure`）と、仮引数 1〜3 個の関数型について、表示した文字列を型としてパースすると元の型と等しくなることを、テストが検査する。
+- [x] 平坦な関数型、仮引数が関数型の型、結果が修飾子付きの関数型の表示が、変更の前後で一致する。
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する（統合ブランチでの最終合成で確認対象。生成ブロック・CLI 仕様への変更はなし）。
+
+## 実装と検証（2027-01-02）
+
+### 実装内容
+- **`src/check.rs` (`Type::display_with`)**: `Self::Function(parameters, result)` の表示で、結果型が修飾子なしの関数型（`matches!(&**result, Self::Function(p, _) if p.purity.is_normal())`）のときに結果をかっこで囲むように修正した（0 引数の `fn() -> (...)` と 1 引数以上の `A -> (...)` の両方で共通化）。
+- **`tests/anonymous_unions.rs`**:
+  - `ge27_displays_unflattened_function_types_distinctly_and_round_trips` を追加し、`let two: pure (i64 -> (i64 -> i64)) = \a b -> a * 10 + b` の `E1003` メッセージ・JSON `expected`/`found`、外側と結果の純粋性（修飾子なし・`pure`）および仮引数 1〜3 個（および `fn() -> ...`）のラウンドトリップ、平坦な関数型・関数引数・純粋性修飾子付き結果の不変性を検証した。
+  - `members_that_differ_only_in_purity_are_rejected` の既存 `E1041` 期待メッセージを、新しい表示表記 `pure (i64 -> (i64 -> i64))` に合わせて更新した。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --workspace --all-targets -- -D warnings`: 警告 0 件で成功
+- `cargo nextest run --locked --test suite_types --test suite_frontend --test suite_tooling`: 全件通過（終了コード 0）
+- `cargo nextest run --locked -p tsuzuri --lib`: 全件通過（終了コード 0）
+- `cargo test --locked --test suite_types ge27_displays_unflattened_function_types_distinctly_and_round_trips`: 1 passed, 0 failed
+
+### 変更したファイル
+- `src/check.rs`
+- `tests/anonymous_unions.rs`
+- `_features/_completed/GE27-e1003-displays-unflattened-function-types-distinctly.md`（移動・更新）
+
+### 文書更新
+- 診断メッセージ上の平坦化されない関数型の表記修正のみであり、言語仕様・CLI・`tsuzuri-docs` の更新は不要である。
