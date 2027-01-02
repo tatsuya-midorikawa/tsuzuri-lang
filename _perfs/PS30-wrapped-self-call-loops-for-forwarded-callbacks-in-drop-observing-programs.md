@@ -7,7 +7,8 @@
 | 優先度 | P2（`Rc`・`Arc`・`Drop` を実装した値などを扱うプログラムでは、コールバックを受け取る再帰（`List.cons (f v) (map f rest)`）が再帰のまま出力され、深さに比例してスタックを使う。PS02 より前の `main` と同じ動作で、デグレではない） |
 | 規模 | M |
 | 依存 | [PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md) |
-| 後続 | – |
+| 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（「最後の使用」の規則）・[PR66](_completed/PR66-io-direct-run-workers-and-tail-loops.md)（`drops_unseen` の元の用途）・[PS05](_completed/PS05-multi-arity-closure-entry-borrow-capture-views-and-read-callback-spec.md)（決定事項 D5: 同じ条件の規則）・[PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[GE25](../_features/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の追加修正（`fixup`）の報告の起票候補 C と、PS02 のチケットの「残る課題」） |

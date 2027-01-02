@@ -6,8 +6,9 @@
 | 分類 | 機能（CLI オプションの組み合わせの制限の緩和と、計測スクリプトの検査対象の変更） |
 | 優先度 | P3（`benchmarks/styles` のプログラムの `wasm32` 向けの IR を出力できないため、`run-styles.mjs --check-simd` の `simd128` は `wasm64` 向けの近似で検査している。実行時の動作には影響しない） |
 | 規模 | S |
-| 依存 | [PX10](../_perfs/_completed/PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md) |
-| 後続 | – |
+| 依存 | [PX10](../_perfs/_completed/PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md), ([PS27](../_perfs/PS27-arm64-hot-loop-placement-near-4k-boundaries.md)) |
+| 後続 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
 | 関連 | [GE17](_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md)・[PX11](../_perfs/PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md)・[benchmarks.md](../_docs/benchmarks.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PX09・PX10 の実装報告の起票候補 2） |

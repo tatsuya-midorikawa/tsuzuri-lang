@@ -7,7 +7,8 @@
 | 優先度 | P3（CI と同梱ツールチェーンは Clang 21.1.8 で、表と一致する。表と異なる文字列を使う Clang では、照合テストが失敗し、`llvm-link` を使う経路が警告を出す。`i128` のアラインメントの違いは GE17 の決定事項 D5 で対応済みだが、古い Clang で実行した記録はない） |
 | 規模 | S |
 | 依存 | [GE17](_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md) |
-| 後続 | – |
+| 後続 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-M02）・[GE24](GE24-emit-llvm-with-wasm-host-wasi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE17 の実装報告の「未達・逸脱」、GE17 の決定事項 D1・D5、GE17 の統合時のレビューで残った指摘） |

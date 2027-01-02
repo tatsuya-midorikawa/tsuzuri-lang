@@ -7,7 +7,8 @@
 | 優先度 | P3（CI は Node.js 24 と Python 3.11 以降で実行するので成功する。手元で T2 を実行する開発者とエージェントが、変更と関係のない失敗を調査することになる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | – |
+| 後続 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 親 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
 | 関連 | [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md)（手元の検査だけで起こる失敗） |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレインの最終検証で検出） |

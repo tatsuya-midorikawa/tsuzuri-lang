@@ -7,7 +7,8 @@
 | 優先度 | P2（`push-append` と `fuse-pick` は `-O3` の命令数比が試行によって「ノイズ以下」になり、要素数 N の値を前後比較に使えない。Windows は解放回数を別の方法で数え、CI が `tests/benchmark_styles.mjs` と `tests/benchmark_handoff.mjs` を実行しないため、Windows の経路の不具合は実機で実行するまで見つからない） |
 | 規模 | M |
 | 依存 | [PX09](_completed/PX09-expand-style-benchmarks-build-profiles-and-median-timing.md), [PX10](_completed/PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md) |
-| 後続 | – |
+| 後続 | [PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
 | 関連 | [_docs/benchmarks.md](../_docs/benchmarks.md)（「書き方の対のベンチマーク（PX08・PX09）」「Wave 33（`PW33`）の書き方の対の基準記録（`PW33-after`）」）・[PS01](_completed/PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md)・[PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PX09・PX10 の実装報告の起票候補 3〜5 と、PX10 の受け入れ条件 3 のうち未確認の Windows の実機。基点は `origin/main` の `bc6d547fc`） |

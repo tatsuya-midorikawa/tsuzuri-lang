@@ -7,7 +7,8 @@
 | 優先度 | P3（停止行、フレームの並び、展開されない関数の引数、`-g -O0` の表示は変わらない。影響を受けるのは、最適化したデバッグビルドで、展開されたラムダと標準ライブラリ関数のフレームを調べる場合だけである） |
 | 規模 | M |
 | 依存 | [PB57](../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
-| 後続 | – |
+| 後続 | [PW44](../_perfs/PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
+| 親 | [PW44](../_perfs/PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
 | 関連 | [G08](_completed/G08-debug-info.md)・[GD59](_completed/GD59-debug-info-lost-with-trap-info-in-wrappers.md)・[GE34](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md)（`tests/debug_info.mjs` を最後まで実行できるようにする）・[PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の決定事項 D4・D7 と、PB57 の統合時のレビューの指摘） |

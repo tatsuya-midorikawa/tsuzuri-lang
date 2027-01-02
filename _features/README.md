@@ -2745,24 +2745,26 @@ GE13 の後に残った最長の経路（win32-x64 の Rust テストと VS Code
 
 ## 追加チケット（2026-12-31。Wave 33〜35（PW33〜PW35）の実装とレビューで見つけた問題：GE21〜GE36）
 
-| チケット | 種別 | 概要 | 承認 |
-| --- | --- | --- | --- |
-| [GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) | 不具合（エフェクト検査） | `@no_alloc` が受理する未知の関数値の多引数呼び出しが実行時にクロージャを確保し、確保しない部分適用のパイプラインが `E1031` になる | 要承認 |
-| [GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) | 不具合・テスト基盤 | `tsuzuri test`・`bench` の実行ファイルにメインスレッドのスタック予約が適用されず、定数スタックを検査するテストが予約の大きさに依存する | Phase 2 は要承認 |
-| [GE23](GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) | 検査漏れ・不具合・既知の制限（Linux） | Linux の拒否された拡張とハードリミットの経路を実行するテストがない。`RLIMIT_STACK` の引き上げが子プロセスへ引き継がれ、間接呼び出しだけの再帰では引き上げられず、arm64 で拡張が拒否される場合がある | Phase 2・3 は要承認 |
-| [GE24](GE24-emit-llvm-with-wasm-host-wasi.md) | 機能（CLI） | `--wasm-host wasi` と `--emit llvm` を併用できず、`--check-simd` が `wasm32` の `simd128` を検査できない | 要承認 |
-| [GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) | 診断・ツール | 知識グラフの `recursion` と `W1006`・`E1031` が、PS02・PS03 でループになった自己呼び出しを反映しない | 新しい値を追加する場合は要承認 |
-| [GE26](GE26-owned-rest-pattern-for-non-copy-array-elements.md) | 言語機能 | 非 `Copy` 要素の所有配列を先頭から消費する構文がない | 要承認 |
-| [GE27](GE27-e1003-displays-unflattened-function-types-distinctly.md) | 不具合（診断の表示） | 平坦化されない関数型が平坦な関数型と同じ表記になり、`E1003` の `expected` と `found` を区別できない | 不要 |
-| [GE28](GE28-target-datalayout-table-for-clang-17-to-20.md) | 検査漏れ | README の対応範囲の Clang 17〜20 で、`i128` を使うプログラムの実行と、`target datalayout` の固定表との一致が未確認である | CI のジョブと表の追加は不要 |
-| [GE29](GE29-vec-into-array-trap-fact-and-no-trap-callers.md) | エフェクト検査の過剰な判定の疑い | `Vec.__into_array` を終端に使う std 関数を `@no_trap` から呼ぶと `E1031` になる | 不要 |
-| [GE30](GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) | 検査漏れ（テスト） | PS04 が融合する 6 種類のパイプラインに、トラップする入力を融合後のコードで実行するテストがない | 不要 |
-| [GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | 診断の精度 | `W1016` が報告しない 2 乗時間の形と、2 乗時間にならない 1 chunk のリストへの報告がある | 不要 |
-| [GE32](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | ツール（MCP・ガイド） | MCP の `tz_check` が `W1016`・`W1015` を返せず、`guide/workflow.md` が `--warn perf` を案内しない | 不要 |
-| [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | 開発ツール | `TSUZURI_BIN` を指定しない検査スクリプトが、古い release バイナリを使って失敗する | 不要 |
-| [GE34](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md) | 不具合（デグレ） | トップレベルの `IO.puts …` が WebAssembly で `E2004` になり、`export def` との併用とライブラリ出力では `tsuzuri_main` がエラーなしで消える | 承認済み（D1 は案 A） |
-| [GE35](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | ツール（デバッグ情報） | `-g -O1`〜`-O3` で展開されたフレームに引数が表示されず、`tsuzuri test -g` のランナーは最適化レベルによらず簡約を実行しない | 不要（Phase 2 で動作を変える場合は確認） |
-| [GE36](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | 開発ツール（テスト） | `ai_cost.mjs` が Node.js 26 で、`integer_format.mjs` と `display_parse.mjs` が Python 3.9 で失敗する（CI の Node.js 24 と Python では成功する） | 不要 |
+先行完了した `GE34` を除く未着手 `todo` 15 件は、`_perfs/` の未親 `todo` 9 件（`PB59`〜`PB61`・`PS25`〜`PS27`・`PS29`〜`PS30`・`PX11`）とあわせて、領域・変更ファイル結合・CI スコープ別に Wave 42〜46（[PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md)〜[PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md)）へ編成しました。
+
+| チケット | 親 Wave | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- | --- |
+| [GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md) | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) | 不具合（エフェクト検査） | `@no_alloc` が受理する未知の関数値の多引数呼び出しが実行時にクロージャを確保し、確保しない部分適用のパイプラインが `E1031` になる | Phase 2 は要承認 |
+| [GE22](GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) | 不具合・テスト基盤 | `tsuzuri test`・`bench` の実行ファイルにメインスレッドのスタック予約が適用されず、定数スタックを検査するテストが予約の大きさに依存する | Phase 2 は要承認 |
+| [GE23](GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) | 検査漏れ・不具合・既知の制限（Linux） | Linux の拒否された拡張とハードリミットの経路を実行するテストがない。`RLIMIT_STACK` の引き上げが子プロセスへ引き継がれ、間接呼び出しだけの再帰では引き上げられず、arm64 で拡張が拒否される場合がある | Phase 2・3 は要承認 |
+| [GE24](GE24-emit-llvm-with-wasm-host-wasi.md) | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) | 機能（CLI） | `--wasm-host wasi` と `--emit llvm` を併用できず、`--check-simd` が `wasm32` の `simd128` を検査できない | 要承認 |
+| [GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) | 診断・ツール | 知識グラフの `recursion` と `W1006`・`E1031` が、PS02・PS03 でループになった自己呼び出しを反映しない | 新しい値を追加する場合は要承認 |
+| [GE26](GE26-owned-rest-pattern-for-non-copy-array-elements.md) | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) | 言語機能 | 非 `Copy` 要素の所有配列を先頭から消費する構文がない | 要承認 |
+| [GE27](GE27-e1003-displays-unflattened-function-types-distinctly.md) | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) | 不具合（診断の表示） | 平坦化されない関数型が平坦な関数型と同じ表記になり、`E1003` の `expected` と `found` を区別できない | 不要 |
+| [GE28](GE28-target-datalayout-table-for-clang-17-to-20.md) | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) | 検査漏れ | README の対応範囲の Clang 17〜20 で、`i128` を使うプログラムの実行と、`target datalayout` の固定表との一致が未確認である | CI のジョブと表の追加は不要 |
+| [GE29](GE29-vec-into-array-trap-fact-and-no-trap-callers.md) | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) | エフェクト検査の過剰な判定の疑い | `Vec.__into_array` を終端に使う std 関数を `@no_trap` から呼ぶと `E1031` になる | 不要 |
+| [GE30](GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) | 検査漏れ（テスト） | PS04 が融合する 6 種類のパイプラインに、トラップする入力を融合後のコードで実行するテストがない | 不要 |
+| [GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) | 診断の精度 | `W1016` が報告しない 2 乗時間の形と、2 乗時間にならない 1 chunk のリストへの報告がある | 不要 |
+| [GE32](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) | ツール（MCP・ガイド） | MCP の `tz_check` が `W1016`・`W1015` を返せず、`guide/workflow.md` が `--warn perf` を案内しない | 不要 |
+| [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) | 開発ツール | `TSUZURI_BIN` を指定しない検査スクリプトが、古い release バイナリを使って失敗する | 不要 |
+| [GE34](_completed/GE34-wasm-entry-point-for-top-level-direct-io-code.md) | –（先行完了） | 不具合（デグレ） | トップレベルの `IO.puts …` が WebAssembly で `E2004` になり、`export def` との併用とライブラリ出力では `tsuzuri_main` がエラーなしで消える | 承認済み（D1 は案 A） |
+| [GE35](GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | [PW44](../_perfs/PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) | ツール（デバッグ情報） | `-g -O1`〜`-O3` で展開されたフレームに引数が表示されず、`tsuzuri test -g` のランナーは最適化レベルによらず簡約を実行しない | 不要（Phase 2 で動作を変える場合は確認） |
+| [GE36](GE36-local-node-suites-fail-on-node-26-and-old-python.md) | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) | 開発ツール（テスト） | `ai_cost.mjs` が Node.js 26 で、`integer_format.mjs` と `display_parse.mjs` が Python 3.9 で失敗する（CI の Node.js 24 と Python では成功する） | 不要 |
 
 ## 追加チケット（2026-12-31。Git SHA-256 対応と `.tzlib` / `.tzmod` / `.tzapi` パッケージ基盤：E42〜E45）
 

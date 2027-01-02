@@ -6,8 +6,9 @@
 | 分類 | 実行速度（`src/fusion_law.rs` のストリーム融合で、中間コレクションまたは余分な命令が残る 4 つの形） |
 | 優先度 | P2（関数呼び出しを入れ子で書いた 3 段以上の `Array.map` は、`let` で 1 段ずつ束縛した同じ処理と違って中間配列が残る。`Array.take k xs \|> Array.map f` と `List.map f xs \|> List.take k` は PS04 で実装しなかった形である） |
 | 規模 | M |
-| 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
-| 後続 | – |
+| 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md), ([GE29](../_features/GE29-vec-into-array-trap-fact-and-no-trap-callers.md)), ([GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md)), ([PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)) |
+| 後続 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A06、FP-D05、FP-D09、FP-H21）・[PS08](_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS07](_completed/PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)・[PS12](_completed/PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[PB59](PB59-long-let-chain-fusion-codegen-time.md)・[PS29](PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md)・[GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04・GE19 の実装報告の起票候補 1〜4。候補 1 は `origin/main` の `bc6d547fc` でも同じ IR になる既存の制限で、候補 2〜4 は PS04 の決定事項 9 と実測の残り） |

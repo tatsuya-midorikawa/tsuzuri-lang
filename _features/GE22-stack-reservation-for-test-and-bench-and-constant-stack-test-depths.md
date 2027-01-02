@@ -7,7 +7,8 @@
 | 優先度 | P2（同じ関数が `tsuzuri run` では完了し、`tsuzuri test` ではスタックオーバーフローになる。また、深さ 1,000,000 で「スタックが増えない」ことを確かめる既存のテストは、256 MiB の予約に収まるため、末尾呼び出しが通常の呼び出しへ戻るデグレを検出できない） |
 | 規模 | M |
 | 依存 | [PM36](../_perfs/_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md) |
-| 後続 | – |
+| 後続 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
+| 親 | [PW45](../_perfs/PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
 | 関連 | [PM09](../_perfs/_completed/PM09-stack-and-tail-calls.md)・[PS02](../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS25](../_perfs/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[GB28](_completed/GB28-main-stack-overflow-without-report.md)・[GE23](GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PM36 の実装報告の起票候補 1・2 と、PM36 の決定事項 D7・D8。PM36 が統合時に対応した 2 件は対象から除いた） |

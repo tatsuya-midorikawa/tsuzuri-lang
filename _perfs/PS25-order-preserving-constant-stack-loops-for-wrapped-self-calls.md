@@ -6,8 +6,9 @@
 | 分類 | 実行速度・スタック安全性（`src/self_tail.rs` の「結果に演算を 1 つ適用する自己呼び出し」のループ化の対象拡大） |
 | 優先度 | P2（PS02 の対象外の演算で書いた再帰は、深さに比例してスタックを使う。`1 + f (n - 1)` 形の再帰は、オーバーフローレポートが有効な `tsuzuri test` でだけ深さ 1,000,000 でスタックオーバーフローになり、`tsuzuri run` と結果が分かれる） |
 | 規模 | M |
-| 依存 | [PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md) |
-| 後続 | – |
+| 依存 | [PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), ([PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)) |
+| 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の改善案 2）・[PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)・[PS21](_completed/PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の実装報告の起票候補 2 と、PS02 のチケットの「残る課題」。基点は `origin/main` の `bc6d547fc`） |

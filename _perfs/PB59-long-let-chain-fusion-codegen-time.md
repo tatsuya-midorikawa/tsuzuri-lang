@@ -6,8 +6,9 @@
 | 分類 | ビルド速度（1 つの関数に数百個の束縛があるときの、簡約とストリーム融合の所要時間） |
 | 優先度 | P3（`let` で `Array.map` を 250 個から 400 個連結した関数で確認した増加である。対象は、1 つの関数に数百個の束縛を持つ入力に限られる） |
 | 規模 | S |
-| 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md) |
-| 後続 | – |
+| 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md), ([PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md)) |
+| 後続 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
 | 関連 | [PS07](_completed/PS07-ast-weighted-specialization-budget-simplify-fixpoint-and-rec-fusion.md)（FP-M08: 大きい関数での `last_use` と簡約の線形化）・[PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md)・[fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04・GE19 の実装報告の起票候補 8。`origin/main` の `bc6d547fc` にもある既存の傾向） |
