@@ -33,7 +33,7 @@ mod forward;
 #[path = "fusion_law.rs"]
 mod fusion_law;
 #[path = "llvm_io_direct.rs"]
-mod io_direct;
+pub(crate) mod io_direct;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
 #[path = "llvm_simplify.rs"]

@@ -2911,6 +2911,63 @@ assert.ok(calls.alloc > 0 && calls.realloc > 0 && calls.alloc === calls.free && 
     let _ = std::fs::remove_dir_all(&scratch_root);
 }
 
+/// GE25 Phase 2: `@no_copy` / `@no_alloc` functions using `ParamPass::ArrayView` (implicit `rest`
+/// and explicit `deref rest`) compile without `E1031` and execute with zero heap allocations on
+/// native and `wasm32` at `-O0` and `-O3`.
+#[test]
+fn ge25_no_copy_and_no_alloc_array_view_self_tail_runs_with_zero_allocs() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+@no_copy
+@no_alloc
+def rec sum_implicit :: own [i64] -> own i64 -> i64
+fn rec sum_implicit xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> sum_implicit rest (acc + v)
+
+@no_copy
+@no_alloc
+def rec sum_explicit :: own [i64] -> own i64 -> i64
+fn rec sum_explicit xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> sum_explicit (deref rest) (acc + v)
+
+test "ArrayView self-tail functions run with zero extra allocations" =
+    let a = Array.init 100 (\i -> i + 1)
+    let b = Array.init 100 (\i -> i + 1)
+    let start = Alloc.snapshot ()
+    let r1 = sum_implicit a 0
+    let r2 = sum_explicit b 0
+    let used = Alloc.since start
+    assert (r1 == 5050 && r2 == 5050 && used.allocs == 0 && used.frees == 2)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
 #[test]
 fn ps02_suffix_views_and_wrapped_self_calls_run_1m_rounds_in_constant_stack() {
     use tsuzuri::driver::{Target, TestOptions, run_tests};

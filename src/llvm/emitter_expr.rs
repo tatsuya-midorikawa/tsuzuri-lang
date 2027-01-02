@@ -4005,34 +4005,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    /// The plan in which the wrapped self calls of this function jump too (PS02, PS25), if its
-    /// body lets every exit of the loop apply their operation (`io_direct::may_jump_wrapped_plan`):
-    /// - a guaranteed tail call hands its result on unchanged (PM09);
-    /// - under the overflow report `+` and `*` use an order-preserving deferred loop when allowed
-    ///   (and stay calls under `@no_alloc` or `wasm_limited_heap`) (A23, PS25).
+    /// The plan in which the wrapped self calls of this function jump too (PS02, PS25, GE25),
+    /// delegating to the single shared adoption predicate [`crate::self_tail::adopt_wrapped_plan`].
     fn wrap_plan(&self) -> Option<crate::self_tail::Plan> {
-        if self.has_guaranteed_tail_in(&self.function.body) {
-            return None;
-        }
-        let allow_defer = !self.globals.wasm_limited_heap
-            && !self.globals.no_alloc_functions.contains(&self.function_id);
-        let plan = crate::self_tail::plan_wrapped(
+        crate::self_tail::adopt_wrapped_plan(
             self.function_id,
             self.function,
             self.module,
             &self.mutated_locals,
-            crate::self_tail::WrapOptions {
+            crate::self_tail::WrapAdoption {
+                has_guaranteed_tail: self.has_guaranteed_tail_in(&self.function.body),
+                consuming_calls: self.globals.consuming_calls,
                 overflow_counted: self.overflow_counted,
-                allow_defer,
+                wasm_limited_heap: self.globals.wasm_limited_heap,
+                no_alloc_functions: &self.globals.no_alloc_functions,
+                allow_generic: false,
+                node_budget: None,
             },
-        )?;
-        super::io_direct::may_jump_wrapped_plan(
-            self.function,
-            &self.module.types(),
-            self.globals.consuming_calls,
-            &plan,
         )
-        .then_some(plan)
     }
 
     /// Makes the slots of the wrapped self calls and gives them the state before the first round.

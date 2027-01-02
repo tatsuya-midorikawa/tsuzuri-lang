@@ -550,3 +550,104 @@ Debug.print (after (S { a: [1, 2, 3], n: 0 }))
 ";
     assert_warnings(source, &[]);
 }
+
+/// GE25 Phase 2: `ParamPass::ArrayView` self-tail arguments (both implicit `rest` and explicit
+/// `deref rest`) are excluded from `W1006`, `@no_copy`, and `@no_alloc` whenever no caller in the
+/// module can emit a borrowing worker specialization for that parameter, and the emitted IR has
+/// zero `@tz.alloc(` calls on native and `wasm32` at `-O0` and `-O3`. Partial application
+/// (`walk xs`), binding `let ys = deref rest`, and passing `rest` to another function still report
+/// `W1006` and `E1031`.
+#[test]
+fn ge25_array_view_self_tail_excludes_non_borrowed_workers_and_keeps_borrowed_ones() {
+    for (label, source) in [
+        (
+            "implicit rest",
+            "@no_copy\n@no_alloc\ndef rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk rest (acc + v)\nwalk [1, 2, 3] 0\n",
+        ),
+        (
+            "explicit deref rest",
+            "@no_copy\n@no_alloc\ndef rec walk :: own [i64] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [v, ..rest] -> walk (deref rest) (acc + v)\nwalk [1, 2, 3] 0\n",
+        ),
+    ] {
+        let checked = module(source);
+        assert!(
+            user_sites(source).is_empty(),
+            "{label}: expected no copy sites"
+        );
+        assert_warnings(source, &[]);
+        for wasm in [false, true] {
+            let unopt = llvm::emit_target(&checked, llvm::Entry::Library, wasm).unwrap();
+            let opt = llvm::emit_simplified(
+                &checked,
+                llvm::EmitOptions {
+                    entry: llvm::Entry::Library,
+                    wasm,
+                    wasm_simd128: false,
+                    debug_output: false,
+                    runtime_objects: false,
+                    allocator: llvm::Allocator::default(),
+                    f16: llvm::F16Path::Soft,
+                },
+            )
+            .unwrap();
+            for (tier, ir) in [("unopt", unopt), ("opt", opt)] {
+                let body = ir
+                    .split_once("@tz.fn.Main.walk(")
+                    .unwrap_or_else(|| panic!("{label} wasm={wasm} {tier}\n{ir}"))
+                    .1
+                    .split("\n}")
+                    .next()
+                    .unwrap();
+                assert!(
+                    !body.contains("@tz.alloc("),
+                    "{label} wasm={wasm} {tier} must not allocate:\n{body}"
+                );
+            }
+        }
+    }
+
+    // A partial application (`let step = walk xs`) can specialize a borrowing worker with
+    // `borrowed = 1 > 0`, where `bind_array_view` declines and `rest` still copies.
+    let borrowed_source = "\
+def rec walk :: own [i64] -> own i64 -> i64
+fn rec walk xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> walk rest (acc + v)
+let step = walk [1, 2, 3]
+step 0
+";
+    assert_warnings(borrowed_source, &[("rest", ARRAY)]);
+    let borrowed_no_copy = format!("@no_copy\n{borrowed_source}");
+    let err = tsuzuri::analyze(&borrowed_no_copy).expect_err("borrowing worker must fail @no_copy");
+    assert_eq!(err.code, "E1031");
+    let borrowed_no_alloc = format!("@no_alloc\n{borrowed_source}");
+    let err =
+        tsuzuri::analyze(&borrowed_no_alloc).expect_err("borrowing worker must fail @no_alloc");
+    assert_eq!(err.code, "E1031");
+
+    // Binding `let ys = deref rest` and passing `rest` to another function remain copy sites.
+    let local_deref = "\
+def rec walk :: own [i64] -> own i64 -> i64
+fn rec walk xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] ->
+        let ys = deref rest
+        walk ys (acc + v)
+walk [1, 2, 3] 0
+";
+    assert_warnings(local_deref, &[("deref rest", ARRAY)]);
+
+    let other_fn = "\
+def other :: own [i64] -> own i64 -> i64
+fn other xs acc = acc + xs.length
+def rec walk :: own [i64] -> own i64 -> i64
+fn rec walk xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> if v < 0 then other rest acc else walk rest (acc + v)
+walk [1, 2, 3] 0
+";
+    assert_warnings(other_fn, &[("rest", ARRAY)]);
+}

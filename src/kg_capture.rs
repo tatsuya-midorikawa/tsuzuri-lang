@@ -1688,8 +1688,35 @@ fn recursion(builder: &mut Builder<'_, '_>, only_sources: Option<&BTreeSet<usize
     for &of in &component {
         *sizes.entry(of).or_insert(0usize) += 1;
     }
-    let types = builder.types;
-    let functions = &builder.input.module.functions;
+    let module = builder.input.module;
+    let functions = &module.functions;
+    let reachable_for_watches = if builder.capture.include_std {
+        vec![true; functions.len()]
+    } else {
+        let mut reachable = vec![false; functions.len()];
+        let mut stack = Vec::new();
+        for (id, function) in functions.iter().enumerate() {
+            if function.origin.module != ModuleOrigin::Std {
+                reachable[id] = true;
+                stack.push(id);
+            }
+        }
+        while let Some(id) = stack.pop() {
+            if id >= graph.len() {
+                continue;
+            }
+            for &next in graph.successors(id) {
+                if next < reachable.len() && !reachable[next] {
+                    reachable[next] = true;
+                    stack.push(next);
+                }
+            }
+        }
+        reachable
+    };
+    let consuming_calls =
+        !crate::llvm::io_direct::watches_matching(module, |id| reachable_for_watches[id]);
+    let no_alloc_functions = crate::self_tail::no_alloc_functions(module);
     let mut classes = BTreeMap::new();
     for node in &builder.capture.nodes {
         let Some(function) = node.function else {
@@ -1714,7 +1741,9 @@ fn recursion(builder: &mut Builder<'_, '_>, only_sources: Option<&BTreeSet<usize
             let plan = crate::self_tail::plan_for_kg(
                 function,
                 &functions[function],
-                &types,
+                module,
+                consuming_calls,
+                &no_alloc_functions,
                 FUNCTION_NODES,
             );
             if plan.has_jumps() && !plan.has_non_jump_self() {
