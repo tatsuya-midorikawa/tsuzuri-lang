@@ -4981,6 +4981,7 @@ impl TypedExpr {
                         _ => None,
                     })
             }
+            Index(value, index) if value.ty.is_string() => read(value).or_else(|| consume(index)),
             Length(value) | StringLength(value) | UnionTag(value) => read(value),
             Closure(_, values) if exact => values.iter().find_map(consume).map(|_| self.span),
             Match(m) if exact => self.match_use(&m.value, &m.arms, local, access, types),

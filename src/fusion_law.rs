@@ -44,7 +44,16 @@ const DUPLICATE_BODY_NODES: usize = 64;
 const MAX_PASSES_PER_FN: usize = 8;
 
 type Binding = (Local, TypedExpr);
-type IndexFnBody = (Local, TypedExpr, Vec<Binding>);
+type IndexFnBody = (Local, TypedExpr, Vec<Binding>, DropTiming);
+
+struct InstantiatedCallback {
+    params: Vec<Local>,
+    body: TypedExpr,
+    cap_bindings: Vec<Binding>,
+    /// Drop timing of captures aliased directly to an enclosing local instead of moving them into
+    /// a fresh binding (PS29), so E4 preserves the exact timing of the moved capture.
+    aliased_drop_timing: DropTiming,
+}
 type IndexedBindings<'a> = BTreeMap<usize, (usize, &'a TypedExpr)>;
 
 /// PR91: scoped alias map chain avoiding O(N) cloning of outer alias tables on every nested block.
@@ -2188,6 +2197,7 @@ impl<'a> FusionCtx<'a> {
         let owner_local = self.fresh_local("$enumerable", list_ty.clone(), false, site);
 
         let mut cb_bindings: Vec<Binding> = Vec::new();
+        let mut cb_aliased_drop = DropTiming::Unaffected;
         let (for_source, push_val) = match builtin {
             Builtin::ListReverse => {
                 let ref_arg = ensure_shared_ref(src_expr, &ref_list_ty, site);
@@ -2208,10 +2218,16 @@ impl<'a> FusionCtx<'a> {
                 } else {
                     local_at(&item_local, site)
                 };
-                let mapped = if let Some((params, mut body, caps)) =
-                    self.instantiate_callback_fn(cb, 1, aliases)
+                let mapped = if let Some(inst) = self.instantiate_callback_fn(cb, 1, aliases, false)
                 {
+                    let InstantiatedCallback {
+                        params,
+                        mut body,
+                        cap_bindings: caps,
+                        aliased_drop_timing,
+                    } = inst;
                     cb_bindings.extend(caps);
+                    cb_aliased_drop = cb_aliased_drop.max(aliased_drop_timing);
                     let p = &params[0];
                     if p.mutable {
                         TypedExpr {
@@ -2277,7 +2293,8 @@ impl<'a> FusionCtx<'a> {
         let loop_local = self.fresh_local("$fuse_ll", Type::Unit, false, site);
         let body_bindings = vec![(loop_local, loop_expr)];
         let types = self.module.types();
-        let delayed_drop = bindings_drop_timing(self.module, &prefix_bindings, aliases, &types);
+        let delayed_drop = bindings_drop_timing(self.module, &prefix_bindings, aliases, &types)
+            .max(cb_aliased_drop);
         Some(Producer::Builder {
             prefix_bindings,
             builder_id: b_local.id,
@@ -2418,6 +2435,7 @@ impl<'a> FusionCtx<'a> {
             let consumer = match consumer {
                 Consumer::MapToList {
                     mut cap_bindings,
+                    aliased_drop_timing,
                     elem_local,
                     elem_body,
                     out_elem_ty,
@@ -2428,6 +2446,7 @@ impl<'a> FusionCtx<'a> {
                     cap_prefix.append(&mut cap_bindings);
                     Consumer::MapToList {
                         cap_bindings: cap_prefix,
+                        aliased_drop_timing,
                         elem_local,
                         elem_body,
                         out_elem_ty,
@@ -2444,9 +2463,12 @@ impl<'a> FusionCtx<'a> {
         };
         let types = self.module.types();
         let cap_timing = match &consumer {
-            Consumer::MapToList { cap_bindings, .. } => {
-                bindings_drop_timing(self.module, cap_bindings, aliases, &types)
-            }
+            Consumer::MapToList {
+                cap_bindings,
+                aliased_drop_timing,
+                ..
+            } => bindings_drop_timing(self.module, cap_bindings, aliases, &types)
+                .max(*aliased_drop_timing),
             _ => DropTiming::Unaffected,
         };
         let plan = ConsumerPlan {
@@ -2480,14 +2502,22 @@ impl<'a> FusionCtx<'a> {
         let by_ref = builtin == Builtin::ListMapRef;
         let to_array = builtin == Builtin::ListToArray;
         let mut cap_bindings = Vec::new();
+        let mut aliased_drop_timing = DropTiming::Unaffected;
         let (elem_local, elem_body) = if to_array {
             let l = self.fresh_local("$fuse_ce", src_elem_ty.clone(), false, span);
             let e = local_at(&l, span);
             (l, e)
         } else {
             let cb = callback?;
-            if let Some((params, body, caps)) = self.instantiate_callback_fn(cb, 1, aliases) {
+            if let Some(inst) = self.instantiate_callback_fn(cb, 1, aliases, false) {
+                let InstantiatedCallback {
+                    params,
+                    body,
+                    cap_bindings: caps,
+                    aliased_drop_timing: drop_timing,
+                } = inst;
                 cap_bindings.extend(caps);
+                aliased_drop_timing = aliased_drop_timing.max(drop_timing);
                 (params.into_iter().next().unwrap(), body)
             } else {
                 let param_ty = if by_ref {
@@ -2520,6 +2550,7 @@ impl<'a> FusionCtx<'a> {
         Some((
             Consumer::MapToList {
                 cap_bindings: Vec::new(),
+                aliased_drop_timing,
                 elem_local,
                 elem_body,
                 out_elem_ty: out_elem_ty.clone(),
@@ -3057,7 +3088,6 @@ impl<'a> FusionCtx<'a> {
         else {
             return None;
         };
-        let (idx_local, elem_body, cap_bindings) = self.instantiate_index_fn(init_fn, aliases)?;
         let types = self.module.types();
         let mut p2_aliases = aliases.child();
         let mut delayed_drop =
@@ -3067,12 +3097,16 @@ impl<'a> FusionCtx<'a> {
                 p2_aliases.insert_borrowed(l.id, e);
             }
         }
-        delayed_drop = delayed_drop.max(bindings_drop_timing(
-            self.module,
-            &cap_bindings,
-            &p2_aliases,
-            &types,
-        ));
+        let (idx_local, elem_body, cap_bindings, aliased_drop) =
+            self.instantiate_index_fn(init_fn, &p2_aliases, true)?;
+        delayed_drop = delayed_drop
+            .max(bindings_drop_timing(
+                self.module,
+                &cap_bindings,
+                &p2_aliases,
+                &types,
+            ))
+            .max(aliased_drop);
         drop(p2_aliases);
         Some(Producer::Comprehension {
             prefix_bindings: leading_bindings,
@@ -3437,20 +3471,32 @@ impl<'a> FusionCtx<'a> {
         &mut self,
         init_fn: &TypedExpr,
         aliases: &AliasEnv<'_>,
+        allow_mutated_local: bool,
     ) -> Option<IndexFnBody> {
-        let (params, body, cap_bindings) = self.instantiate_callback_fn(init_fn, 1, aliases)?;
-        Some((params.into_iter().next().unwrap(), body, cap_bindings))
+        let InstantiatedCallback {
+            params,
+            body,
+            cap_bindings,
+            aliased_drop_timing,
+        } = self.instantiate_callback_fn(init_fn, 1, aliases, allow_mutated_local)?;
+        Some((
+            params.into_iter().next().unwrap(),
+            body,
+            cap_bindings,
+            aliased_drop_timing,
+        ))
     }
 
     /// Instantiates a known closure or user function of `arity` arguments (chasing up to 8
-    /// immutable local aliases), returning its fresh parameter locals, remapped body, and capture
-    /// bindings.
+    /// immutable local aliases), returning its fresh parameter locals, remapped body, capture
+    /// bindings, and drop timing for any captures aliased directly to an enclosing local.
     fn instantiate_callback_fn(
         &mut self,
         fn_expr: &TypedExpr,
         arity: usize,
         aliases: &AliasEnv<'_>,
-    ) -> Option<(Vec<Local>, TypedExpr, Vec<Binding>)> {
+        allow_mutated_local: bool,
+    ) -> Option<InstantiatedCallback> {
         // PS08 (FP-D06): chase immutable local aliases bound to a known closure/function so
         // `let f = \i -> ...; Array.init n f |> Array.sum` fuses directly.
         let mut resolved = fn_expr.peel_callable_cast();
@@ -3477,13 +3523,42 @@ impl<'a> FusionCtx<'a> {
                     return None;
                 }
                 let copy = self.copy_of_callback(*fn_id, fn_expr.span);
+                let types = self.module.types();
                 let mut map = BTreeMap::new();
                 let mut mutated = BTreeSet::new();
                 let mut cap_bindings = Vec::new();
+                let mut aliased_drop_timing = DropTiming::Unaffected;
                 for (param, cap) in func.parameters[..captures.len()]
                     .iter()
                     .zip(captures.iter())
                 {
+                    let init = unborrow_operand(cap.clone());
+                    // PS29: when an owned capture with a destructor (`needs_drop`) reads an
+                    // enclosing local without mutating or consuming it, alias the parameter
+                    // directly to the original local instead of emitting a moving `let c = orig`.
+                    // That keeps stack-allocated array literals on the stack (`staying_array_locals`)
+                    // while preserving E4's drop timing via `aliased_drop_timing`.
+                    if !param.mutable
+                        && param.ty.needs_drop(&types)
+                        && param.ty == init.ty
+                        && let TypedExprKind::Local(orig_id) = init.kind
+                        && (allow_mutated_local || !self.fn_mutated.contains(&orig_id))
+                        && func.body.consuming_use(param.id, &types).is_none()
+                    {
+                        let timing = expr_drop_timing(
+                            self.module,
+                            &init,
+                            aliases,
+                            &types,
+                            &mut BTreeSet::new(),
+                            0,
+                        );
+                        if allow_mutated_local || timing != DropTiming::Observable {
+                            aliased_drop_timing = aliased_drop_timing.max(timing);
+                            map.insert(param.id, orig_id);
+                            continue;
+                        }
+                    }
                     let span = self.inlined.placed(copy, param.span);
                     let fresh =
                         self.fresh_local(&param.name, param.ty.clone(), param.mutable, span);
@@ -3491,12 +3566,7 @@ impl<'a> FusionCtx<'a> {
                     if param.mutable {
                         mutated.insert(fresh.id);
                     }
-                    self.push_param_binding(
-                        &mut cap_bindings,
-                        fresh,
-                        unborrow_operand(cap.clone()),
-                        false,
-                    );
+                    self.push_param_binding(&mut cap_bindings, fresh, init, false);
                 }
                 let mut param_locals = Vec::with_capacity(arity);
                 for param in &func.parameters[captures.len()..] {
@@ -3512,7 +3582,12 @@ impl<'a> FusionCtx<'a> {
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
                 self.inlined.place(copy, &mut body);
-                Some((param_locals, body, cap_bindings))
+                Some(InstantiatedCallback {
+                    params: param_locals,
+                    body,
+                    cap_bindings,
+                    aliased_drop_timing,
+                })
             }
             TypedExprKind::Function(FunctionRef::User(fn_id)) => {
                 if !self.can_expand_fn(*fn_id) {
@@ -3539,7 +3614,12 @@ impl<'a> FusionCtx<'a> {
                 let mut body = func.body.clone();
                 ce_inline::remap_expr(&mut body, &mut map, self.next_local, &mut mutated);
                 self.inlined.place(copy, &mut body);
-                Some((param_locals, body, Vec::new()))
+                Some(InstantiatedCallback {
+                    params: param_locals,
+                    body,
+                    cap_bindings: Vec::new(),
+                    aliased_drop_timing: DropTiming::Unaffected,
+                })
             }
             _ => None,
         }
@@ -3805,9 +3885,18 @@ impl<'a> FusionCtx<'a> {
         };
         let after_start = consumer_idx.map_or(after_bindings.len(), |i| i + 1);
         let cap_timing = match &consumer {
-            Consumer::NewArray { cap_bindings, .. }
-            | Consumer::MapToList { cap_bindings, .. }
-            | Consumer::StringJoin { cap_bindings, .. } => {
+            Consumer::NewArray {
+                cap_bindings,
+                aliased_drop_timing,
+                ..
+            }
+            | Consumer::MapToList {
+                cap_bindings,
+                aliased_drop_timing,
+                ..
+            } => bindings_drop_timing(self.module, cap_bindings, &consumer_aliases, &types)
+                .max(*aliased_drop_timing),
+            Consumer::StringJoin { cap_bindings, .. } => {
                 bindings_drop_timing(self.module, cap_bindings, &consumer_aliases, &types)
             }
             Consumer::ForEach { .. }
@@ -4099,8 +4188,12 @@ impl<'a> FusionCtx<'a> {
                 ty: ref_elem_ty,
                 span: site,
             };
-            let next_state = if let Some((params, mut fbody, caps)) =
-                self.instantiate_callback_fn(folder, 2, &empty_aliases)
+            let next_state = if let Some(InstantiatedCallback {
+                params,
+                body: mut fbody,
+                cap_bindings: caps,
+                ..
+            }) = self.instantiate_callback_fn(folder, 2, &empty_aliases, false)
             {
                 arg_bindings.extend(caps);
                 let mut step_binds = Vec::new();
@@ -4373,8 +4466,8 @@ impl<'a> FusionCtx<'a> {
             TypedExprKind::NewArray(count, init_fn)
                 if is_length_of_or_alias(count, t_id, len_aliases) =>
             {
-                let (idx_local, mut body, cap_bindings) =
-                    self.instantiate_index_fn(init_fn, aliases)?;
+                let (idx_local, mut body, cap_bindings, aliased_drop_timing) =
+                    self.instantiate_index_fn(init_fn, aliases, false)?;
                 // `cap_bindings` must not mention `t_id` other than via `t_id` as the array read
                 // inside `body` (remember `Closure` captures `values`!).
                 let mut only_indexed = true;
@@ -4408,6 +4501,7 @@ impl<'a> FusionCtx<'a> {
                 }
                 Some(Consumer::NewArray {
                     cap_bindings: kept_caps,
+                    aliased_drop_timing,
                     idx_local,
                     elem_body: body,
                     out_elem_ty: out_elem_ty.as_ref().clone(),
@@ -4485,6 +4579,7 @@ impl<'a> FusionCtx<'a> {
                 )?;
                 match consumer {
                     Consumer::MapToList {
+                        aliased_drop_timing,
                         elem_local,
                         elem_body,
                         out_elem_ty,
@@ -4494,6 +4589,7 @@ impl<'a> FusionCtx<'a> {
                         ..
                     } => Some(Consumer::MapToList {
                         cap_bindings,
+                        aliased_drop_timing,
                         elem_local,
                         elem_body,
                         out_elem_ty,
@@ -5010,8 +5106,9 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
-        // A view reads P's inputs where it reads an element, so it must not consume them either.
-        if is_view && consumes_p_owner(plan.consumer.body_expr()) {
+        // Consumer `K` runs interleaved with `P` (or reads `P`'s inputs in a view or residual
+        // loop), so `K` must not consume any owned local read by `P` (PS29).
+        if consumes_p_owner(plan.consumer.body_expr()) {
             return None;
         }
         // E6 (reverse): P's body must not write through `ref mut` (outside its own builder) or
@@ -5194,18 +5291,6 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
-        // The binding of a capture that has a destructor takes the captured value from the local
-        // that lent it to the element function, so a value in a stack buffer moves to the heap. A
-        // P with such a capture fuses only in the forms that fused before PS04: no view, no
-        // residual loop, and no trap in the `K` of a silent P.
-        let owns_capture = match &producer {
-            Producer::Comprehension {
-                capture_bindings, ..
-            } => capture_bindings
-                .iter()
-                .any(|(local, _)| local.ty.needs_drop(&types)),
-            Producer::Builder { .. } => false,
-        };
         // PS04: a producer that only traps may be evaluated again. An early exit of `K` then runs
         // the elements it skips in a residual loop, and a view checks every element before its
         // first read, so each trap of P stays where it was.
@@ -5235,8 +5320,7 @@ impl<'a> FusionCtx<'a> {
             // elements. A second pass computes elements again, which only a cheap element allows,
             // and a read in a loop would run the full check of a trapping P next to that loop.
             let passes = *ranges + usize::from(!p_is_silent);
-            if owns_capture
-                || (one_copy && *sites + usize::from(!p_is_silent) > 1)
+            if (one_copy && *sites + usize::from(!p_is_silent) > 1)
                 || (!p_is_silent && (!p_trap_only || *in_loop))
                 || (*sites > 1 && *sites * count_nodes(elem_body) > DUPLICATE_BODY_NODES)
                 || (passes > 1 && !is_cheap_element(elem_body))
@@ -5256,7 +5340,6 @@ impl<'a> FusionCtx<'a> {
             // A `WasmHeapFits` check or a drop deferred past the loop would be skipped by `return`.
             if one_copy
                 || !p_trap_only
-                || owns_capture
                 || (residual_exits > 1
                     && residual_exits * count_nodes(elem_body) > DUPLICATE_BODY_NODES)
                 || plan
@@ -5394,7 +5477,6 @@ impl<'a> FusionCtx<'a> {
         };
         let p_is_trap_free_pure = !p_is_silent
             && !has_early_exit
-            && !owns_capture
             && producer_bounded
             && fe.expr_disjoint_from(
                 self.module,
@@ -5405,10 +5487,9 @@ impl<'a> FusionCtx<'a> {
             && !self.reports_overflow(&p_check_block);
         let c_forbidden = if is_view || is_len_consumer {
             FUSION_FORBIDDEN_MAP
-        } else if (p_is_silent && !owns_capture && producer_bounded) || p_is_trap_free_pure {
+        } else if (p_is_silent && producer_bounded) || p_is_trap_free_pure {
             FUSION_FORBIDDEN_SILENT_CONSUMER
         } else if p_is_silent
-            && !owns_capture
             && (matches!(plan.consumer, Consumer::MapToList { .. })
                 || (!self.options.wasm_limited_heap
                     && matches!(
@@ -5417,7 +5498,7 @@ impl<'a> FusionCtx<'a> {
                     )))
         {
             FUSION_FORBIDDEN_NO_TRAP_PURE
-        } else if p_is_silent && !owns_capture {
+        } else if p_is_silent {
             FUSION_FORBIDDEN_RESIDUAL
         } else {
             FUSION_FORBIDDEN_FOLD
@@ -5562,6 +5643,7 @@ impl<'a> FusionCtx<'a> {
                 match plan.consumer {
                     Consumer::NewArray {
                         cap_bindings,
+                        aliased_drop_timing: _,
                         idx_local: c_idx,
                         elem_body: mut c_body,
                         out_elem_ty,
@@ -5614,6 +5696,7 @@ impl<'a> FusionCtx<'a> {
                     }
                     Consumer::MapToList {
                         cap_bindings,
+                        aliased_drop_timing: _,
                         elem_local,
                         elem_body: mut c_body,
                         out_elem_ty,
@@ -6964,8 +7047,8 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
         let empty_aliases = AliasEnv::empty();
-        let (idx_local, mut body, cap_bindings) =
-            self.instantiate_index_fn(init_fn, &empty_aliases)?;
+        let (idx_local, mut body, cap_bindings, _) =
+            self.instantiate_index_fn(init_fn, &empty_aliases, false)?;
         let span = expr.span;
         let mut bindings = Vec::new();
         // `count` is evaluated once, before the captures, as the comprehension evaluates it.
@@ -10459,6 +10542,7 @@ enum Consumer {
     },
     NewArray {
         cap_bindings: Vec<(Local, TypedExpr)>,
+        aliased_drop_timing: DropTiming,
         idx_local: Local,
         elem_body: TypedExpr,
         out_elem_ty: Type,
@@ -10469,6 +10553,7 @@ enum Consumer {
     /// into a single-chunk list (via `List.__of_vec_move`) or array (via `Vec.__into_array`).
     MapToList {
         cap_bindings: Vec<(Local, TypedExpr)>,
+        aliased_drop_timing: DropTiming,
         elem_local: Local,
         elem_body: TypedExpr,
         out_elem_ty: Type,

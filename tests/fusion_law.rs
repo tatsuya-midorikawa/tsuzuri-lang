@@ -760,13 +760,11 @@ test "a trap of the producer comes before a trap of the read" =
     run_native_modes(&format!("{functions}{traps}"));
 }
 
-/// PS04: a comprehension whose element function captures a value with a destructor keeps its
-/// array in the forms PS04 adds (a view, a residual loop, a trap in the consumer of a silent
-/// producer). The binding of such a capture moves the value out of the local that lent it, so
-/// an array literal leaves the stack for the heap and the fused code allocates where the array
-/// did not (`lent_capture` of `tests/fixtures/storage/Storage.tz`). The expected values are
-/// computed by hand: `labels[0].length` is 4 and `labels.length` is 1, so the three arrays are
-/// `[4, 5, 6]`, `[25, 33, 50]` and `[1, 2, 3]`.
+/// PS04 / PS29: a comprehension whose element function captures a value with a destructor now
+/// aliases the captured local instead of moving it (`PS29`), so views, residual loops, and silent
+/// producers with trapping consumers all fuse while keeping `labels` on the stack (0 allocations
+/// for `owned_index`, `owned_length`, `owned_exit`, `owned_trap_fold`, and 1 for `owned_slice`'s
+/// copy, with no intermediate `@tz.specialized` closure calls).
 #[test]
 fn ps04_keeps_the_array_of_a_comprehension_that_owns_a_capture() {
     let functions = r#"
@@ -825,16 +823,20 @@ test "a comprehension that owns a capture" =
     ] {
         let body = fn_body(&ir, name);
         assert!(
-            !body.contains("@tz.alloc("),
-            "{name} must keep `labels` and the array on the stack:\n{body}"
+            !body.contains("@tz.alloc(") && !body.contains("@tz.specialized."),
+            "{name} must fuse and keep `labels` on the stack:\n{body}"
         );
     }
-    // The copy of the range is the only allocation.
+    // The copy of the range is the only allocation, and the comprehension fuses away.
     let body = fn_body(&ir, "owned_slice");
     assert_eq!(
         body.matches("@tz.alloc(").count() + body.matches("@tz.builtin.Vec.with_cap").count(),
         1,
         "owned_slice must allocate only the copy:\n{body}"
+    );
+    assert!(
+        !body.contains("@tz.specialized."),
+        "owned_slice must fuse its comprehension:\n{body}"
     );
 
     run_all_modes(&all);
@@ -6104,4 +6106,150 @@ test "PS15 FP-I05 Vec.exists, Vec.all, Vec.find fuse with Vec.convert_all" =
         );
     }
     run_all_modes(source);
+}
+
+/// PS29: comprehensions capturing owned values (`[string]`, `[i64]`, `string`) alias the
+/// captured local instead of moving it, eliminating the `-O3` heap-allocation increase across
+/// native and `wasm32` while preserving exact `Drop` order and count.
+#[test]
+fn ps29_borrowed_capture_bindings_eliminate_heap_allocs_and_preserve_drop_order() {
+    let source = r#"
+@inline(never)
+def labels_for :: i64 =
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    let mut total = 0
+    for v in t do total = total + v
+    total
+
+@inline(never)
+def silent_early_exit :: i64 =
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels.length)
+    for v in t do
+        if v == 2 then return 1
+    0
+
+@inline(never)
+def three_literals_early_exit :: i64 =
+    let a = [1, 2, 3]
+    let b = [4, 5, 6]
+    let c = [7, 8, 9]
+    let t = new [i64](a.length, \i -> i + a[0] + b[0] + c[0])
+    for v in t do
+        if v == 13 then return 1
+    0
+
+@inline(never)
+def captured_string_index_exit :: i64 =
+    let s = "abcd"
+    let t = new [i64](4, \i -> s[i] as i64)
+    for v in t do
+        if v == 98 then return 1
+    0
+
+@inline(never)
+def heap_array_capture_view :: own i64 -> i64 = \n ->
+    let labels = new [i64](n, \i -> i * 2)
+    let t = new [i64](n, \i -> i + labels[i])
+    t[n - 1]
+
+test "PS29 borrowed capture bindings values" =
+    Test.equal (ref 15i64) (ref (labels_for()))
+    Test.equal (ref 1i64) (ref (silent_early_exit()))
+    Test.equal (ref 1i64) (ref (three_literals_early_exit()))
+    Test.equal (ref 1i64) (ref (captured_string_index_exit()))
+    Test.equal (ref 27i64) (ref (heap_array_capture_view 10))
+"#;
+    for wasm in [false, true] {
+        let ir = emit_test_ir(source, wasm, llvm::Allocator::Counting, false);
+        for name in [
+            "labels_for",
+            "silent_early_exit",
+            "three_literals_early_exit",
+            "captured_string_index_exit",
+        ] {
+            let body = fn_body(&ir, name);
+            assert!(
+                !body.contains("@tz.alloc(")
+                    && !body.contains("@tz.builtin.Vec.with_cap")
+                    && !body.contains("@tz.string.new("),
+                "PS29 {name} (wasm={wasm}) must not allocate:\n{body}"
+            );
+        }
+        if !wasm {
+            let body = fn_body(&ir, "heap_array_capture_view");
+            assert!(
+                !body.contains("@tz.alloc(") && !body.contains("@tz.builtin.Vec.with_cap"),
+                "PS29 heap_array_capture_view (native) must not allocate:\n{body}"
+            );
+        }
+    }
+    run_all_modes(source);
+
+    // Verify `Drop` execution order and count match across `-O0` and `-O3` on native and `wasm32`
+    // for both owned `Drop` captures (`Arc<Logged>`, where E4 keeps the exact drop point) and
+    // borrowed `ref Logged` captures (which fuse cleanly).
+    let drop_source = r#"
+record Logged { tag: i64, log: Arc<Atomic<i64>> }
+
+def record_event :: ref Arc<Atomic<i64>> -> own i64 -> unit = \log digit ->
+    let cell = Arc.get log
+    Atomic.store cell (Atomic.load cell * 10 + digit)
+
+instance Drop<Logged> {
+    fn drop self = record_event (ref self.log) self.tag
+}
+
+@inline(never)
+def owned_drop_for :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let a = Arc.new (Logged { tag: 1, log: Arc.share log })
+    let b = Logged { tag: 2, log: Arc.share log }
+    let t = new [i64](3, \i -> i + (Arc.get a).tag)
+    record_event log 3
+    let mut sum = 0
+    for v in t do sum = sum + v
+    record_event log 4
+    sum + b.tag
+
+@inline(never)
+def owned_drop_view :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let a = Arc.new (Logged { tag: 5, log: Arc.share log })
+    let t = new [i64](3, \i -> i + (Arc.get a).tag)
+    record_event log 6
+    t[2]
+
+@inline(never)
+def borrowed_drop_for :: ref Logged -> i64 = \a ->
+    let t = new [i64](3, \i -> i + a.tag)
+    let mut sum = 0
+    for v in t do sum = sum + v
+    sum
+
+test "PS29 Drop capture order and count" =
+    let log1 = Arc.new (Atomic.create 0)
+    Test.equal (ref 8i64) (ref (owned_drop_for (ref log1)))
+    Test.equal (ref 1342i64) (ref (Atomic.load (Arc.get (ref log1))))
+
+    let log2 = Arc.new (Atomic.create 0)
+    Test.equal (ref 7i64) (ref (owned_drop_view (ref log2)))
+    Test.equal (ref 56i64) (ref (Atomic.load (Arc.get (ref log2))))
+
+    let log3 = Arc.new (Atomic.create 0)
+    let res = {
+        let c = Logged { tag: 7, log: Arc.share (ref log3) };
+        let s = borrowed_drop_for (ref c);
+        record_event (ref log3) 8;
+        s
+    }
+    Test.equal (ref 24i64) (ref res)
+    Test.equal (ref 87i64) (ref (Atomic.load (Arc.get (ref log3))))
+"#;
+    let drop_ir = emit_test_ir(drop_source, false, llvm::Allocator::Counting, false);
+    let borrowed_body = fn_body(&drop_ir, "borrowed_drop_for");
+    assert!(
+        !borrowed_body.contains("@tz.alloc("),
+        "borrowed_drop_for must fuse:\n{borrowed_body}"
+    );
+    run_all_modes(drop_source);
 }
