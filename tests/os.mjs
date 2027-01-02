@@ -3228,10 +3228,9 @@ def main :: unit -> i32 = \\() ->
   for (const [extra, expected] of [
     [["--target", "wasm32", "--wasm-host", "nope"], "unknown wasm host 'nope'; the supported host is wasi"],
     [["--target", "wasm32", "--wasm-host", "wasi", "--wasm-host", "wasi"], "--wasm-host specified more than once"],
-    [["--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
-    [["--target", "wasm64", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
-    [["--target", "wasm32", "--emit", "llvm", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
-    [["--target", "wasm32", "--emit", "header", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
+    [["--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output"],
+    [["--target", "wasm64", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output"],
+    [["--target", "wasm32", "--emit", "header", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output"],
     [["--target", "wasm32", "--wasm-feature", "threads", "--emit", "object", "--wasm-host", "wasi"], "--wasm-host wasi cannot be combined with --wasm-feature threads"],
   ]) {
     const result = build(...extra);
@@ -3240,12 +3239,19 @@ def main :: unit -> i32 = \\() ->
   }
   assert.ok(!existsSync(join(root, "wasi-cli-output")), "a rejected option writes nothing");
   assert.ok(execute(compiler, ["run", wasiProject, "--wasm-host", "wasi"], {}, false).stderr.includes("--wasm-host is only valid with build"));
-  // LLVM IR keeps the tsuzuri_io imports of the default output: the WASI runtime is compiled in only for objects and WASM.
+  // Plain LLVM IR keeps the tsuzuri_io imports of the default output; `--wasm-host wasi --emit llvm` (GE24) emits
+  // wasm32 IR whose WASI runtime calls remain plain `declare`s (without `tsuzuri_io` import attributes).
   const imports = ir => ir.split("\n").filter(line => line.startsWith("declare") && line.includes("@tsuzuri_io_"));
   const plain = join(root, "wasi-plain.ll");
   execute(compiler, ["build", wasiProject, "--target", "wasm32", "--emit", "llvm", "-o", plain]);
   assert.equal(imports(readFileSync(plain, "utf8")).length, 2);
   assert.ok(imports(readFileSync(plain, "utf8")).every(line => line.includes('"wasm-import-module"="tsuzuri_io"')));
+  const hostedIr = join(root, "wasi-hosted.ll");
+  execute(compiler, ["build", wasiProject, "--target", "wasm32", "--emit", "llvm", "--wasm-host", "wasi", "-o", hostedIr]);
+  const hostedText = readFileSync(hostedIr, "utf8");
+  assert.match(hostedText, /^target datalayout = "e-m:e-p:32:32-/m);
+  assert.equal(imports(hostedText).length, 2);
+  assert.ok(imports(hostedText).every(line => !line.includes('"wasm-import-module"="tsuzuri_io"')));
   const hostedObject = join(root, "wasi-hosted.o");
   execute(compiler, ["build", join(root, "project-files"), "--target", "wasm32", "--emit", "object", "--wasm-host", "wasi", "-o", hostedObject]);
   assert.deepEqual([...readFileSync(hostedObject).subarray(0, 4)], [0, 0x61, 0x73, 0x6d]);

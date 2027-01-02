@@ -7664,7 +7664,7 @@ mod tests {
             values.extend_from_slice(extra);
             parse(&values)
         };
-        for emit in ["wasm", "object"] {
+        for emit in ["wasm", "object", "llvm"] {
             let hosted =
                 host(&["--target", "wasm32", "--emit", emit, "--wasm-host", "wasi"]).unwrap();
             assert_eq!(hosted.options.wasm_host, Some(WasmHost::Wasi), "{emit}");
@@ -7673,14 +7673,13 @@ mod tests {
             host(&["--target", "wasm32"]).unwrap().options.wasm_host,
             None
         );
-        // LLVM IR is refused: the WASI runtime (src/runtime/os-wasi.c) is compiled in only for objects and WASM.
-        let requires = "--wasm-host wasi requires wasm32 object or WASM output";
+        let requires = "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output";
         for values in [
             vec!["--wasm-host", "wasi"],
             vec!["--target", "wasm64", "--wasm-host", "wasi"],
             vec![
                 "--target",
-                "wasm32",
+                "wasm64",
                 "--emit",
                 "llvm",
                 "--wasm-host",

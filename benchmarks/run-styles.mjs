@@ -33,13 +33,14 @@ export const PROFILES = Object.freeze({
   ltofull: Object.freeze(["--lto", "full"]),
   ltothin: Object.freeze(["--lto", "thin"]),
 });
-// --check-simd: the instruction sets, each as a target of Clang and the syntax of its listing in assembly.mjs. The IR
-// of a 64-bit host compiles for each of them; simd128 is the 64-bit WebAssembly target for that reason.
+// --check-simd: the instruction sets, each as a target of Clang, the IR flavor it compiles, and the syntax of its
+// listing in assembly.mjs. Native sets compile the host's 64-bit IR; simd128 compiles the wasm32 IR emitted with
+// `--target wasm32 --wasm-host wasi --emit llvm` (GE24).
 export const SIMD_TARGETS = Object.freeze({
-  neon: Object.freeze({ syntax: "arm64", flags: Object.freeze(["--target=arm64-apple-macos14"]) }),
-  sse2: Object.freeze({ syntax: "x86_64", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu"]) }),
-  avx2: Object.freeze({ syntax: "x86_64", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu", "-mavx2"]) }),
-  simd128: Object.freeze({ syntax: "wasm", flags: Object.freeze(["--target=wasm64", "-msimd128"]) }),
+  neon: Object.freeze({ syntax: "arm64", ir: "native", flags: Object.freeze(["--target=arm64-apple-macos14"]) }),
+  sse2: Object.freeze({ syntax: "x86_64", ir: "native", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu"]) }),
+  avx2: Object.freeze({ syntax: "x86_64", ir: "native", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu", "-mavx2"]) }),
+  simd128: Object.freeze({ syntax: "wasm", ir: "wasm32", flags: Object.freeze(["--target=wasm32", "-msimd128"]) }),
 });
 // --time: a kernel is repeated until it runs for about TIME_TARGET_MS. The count is found by quadrupling it until the
 // kernel takes TIME_FLOOR_MS, which is well above the difference between two runs of the setup.
@@ -300,16 +301,27 @@ function timeKernels(executable, spec, size, items, { samples, quick, label }) {
 // { loops, vector_loops } for each set, or to { status } where the set could not be checked.
 function checkKernels(compiler, directory, program, kernels) {
   const clang = process.env.TSUZURI_CLANG ?? "clang";
-  const ir = join(directory, `${program}-simd.ll`);
+  const irFiles = new Map();
+  const irPathFor = (flavor) => {
+    if (irFiles.has(flavor)) return irFiles.get(flavor);
+    const ir = join(directory, `${program}-simd-${flavor}.ll`);
+    const extra = flavor === "wasm32"
+      ? ["--target", "wasm32", "--wasm-host", "wasi", "--emit", "llvm"]
+      : ["--cpu", "generic", "--allocator", "small", "--emit", "llvm"];
+    execute(compiler, ["build", join(root, "benchmarks/styles", program), "-O3", "--no-kg", ...extra, "-o", ir],
+      { env: { ...process.env, TSUZURI_CACHE_DIR: join(directory, `cache-simd-${flavor}`) } });
+    irFiles.set(flavor, ir);
+    return ir;
+  };
   console.error(`[styles] check ${program} (${Object.keys(SIMD_TARGETS).join(", ")})`);
-  execute(compiler, ["build", join(root, "benchmarks/styles", program), "-O3", "--cpu", "generic", "--no-kg", "--allocator", "small", "--emit", "llvm", "-o", ir],
-    { env: { ...process.env, TSUZURI_CACHE_DIR: join(directory, "cache-simd") } });
   const symbol = (kernel) => `tz.fn.Main.${kernel}`;
   const found = new Map(kernels.map((kernel) => [kernel, {}]));
-  for (const [set, { syntax, flags }] of Object.entries(SIMD_TARGETS)) {
+  for (const [set, { syntax, ir: flavor, flags }] of Object.entries(SIMD_TARGETS)) {
+    const ir = irPathFor(flavor);
     const listing = join(directory, `${program}-${set}.s`);
+    const pic = flavor === "wasm32" ? [] : ["-fPIC"];
     const child = spawnSync(clang, [
-      "-O3", "-S", ...flags, "-fPIC", "-fno-fast-math", "-ffp-contract=off", "-Wno-override-module",
+      "-O3", "-S", ...flags, ...pic, "-fno-fast-math", "-ffp-contract=off", "-Wno-override-module",
       ...kernels.flatMap((kernel) => ["-mllvm", `-force-attribute=${symbol(kernel)}:noinline`]), ir, "-o", listing,
     ], { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
     if (child.error) throw new Error(`${clang}: ${child.error.message}`);
