@@ -4007,10 +4007,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 BinaryOp::Add | BinaryOp::Multiply
             ))
         ) && self.overflow_counted;
-        let jumps = super::io_direct::may_jump_wrapped(
+        let jumps = super::io_direct::may_jump_wrapped_plan(
             self.function,
             &self.module.types(),
             self.globals.consuming_calls,
+            &plan,
         );
         (!reported && jumps).then_some(plan)
     }

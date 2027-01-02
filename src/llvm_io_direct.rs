@@ -1324,11 +1324,95 @@ pub(super) fn drops_unseen<'a>(
     types: &TypeContext<'_>,
     unmade: &dyn Fn(&'a TypedExpr) -> Option<&'a [TypedExpr]>,
 ) -> bool {
+    drops_unseen_with_plan(function, types, unmade, None)
+}
+
+/// PS30: parameter local IDs forwarded unchanged as `ParamPass::FunctionCarrier` across every
+/// jumping self-call in `plan` without cloning or shifting drop timing. For owned carriers, the
+/// parameter must not be read by any sibling argument evaluated after its own argument position
+/// (nor in `wrapped.after`), because recursive execution clones a still-live owned argument while
+/// a jumping loop skips evaluating it.
+fn forwarded_carriers(
+    function: &CheckedFunction,
+    plan: &crate::self_tail::Plan,
+) -> BTreeSet<usize> {
+    let mut owned_candidates = BTreeSet::new();
+    let mut carriers = BTreeSet::new();
+    for (index, parameter) in function.parameters.iter().enumerate() {
+        if !parameter.mutable && plan.forwards_carrier_on_all_jumps(index) {
+            carriers.insert(parameter.id);
+            if !matches!(parameter.ty, Type::Reference(_, false)) {
+                owned_candidates.insert(index);
+            }
+        }
+    }
+    if owned_candidates.is_empty() {
+        return carriers;
+    }
+    let mut stack = vec![&function.body];
+    while let Some(expression) = stack.pop() {
+        if let Some(wrapped) = plan.wrapped(expression) {
+            owned_candidates.retain(|&index| {
+                let id = function.parameters[index].id;
+                let keep = !wrapped.after.iter().any(|op| expr_mentions_local(op, id));
+                if !keep {
+                    carriers.remove(&id);
+                }
+                keep
+            });
+        }
+        if plan.is_jump(expression)
+            && let Some((args, is_pipe)) = crate::self_tail::call_arguments(expression)
+            && args.len() == function.parameters.len()
+        {
+            let n = args.len();
+            let eval_order: Vec<usize> = if is_pipe && n > 1 {
+                std::iter::once(n - 1).chain(0..n - 1).collect()
+            } else {
+                (0..n).collect()
+            };
+            for (step, &index) in eval_order.iter().enumerate() {
+                if owned_candidates.contains(&index) {
+                    let id = function.parameters[index].id;
+                    let used_later = eval_order[step + 1..]
+                        .iter()
+                        .any(|&later| expr_mentions_local(args[later], id));
+                    if used_later {
+                        owned_candidates.remove(&index);
+                        carriers.remove(&id);
+                    }
+                }
+            }
+        }
+        if owned_candidates.is_empty() {
+            break;
+        }
+        stack.extend(expression.children());
+    }
+    carriers
+}
+
+fn drops_unseen_with_plan<'a>(
+    function: &'a CheckedFunction,
+    types: &TypeContext<'_>,
+    unmade: &dyn Fn(&'a TypedExpr) -> Option<&'a [TypedExpr]>,
+    plan: Option<&crate::self_tail::Plan>,
+) -> bool {
+    let carriers = plan
+        .map(|plan| forwarded_carriers(function, plan))
+        .unwrap_or_default();
     !function
         .parameters
         .iter()
-        .any(|parameter| seen_to_drop(&parameter.ty, types))
-        && unseen(&function.body, types, unmade)
+        .any(|parameter| !carriers.contains(&parameter.id) && seen_to_drop(&parameter.ty, types))
+        && unseen_expr(
+            &function.body,
+            Some(function),
+            types,
+            unmade,
+            plan,
+            &carriers,
+        )
 }
 
 /// PS02: whether the body of `function` lets the self calls whose result one operation takes
@@ -1347,10 +1431,45 @@ pub(super) fn may_jump_wrapped(
         && (consuming_calls || drops_unseen(function, types, &|_| None))
 }
 
+/// PS02 + PS30: [`may_jump_wrapped`] refined with the function's wrapped self-tail `plan`,
+/// exempting immutable `ParamPass::FunctionCarrier` parameters that are only called in place and
+/// forwarded unchanged to every jumping self-call.
+pub(super) fn may_jump_wrapped_plan(
+    function: &CheckedFunction,
+    types: &TypeContext<'_>,
+    consuming_calls: bool,
+    plan: &crate::self_tail::Plan,
+) -> bool {
+    !crate::ranges::body_has_early_return(&function.body)
+        && (consuming_calls || drops_unseen_with_plan(function, types, &|_| None, Some(plan)))
+}
+
+fn is_carrier_callee(expression: &TypedExpr, carriers: &BTreeSet<usize>) -> bool {
+    match &expression.kind {
+        TypedExprKind::Local(id) => carriers.contains(id),
+        TypedExprKind::Dereference(inner) | TypedExprKind::ReferenceOperand(inner) => {
+            matches!(inner.kind, TypedExprKind::Local(id) if carriers.contains(&id))
+        }
+        _ => false,
+    }
+}
+
 fn unseen<'a>(
     expression: &'a TypedExpr,
     types: &TypeContext<'_>,
     unmade: &dyn Fn(&'a TypedExpr) -> Option<&'a [TypedExpr]>,
+) -> bool {
+    let empty = BTreeSet::new();
+    unseen_expr(expression, None, types, unmade, None, &empty)
+}
+
+fn unseen_expr<'a>(
+    expression: &'a TypedExpr,
+    function: Option<&'a CheckedFunction>,
+    types: &TypeContext<'_>,
+    unmade: &dyn Fn(&'a TypedExpr) -> Option<&'a [TypedExpr]>,
+    plan: Option<&crate::self_tail::Plan>,
+    carriers: &BTreeSet<usize>,
 ) -> bool {
     let seen = |ty: &Type| seen_to_drop(ty, types);
     // What the call gives is a value of the function, also where the function does not name it
@@ -1359,7 +1478,50 @@ fn unseen<'a>(
         return !seen(&expression.ty)
             && arguments
                 .iter()
-                .all(|argument| unseen(argument, types, unmade));
+                .all(|argument| unseen_expr(argument, function, types, unmade, plan, carriers));
+    }
+    if !carriers.is_empty() {
+        // PS30: forwarded `FunctionCarrier` arguments of a jumping self-call are skipped at the
+        // jump (neither cloned nor dropped), so they do not shift observable drop timing.
+        if let (Some(function), Some(call)) = (function, plan.and_then(|p| p.call(expression)))
+            && call.is_jump()
+            && let Some((args, _)) = crate::self_tail::call_arguments(expression)
+            && args.len() == function.parameters.len()
+        {
+            return !seen(&expression.ty)
+                && args.into_iter().enumerate().all(|(index, argument)| {
+                    (call.pass(index) == crate::self_tail::ParamPass::FunctionCarrier
+                        && carriers.contains(&function.parameters[index].id))
+                        || unseen_expr(argument, Some(function), types, unmade, plan, carriers)
+                });
+        }
+        // PS30: calling a forwarded carrier directly (`f v`, `f a b`, `v |> f`, `v |> f a`)
+        // borrows the carrier and consumes any intermediate partial closure within the call
+        // expression itself, provided the call result is not `seen_to_drop`.
+        match &expression.kind {
+            TypedExprKind::Call(callee, arguments) if is_carrier_callee(callee, carriers) => {
+                return !seen(&expression.ty)
+                    && arguments.iter().all(|argument| {
+                        unseen_expr(argument, function, types, unmade, plan, carriers)
+                    });
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                if is_carrier_callee(rhs, carriers) {
+                    return !seen(&expression.ty)
+                        && unseen_expr(lhs, function, types, unmade, plan, carriers);
+                }
+                if let TypedExprKind::Call(inner, partial) = &rhs.kind
+                    && is_carrier_callee(inner, carriers)
+                {
+                    return !seen(&expression.ty)
+                        && unseen_expr(lhs, function, types, unmade, plan, carriers)
+                        && partial.iter().all(|argument| {
+                            unseen_expr(argument, function, types, unmade, plan, carriers)
+                        });
+                }
+            }
+            _ => {}
+        }
     }
     let own = match &expression.kind {
         // A function has no environment, and what a closure captures is a child.
@@ -1372,7 +1534,7 @@ fn unseen<'a>(
     !own && expression
         .children()
         .into_iter()
-        .all(|child| unseen(child, types, unmade))
+        .all(|child| unseen_expr(child, function, types, unmade, plan, carriers))
 }
 
 /// Whether `function` is an instance of `std::IO.run`.

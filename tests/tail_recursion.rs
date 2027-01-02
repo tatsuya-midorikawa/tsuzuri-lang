@@ -1945,6 +1945,33 @@ fn rec owners n cell =
 def rec applied :: own i64 -> own (i64 -> i64) -> i64
 fn rec applied n step = if n == 0 then 0 else step n + applied (n - 1) step
 
+def rec cloned_step :: own i64 -> own (i64 -> i64) -> i64
+fn rec cloned_step n step =
+    if n == 0 then 0
+    else
+        let copy = step
+        copy n + cloned_step (n - 1) step
+
+def rec map_own :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_own f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_own f rest)
+
+def rec map_ref :: ref (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_ref f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons ((deref f) v) (map_ref f rest)
+
+def rec map_curried :: own (i64 -> i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_curried f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v 1) (map_curried f rest)
+
+def rec fold_digits :: ref [|i64|] -> i64 = \xs -> List.fold (\acc v -> acc * 100 + v) 0 xs
+
 def rec walk :: ref [|i64|] -> own i64 -> ref Arc<Atomic<i64>> -> i64
 fn rec walk xs acc log =
     match xs with
@@ -1982,6 +2009,40 @@ test "every round of a wrapped self call owns its Arc" =
     let cell = Arc.new 5
     assert (owners 3 (ref cell) == 4 && Arc.strong_count (ref cell) == 1)
     assert (applied 3 (\v -> v * 2) == 12)
+    assert (cloned_step 3 (\v -> v * 2) == 12)
+
+test "forwarded callbacks keep Arc counts and Drop order" =
+    let log = Arc.new (Atomic.create 0)
+    let cell = Arc.new 10
+    let c1 = Arc.share (ref cell)
+    let m1 = map_own (\v -> Arc.strong_count (ref c1) * 10 + v) [|1, 2, 3|]
+    let after1 = Arc.strong_count (ref cell)
+    let c2 = Arc.share (ref cell)
+    let cb2 = if after1 > 0 then (\v -> Arc.strong_count (ref c2) * 10 + v) else (\v -> v)
+    let m2 = map_own cb2 [|1, 2, 3|]
+    let after2 = Arc.strong_count (ref cell)
+    let c3 = Arc.share (ref cell)
+    let cb3 = if after2 > 0 then (\v -> Arc.strong_count (ref c3) * 10 + v) else (\v -> v)
+    let m3 = map_ref (ref cb3) [|1, 2, 3|]
+    let after3 = Arc.strong_count (ref cell)
+    let c4 = Arc.share (ref cell)
+    let cb4 = if after3 > 0 then (\a b -> Arc.strong_count (ref c4) * 10 + a + b) else (\a b -> a + b)
+    let m4 = map_curried cb4 [|1, 2, 3|]
+    let after4 = Arc.strong_count (ref cell)
+    let tok_arc = Arc.new (Token { digit: 9, log: Arc.share (ref log) })
+    let log2 = Arc.share (ref log)
+    let cb5 = if after4 > 0 then (\v -> {
+        let a = Arc.get (ref log2);
+        Atomic.store a (Atomic.load a * 10 + v);
+        Arc.strong_count (ref tok_arc) * 10 + v
+    }) else (\v -> v)
+    let s5 = applied 3 cb5
+    let log_after5 = seen (ref log)
+    assert (fold_digits (ref m1) == 212223 && after1 == 1)
+    assert (fold_digits (ref m2) == 212223 && after2 == 1)
+    assert (fold_digits (ref m3) == 212223 && after3 == 2)
+    assert (fold_digits (ref m4) == 424344 && after4 == 2)
+    assert (s5 == 36 && log_after5 == 3219)
 
 test "a self tail call over a list suffix drops before the next round" =
     let log = Arc.new (Atomic.create 0)
@@ -2003,7 +2064,13 @@ test "functions that own no such value loop" =
         ("links", false),
         ("passed", false),
         ("owners", false),
-        ("applied", false),
+        // PS30: `applied`, `map_own`, `map_ref`, and `map_curried` only call and forward their
+        // `FunctionCarrier` parameter unchanged; `cloned_step` clones it to a local and stays a call.
+        ("applied", true),
+        ("cloned_step", false),
+        ("map_own", true),
+        ("map_ref", true),
+        ("map_curried", true),
         ("walk", true),
         ("xors", true),
         ("range", true),
@@ -2045,7 +2112,7 @@ test "functions that own no such value loop" =
                         e.message
                     )
                 });
-                assert_eq!(report.results.len(), 4);
+                assert_eq!(report.results.len(), 5);
                 for result in &report.results {
                     assert!(
                         result.failure.is_none(),
@@ -2056,6 +2123,115 @@ test "functions that own no such value loop" =
                     );
                 }
             }
+        }
+    }
+}
+
+/// PS30: in a `Drop`-observing program, wrapped self-calls that only call and forward an immutable
+/// `FunctionCarrier` parameter (`List.cons (f v) (map_rec f rest)`) lower to constant-stack loops
+/// completing depth 1,000,000 on native and `wasm32` at `-O0` and `-O3`, whereas functions that
+/// clone the callback, read an owned carrier after its argument position, or hold a `Drop` local
+/// remain recursive calls.
+#[test]
+fn ps30_forwarded_callbacks_loop_in_drop_observing_programs() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+def rec range :: own i64 -> own i64 -> [|i64|]
+fn rec range a b = if a >= b then [||] else List.cons a (range (a + 1) b)
+
+def rec map_rec :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_rec f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_rec f rest)
+
+def rec map_ref :: ref (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_ref f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons ((deref f) v) (map_ref f rest)
+
+def rec map_cloned :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_cloned f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest ->
+        let copy = f
+        List.cons (copy v) (map_cloned f rest)
+
+def rec map_with_drop :: own (i64 -> i64) -> own [|i64|] -> ref Arc<Atomic<i64>> -> [|i64|]
+fn rec map_with_drop f xs log =
+    match xs with
+    | [||] -> [||]
+    | v :: rest ->
+        let held = Token { digit: v, log: Arc.share log }
+        List.cons (f held.digit) (map_with_drop f rest log)
+
+def rec own_used_after :: own (i64 -> i64) -> own i64 -> i64
+fn rec own_used_after f n =
+    if n <= 0 then 0 else 1 + own_used_after f (f n)
+
+def sum :: ref [|i64|] -> i64 = \xs -> List.fold (\acc v -> acc + v) 0 xs
+
+test "forwarded callback map_rec runs depth 1,000,000 in a Drop-observing program" =
+    let log = Arc.new (Atomic.create 0)
+    let tok = Token { digit: 7, log: Arc.share (ref log) }
+    let mapped_own = map_rec (\v -> v * 2) (range 0 1000000)
+    let double = \v -> v * 2
+    let mapped_ref = map_ref (ref double) (range 0 1000000)
+    let small_cloned = map_cloned (\v -> v + 1) [|1, 2, 3|]
+    let small_drop = map_with_drop (\v -> v + 1) [|1, 2, 3|] (ref log)
+    let after = own_used_after (\v -> v - 1) 3
+    assert (List.len (ref mapped_own) == 1000000 && sum (ref mapped_own) == 999999000000)
+    assert (List.len (ref mapped_ref) == 1000000 && sum (ref mapped_ref) == 999999000000)
+    assert (sum (ref small_cloned) == 9 && sum (ref small_drop) == 9 && after == 3 && tok.digit == 7)
+"#;
+
+    let ir = native(source);
+    for (name, jumps) in [
+        ("map_rec", true),
+        ("map_ref", true),
+        ("map_cloned", false),
+        ("map_with_drop", false),
+        ("own_used_after", false),
+    ] {
+        let body = definition(&ir, name);
+        assert_eq!(body.contains("br label %loop"), jumps, "{name}\n{body}");
+        assert_eq!(
+            body.contains(&format!("@tz.fn.Main.{name}(")),
+            !jumps,
+            "{name}\n{body}"
+        );
+    }
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(128 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
         }
     }
 }
