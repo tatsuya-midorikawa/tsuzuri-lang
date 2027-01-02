@@ -210,8 +210,9 @@ fn attributed_functions_that_call_their_parameters_do_not_escape() {
     .unwrap();
 }
 
-/// GE18: a pipe into a function-typed parameter is a call of the parameter, as the call
-/// expression is, so the function that each caller passes is checked.
+/// GE18 / GE21: a pipe into a function-typed parameter is a call of the parameter, as the call
+/// expression is, so the function that each caller passes is checked identically in both forms
+/// (including 3-argument parameters and multi-argument helper propagation under `@no_alloc`).
 #[test]
 fn piped_parameter_is_checked_like_its_call() {
     for body in ["g 1 x", "x |> g 1", "x |> g 1 |> g 2"] {
@@ -229,6 +230,53 @@ fn piped_parameter_is_checked_like_its_call() {
         assert_eq!(kind, Some("effect_trap_in_no_trap"), "{body}\n{message}");
         assert!(at.starts_with("apply2"), "{body}\n{at}");
     }
+    for body in ["g 1 2 x", "x |> g 1 2"] {
+        let apply3 = format!(
+            "@no_trap\ndef apply3 :: (i64 -> i64 -> i64 -> i64) -> i64 -> i64 = \\g x -> {body}\n"
+        );
+        check(&format!(
+            "{apply3}def user :: i64 -> i64 = \\n -> apply3 (\\a b c -> a + b + c) n\n"
+        ))
+        .unwrap();
+        let (message, kind, at) = check(&format!(
+            "{apply3}def user :: i64 -> i64 = \\n -> apply3 (\\a b c -> (a + b) / c) n\n"
+        ))
+        .unwrap_err();
+        assert_eq!(kind, Some("effect_trap_in_no_trap"), "{body}\n{message}");
+        assert!(at.starts_with("apply3"), "{body}\n{at}");
+    }
+    // GE21: unattributed higher-order helpers calling a 2-arg parameter (`call2` direct or piped,
+    // or `Array.fold`) stay `@no_alloc` when passed a direct 0-capture 2-arg callback, and reject
+    // parameters, branches, and closure-returning functions with `E1031` (`effect_alloc_in_no_alloc`).
+    let helpers = "def add :: i64 -> i64 -> i64 = \\a b -> a + b\n\
+                   def sub :: i64 -> i64 -> i64 = \\a b -> a - b\n\
+                   def make_const :: i64 -> i64 -> i64 = \\a -> if a > 0 then (\\b -> b + 1) else (\\b -> b - 1)\n\
+                   def call2_direct :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \\g a n -> g a n\n\
+                   def call2_pipe :: (i64 -> i64 -> i64) -> i64 -> i64 -> i64 = \\g a n -> n |> g a\n";
+    for helper in ["call2_direct", "call2_pipe"] {
+        check(&format!(
+            "{helpers}@no_alloc\ndef ok_named :: i64 -> i64 = \\n -> {helper} add 1 n\n\
+             @no_alloc\ndef ok_lambda :: i64 -> i64 = \\n -> {helper} (\\a b -> a + b) 1 n\n"
+        ))
+        .unwrap();
+        for bad in [
+            format!(
+                "@no_alloc\ndef bad_param :: (i64 -> i64 -> i64) -> i64 -> i64 = \\g n -> {helper} g 1 n\n"
+            ),
+            format!(
+                "@no_alloc\ndef bad_branch :: bool -> i64 -> i64 = \\c n -> {helper} (if c then add else sub) 1 n\n"
+            ),
+            format!("@no_alloc\ndef bad_arity :: i64 -> i64 = \\n -> {helper} make_const 1 n\n"),
+        ] {
+            let (message, kind, _) = check(&format!("{helpers}{bad}")).unwrap_err();
+            assert_eq!(kind, Some("effect_alloc_in_no_alloc"), "{bad}\n{message}");
+        }
+    }
+    let (message, kind, _) = check(
+        "@no_alloc\ndef sum_with :: (i64 -> i64 -> i64) -> ref [i64] -> i64 = \\g xs -> Array.fold g 0 xs\n",
+    )
+    .unwrap_err();
+    assert_eq!(kind, Some("effect_alloc_in_no_alloc"), "{message}");
 }
 
 /// Review 3 of #63: aliases that use their source twice (`let b = if c then a else a`) are

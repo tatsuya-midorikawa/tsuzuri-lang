@@ -1093,12 +1093,89 @@ pub(super) fn target_with_fields(
     known_fields.get(&(id, path)).copied()
 }
 
-/// Unwraps nested `Call` nodes down to a `Function(FunctionRef::User(id))`, ensuring every inner
-/// call is strictly unsaturated (`args_so_far < parameters.len()`) so no inner call executes `id`.
-fn collect_chained_user_call<'a>(
+/// Resolves `head` through immutable local aliases (`let g = add`, transitively `let h = g`) to a
+/// direct user function id (`FunctionRef::User(id)`), or to a non-capturing closure
+/// (`Closure(id, [])`) when following an alias. Shared between `src/call_specialization.rs` and
+/// `src/effects.rs` (GE21 Phase 3).
+pub(crate) fn resolve_direct_user_function<'a, F>(
+    mut head: &'a TypedExpr,
+    module: &CheckedModule,
+    mut alias_of: F,
+) -> Option<usize>
+where
+    F: FnMut(usize) -> Option<&'a TypedExpr>,
+{
+    let mut seen = BTreeSet::new();
+    let mut followed_alias = false;
+    loop {
+        if followed_alias {
+            head = transparent(head, module);
+        }
+        match &head.kind {
+            TypedExprKind::Function(FunctionRef::User(id)) => return Some(*id),
+            TypedExprKind::Closure(id, captures) if followed_alias && captures.is_empty() => {
+                return Some(*id);
+            }
+            TypedExprKind::Local(id) if seen.insert(*id) => {
+                head = alias_of(*id)?;
+                followed_alias = true;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Returns the exact parameter arity when `value` resolves (directly or through immutable local
+/// aliases, borrows, and transparent wrappers) to a single 0-capture direct-callable user function
+/// or non-capturing lambda. Such a callback always has a zero-allocation `whole` entry (PS05) and
+/// can be specialized directly without allocating intermediate partial-application closures (GE21).
+pub(crate) fn direct_zero_alloc_callback_arity<'a, F>(
+    mut value: &'a TypedExpr,
+    module: &CheckedModule,
+    mut alias_of: F,
+) -> Option<usize>
+where
+    F: FnMut(usize) -> Option<&'a TypedExpr>,
+{
+    let mut seen = BTreeSet::new();
+    loop {
+        value = transparent(value, module);
+        match &value.kind {
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Dereference(inner) => {
+                value = inner;
+            }
+            TypedExprKind::Function(FunctionRef::User(id)) => {
+                return can_emit_saturated_direct_call(module, *id)
+                    .then_some(module.functions[*id].parameters.len());
+            }
+            TypedExprKind::Closure(id, captures) if captures.is_empty() => {
+                let function = &module.functions[*id];
+                return (!function.is_once
+                    && !function.owned_captures
+                    && can_emit_saturated_direct_call(module, *id))
+                .then_some(function.parameters.len());
+            }
+            TypedExprKind::Local(id) if seen.insert(*id) => {
+                value = alias_of(*id)?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Unwraps nested `Call` nodes down to a direct user function (optionally resolving immutable
+/// local aliases via `alias_of`), ensuring every inner call is strictly unsaturated
+/// (`args_so_far < parameters.len()`) so no inner call executes `id`.
+fn collect_chained_user_call<'a, F>(
     expression: &'a TypedExpr,
     module: &CheckedModule,
-) -> Option<(usize, Vec<&'a TypedExpr>)> {
+    alias_of: F,
+) -> Option<(usize, Vec<&'a TypedExpr>)>
+where
+    F: FnMut(usize) -> Option<&'a TypedExpr>,
+{
     let mut groups: Vec<&'a [TypedExpr]> = Vec::new();
     let mut head = expression;
     while let TypedExprKind::Call(callee, arguments) = &head.kind {
@@ -1108,9 +1185,7 @@ fn collect_chained_user_call<'a>(
     if groups.is_empty() {
         return None;
     }
-    let TypedExprKind::Function(FunctionRef::User(id)) = head.kind else {
-        return None;
-    };
+    let id = resolve_direct_user_function(head, module, alias_of)?;
     let arity = module.functions[id].parameters.len();
     let mut arguments = Vec::new();
     for (step, group) in groups.iter().rev().enumerate() {
@@ -1124,24 +1199,19 @@ fn collect_chained_user_call<'a>(
 
 /// Normalizes saturated direct calls across `Call`, nested partial calls `((f a0) a1)`, and
 /// `BinaryOp::Pipe` (`lhs |> f a0 .. a_{k-2}`), preserving exact source evaluation order (`lhs`
-/// first for `Pipe`).
-pub(crate) fn as_saturated_direct_call<'a>(
+/// first for `Pipe`), while optionally resolving immutable local aliases via `alias_of` (GE21).
+pub(crate) fn as_saturated_direct_call_with_aliases<'a, F>(
     expression: &'a TypedExpr,
     module: &CheckedModule,
-) -> Option<SaturatedDirectCall<'a>> {
+    alias_of: F,
+) -> Option<SaturatedDirectCall<'a>>
+where
+    F: FnMut(usize) -> Option<&'a TypedExpr>,
+{
     match &expression.kind {
         TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => match &callee.kind {
-            TypedExprKind::Function(FunctionRef::User(id))
-                if module.functions[*id].parameters.len() == 1 =>
-            {
-                Some(SaturatedDirectCall {
-                    function: *id,
-                    arguments: vec![argument],
-                    eval_order: vec![0],
-                })
-            }
             TypedExprKind::Call(..) => {
-                let (id, mut prefix) = collect_chained_user_call(callee, module)?;
+                let (id, mut prefix) = collect_chained_user_call(callee, module, alias_of)?;
                 if prefix.len() + 1 != module.functions[id].parameters.len() {
                     return None;
                 }
@@ -1156,10 +1226,20 @@ pub(crate) fn as_saturated_direct_call<'a>(
                     eval_order,
                 })
             }
-            _ => None,
+            _ => {
+                let id = resolve_direct_user_function(callee, module, alias_of)?;
+                if module.functions[id].parameters.len() != 1 {
+                    return None;
+                }
+                Some(SaturatedDirectCall {
+                    function: id,
+                    arguments: vec![argument],
+                    eval_order: vec![0],
+                })
+            }
         },
         TypedExprKind::Call(..) => {
-            let (id, arguments) = collect_chained_user_call(expression, module)?;
+            let (id, arguments) = collect_chained_user_call(expression, module, alias_of)?;
             if arguments.len() != module.functions[id].parameters.len() {
                 return None;
             }
@@ -1174,20 +1254,33 @@ pub(crate) fn as_saturated_direct_call<'a>(
     }
 }
 
+/// Normalizes saturated direct calls across `Call`, nested partial calls `((f a0) a1)`, and
+/// `BinaryOp::Pipe` (`lhs |> f a0 .. a_{k-2}`), preserving exact source evaluation order (`lhs`
+/// first for `Pipe`).
+pub(crate) fn as_saturated_direct_call<'a>(
+    expression: &'a TypedExpr,
+    module: &CheckedModule,
+) -> Option<SaturatedDirectCall<'a>> {
+    as_saturated_direct_call_with_aliases(expression, module, |_| None)
+}
+
 /// Whether a saturated call of the user function `id` is written as a direct call of its symbol:
 /// every function but a host import that is lowered at each call site. The effect analysis reads
-/// it too (GE18): a pipe into a partial application builds no closure where the emitter writes
-/// this direct call.
+/// it too (GE18, GE21): a pipe into a partial application (directly or through an immutable local
+/// alias) builds no closure where the emitter writes this direct call.
 pub(crate) fn can_emit_saturated_direct_call(module: &CheckedModule, id: usize) -> bool {
-    !matches!(
-        &module.functions[id].body.kind,
-        TypedExprKind::HostCall(import, _)
-            if import.data.is_some()
-                || import.view.is_some()
-                || import.callbacks
-                || import.objc.is_some()
-                || import.com.is_some()
-    )
+    let function = &module.functions[id];
+    !function.is_once
+        && !function.owned_captures
+        && !matches!(
+            &function.body.kind,
+            TypedExprKind::HostCall(import, _)
+                if import.data.is_some()
+                    || import.view.is_some()
+                    || import.callbacks
+                    || import.objc.is_some()
+                    || import.com.is_some()
+        )
 }
 
 /// Normalizes saturated direct calls from separate `(callee, arguments)` slices (used by
