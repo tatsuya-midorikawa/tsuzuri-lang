@@ -341,7 +341,30 @@ function groupLabel(group) {
   return group.scale === undefined || group.scale === 1 ? group.group : `${group.group} (N×${group.scale})`;
 }
 
-function printSummaryTable(summary, system) {
+// PS27: a variant whose instruction ratio is at most 1.05 while its time ratio exceeds 1.10 likely reflects
+// microarchitectural code placement (such as an arm64 hot loop straddling a 4 KiB boundary) rather than extra
+// executed instructions.
+export function isPlacementSensitive(instructionRatio, timeRatio) {
+  return typeof instructionRatio === "number" && typeof timeRatio === "number"
+    && instructionRatio <= 1.05 && timeRatio > 1.10;
+}
+
+function formatRatio(entry) {
+  if (!entry) return "-";
+  if (entry.status !== "ok") return `完走しない（${entry.status}）`;
+  if (entry.below_noise) return "ノイズ以下";
+  return typeof entry.ratio === "number" ? entry.ratio.toFixed(2) : "-";
+}
+
+function formatTimeRatio(entry) {
+  if (!entry?.time) return "-";
+  if (entry.time.status !== undefined) return `完走しない（${entry.time.status}）`;
+  if (entry.time.below_noise) return "ノイズ以下";
+  const text = entry.time.ratio.toFixed(2);
+  return entry.time.placement_sensitive ? `${text}（配置の影響の可能性あり）` : text;
+}
+
+export function printSummaryTable(summary, system) {
   const byKey = new Map();
   const order = [];
   const conditions = [];
@@ -363,12 +386,6 @@ function printSummaryTable(summary, system) {
       byKey.get(key).entries.set(condition, entry);
     }
   }
-  const formatRatio = (entry) => {
-    if (!entry) return "-";
-    if (entry.status !== "ok") return `完走しない（${entry.status}）`;
-    if (entry.below_noise) return "ノイズ以下";
-    return typeof entry.ratio === "number" ? entry.ratio.toFixed(2) : "-";
-  };
   const formatLoops = (entry) => (entry?.simd
     ? Object.entries(entry.simd).map(([set, found]) => `${set} ${found.status === undefined ? `${found.vector_loops}/${found.loops}` : "-"}`).join("、")
     : "-");
@@ -376,12 +393,6 @@ function printSummaryTable(summary, system) {
     if (!entry?.simd) return "-";
     if (row.isRef) return "基準";
     return entry.simd_fallback.length > 0 ? entry.simd_fallback.join("・") : "なし";
-  };
-  const formatTimeRatio = (entry) => {
-    if (!entry?.time) return "-";
-    if (entry.time.status !== undefined) return `完走しない（${entry.time.status}）`;
-    if (entry.time.below_noise) return "ノイズ以下";
-    return entry.time.ratio.toFixed(2);
   };
   const others = conditions.filter((condition) => condition !== "O3");
   // --time measures the plain builds only.
@@ -650,7 +661,12 @@ export function runStyles(options, { system = platform() } = {}) {
             if (timed?.completed) {
               entry.time = { reps: timed.reps, ns_per_visit: Number(timed.nsPerVisit.toFixed(4)) };
               if (timing.reference.belowNoise) entry.time.below_noise = true;
-              else entry.time.ratio = timed.nsPerVisit / timing.reference.nsPerVisit;
+              else {
+                entry.time.ratio = timed.nsPerVisit / timing.reference.nsPerVisit;
+                if (item.variant !== spec.reference.variant && isPlacementSensitive(entry.ratio, entry.time.ratio)) {
+                  entry.time.placement_sensitive = true;
+                }
+              }
               if (timed.aboveNoise && before?.nsPerVisit !== undefined) {
                 entry.time.per_visit_growth = timed.nsPerVisit / before.nsPerVisit;
               }
@@ -825,6 +841,8 @@ export function mergeSummaries(summaries) {
     }
   }
   const merged = [];
+  const mergedRatio = (measured) => (measured?.verdict === "同等" ? 1
+    : measured?.verdict === "差あり" ? Math.sqrt(measured.ratio.min * measured.ratio.max) : null);
   for (const row of rows.values()) {
     assert.equal(row.instructions.length, summaries.length, `${row.group}/${row.variant} (${row.condition}): missing in a later trial`);
     const reference = rows.get(JSON.stringify([row.condition, row.group, row.n, row.reference]));
@@ -835,6 +853,9 @@ export function mergeSummaries(summaries) {
     };
     for (const metric of ["instructions", "time"]) {
       if (row[metric].every((trial) => trial !== null)) result[metric] = mergeMeasurement(row[metric], reference[metric], isReference);
+    }
+    if (!isReference && isPlacementSensitive(mergedRatio(result.instructions), mergedRatio(result.time))) {
+      result.time.placement_sensitive = true;
     }
     merged.push(result);
   }
@@ -861,13 +882,14 @@ export function mergeSummaries(summaries) {
   };
 }
 
-function printMergedTables(merged) {
+export function printMergedTables(merged) {
   const range = ({ min, max }, digits) => (min.toFixed(digits) === max.toFixed(digits) ? min.toFixed(digits) : `${min.toFixed(digits)}〜${max.toFixed(digits)}`);
   const value = (measured, digits) => (measured?.value ? range(measured.value, digits) : "-");
   const verdict = (measured) => {
     if (!measured) return "-";
     if (measured.verdict === "完走しない") return `完走しない（${measured.status.join(" / ")}）`;
-    return measured.verdict === "差あり" ? range(measured.ratio, 2) : measured.verdict;
+    const text = measured.verdict === "差あり" ? range(measured.ratio, 2) : measured.verdict;
+    return measured.placement_sensitive ? `${text}（配置の影響の可能性あり）` : text;
   };
   const byKey = new Map();
   for (const row of merged.rows) {
