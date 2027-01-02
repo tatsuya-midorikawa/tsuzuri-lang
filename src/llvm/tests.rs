@@ -3409,3 +3409,60 @@ fn a_library_entry_does_not_convert_the_value_that_it_drops() {
         assert!(!drops_value(&console), "{console}");
     }
 }
+
+/// PB59: fusion and simplification must scan a long `let`-chained `Array.map` block linearly in
+/// binding count (`visits(2N) <= 2.5 * visits(N)`), without wall-clock thresholds.
+#[test]
+fn pb59_long_let_chain_binding_visits_scale_linearly() {
+    use std::fmt::Write as _;
+
+    let measure_visits = |count: usize| -> usize {
+        let mut source = String::from(
+            "def chain :: ref [i64] -> i64 = \\xs ->\n\
+             \x20   let a0 = Array.map (\\x -> x + 1) xs\n",
+        );
+        for i in 1..count {
+            let prev = i - 1;
+            writeln!(
+                source,
+                "    let a{i} = Array.map (\\x -> x + 1) (ref a{prev})"
+            )
+            .unwrap();
+        }
+        let last = count - 1;
+        writeln!(
+            source,
+            "    Array.sum (ref a{last})\n\
+             def main :: unit -> i32 = \\() -> {{ IO.puts (chain (ref [1, 2, 3])); 0 }}"
+        )
+        .unwrap();
+        let module = crate::analyze_current(&source).unwrap_or_else(|e| panic!("{}", e.message));
+        let _ = super::fusion_law::take_binding_visits();
+        let _ir = emit_simplified(
+            &module,
+            EmitOptions {
+                entry: Entry::Console,
+                wasm: false,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects: true,
+                allocator: Allocator::default(),
+                f16: F16Path::Soft,
+            },
+        )
+        .unwrap();
+        super::fusion_law::take_binding_visits()
+    };
+
+    // Fully fused regime (100 -> 200) and mixed fused + unfused suffix regime (500 -> 1000).
+    for (small, large) in [(100usize, 200usize), (500, 1000)] {
+        let v_small = measure_visits(small);
+        let v_large = measure_visits(large);
+        assert!(v_small > 0, "expected nonzero binding visits for N={small}");
+        assert!(
+            v_large * 10 <= v_small * 25,
+            "PB59 binding visits grew super-linearly for N={small}->{large}: {v_small} -> {v_large} ({:.2}x > 2.5x)",
+            v_large as f64 / v_small as f64
+        );
+    }
+}

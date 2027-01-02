@@ -1924,6 +1924,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut new_bindings: Vec<(Local, TypedExpr)> = Vec::with_capacity(bindings.len());
 
         for (local, init) in bindings {
+            super::fusion_law::count_binding_visit(1);
             let mut rewritten_init = self.rewrite(init, state);
             if local.mutable && state.mutated.insert(local.id) {
                 saved_mut.push(local.id);
@@ -9659,6 +9660,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         Vec::with_capacity(bindings.len());
                     let total = bindings.len();
                     for idx in 0..total {
+                        super::fusion_law::count_binding_visit(1);
                         let (local, init) = bindings[idx].clone();
                         let remaining_uses_root = |root: usize| {
                             bindings[idx + 1..]
