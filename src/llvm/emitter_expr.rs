@@ -35,6 +35,217 @@ pub(in crate::llvm) enum WrapSlots {
     Construct { root: String, open: String },
 }
 
+/// Shared context for deciding whether a tail-position direct call is a guaranteed `musttail` call
+/// (PM09 D1, GE31). Used by both [`FunctionEmitter`] and quadratic-copy analysis (`llvm_quadratic`)
+/// so the adoption predicate never diverges from code generation.
+pub(in crate::llvm) struct GuaranteedTailContext<'a> {
+    pub(in crate::llvm) module: &'a CheckedModule,
+    pub(in crate::llvm) tail_groups: &'a [usize],
+    pub(in crate::llvm) tail_reusable_byval: &'a BTreeSet<(usize, usize)>,
+    pub(in crate::llvm) tail_scratch: &'a tail_scratch::TailScratchPlan,
+    pub(in crate::llvm) multiversion: bool,
+}
+
+impl<'a> GuaranteedTailContext<'a> {
+    fn is_tail_reusable_byval(&self, function: usize, param: usize) -> bool {
+        self.tail_reusable_byval.contains(&(function, param))
+    }
+
+    /// Whether any jumping self-tail call in `function`'s body rebinds promoted parameter
+    /// `param_index` to a local self-tail slot (making `%p{param_index}` point into this stack
+    /// frame and therefore unsafe to forward through `musttail`).
+    pub(in crate::llvm) fn body_rebinds_promoted_param(
+        &self,
+        function_id: usize,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed: &[bool],
+        param_index: usize,
+    ) -> bool {
+        let Some(plan) = self_tail else {
+            return false;
+        };
+        let function = &self.module.functions[function_id];
+        let types = self.module.types();
+        let param_id = function.parameters[param_index].id;
+        let param_mutable = function.parameters[param_index].mutable;
+        let mut stack = vec![&function.body];
+        while let Some(expr) = stack.pop() {
+            let args = plan
+                .is_jump_for(expr, function, &types, borrowed)
+                .then(|| crate::self_tail::self_call_args(expr, function_id))
+                .flatten()
+                .map(|(args, _)| args);
+            if let Some(args) = args
+                && args.len() == function.parameters.len()
+            {
+                let arg = args[param_index];
+                let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
+                    || (!param_mutable
+                        && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
+                if !caller_owned {
+                    return true;
+                }
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        false
+    }
+
+    pub(in crate::llvm) fn guaranteed_tail(
+        &self,
+        function_id: usize,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed: &[bool],
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<usize> {
+        let count = arguments.len();
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        // A call of the function itself is a jump to its loop, or an ordinary call if it holds a borrow.
+        if id == function_id || self.tail_groups.is_empty() {
+            return None;
+        }
+        let function = &self.module.functions[function_id];
+        let target = &self.module.functions[id];
+        let types = self.module.types();
+        let (own, other) = (&function.signature, &target.signature);
+        let result = llvm_type(&own.result, self.module);
+        let same_parameters = own.parameters.len() == other.parameters.len()
+            && own
+                .parameters
+                .iter()
+                .zip(&other.parameters)
+                .all(|(own, other)| {
+                    facts::param_llvm_type(own, self.module)
+                        == facts::param_llvm_type(other, self.module)
+                });
+        let in_tail_scratch = self.tail_scratch.same_group(function_id, id).is_some();
+        // PR20 / PR57 UAR safety: `musttail` tears down this stack frame before entering the callee,
+        // so any promoted `ptr` argument must be proven to outlive this frame. A read-only one is a
+        // static global or an unmodified caller-owned promoted parameter of this function. An owned
+        // one is written into the memory that this function got its own parameter in, which the
+        // caller of this function keeps until it returns, so both parameters have to be of one type.
+        // GD04: groups planned in `tail_scratch` pass scalarized fields in registers and write new
+        // aggregate arguments into caller-allocated `%tz.scratch` compartments.
+        let promoted_safe = in_tail_scratch
+            || other
+                .parameters
+                .iter()
+                .enumerate()
+                .all(|(index, param_ty)| {
+                    if facts::promoted_param(param_ty, self.module).is_none() {
+                        return true;
+                    }
+                    if facts::promoted_owned_param(param_ty, self.module).is_some() {
+                        return own.parameters.get(index) == Some(param_ty);
+                    }
+                    if self.is_tail_reusable_byval(id, index) {
+                        return self.is_tail_reusable_byval(function_id, index)
+                            && own.parameters.get(index) == Some(param_ty);
+                    }
+                    let Some(argument) = arguments.get(index) else {
+                        return false;
+                    };
+                    match argument.kind {
+                        TypedExprKind::Static(_) => true,
+                        TypedExprKind::Local(local_id) => function
+                            .parameters
+                            .iter()
+                            .enumerate()
+                            .any(|(param_index, param)| {
+                                param.id == local_id
+                                    && !param.mutable
+                                    && facts::promoted_byval_param(&param.ty, self.module).is_some()
+                                    && !self.is_tail_reusable_byval(function_id, param_index)
+                                    && !self.body_rebinds_promoted_param(
+                                        function_id,
+                                        self_tail,
+                                        borrowed,
+                                        param_index,
+                                    )
+                            }),
+                        _ => false,
+                    }
+                });
+        // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
+        let dispatched = self.multiversion && (function.origin.cpu != 0 || target.origin.cpu != 0);
+        let ok = self.tail_groups[id] == self.tail_groups[function_id]
+            && count == target.parameters.len()
+            && same_parameters
+            && promoted_safe
+            && function.capture_count == 0
+            && target.capture_count == 0
+            && !function.is_once
+            && !target.is_once
+            && !dispatched
+            && !own
+                .parameters
+                .iter()
+                .chain(&other.parameters)
+                .any(|ty| ty.carries_loans(&types))
+            && !other.result.carries_loans(&types)
+            && result == llvm_type(&other.result, self.module)
+            && escape::guaranteed_result(&own.result)
+            && escape::guaranteed_result(&other.result);
+        if ok {
+            debug_assert!(
+                matches!(
+                    result.as_str(),
+                    "i1" | "i8" | "i16" | "i32" | "i64" | "float" | "double"
+                ),
+                "a guaranteed result is a scalar: {result}"
+            );
+        }
+        ok.then_some(id)
+    }
+
+    pub(in crate::llvm) fn has_guaranteed_tail_in(
+        &self,
+        function_id: usize,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed: &[bool],
+        expression: &TypedExpr,
+    ) -> bool {
+        match &expression.kind {
+            TypedExprKind::Block { result, .. } => {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, result)
+            }
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, then_branch)
+                    || self.has_guaranteed_tail_in(function_id, self_tail, borrowed, else_branch)
+            }
+            TypedExprKind::Match(m) => m.arms.iter().any(|arm| {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, &arm.body)
+            }),
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, right)
+            }
+            TypedExprKind::Call(callee, arguments) => self
+                .guaranteed_tail(function_id, self_tail, borrowed, callee, arguments)
+                .is_some(),
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => self
+                .guaranteed_tail(
+                    function_id,
+                    self_tail,
+                    borrowed,
+                    callee,
+                    std::slice::from_ref(argument.as_ref()),
+                )
+                .is_some(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::llvm) struct OwnedCallArgs {
     staged_slots: Vec<String>,
@@ -2823,38 +3034,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         slot
     }
 
+    fn tail_context(&self) -> GuaranteedTailContext<'_> {
+        GuaranteedTailContext {
+            module: self.module,
+            tail_groups: &self.globals.tail_groups,
+            tail_reusable_byval: &self.globals.tail_reusable_byval,
+            tail_scratch: &self.globals.tail_scratch,
+            multiversion: self.globals.multiversion,
+        }
+    }
+
     /// Whether any self-tail-call in `self.function.body` rebinds promoted parameter `param_index`
     /// to a local self-tail slot (making `%p{param_index}` point into this stack frame and therefore
     /// unsafe to forward through `musttail`).
     fn body_rebinds_promoted_param(&self, param_index: usize) -> bool {
-        let param_id = self.function.parameters[param_index].id;
-        let param_mutable = self.function.parameters[param_index].mutable;
-        let mut rebinds = false;
-        let mut stack = vec![&self.function.body];
-        while let Some(expr) = stack.pop() {
-            let args = self
-                .is_self_expr(expr)
-                .then(|| crate::self_tail::self_call_args(expr, self.function_id))
-                .flatten()
-                .map(|(args, _)| args);
-            if let Some(args) = args
-                && args.len() == self.function.parameters.len()
-            {
-                let arg = args[param_index];
-                let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
-                    || (!param_mutable
-                        && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
-                if !caller_owned {
-                    rebinds = true;
-                    break;
-                }
-            }
-            let _ = expr.try_for_each_child(&mut |child| {
-                stack.push(child);
-                Ok(())
-            });
-        }
-        rebinds
+        let borrowed = self.borrowed_param_flags();
+        self.tail_context().body_rebinds_promoted_param(
+            self.function_id,
+            self.self_tail.as_ref(),
+            &borrowed,
+            param_index,
+        )
     }
 
     /// The callee of a call at the end of this function that the language guarantees to be a tail
@@ -2870,112 +3070,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         callee: &TypedExpr,
         arguments: &[TypedExpr],
     ) -> Option<usize> {
-        let count = arguments.len();
-        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
-            return None;
-        };
-        // A call of the function itself is a jump to its loop, or an ordinary call if it holds a borrow.
         if !self.globals.tail_calls
             || self.borrowed_worker
-            || id == self.function_id
             || self.symbol.starts_with("@tz.specialized.")
         {
             return None;
         }
-        let target = &self.module.functions[id];
-        let types = self.module.types();
-        let (own, other) = (&self.function.signature, &target.signature);
-        let result = self.ty(&own.result);
-        let same_parameters = own.parameters.len() == other.parameters.len()
-            && own
-                .parameters
-                .iter()
-                .zip(&other.parameters)
-                .all(|(own, other)| {
-                    facts::param_llvm_type(own, self.module)
-                        == facts::param_llvm_type(other, self.module)
-                });
-        let in_tail_scratch = self
-            .globals
-            .tail_scratch
-            .same_group(self.function_id, id)
-            .is_some();
-        // PR20 / PR57 UAR safety: `musttail` tears down this stack frame before entering the callee,
-        // so any promoted `ptr` argument must be proven to outlive this frame. A read-only one is a
-        // static global or an unmodified caller-owned promoted parameter of this function. An owned
-        // one is written into the memory that this function got its own parameter in, which the
-        // caller of this function keeps until it returns, so both parameters have to be of one type.
-        // GD04: groups planned in `tail_scratch` pass scalarized fields in registers and write new
-        // aggregate arguments into caller-allocated `%tz.scratch` compartments.
-        let promoted_safe = in_tail_scratch
-            || other
-                .parameters
-                .iter()
-                .enumerate()
-                .all(|(index, param_ty)| {
-                    if facts::promoted_param(param_ty, self.module).is_none() {
-                        return true;
-                    }
-                    if facts::promoted_owned_param(param_ty, self.module).is_some() {
-                        return own.parameters.get(index) == Some(param_ty);
-                    }
-                    if self.globals.is_tail_reusable_byval(id, index) {
-                        return self.globals.is_tail_reusable_byval(self.function_id, index)
-                            && own.parameters.get(index) == Some(param_ty);
-                    }
-                    let Some(argument) = arguments.get(index) else {
-                        return false;
-                    };
-                    match argument.kind {
-                        TypedExprKind::Static(_) => true,
-                        TypedExprKind::Local(local_id) => {
-                            self.function.parameters.iter().enumerate().any(
-                                |(param_index, param)| {
-                                    param.id == local_id
-                                        && !param.mutable
-                                        && facts::promoted_byval_param(&param.ty, self.module)
-                                            .is_some()
-                                        && !self
-                                            .globals
-                                            .is_tail_reusable_byval(self.function_id, param_index)
-                                        && !self.body_rebinds_promoted_param(param_index)
-                                },
-                            )
-                        }
-                        _ => false,
-                    }
-                });
-        // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
-        let dispatched =
-            self.globals.multiversion && (self.function.origin.cpu != 0 || target.origin.cpu != 0);
-        let ok = self.globals.tail_groups[id] == self.globals.tail_groups[self.function_id]
-            && count == target.parameters.len()
-            && same_parameters
-            && promoted_safe
-            && self.function.capture_count == 0
-            && target.capture_count == 0
-            && !self.function.is_once
-            && !target.is_once
-            && !dispatched
-            && !own
-                .parameters
-                .iter()
-                .chain(&other.parameters)
-                .any(|ty| ty.carries_loans(&types))
-            && !other.result.carries_loans(&types)
-            && result == self.ty(&other.result)
-            && escape::guaranteed_result(&own.result)
-            && escape::guaranteed_result(&other.result);
-        if ok {
-            debug_assert!(
-                matches!(
-                    result.as_str(),
-                    "i1" | "i8" | "i16" | "i32" | "i64" | "float" | "double"
-                ),
-                "a guaranteed result is a scalar: {result}"
-            );
-        }
-        ok.then_some(id)
+        let borrowed = self.borrowed_param_flags();
+        self.tail_context().guaranteed_tail(
+            self.function_id,
+            self.self_tail.as_ref(),
+            &borrowed,
+            callee,
+            arguments,
+        )
     }
 
     /// Calls function `id`, which `guaranteed_tail` accepted, as the last thing that this function
@@ -3494,30 +3602,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn has_guaranteed_tail_in(&self, expression: &TypedExpr) -> bool {
-        match &expression.kind {
-            TypedExprKind::Block { result, .. } => self.has_guaranteed_tail_in(result),
-            TypedExprKind::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                self.has_guaranteed_tail_in(then_branch) || self.has_guaranteed_tail_in(else_branch)
-            }
-            TypedExprKind::Match(m) => m
-                .arms
-                .iter()
-                .any(|arm| self.has_guaranteed_tail_in(&arm.body)),
-            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
-                self.has_guaranteed_tail_in(right)
-            }
-            TypedExprKind::Call(callee, arguments) => {
-                self.guaranteed_tail(callee, arguments).is_some()
-            }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => self
-                .guaranteed_tail(callee, std::slice::from_ref(argument.as_ref()))
-                .is_some(),
-            _ => false,
+        if !self.globals.tail_calls
+            || self.borrowed_worker
+            || self.symbol.starts_with("@tz.specialized.")
+        {
+            return false;
         }
+        let borrowed = self.borrowed_param_flags();
+        self.tail_context().has_guaranteed_tail_in(
+            self.function_id,
+            self.self_tail.as_ref(),
+            &borrowed,
+            expression,
+        )
     }
 
     /// Jumps to the next round of the loop for the self tail call `expression`. `before_drops`

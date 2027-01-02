@@ -397,6 +397,12 @@ impl Plan {
             .is_some_and(|call| call.worker_allows(function, types, borrowed))
     }
 
+    /// The arguments of the self calls that copy all but a fixed number of the elements of the
+    /// owned array parameter that they pass on, where no rule passes the part as a view (GE20).
+    pub(crate) fn copied_parts(&self) -> &[Span] {
+        &self.copied_parts
+    }
+
     /// Whether `expression` (an `address`) is the forwarded `FunctionCarrier` argument of a jumping
     /// self-tail call. The emitter passes the parameter on without evaluating it (GD90).
     pub(crate) fn skips_argument(&self, expression: usize) -> bool {
@@ -602,38 +608,19 @@ pub(crate) fn plan_wrapped(
     plan.wrap.is_some().then_some(plan)
 }
 
-/// The arguments of the self calls of `function` that copy what a fixed number of elements leaves
-/// of the owned array parameter that they pass on (the `rest` of an array pattern, `xs[1..]`),
-/// where neither `plan` nor `plan_wrapped` passes the part as a view (rule 8): a recursion over
-/// the array then copies it once for every element, which is quadratic (GE20). `mutated` is the
-/// set that `plan_wrapped` takes, and `wraps` tells whether the emitter follows the plan of
-/// `plan_wrapped` for `function` (`io_direct::may_jump_wrapped`).
-pub(crate) fn copied_array_parts(
+/// The effective self-tail-call plan for `function` under `adoption` (GE31): the adopted wrapped
+/// plan when [`adopt_wrapped_plan`] accepts it, otherwise the plain self-tail plan (even when it
+/// has zero jumps, so [`Plan::copied_parts`] still reports non-tail and unadopted wrapped
+/// self-calls that copy all but a fixed number of elements of an owned array parameter).
+pub(crate) fn effective_plan(
     function_id: usize,
     function: &CheckedFunction,
     module: &CheckedModule,
     mutated: &BTreeSet<usize>,
-    wraps: bool,
-) -> Vec<Span> {
-    let options = WrapOptions {
-        overflow_counted: false,
-        allow_defer: !no_alloc_functions(module).contains(&function_id),
-    };
-    let wraps = wraps.then_some(Wraps {
-        module,
-        mutated,
-        options,
-        allow_generic: false,
-    });
-    build_plan(
-        function_id,
-        function,
-        &module.types(),
-        false,
-        None,
-        wraps.as_ref(),
-    )
-    .copied_parts
+    adoption: WrapAdoption<'_>,
+) -> Plan {
+    adopt_wrapped_plan(function_id, function, module, mutated, adoption)
+        .unwrap_or_else(|| build_plan(function_id, function, &module.types(), false, None, None))
 }
 
 /// Builds the self-tail-call plan for the knowledge graph, matching unspecialized
@@ -1460,7 +1447,7 @@ fn reads_in_place(body: &TypedExpr, parameter: usize) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     /// A number of elements that the source fixes at each end: the `rest` of an array pattern,
-    /// `xs[1..]`, `xs[..<xs.length - 1]`.
+    /// `xs[1..]`, `xs[..<xs.length - 1]`, `xs[..xs.length - 2]`, `xs[..<^0]`, `xs[1..^1]`.
     FixedCount,
     /// What a computed bound says: `xs[..<middle]`.
     Computed,
@@ -1482,10 +1469,8 @@ fn array_part(argument: &TypedExpr, parameter: &Local, aliases: &Aliases<'_>) ->
     loop {
         match &current.kind {
             TypedExprKind::Slice { value, start, end } => {
-                let fixed = start
-                    .as_ref()
-                    .is_none_or(|start| matches!(start.kind, TypedExprKind::Int(_)))
-                    && end.as_ref().is_none_or(|end| counts_from_end(end, value));
+                let fixed = start.as_deref().is_none_or(counts_from_start)
+                    && end.as_deref().is_none_or(|end| counts_from_end(end, value));
                 part = Some(if fixed && part != Some(Part::Computed) {
                     Part::FixedCount
                 } else {
@@ -1505,20 +1490,60 @@ fn array_part(argument: &TypedExpr, parameter: &Local, aliases: &Aliases<'_>) ->
     }
 }
 
-/// Whether the slice bound `end` is the length of the sliced local `array` less a literal.
-fn counts_from_end(end: &TypedExpr, array: &TypedExpr) -> bool {
-    let TypedExprKind::Binary(BinaryOp::Subtract, length, count) = &end.kind else {
-        return false;
-    };
+/// Whether `expr` is an integer literal, possibly wrapped in `Cast` or `SaturatingIndex` by
+/// `index_operand` / `bound_operand`.
+fn is_int_literal(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Int(_) => true,
+        TypedExprKind::Cast(inner) | TypedExprKind::SaturatingIndex(inner) => is_int_literal(inner),
+        _ => false,
+    }
+}
+
+/// Whether the slice start bound drops a fixed number of elements from the front (`k..` or `k<..`,
+/// where `k<..` lowers to `k + 1` via `wrapping_add_one`). A `FromEnd` start such as `^1..` keeps
+/// only a fixed tail rather than all-but-k elements, so it is not `Part::FixedCount`.
+fn counts_from_start(start: &TypedExpr) -> bool {
+    if is_int_literal(start) {
+        return true;
+    }
     matches!(
-        (&length.kind, &count.kind),
-        (TypedExprKind::Length(of), TypedExprKind::Int(_))
-            if matches!(
-                (&of.kind, &array.kind),
-                (TypedExprKind::Local(length_of), TypedExprKind::Local(sliced))
-                    if length_of == sliced
-            )
+        &start.kind,
+        TypedExprKind::Binary(BinaryOp::Add, bound, one)
+            if is_int_literal(bound) && matches!(one.kind, TypedExprKind::Int(1))
     )
+}
+
+/// Whether the slice end bound drops a fixed number of elements from the back: `^k` (`FromEnd` with
+/// a literal offset), `xs.length`, `xs.length - k`, or their inclusive `..` form `(bound) + 1`
+/// lowered by `wrapping_add_one` (GE31 Phase 2).
+fn counts_from_end(end: &TypedExpr, array: &TypedExpr) -> bool {
+    if let TypedExprKind::FromEnd { offset, .. } = &end.kind {
+        return is_int_literal(offset);
+    }
+    let bound = match &end.kind {
+        TypedExprKind::Binary(BinaryOp::Add, inner, one)
+            if matches!(one.kind, TypedExprKind::Int(1)) =>
+        {
+            inner.as_ref()
+        }
+        _ => end,
+    };
+    let same_array = |of: &TypedExpr| {
+        matches!(
+            (&of.kind, &array.kind),
+            (TypedExprKind::Local(length_of), TypedExprKind::Local(sliced))
+                if length_of == sliced
+        )
+    };
+    match &bound.kind {
+        TypedExprKind::Length(of) => same_array(of),
+        TypedExprKind::Binary(BinaryOp::Subtract, length, count) => {
+            matches!(&length.kind, TypedExprKind::Length(of) if same_array(of))
+                && is_int_literal(count)
+        }
+        _ => false,
+    }
 }
 
 /// Whether `argument` is a shared borrow of a suffix (`ref rest` of a `_ :: rest` pattern, to any

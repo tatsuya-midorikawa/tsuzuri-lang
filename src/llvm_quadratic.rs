@@ -11,9 +11,10 @@
 //!   self calls all jump, so that the parameter is the accumulator of a loop that the promotion
 //!   does not follow (PS01 D4);
 //! - a self call that copies what a fixed number of elements leaves of an owned array parameter,
-//!   where no rule passes the part as a view (PS03, [`crate::self_tail::copied_array_parts`]);
+//!   where no rule passes the part as a view (PS03, [`crate::self_tail::effective_plan`]);
 //! - an index into a list, which walks the chunks from the head, that moves with a counter of a loop
-//!   or of a self-tail recursion while the list stays the same ([`moves_with`]).
+//!   or of a self-tail recursion while the list stays the same ([`moves_with`]), excluding unmutated
+//!   locals initialized in the same function from a single-chunk constructor (GE31).
 //!
 //! A starting position is reported once, however many specializations hold the site and however
 //! many indexes of a nested list start there (`grid[i][j]`). A build that keeps the exact-size
@@ -23,14 +24,17 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin, Type, TypedExpr, TypedExprKind};
+use crate::check::{
+    Builtin, CheckedFunction, CheckedModule, ModuleOrigin, Type, TypedExpr, TypedExprKind,
+};
 use crate::diagnostic::Span;
-use crate::self_tail::{self, ParamRole};
+use crate::self_tail::{self, ParamRole, WrapAdoption};
 use crate::syntax::BinaryOp;
 
+use super::emitter_expr::GuaranteedTailContext;
 use super::{
-    FUSION_ROUNDS, Instrumentation, accumulate, call_specialization, fusion_law, io_direct,
-    lower_std_builders,
+    FUSION_ROUNDS, Instrumentation, accumulate, call_specialization, escape, facts, fusion_law,
+    io_direct, lower_std_builders, tail_scratch,
 };
 
 /// What a quadratic site does on every round.
@@ -89,6 +93,19 @@ pub(crate) fn sites(module: &CheckedModule) -> Vec<Site> {
         }
     }
     let consuming_calls = !io_direct::watches(module);
+    let no_alloc_functions = self_tail::no_alloc_functions(module);
+    let tail_groups = escape::tail_groups(module);
+    let mut tail_reusable_byval = facts::tail_reusable_byval_params(module, &tail_groups, false);
+    let tail_scratch =
+        tail_scratch::plan(module, &tail_groups, false, false, &mut tail_reusable_byval);
+    let tail_ctx = GuaranteedTailContext {
+        module,
+        tail_groups: &tail_groups,
+        tail_reusable_byval: &tail_reusable_byval,
+        tail_scratch: &tail_scratch,
+        multiversion: false,
+    };
+    let types = module.types();
     let mut indexed = BTreeMap::new();
     for (id, function) in users() {
         let mutated = call_specialization::mutated_locals(function);
@@ -96,62 +113,78 @@ pub(crate) fn sites(module: &CheckedModule) -> Vec<Site> {
             .parameters
             .iter()
             .any(|parameter| matches!(parameter.ty, Type::Array(_)));
-        if owns_array {
-            let wraps = io_direct::may_jump_wrapped(function, &module.types(), consuming_calls);
-            let parts = self_tail::copied_array_parts(id, function, module, &mutated, wraps);
-            sites.extend(parts.into_iter().map(|span| Site {
-                span,
-                kind: Quadratic::ArrayPartCopy,
-            }));
-        }
         let calls = self_calls(id, &function.body, module);
         let passed = |index: usize| calls.iter().map(move |arguments| arguments[index]);
-        let plan = self_tail::plan(id, function, &module.types());
         let mut rounds = Vec::new();
-        if let Some(plan) = &plan {
-            let mut varying = BTreeSet::new();
-            fusion_law::collect_inner_decls(&function.body, &mut varying);
-            let mut stepped = BTreeSet::new();
-            for (index, parameter) in function.parameters.iter().enumerate() {
-                if plan.param_role(index) != ParamRole::Carried {
-                    continue;
-                }
-                varying.insert(parameter.id);
-                if passed(index).all(|argument| {
-                    is_local(argument, parameter.id) || steps(argument, parameter.id)
-                }) {
-                    stepped.insert(parameter.id);
-                }
+        if owns_array || !calls.is_empty() {
+            let plain = self_tail::plan(id, function, &types);
+            let no_borrowed = vec![false; function.parameters.len()];
+            let has_guaranteed_tail =
+                tail_ctx.has_guaranteed_tail_in(id, plain.as_ref(), &no_borrowed, &function.body);
+            let adoption = WrapAdoption {
+                has_guaranteed_tail,
+                consuming_calls,
+                overflow_counted: false,
+                wasm_limited_heap: false,
+                no_alloc_functions: &no_alloc_functions,
+                allow_generic: false,
+                node_budget: None,
+            };
+            let plan = self_tail::effective_plan(id, function, module, &mutated, adoption);
+            if owns_array {
+                sites.extend(plan.copied_parts().iter().copied().map(|span| Site {
+                    span,
+                    kind: Quadratic::ArrayPartCopy,
+                }));
             }
-            rounds.push(Round { stepped, varying });
-        }
-        // Every self call jumps: the function is a loop, and a parameter that every call passes on
-        // from its own value is an accumulator of that loop.
-        if plan.is_some_and(|plan| !plan.has_non_jump_self()) {
-            for (index, parameter) in function.parameters.iter().enumerate() {
-                let grows = passed(index)
-                    .all(|argument| call_specialization::mentions_local(argument, parameter.id));
-                if !grows {
-                    continue;
+            if plan.has_jumps() {
+                let mut varying = BTreeSet::new();
+                fusion_law::collect_inner_decls(&function.body, &mut varying);
+                let mut stepped = BTreeSet::new();
+                for (index, parameter) in function.parameters.iter().enumerate() {
+                    if plan.param_role(index) != ParamRole::Carried {
+                        continue;
+                    }
+                    varying.insert(parameter.id);
+                    if passed(index).all(|argument| {
+                        is_local(argument, parameter.id) || steps(argument, parameter.id)
+                    }) {
+                        stepped.insert(parameter.id);
+                    }
                 }
-                for argument in passed(index) {
-                    if accumulate::appends_to(argument, parameter.id, module) {
-                        let kind = if argument.ty == Type::String {
-                            Quadratic::StringAppendInSelfCall
-                        } else {
-                            Quadratic::ArrayAppendInSelfCall
-                        };
-                        sites.push(Site {
-                            span: argument.span,
-                            kind,
+                rounds.push(Round { stepped, varying });
+                // Every self call jumps: the function is a loop, and a parameter that every call
+                // passes on from its own value is an accumulator of that loop.
+                if !plan.has_non_jump_self() {
+                    for (index, parameter) in function.parameters.iter().enumerate() {
+                        let grows = passed(index).all(|argument| {
+                            call_specialization::mentions_local(argument, parameter.id)
                         });
+                        if !grows {
+                            continue;
+                        }
+                        for argument in passed(index) {
+                            if accumulate::appends_to(argument, parameter.id, module) {
+                                let kind = if argument.ty == Type::String {
+                                    Quadratic::StringAppendInSelfCall
+                                } else {
+                                    Quadratic::ArrayAppendInSelfCall
+                                };
+                                sites.push(Site {
+                                    span: argument.span,
+                                    kind,
+                                });
+                            }
+                        }
                     }
                 }
             }
         }
         let mut reader = Reader {
             module,
+            function_id: id,
             mutated: &mutated,
+            single_chunk: BTreeSet::new(),
             indexed: &mut indexed,
             sites: &mut sites,
         };
@@ -331,9 +364,94 @@ fn indexed_parameters(function: &CheckedFunction) -> Option<(usize, usize)> {
     None
 }
 
+/// The local that `expr` names directly (through shared borrows or dereferences, without field or
+/// index projections). Used to distinguish a local known to hold a single-chunk list from a field
+/// or nested element whose chunk count is unknown (GE31 Phase 3).
+fn direct_list_local(expr: &TypedExpr) -> Option<usize> {
+    match &expr.kind {
+        TypedExprKind::Local(id) => Some(*id),
+        TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::ReferenceOperand(inner) => direct_list_local(inner),
+        _ => None,
+    }
+}
+
+/// Whether `expr` evaluates to a single-chunk list whose indexed access is O(1) (GE31 Phase 3):
+/// `new [|T|](n, f)`, a list literal `[|...|]`, `Array.to_list`, `List.map`, `List.mapr`,
+/// `List.rev`, a standard-library wrapper whose body is directly `NewList` / `List` (such as
+/// `List.init` or `List.replicate`), or an unmutated local already known to be single-chunk.
+fn is_single_chunk_list(
+    expr: &TypedExpr,
+    module: &CheckedModule,
+    single_chunk: &BTreeSet<usize>,
+) -> bool {
+    if !is_list(&expr.ty) {
+        return false;
+    }
+    match &expr.kind {
+        TypedExprKind::NewList(..) | TypedExprKind::List(..) => true,
+        TypedExprKind::NewLiteral(inner)
+        | TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::ReferenceOperand(inner) => {
+            is_single_chunk_list(inner, module, single_chunk)
+        }
+        TypedExprKind::Local(id) => single_chunk.contains(id),
+        TypedExprKind::Block { result, .. } => is_single_chunk_list(result, module, single_chunk),
+        TypedExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            is_single_chunk_list(then_branch, module, single_chunk)
+                && is_single_chunk_list(else_branch, module, single_chunk)
+        }
+        TypedExprKind::Call(..) | TypedExprKind::Binary(BinaryOp::Pipe, _, _) => {
+            let mut head = expr;
+            loop {
+                match &head.kind {
+                    TypedExprKind::Call(callee, _) => head = callee,
+                    TypedExprKind::Binary(BinaryOp::Pipe, _, rhs) => head = rhs,
+                    _ => break,
+                }
+            }
+            if matches!(
+                crate::kg::sites::called_builtin(module, head),
+                Some(
+                    Builtin::ArrayToList
+                        | Builtin::ListMap
+                        | Builtin::ListMapRef
+                        | Builtin::ListReverse
+                )
+            ) {
+                return true;
+            }
+            if let Some(call) = call_specialization::as_saturated_direct_call(expr, module) {
+                let target = &module.functions[call.function];
+                if target.origin.module != ModuleOrigin::User
+                    && matches!(
+                        target.body.kind,
+                        TypedExprKind::NewList(..) | TypedExprKind::List(..)
+                    )
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 struct Reader<'a> {
     module: &'a CheckedModule,
+    function_id: usize,
     mutated: &'a BTreeSet<usize>,
+    /// Unmutated locals of the current function initialized from a single-chunk list constructor.
+    single_chunk: BTreeSet<usize>,
     /// [`indexed_parameters`] of the functions that the bodies call, by function.
     indexed: &'a mut BTreeMap<usize, Option<(usize, usize)>>,
     sites: &'a mut Vec<Site>,
@@ -341,8 +459,23 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn visit(&mut self, expr: &TypedExpr, rounds: &mut Vec<Round>) {
+        if let TypedExprKind::Block { bindings, result } = &expr.kind {
+            for (local, value) in bindings {
+                self.visit(value, rounds);
+                if !self.mutated.contains(&local.id)
+                    && is_single_chunk_list(value, self.module, &self.single_chunk)
+                {
+                    self.single_chunk.insert(local.id);
+                }
+            }
+            self.visit(result, rounds);
+            return;
+        }
         let item = list_index(expr).or_else(|| {
             let call = call_specialization::as_saturated_direct_call(expr, self.module)?;
+            if call.function == self.function_id {
+                return None;
+            }
             let (index, list) = (*self
                 .indexed
                 .entry(call.function)
@@ -352,6 +485,7 @@ impl Reader<'_> {
         if let Some((list, index)) = item
             && let Some(root) = list_root(list)
             && !self.mutated.contains(&root)
+            && !direct_list_local(list).is_some_and(|id| self.single_chunk.contains(&id))
             && rounds
                 .iter()
                 .any(|round| !round.varying.contains(&root) && moves_with(index, &round.stepped))

@@ -49,7 +49,8 @@ fn clone_list n =
     for value in copy do total = total + value
     total
 
-// `values[i]` for every i: n (n - 1) / 2. Indexing a node list walks from the head, so it is quadratic there.
+// `values[i]` for every i: n (n - 1) / 2. A `new` list is a single chunk, so indexing it is O(1)
+// (unlike a multi-chunk list grown by `List.cons`, where indexing walks chunks from the head).
 export def index_walk :: own i64 -> i64
 fn index_walk n =
     assert (n >= 0 && n <= 100000000)

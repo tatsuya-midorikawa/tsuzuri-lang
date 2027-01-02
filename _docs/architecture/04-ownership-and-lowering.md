@@ -574,7 +574,7 @@ PS04 では、`src/fusion_law.rs` の単一則融合へ次の 5 点を追加し�
 
 リストは、初期値が空のリスト（リテラル、または空のリストだけを保持する不変のローカル）でない場合、`List.rev` の前後でリストをほかの用途に読む場合、`List.rev` が 2 回以上ある場合、`List.rev` がループやクロージャの中にある場合も昇格しません。要素が関数値で、プログラムに `Drop` の実装や `Arc` などの解放を観測できる値がある場合（`io_direct::watches`）も昇格しません。リストは最後に追加した要素から、`Vec` は最初に追加した要素から解放するので、関数値が捕捉した値の解放順が変わるためです。`utf8string`、フィールドや `ref mut` 経由のアキュムレータ、自己末尾再帰の引数として運ぶアキュムレータ（`src/self_tail.rs` のループ化はコード生成時の計画で、型付き AST にループを作りません）は対象外です。
 
-### 2 乗時間になる追記・コピー・添字アクセスの警告（W1016、GE20）
+### 2 乗時間になる追記・コピー・添字アクセスの警告（W1016、GE20・GE31）
 
 `--warn perf` を指定すると、`src/copies.rs` の `quadratic_warnings` が `src/llvm_quadratic.rs` の `quadratic::sites` を呼び出し、ユーザーモジュールの関数のうち実行時間が要素数の 2 乗に比例する箇所を `W1016` として報告します。指定しないときは解析が実行されず、生成コードは指定の有無で変わりません。開始位置が同じ箇所は 1 件にまとめられます。ジェネリック特殊化が同じ箇所を複数回報告する場合と、入れ子のリストの `grid[i][j]` で `grid[i]` と `grid[i][j]` が同じ位置から始まる場合が該当し、後者では式全体（`grid[i][j]`）の 1 件が残ります。
 
@@ -582,24 +582,23 @@ PS04 では、`src/fusion_law.rs` の単一則融合へ次の 5 点を追加し�
 | --- | --- | --- | --- |
 | `ArrayAppend`・`StringAppend` | `quadratic_append` | ループ（`Array.fold` などがインライン展開されたループを含みます）が `string`・`['a]` のローカルへ追記し、PS01 の昇格が行われない更新 | `accumulate::kept_appends` |
 | `ArrayAppendInSelfCall`・`StringAppendInSelfCall` | `quadratic_append` | すべての自己呼び出しがジャンプになる関数（`self_tail::plan` があり、`Plan::has_non_jump_self` が偽）で、仮引数へ追記した値（`Array.append (ref acc) items`、`acc + piece`、`$"{acc}..."`）を同じ仮引数へ渡す自己呼び出し | `accumulate::appends_to` |
-| `ArrayPartCopy` | `quadratic_array_part_copy` | 所有配列の仮引数から固定個の要素を除いた残り（配列パターンの `rest`、整数リテラル `k` による `ref xs[k..]`・`ref xs[..<xs.length - k]`）を同じ仮引数へ渡す自己呼び出しのうち、規則 8（`ParamPass::ArrayView`、PS03）でコピーなしにならないもの | `self_tail::copied_array_parts`・`io_direct::may_jump_wrapped` |
-| `ListIndex` | `quadratic_list_index` | 1 ずつ進むカウンタとともに増減する添字によるリストの `xs[i]` と、本体が `list[index]` を読む関数（`List.item`・`List.try_item` など）の呼び出し | `quadratic::Reader` |
+| `ArrayPartCopy` | `quadratic_array_part_copy` | 所有配列の仮引数から固定個の要素を除いた残り（配列パターンの `rest`、整数リテラル `k` による `ref xs[k..]`・`ref xs[k<..]`・`ref xs[..<xs.length - k]`・終端を含む `ref xs[..xs.length - k]`・末尾からの位置 `ref xs[..<^k]`・`ref xs[..^k]`）を同じ仮引数へ渡す自己呼び出しのうち、規則 8（`ParamPass::ArrayView`、PS03）でコピーなしにならないもの | `self_tail::effective_plan`・`self_tail::adopt_wrapped_plan`・`GuaranteedTailContext` |
+| `ListIndex` | `quadratic_list_index` | 1 ずつ進むカウンタとともに増減する添字によるリストの `xs[i]` と、本体が `list[index]` を読む関数（`List.item`・`List.try_item` など）の呼び出し（同一関数内の 1 chunk コンストラクタに束縛された不変ローカルを除く） | `quadratic::Reader` |
 
 **ループの追記.** 判定は PS01 の `Judge` を再利用し、昇格の条件を複製しません。`quadratic::sites` は、`tsuzuri build -O3` と同じ設定（ネイティブ、簡約あり、`--trap-info` なし）で `lower_std_builders` を実行し、昇格が終わったモジュールを `accumulate::kept_appends` へ渡します。昇格したループには追記の更新が残らないので、残った更新だけが候補になります。`kept_appends` は `Judge` を調査モード（`surveys`）で実行します。調査モードの `Judge` は、昇格しない理由（`Refusal`）が見つかっても走査を止めず、最初の追記の位置（`appended`）と、アキュムレータを読まない値の代入があったか（`replaced`）を記録します。報告するのは、昇格しない理由があるループ、または `try` の中のループで、追記があり、`replaced` が偽のものです。`line = ""` のようにループの途中で作り直す変数（行バッファなど）は、長さが反復回数に比例しないので報告しません。大きさ 0 の要素の配列と、標準ライブラリの本体がインライン展開された位置（ユーザーモジュールのソースにない位置）も報告しません。インライン展開された本体の位置は、`Inlined::written`（PB57）で書かれた位置へ戻してから判定します。
 
 **自己呼び出しの引数への追記.** `src/self_tail.rs` のループ化は型付き AST にループを作らないので、PS01 の対象外です。`quadratic::sites` は、すべての自己呼び出しがジャンプになる関数に限り、どの自己呼び出しも元の値から作った値を渡す仮引数をアキュムレータとして扱います。自己呼び出しが末尾位置以外にもある関数（木構造をたどる再帰で `visit (prefix + "/" + name) child` のようにパスを伸ばす形）は、再帰の深さが呼び出しの回数に比例しないので対象外です。ある自己呼び出しが仮引数を読まない値（`""` など）を渡す仮引数も対象外です。
 
-**所有配列の残りのコピー.** `self_tail::build_plan` は、自己呼び出しの実引数が同じ仮引数の配列の一部であるかを `array_part` で分類します。除く要素数が固定の部分（`Part::FixedCount`）を渡す呼び出しは、再帰の深さが要素数に比例するので、規則 8 でコピーなしにならない位置を `Plan::copied_parts` に記録します。1 つの演算が結果を受け取る自己呼び出し（PS02）がループになるかどうかは、コード生成（`wrap_plan`）と共通の `io_direct::may_jump_wrapped` で判定します。本体に `return` がある関数と、値の解放の時点をプログラムから観測できる関数では、この自己呼び出しは通常の呼び出しのままなので、渡した残りのコピーを報告します。`ref xs[..<middle]` のように除く要素数を計算する部分（`Part::Computed`）は、分割統治の再帰で使われる形なので記録しません。
+**所有配列の残りのコピー.** `self_tail::build_plan` は、自己呼び出しの実引数が同じ仮引数の配列の一部であるかを `array_part` で分類します。両端から除く要素数が固定の部分（`Part::FixedCount`: 配列パターンの `rest`、`counts_from_start` を満たす整数リテラル始端・`<..` 始端、`counts_from_end` を満たす `^k`・`xs.length`・`xs.length - k`・終端を含む `..` の `(bound) + 1`）を渡す呼び出しは、再帰の深さが要素数に比例するので、規則 8 でコピーなしにならない位置を `Plan::copied_parts` に記録します。結果に演算を適用する自己呼び出し（PS02・PS25）がループになるかどうかは、コード生成（`FunctionEmitter::wrap_plan`）およびナレッジグラフと共通の `self_tail::adopt_wrapped_plan` と `GuaranteedTailContext::has_guaranteed_tail_in` で判定します（GE25・GE31）。本体に早期 `return` がある関数、保証された相互末尾呼び出し（`musttail`）を持つ関数、`Drop` 等で解放順が観測される値を持つ関数（PS02 D10）、および `@no_alloc` により遅延ループが採用されない関数では、`adopt_wrapped_plan` が `None` を返し、`effective_plan` は通常の自己末尾計画（`wraps: None`）へフォールバックして残りのコピーを報告します。`ref xs[..<middle]` のように計算した境界を持つスライスや、末尾の固定長部分だけを切り出す `ref xs[^k..]`（`Part::Computed`）は記録しません。
 
-**リストの添字アクセス.** `Round` は、1 回の反復の間に 1 ずつ進むカウンタ（`stepped`）と、反復のたびに値が変わるローカル（`varying`）を保持します。カウンタは、`for` の範囲のカウンタ、`while` の中のすべての代入が `i = i + k`・`i = k + i`・`i = i - k`（`@checked` を含みます）であるローカル、すべての自己呼び出しが同じ形かそのままの値を渡す仮引数です。添字がカウンタとともに増減し（`moves_with`: カウンタそのもの、またはカウンタとともに増減する値とカウンタを読まない値の和・差・積）、リストが `varying` にも `call_specialization::mutated_locals` にも含まれないローカルから読まれるとき、その位置を報告します。`xs[i % 2]`・`xs[i - i]` と、ビット数の少ない型への変換（`(i as i8u) as i64`）は先頭付近だけを読み続ける場合があり、`xs[table[i]]` は読む位置がわからないので、報告しません。二分探索の `low = middle + 1` のように別の形で更新するローカルと、`for x in xs` の要素は、カウンタとして扱いません。呼び出しがリストの添字アクセスであるかは、呼び出し先の本体を `indexed_parameters` で調べて決めるので、標準ライブラリの関数名には依存しません。一度に作ったリストは 1 つの chunk で添字アクセスが $O(1)$ ですが（「連結リスト」）、chunk の数は型付き AST からはわからないので、リストの作り方では区別しません。
+**リストの添字アクセス.** `Round` は、1 回の反復の間に 1 ずつ進むカウンタ（`stepped`）と、反復のたびに値が変わるローカル（`varying`）を保持します。カウンタは、`for` の範囲のカウンタ、`while` の中のすべての代入が `i = i + k`・`i = k + i`・`i = i - k`（`@checked` を含みます）であるローカル、すべての自己呼び出しが同じ形かそのままの値を渡す仮引数（`effective_plan` が採用したラップ済み自己末尾ループを含みます）です。添字がカウンタとともに増減し（`moves_with`: カウンタそのもの、またはカウンタとともに増減する値とカウンタを読まない値の和・差・積）、リストが `varying` にも `call_specialization::mutated_locals` にも含まれないローカルから読まれるとき、その位置を報告します。ただし、同じ関数内で 1 chunk を作る式（`TypedExprKind::NewList`・`TypedExprKind::List`・`NewLiteral`、`Builtin::ArrayToList`・`ListMap`・`ListMapRef`・`ListReverse`、および本体が直接 `NewList`/`List` である標準ライブラリラッパ）の結果に束縛された不変ローカル（`Reader::single_chunk`）への直接アクセス（`direct_list_local`）は $O(1)$ のため報告しません（GE31）。仮引数やレコードフィールド・入れ子リストの要素（`grid[i][j]`）は chunk 数が静的に決まらないため引き続き報告します。`xs[i % 2]`・`xs[i - i]` と、ビット数の少ない型への変換（`(i as i8u) as i64`）は先頭付近だけを読み続ける場合があり、`xs[table[i]]` は読む位置がわからないので、報告しません。二分探索の `low = middle + 1` のように別の形で更新するローカルと、`for x in xs` の要素は、カウンタとして扱いません。呼び出しがリストの添字アクセスであるかは、呼び出し先の本体を `indexed_parameters` で調べて決めるので、標準ライブラリの関数名には依存しません。
 
-警告は `tsuzuri build -O3` のネイティブビルドの結果を示します。PS01 の動作条件を満たさないビルドでは、報告されないループの追記も 2 乗時間になります。次の形は検出しません。
+警告は `tsuzuri build -O3` のネイティブビルド（`overflow_counted: false`、`wasm_limited_heap: false`）の結果を示します。PS01 の動作条件を満たさないビルドでは、報告されないループの追記も 2 乗時間になります。次の形は検出しません。
 
 - インライン展開されない畳み込みの中の追記（名前付きの関数を渡した `Array.fold`、ループにならない高階関数）。
 - 先頭への追加（`Array.append (ref [x]) (ref acc)`、`piece + out`）。
 - 昇格しない外側のループの中で、昇格した内側のループだけが追記する形。
-- コールバックの引数を添字にするリストの読み取り（`Array.init n (\i -> List.item i xs)`）と、末尾位置にない自己呼び出しによる再帰の中の添字アクセス。
-- 所有配列の残りを、終端を含む `..` の終端（`ref xs[..xs.length - 2]`）または末尾からの位置 `^k` で指定するスライス（どちらも `Part::Computed` に分類されます）。
+- コールバックの引数を添字にするリストの読み取り（`Array.init n (\i -> List.item i xs)`）と、ループ化されない非末尾再帰の中の添字アクセス。
 
 ### `--emit llvm` と実行ファイルで異なるアロケータと LTO の条件（GE20）
 
