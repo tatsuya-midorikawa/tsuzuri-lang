@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,7 @@ import {
     tagNotes,
     writeBlocks,
 } from '../scripts/gen-docs.mjs';
+import { resolveCompilerBin } from '../scripts/compiler-bin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const scratch = mkdtempSync(join(tmpdir(), 'tsuzuri-gen-docs-'));
@@ -199,6 +200,128 @@ try {
         assert.throws(table('@complexity fast'), /Sample\.c: invalid @complexity "fast"/);
         assert.throws(table('@complexity O(1)\n@since 1.0'), /invalid @since "1\.0"/);
         assert.throws(table('@complexity O(1)\n@see a b'), /invalid @see "a b"/);
+    });
+
+    // ---- GE33: shared compiler binary resolution, staleness warning, and failure messages ----
+    test('resolveCompilerBin picks the newer of debug/release, errors when absent, and warns when stale', () => {
+        const fakeRoot = mkdtempSync(join(scratch, 'compiler-bin-'));
+        mkdirSync(join(fakeRoot, 'src'), { recursive: true });
+        const srcFile = join(fakeRoot, 'src', 'lib.rs');
+        writeFileSync(srcFile, '// source\n');
+        const tSource = new Date('2026-12-30T12:00:00.000Z');
+        utimesSync(srcFile, tSource, tSource);
+
+        const capture = () => {
+            let text = '';
+            return { write: chunk => { text += chunk; }, read: () => text };
+        };
+
+        // Neither debug nor release exists -> throws ENOENT_COMPILER naming both paths.
+        const outMissing = capture();
+        assert.throws(
+            () => resolveCompilerBin({ root: fakeRoot, env: {}, scriptName: 'gen-docs', stderr: outMissing, platform: 'linux' }),
+            error => error.code === 'ENOENT_COMPILER'
+                && error.message.includes(join(fakeRoot, 'target', 'debug', 'tsuzuri'))
+                && error.message.includes(join(fakeRoot, 'target', 'release', 'tsuzuri')),
+        );
+
+        // Both exist: release older than source, debug newer than source -> selects debug with 1 info line and no stale warning.
+        const debugBin = join(fakeRoot, 'target', 'debug', 'tsuzuri');
+        const releaseBin = join(fakeRoot, 'target', 'release', 'tsuzuri');
+        mkdirSync(dirname(debugBin), { recursive: true });
+        mkdirSync(dirname(releaseBin), { recursive: true });
+        writeFileSync(debugBin, 'debug');
+        writeFileSync(releaseBin, 'release');
+        const tOld = new Date('2026-12-28T00:00:00.000Z');
+        const tNew = new Date('2026-12-31T00:00:00.000Z');
+        utimesSync(releaseBin, tOld, tOld);
+        utimesSync(debugBin, tNew, tNew);
+
+        const outDebug = capture();
+        assert.equal(resolveCompilerBin({ root: fakeRoot, env: {}, scriptName: 'gen-docs', stderr: outDebug, platform: 'linux' }), debugBin);
+        assert.equal(outDebug.read(), `gen-docs: using compiler ${debugBin}\n`);
+
+        // Release newer than debug -> selects release.
+        const tNewer = new Date('2026-12-31T12:00:00.000Z');
+        utimesSync(releaseBin, tNewer, tNewer);
+        const outRelease = capture();
+        assert.equal(resolveCompilerBin({ root: fakeRoot, env: {}, scriptName: 'gen-docs', stderr: outRelease, platform: 'linux' }), releaseBin);
+        assert.equal(outRelease.read(), `gen-docs: using compiler ${releaseBin}\n`);
+
+        // Explicit TSUZURI_BIN pointing at an old binary -> no auto-select line, 1 staleness warning naming path and timestamp.
+        utimesSync(releaseBin, tOld, tOld);
+        const outStale = capture();
+        assert.equal(
+            resolveCompilerBin({ root: fakeRoot, env: { TSUZURI_BIN: releaseBin }, scriptName: 'gen-docs', stderr: outStale, platform: 'linux' }),
+            releaseBin,
+        );
+        assert.doesNotMatch(outStale.read(), /using compiler/);
+        assert.match(outStale.read(), new RegExp(`^gen-docs: warning: compiler ${releaseBin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(2026-12-28T00:00:00\\.000Z\\) is older than source src/lib\\.rs`));
+
+        // Guide-only edits (`guide/*.md` and `guide/*.tmpl` embedded via `include_str!` in `src/guide.rs`)
+        // and `build.rs` edits must also trigger the staleness warning when newer than the binary.
+        utimesSync(debugBin, tNew, tNew);
+        mkdirSync(join(fakeRoot, 'guide'), { recursive: true });
+        const guideWorkflow = join(fakeRoot, 'guide', 'workflow.md');
+        writeFileSync(guideWorkflow, '# workflow\n');
+        const tGuideMd = new Date('2027-01-01T00:00:00.000Z');
+        utimesSync(guideWorkflow, tGuideMd, tGuideMd);
+        const outGuideMd = capture();
+        assert.equal(
+            resolveCompilerBin({ root: fakeRoot, env: { TSUZURI_BIN: debugBin }, scriptName: 'check-guide', stderr: outGuideMd, platform: 'linux' }),
+            debugBin,
+        );
+        assert.match(outGuideMd.read(), /check-guide: warning: compiler .* is older than source guide\/workflow\.md \(2027-01-01T00:00:00\.000Z\)/);
+
+        const guideTmpl = join(fakeRoot, 'guide', 'AGENTS.md.tmpl');
+        writeFileSync(guideTmpl, '# agents\n');
+        const tGuideTmpl = new Date('2027-01-01T06:00:00.000Z');
+        utimesSync(guideTmpl, tGuideTmpl, tGuideTmpl);
+        const outGuideTmpl = capture();
+        assert.equal(
+            resolveCompilerBin({ root: fakeRoot, env: { TSUZURI_BIN: debugBin }, scriptName: 'check-guide', stderr: outGuideTmpl, platform: 'linux' }),
+            debugBin,
+        );
+        assert.match(outGuideTmpl.read(), /check-guide: warning: compiler .* is older than source guide\/AGENTS\.md\.tmpl \(2027-01-01T06:00:00\.000Z\)/);
+
+        const buildRs = join(fakeRoot, 'build.rs');
+        writeFileSync(buildRs, 'fn main() {}\n');
+        const tBuildRs = new Date('2027-01-01T12:00:00.000Z');
+        utimesSync(buildRs, tBuildRs, tBuildRs);
+        const outBuildRs = capture();
+        assert.equal(
+            resolveCompilerBin({ root: fakeRoot, env: { TSUZURI_BIN: debugBin }, scriptName: 'gen-docs', stderr: outBuildRs, platform: 'linux' }),
+            debugBin,
+        );
+        assert.match(outBuildRs.read(), /gen-docs: warning: compiler .* is older than source build\.rs \(2027-01-01T12:00:00\.000Z\)/);
+    });
+
+    test('gen-docs warns on a stale stub compiler and names the compiler path on failure', () => {
+        if (process.platform === 'win32') return;
+        const stub = join(scratch, 'stale-tsuzuri.sh');
+        writeFileSync(stub, '#!/bin/sh\necho "simulated doc failure" >&2\nexit 1\n');
+        chmodSync(stub, 0o755);
+        const ancient = new Date('2020-01-01T00:00:00.000Z');
+        utimesSync(stub, ancient, ancient);
+
+        // Failing compiler command: warns on staleness AND includes the compiler path in the failure message.
+        const failed = spawnSync(
+            process.execPath,
+            [join(root, 'scripts/gen-docs.mjs'), '--check', '--only', 'complexity:Array', '--bin', stub],
+            { encoding: 'utf8' },
+        );
+        assert.equal(failed.status, 1, failed.stderr);
+        assert.ok(failed.stderr.includes(`gen-docs: warning: compiler ${stub} (2020-01-01T00:00:00.000Z)`), failed.stderr);
+        assert.ok(failed.stderr.includes(`tsuzuri doc std failed (${stub}):`), failed.stderr);
+
+        // Passing command (benchmark-summary needs no compiler subprocess): staleness warning does not alter exit code 0.
+        const passed = spawnSync(
+            process.execPath,
+            [join(root, 'scripts/gen-docs.mjs'), '--check', '--only', 'benchmark-summary', '--bin', stub],
+            { encoding: 'utf8' },
+        );
+        assert.equal(passed.status, 0, passed.stderr);
+        assert.ok(passed.stderr.includes(`gen-docs: warning: compiler ${stub} (2020-01-01T00:00:00.000Z)`), passed.stderr);
     });
 } finally {
     rmSync(scratch, { recursive: true, force: true });

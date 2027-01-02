@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createContext } from './gen-docs.mjs';
+import { resolveCompilerBin } from './compiler-bin.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const unique = (values) => [...new Set(values)].sort();
@@ -311,12 +312,12 @@ export function resolveMissingStdNames(compiler, names, batchSize = STD_REF_BATC
                 })
                 .filter(Boolean);
             if (result.signal) {
-                throw new Error(`tsuzuri check terminated by signal ${result.signal}`);
+                throw new Error(`tsuzuri check terminated by signal ${result.signal} (${compiler})`);
             }
             if (result.status !== 0 && !(result.status === 1 && diagnostics.length > 0)) {
                 const detail = (result.stderr ?? '').trim().split('\n')[0] || '(no stderr)';
                 const reason = result.status === 1 ? 'without JSON diagnostics' : 'unexpected exit status';
-                throw new Error(`tsuzuri check failed with status ${result.status} (${reason}): ${detail}`);
+                throw new Error(`tsuzuri check failed with status ${result.status} (${reason}) (${compiler}): ${detail}`);
             }
             const parseErrorLines = new Set(
                 diagnostics
@@ -455,7 +456,9 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
                     }
                 }
             }
-            return { name, summary: `${version} (${mentions.length} mentions)`, messages: checkVersion(version, run(['--version']).stdout.trim(), mentions) };
+            const ver = run(['--version']);
+            if (ver.status !== 0) throw new Error(`${compiler} --version failed: ${ver.stderr}`);
+            return { name, summary: `${version} (${mentions.length} mentions)`, messages: checkVersion(version, ver.stdout.trim(), mentions) };
         }
         const modules = context.std();
         const functions = Object.values(modules).reduce((sum, entries) => sum + entries.length, 0);
@@ -493,11 +496,11 @@ const USAGE = 'usage: node scripts/check-cli-docs.mjs [--only cli|codes|version|
 
 export function main(argv) {
     const only = [];
-    let compiler = process.env.TSUZURI_BIN ?? join(root, 'target/release/tsuzuri');
+    let explicitBin = null;
     let referenceRoot = process.env.TSUZURI_REFERENCE_DIR ? resolve(process.env.TSUZURI_REFERENCE_DIR) : null;
     for (let index = 0; index < argv.length; index += 1) {
         if (argv[index] === '--only' && index + 1 < argv.length) only.push(argv[++index]);
-        else if (argv[index] === '--bin' && index + 1 < argv.length) compiler = resolve(argv[++index]);
+        else if (argv[index] === '--bin' && index + 1 < argv.length) explicitBin = argv[++index];
         else if (argv[index] === '--reference-dir' && index + 1 < argv.length) referenceRoot = resolve(argv[++index]);
         else {
             console.error(`check-cli-docs: unknown option '${argv[index]}'\n${USAGE}`);
@@ -509,9 +512,15 @@ export function main(argv) {
         console.error(`check-cli-docs: unknown check '${unknown}'\n${USAGE}`);
         return 2;
     }
-    if (!existsSync(compiler)) {
-        console.error(`check-cli-docs: compiler not found: ${compiler}`);
-        return 2;
+    let compiler;
+    try {
+        compiler = resolveCompilerBin({ root, explicit: explicitBin, scriptName: 'check-cli-docs' });
+    } catch (error) {
+        if (error.code === 'ENOENT_COMPILER') {
+            console.error(error.message);
+            return 2;
+        }
+        throw error;
     }
     let failed = 0;
     const results = runChecks(createContext({ root, compiler }), compiler, only.length > 0 ? only : CHECKS, referenceRoot);
