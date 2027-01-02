@@ -154,6 +154,13 @@ impl ToolIdentity {
         self.bundle_root.is_some()
     }
 
+    pub(crate) fn version_stdout(&self) -> Option<&[u8]> {
+        self.fields
+            .iter()
+            .find(|(name, _)| *name == "tool-version-stdout")
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
     pub(crate) fn matches_bundled_tool(&self, name: &str, expected: &str) -> bool {
         let suffix = std::env::consts::EXE_SUFFIX;
         let field = if name == format!("bin/tsuzuri-clang{suffix}") {
@@ -605,6 +612,155 @@ pub(crate) fn tool_identity_of(tool: &std::ffi::OsStr) -> io::Result<ToolIdentit
     tool_identity_with_path(tool, false)
 }
 
+/// Process-local memo of Clang `--version` stdout keyed by tool signature so `llvm::target_datalayout`
+/// reuses an identity that the driver already queried (including fresh/racy binaries) without running
+/// Clang a second time in the same process (GE28).
+static CLANG_VERSION_CACHE: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, Vec<u8>>>> =
+    std::sync::OnceLock::new();
+
+fn tool_version_cache_key(invoked: &Path, real: &Path) -> Option<String> {
+    let (sig, _) = tool_memo_signature("tool", invoked, real, false)?;
+    if !is_xcrun_shim(real) {
+        return Some(sig);
+    }
+    let target_sig = xcrun_find(real, invoked)
+        .and_then(|target| xcrun_target_signature(&target))
+        .map(|(target_sig, _)| target_sig)
+        .unwrap_or_default();
+    Some(format!("{sig}:{target_sig}"))
+}
+
+fn remember_tool_version(invoked: &Path, real: &Path, identity: &ToolIdentity) {
+    let Some(stdout) = identity.version_stdout() else {
+        return;
+    };
+    let Some(key) = tool_version_cache_key(invoked, real) else {
+        return;
+    };
+    let cache = CLANG_VERSION_CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, stdout.to_vec());
+    }
+}
+
+/// Reads and verifies an existing `<cache>/tools/t-<sig>.json` memo without creating directories.
+fn read_tool_memo_fields(
+    tools_dir: &Path,
+    sig: &str,
+    xcrun_shim: bool,
+    cpu_native: bool,
+) -> Option<Vec<(&'static str, Vec<u8>)>> {
+    let raw = read_regular(&tools_dir.join(format!("t-{sig}.json")), 4 * 1024 * 1024).ok()?;
+    let parsed = serde_json::from_slice::<Value>(&raw).ok()?;
+    if parsed["format"].as_u64() != Some(TOOL_MEMO_FORMAT) {
+        return None;
+    }
+    let (p_hex, b_hex, out_hex, err_hex, sum) = (
+        parsed["tool_path"].as_str()?,
+        parsed["tool_binary"].as_str()?,
+        parsed["version_stdout"].as_str()?,
+        parsed["version_stderr"].as_str()?,
+        parsed["checksum"].as_str()?,
+    );
+    let features_hex = parsed["cpu_features"].as_str().unwrap_or("");
+    let diag_hex = parsed["cpu_diagnostics"].as_str().unwrap_or("");
+    let (xtp_hex, xts_hex) = if xcrun_shim {
+        (
+            parsed["xcrun_target_path"]
+                .as_str()
+                .filter(|value| !value.is_empty())?,
+            parsed["xcrun_target_sig"]
+                .as_str()
+                .filter(|value| !value.is_empty())?,
+        )
+    } else {
+        ("", "")
+    };
+    let mut verify = Sha256::new();
+    verify.field("p", p_hex.as_bytes());
+    verify.field("b", b_hex.as_bytes());
+    verify.field("o", out_hex.as_bytes());
+    verify.field("e", err_hex.as_bytes());
+    verify.field("cf", features_hex.as_bytes());
+    verify.field("cd", diag_hex.as_bytes());
+    if xcrun_shim {
+        verify.field("xtp", xtp_hex.as_bytes());
+        verify.field("xts", xts_hex.as_bytes());
+    }
+    if verify.hex() != sum {
+        return None;
+    }
+    if xcrun_shim {
+        let target = hex_decode(xtp_hex).and_then(|bytes| path_from_bytes(&bytes))?;
+        let (current_sig, _) = xcrun_target_signature(&target)?;
+        if current_sig != xts_hex {
+            return None;
+        }
+    }
+    let mut fields = vec![
+        ("tool-path", hex_decode(p_hex)?),
+        ("tool-binary", hex_decode(b_hex)?),
+        ("tool-version-stdout", hex_decode(out_hex)?),
+        ("tool-version-stderr", hex_decode(err_hex)?),
+    ];
+    if cpu_native {
+        fields.push(("native-cpu-features", hex_decode(features_hex)?));
+        fields.push(("native-cpu-diagnostics", hex_decode(diag_hex)?));
+    }
+    Some(fields)
+}
+
+/// Returns the `--version` stdout of `tool`, reusing the process-local version cache and, when
+/// `cache_root` is `Some`, any existing read-only disk tool memo without creating cache
+/// directories. Returns `None` for an empty path or the bundled `tsuzuri-clang` launcher (always
+/// LLVM 21+). Keeping detection independent of disk-cache availability ensures `TSUZURI_CACHE_DIR=""`
+/// and `--no-cache` still detect older unversioned Clang installations.
+pub(crate) fn clang_version_stdout(
+    tool: &std::ffi::OsStr,
+    cache_root: Option<&Path>,
+) -> Option<Vec<u8>> {
+    if tool.is_empty() {
+        return None;
+    }
+    let invoked = invoked_path(tool).ok()?;
+    let real = real_path(&invoked).ok()?;
+    let launcher = real
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("tsuzuri-clang"));
+    if launcher {
+        return None;
+    }
+    if let Some(key) = tool_version_cache_key(&invoked, &real) {
+        let cache = CLANG_VERSION_CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+        if let Ok(guard) = cache.lock()
+            && let Some(stdout) = guard.get(&key)
+        {
+            return Some(stdout.clone());
+        }
+    }
+    if let Some(root) = cache_root {
+        let tools_dir = root.join("tools");
+        if is_native_binary_file(&invoked)
+            && is_native_binary_file(&real)
+            && tools_dir.is_dir()
+            && fs::symlink_metadata(&tools_dir)
+                .ok()
+                .is_some_and(|meta| !meta.is_symlink())
+            && let Some((sig, _)) = tool_memo_signature("tool", &invoked, &real, false)
+            && let Some(fields) =
+                read_tool_memo_fields(&tools_dir, &sig, is_xcrun_shim(&real), false)
+        {
+            let identity = ToolIdentity::new(fields, None);
+            remember_tool_version(&invoked, &real, &identity);
+            return identity.version_stdout().map(|bytes| bytes.to_vec());
+        }
+    }
+    let identity = read_identity(&invoked, &real, false).ok()?;
+    remember_tool_version(&invoked, &real, &identity);
+    identity.version_stdout().map(|bytes| bytes.to_vec())
+}
+
 fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Result<ToolIdentity> {
     let invoked = invoked_path(tool)?;
     let path = real_path(&invoked)?;
@@ -623,83 +779,10 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
     {
         let xcrun_shim = is_xcrun_shim(&path);
         let memo_name = format!("t-{sig}.json");
-        if let Ok(raw) = read_regular(&tools_dir.join(&memo_name), 4 * 1024 * 1024)
-            && let Ok(parsed) = serde_json::from_slice::<Value>(&raw)
-            && parsed["format"].as_u64() == Some(TOOL_MEMO_FORMAT)
-            && let (Some(p_hex), Some(b_hex), Some(out_hex), Some(err_hex), Some(sum)) = (
-                parsed["tool_path"].as_str(),
-                parsed["tool_binary"].as_str(),
-                parsed["version_stdout"].as_str(),
-                parsed["version_stderr"].as_str(),
-                parsed["checksum"].as_str(),
-            )
-        {
-            let features_hex = parsed["cpu_features"].as_str().unwrap_or("");
-            let diag_hex = parsed["cpu_diagnostics"].as_str().unwrap_or("");
-            let xcrun_fields = if xcrun_shim {
-                match (
-                    parsed["xcrun_target_path"]
-                        .as_str()
-                        .filter(|value| !value.is_empty()),
-                    parsed["xcrun_target_sig"]
-                        .as_str()
-                        .filter(|value| !value.is_empty()),
-                ) {
-                    (Some(target_path), Some(target_sig)) => Some((target_path, target_sig)),
-                    _ => None,
-                }
-            } else {
-                Some(("", ""))
-            };
-            if let Some((xtp_hex, xts_hex)) = xcrun_fields {
-                let mut verify = Sha256::new();
-                verify.field("p", p_hex.as_bytes());
-                verify.field("b", b_hex.as_bytes());
-                verify.field("o", out_hex.as_bytes());
-                verify.field("e", err_hex.as_bytes());
-                verify.field("cf", features_hex.as_bytes());
-                verify.field("cd", diag_hex.as_bytes());
-                if xcrun_shim {
-                    verify.field("xtp", xtp_hex.as_bytes());
-                    verify.field("xts", xts_hex.as_bytes());
-                }
-                if verify.hex() == sum
-                    && (!xcrun_shim
-                        || hex_decode(xtp_hex)
-                            .and_then(|bytes| path_from_bytes(&bytes))
-                            .and_then(|target| xcrun_target_signature(&target))
-                            .is_some_and(|(current_sig, _)| current_sig == xts_hex))
-                    && let (Some(p), Some(b), Some(o), Some(e)) = (
-                        hex_decode(p_hex),
-                        hex_decode(b_hex),
-                        hex_decode(out_hex),
-                        hex_decode(err_hex),
-                    )
-                {
-                    let mut fields = vec![
-                        ("tool-path", p),
-                        ("tool-binary", b),
-                        ("tool-version-stdout", o),
-                        ("tool-version-stderr", e),
-                    ];
-                    let valid = if cpu_native {
-                        if let (Some(cf), Some(cd)) =
-                            (hex_decode(features_hex), hex_decode(diag_hex))
-                        {
-                            fields.push(("native-cpu-features", cf));
-                            fields.push(("native-cpu-diagnostics", cd));
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        true
-                    };
-                    if valid {
-                        return Ok(ToolIdentity::new(fields, None));
-                    }
-                }
-            }
+        if let Some(fields) = read_tool_memo_fields(&tools_dir, &sig, xcrun_shim, cpu_native) {
+            let identity = ToolIdentity::new(fields, None);
+            remember_tool_version(&invoked, &path, &identity);
+            return Ok(identity);
         }
         let mut identity = read_identity(&invoked, &path, false)?;
         if cpu_native {
@@ -773,6 +856,7 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
                 evict_tools_dir(&tools_dir);
             }
         }
+        remember_tool_version(&invoked, &path, &identity);
         return Ok(identity);
     }
     let mut identity = if launcher && !overridden {
@@ -783,6 +867,7 @@ fn tool_identity_with_path(tool: &std::ffi::OsStr, cpu_native: bool) -> io::Resu
     if cpu_native {
         query_native_cpu(&invoked, &mut identity)?;
     }
+    remember_tool_version(&invoked, &path, &identity);
     Ok(identity)
 }
 

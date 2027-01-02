@@ -408,9 +408,9 @@ fn clang_datalayout(clang: &str, arguments: &[&str], directory: &Path) -> String
     line.trim_end().trim_end_matches('"').to_owned()
 }
 
-/// GE17: the table in `llvm::target_datalayout` is the data layout of the Clang that compiles the
-/// IR, for every target that Clang has a code generator for. A Clang whose layout differs makes
-/// this test fail: the table follows the bundled toolchain (LLVM 21).
+/// GE17/GE28: `llvm::target_datalayout` matches the data layout of the Clang that compiles the
+/// IR (static table for Clang 21+, cached probe for Clang 17–20), for every target that Clang has
+/// a code generator for.
 #[test]
 fn the_datalayout_table_matches_clang() {
     let clang = std::env::var("TSUZURI_CLANG").unwrap_or_else(|_| "clang".to_owned());
@@ -434,7 +434,7 @@ fn the_datalayout_table_matches_clang() {
         }
         let target = format!("--target={}", triple.clang_target());
         assert_eq!(
-            llvm::target_datalayout(false, false, Platform::new(Some(triple))),
+            llvm::target_datalayout(false, false, Platform::new(Some(triple))).as_deref(),
             Some(clang_datalayout(&clang, &[&target], &directory).as_str()),
             "{}",
             triple.name()
@@ -450,7 +450,7 @@ fn the_datalayout_table_matches_clang() {
             continue;
         }
         assert_eq!(
-            llvm::target_datalayout(true, memory64, Platform::HOST),
+            llvm::target_datalayout(true, memory64, Platform::HOST).as_deref(),
             Some(clang_datalayout(&clang, &[&format!("--target={target}")], &directory).as_str()),
             "{target}"
         );
@@ -461,7 +461,11 @@ fn the_datalayout_table_matches_clang() {
     if !cfg!(windows)
         && let Some(layout) = llvm::target_datalayout(false, false, Platform::HOST)
     {
-        assert_eq!(layout, clang_datalayout(&clang, &[], &directory), "host");
+        assert_eq!(
+            layout.as_ref(),
+            clang_datalayout(&clang, &[], &directory),
+            "host"
+        );
         checked.push("host");
     }
     assert!(!checked.is_empty());
@@ -2147,4 +2151,67 @@ fn manifest_macos_frameworks_appear_only_on_mach_o_links() {
         "{mac_log}"
     );
     fs::remove_dir_all(setup.root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unversioned_older_clang_probes_datalayout_with_empty_cache_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-ge28-empty-cache-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let bin_dir = root.join("bin");
+    let proj_dir = root.join("proj");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&proj_dir).unwrap();
+    fs::write(
+        proj_dir.join("Main.tz"),
+        "export def id :: own i64 -> i64 = \\x -> x\n",
+    )
+    .unwrap();
+
+    let probed_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128";
+    let unversioned_clang = bin_dir.join("clang");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 'clang version 17.0.6'\n  exit 0\nfi\ncat >/dev/null\nprintf 'target datalayout = \"%s\"\\n' '{}'\n",
+        probed_layout
+    );
+    fs::write(&unversioned_clang, script).unwrap();
+    fs::set_permissions(&unversioned_clang, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ll_out = root.join("out.ll");
+    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "build",
+            "--emit",
+            "llvm",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "-o",
+        ])
+        .arg(&ll_out)
+        .arg(&proj_dir)
+        .env("TSUZURI_CLANG", &unversioned_clang)
+        .env("TSUZURI_CACHE_DIR", "")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "build --emit llvm failed: {stderr}"
+    );
+    let ir = fs::read_to_string(&ll_out).unwrap();
+    assert!(
+        ir.contains(&format!("target datalayout = \"{probed_layout}\"")),
+        "emitted IR must use probed Clang 17 datalayout even with TSUZURI_CACHE_DIR=\"\":\n{}",
+        ir.lines().take(20).collect::<Vec<_>>().join("\n")
+    );
+    fs::remove_dir_all(&root).unwrap();
 }

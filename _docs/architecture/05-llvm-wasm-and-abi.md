@@ -13,9 +13,9 @@ intrinsic の外部宣言は組み込み関数と通常の式で共通化され�
 借用可能な値のメモリ領域は関数のエントリーブロックに集約して配置されます。所有値を move すると移動元のメモリ領域は即座にゼロクリアされ、スコープ終了時に残存する文字列、配列、リスト、およびクロージャ環境が確実に解放されます（レコードの部分 move も同一の機構に従います）。どの経路でもムーブ済みか生存かが決まるローカルでは、このゼロクリアとムーブ済みの値の解放を出力しません（「解放計画（PR62）」）。パディングを含むタプルおよび非パックなユーザーレコードへの代入・ムーブ元ゼロクリア・`clone_value` は `llvm_layout::store_preserving_padding` によりフィールド単位ストアへ分解され、`UnionLayout::TagInPadding` がパディング内に格納したタグバイトを LLVM の `MemcpyOpt` 等が上書きしないことを保証します（PM28）。また `UnionLayout::Niche` の `ByteRange` ニッチが `bool` 葉を再利用する場合は、LLVM IR の当該葉のみを `i8` へ拡張（`Maybe<bool>` は `i8`、集成体は同オフセット構造体）することで LLVM および `--backend fast` における `i1` ビット切り詰めを防止し、タグ判定は `icmp ult i8` と `O(1)` 分岐なし `select` 命令列で出力します。`llvm_debug.rs`・`src/runtime/tsuzuri.natvis`・`src/kg/layout.rs`・`llvm/constants.rs`・`llvm_return_slot.rs` のすべてが単一の `UnionLayout` 記述子を参照します。
 スタックフレームの領域を指している可能性のあるスロットの解放や、再代入前の解放処理においては、前述のアドレス判定ロジックによりフレーム領域を誤って `free` しないよう保護されています。
 
-#### モジュール先頭の `target datalayout`（GE17）
+#### モジュール先頭の `target datalayout`（GE17・GE28）
 
-`emit_program` は、`source_filename` の次の行に `target datalayout = "..."` を出力します。値は `llvm::target_datalayout` の固定表から取ります。表のキーは、WebAssembly ではポインタ幅（`wasm32`・`wasm64`）、native では `current_platform()` のアーキテクチャ（`aarch64`・`x86_64`）とオブジェクト形式（Mach-O・ELF・COFF）です。表にないホストアーキテクチャでは、この行は出力されません。
+`emit_program` は、`source_filename` の次の行に `target datalayout = "..."` を出力します。値は `llvm::target_datalayout` から取ります。Clang 21 以降および同梱ツールチェーンではサブプロセスを起動せずに固定表をそのまま返し、キーは WebAssembly ではポインタ幅（`wasm32`・`wasm64`）、native では `current_platform()` のアーキテクチャ（`aarch64`・`x86_64`）とオブジェクト形式（Mach-O・ELF・COFF）です。Clang 17〜20 を使用している場合は、`(clang, target)` ごとに空の C 関数を `clang -x c -S -emit-llvm -o - -` で 1 回だけ採取してプロセス内にキャッシュし、その Clang 自身の `target datalayout` 文字列を出力します（`--emit bitcode` やランタイム IR 統合の `llvm-link` でレイアウト不一致の警告を出さないため）。表にないホストアーキテクチャでは、この行は出力されません。
 Clang は、テキスト IR の `load`・`store`・`alloca` に書かれていないアラインメントを、`--target` を適用する前の構文解析の時点で確定します。行がないモジュールには LLVM の既定レイアウト（ポインタ 8 バイト、`i64` の ABI アラインメント 4 バイト）が使われるため、`wasm32` ではオフセット 4 のポインタ（`{ i32, ptr }` の第 2 フィールド）の読み書きに `align 8` が付き、64-bit ターゲットでは `i64` の読み書きが `align 4` に下がっていました。
 コード生成単位への分割（`llvm_split.rs`）は、ヘッダの `target` で始まる行を全単位へ複写します。`-O0` の単位、ThinLTO の単位、`--emit llvm`・`bitcode` の単一モジュールは、同じ行を持ちます。
 `target triple` は出力されません。macOS のバージョンを含む表記が `--target` と一致せず、Clang が `-Woverride-module` を報告するためです。
