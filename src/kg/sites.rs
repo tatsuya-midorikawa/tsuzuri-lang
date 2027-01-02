@@ -106,7 +106,8 @@ pub(crate) fn bears_facts(kind: &TypedExprKind) -> bool {
         | RaisedException
         | Reraise
         | Rational(_)
-        | DynDispatch { .. } => false,
+        | DynDispatch { .. }
+        | CoverageCounter(_) => false,
     }
 }
 

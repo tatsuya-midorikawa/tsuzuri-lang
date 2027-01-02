@@ -1210,8 +1210,16 @@ impl FunctionEmitter<'_, '_> {
                 let exact_block = self.block.clone();
                 self.jump(&done);
                 self.begin(&shrink);
-                let old_bytes = self.allocation_size(&self.ty(element), &capacity);
-                let new_bytes = self.allocation_size(&self.ty(element), &length);
+                // GE29: `0 < length < capacity` and `capacity` already passed `allocation_size`
+                // when `data` was allocated, so `capacity * stride` and `length * stride` cannot
+                // overflow or be negative; emit guard-free byte counts (with stride 1 for ZSTs).
+                let elem_ty = self.ty(element);
+                let size =
+                    format!("ptrtoint (ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64)");
+                let zero_size = self.value(format!("icmp eq i64 {size}, 0"));
+                let stride = self.value(format!("select i1 {zero_size}, i64 1, i64 {size}"));
+                let old_bytes = self.value(format!("mul i64 {capacity}, {stride}"));
+                let new_bytes = self.value(format!("mul i64 {length}, {stride}"));
                 let shrunk_ptr = self.value(format!(
                     "call ptr @tz.realloc(ptr {data}, i64 {old_bytes}, i64 {new_bytes})"
                 ));

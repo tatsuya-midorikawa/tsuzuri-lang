@@ -1065,6 +1065,7 @@ test "depth 100000 skewed Tree and ChainL Eq and Clone" =
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )

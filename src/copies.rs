@@ -1,9 +1,11 @@
 //! The implicit copies of Copy values that own heap storage (A15), from the
 //! consuming reads that the ownership checker sees after specialization.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin, Type, TypedExpr, TypedExprKind};
+use crate::check::{
+    CheckedFunction, CheckedModule, FunctionRef, ModuleOrigin, Type, TypedExpr, TypedExprKind,
+};
 use crate::diagnostic::{Applicability, Diagnostic, DiagnosticKind, Edit, Span};
 use crate::syntax::Provenance;
 
@@ -60,6 +62,45 @@ pub fn sites(module: &CheckedModule) -> Vec<CopySite> {
     sites_of(module, crate::ownership::copy_reads(module), |_| true)
 }
 
+/// Upper bound on the `borrowed` parameter count that any specialized borrowing worker of each
+/// user function in `module` can receive during LLVM emission (GE25 Phase 2).
+///
+/// Saturated direct or piped calls never create a borrowing worker (`borrowed = 0`). Any `Closure`
+/// binds `captured.len()` leading parameters, and any partial application or first-class reference
+/// to `FunctionRef::User(id)` can reach up to `arity - 1` bound parameters via closure adapters.
+fn max_borrowed_bounds(module: &CheckedModule) -> BTreeMap<usize, usize> {
+    let mut bounds: BTreeMap<usize, usize> = BTreeMap::new();
+    let record = |bounds: &mut BTreeMap<usize, usize>, id: usize, bound: usize| {
+        if bound > 0 {
+            bounds
+                .entry(id)
+                .and_modify(|existing| *existing = (*existing).max(bound))
+                .or_insert(bound);
+        }
+    };
+    for function in &module.functions {
+        let mut stack = vec![&function.body];
+        while let Some(expression) = stack.pop() {
+            if let Some((_, args)) = crate::self_tail::saturated_user_call(expression, module) {
+                stack.extend(args);
+                continue;
+            }
+            match &expression.kind {
+                TypedExprKind::Closure(id, captured) => {
+                    record(&mut bounds, *id, captured.len());
+                    stack.extend(captured.iter());
+                }
+                TypedExprKind::Function(FunctionRef::User(id)) => {
+                    let max_partial = module.functions[*id].parameters.len().saturating_sub(1);
+                    record(&mut bounds, *id, max_partial);
+                }
+                _ => stack.extend(expression.children()),
+            }
+        }
+    }
+    bounds
+}
+
 /// The implicit copies of the functions that `keep` accepts, from `reads`, their consuming reads
 /// by function.
 fn sites_of(
@@ -67,6 +108,7 @@ fn sites_of(
     reads: Vec<Vec<CopyRead>>,
     keep: impl Fn(&CheckedFunction) -> bool,
 ) -> Vec<CopySite> {
+    let borrowed_bounds = max_borrowed_bounds(module);
     let mut sites = Vec::new();
     for (index, reads) in reads.into_iter().enumerate() {
         let function = &module.functions[index];
@@ -86,11 +128,23 @@ fn sites_of(
         };
         let types = module.types();
         let self_tail = crate::self_tail::plan(index, function, &types);
+        let max_borrowed = borrowed_bounds.get(&index).copied().unwrap_or(0);
+        let array_view_safe = !function.owned_captures
+            && !matches!(function.body.kind, TypedExprKind::DynDispatch { .. })
+            && function.origin.cpu == 0;
         let mut seen = BTreeSet::new();
         for read in reads {
             if self_tail
                 .as_ref()
                 .is_some_and(|plan| plan.skips_argument(read.expression))
+            {
+                continue;
+            }
+            if array_view_safe
+                && let Some(param_index) = self_tail
+                    .as_ref()
+                    .and_then(|plan| plan.array_view_param(read.expression))
+                && max_borrowed <= param_index
             {
                 continue;
             }
@@ -505,6 +559,28 @@ pub fn warnings(module: &CheckedModule) -> Vec<Diagnostic> {
             )
         })
         .collect()
+}
+
+/// Collects the opt-in performance and memory warnings (`W1006`, `W1016`, `W1015`) in the fixed
+/// D-55 order (`implicit-copy`, `perf`, `stack-escape`) so CLI `check` and MCP `tz_check` match.
+pub fn collect_opt_in_warnings(
+    module: &CheckedModule,
+    sources: &[crate::driver::SourceFile],
+    implicit_copy: bool,
+    perf: bool,
+    stack_escape: bool,
+) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if implicit_copy {
+        out.extend(warnings(module));
+    }
+    if perf {
+        out.extend(quadratic_warnings(module));
+    }
+    if stack_escape {
+        out.extend(stack_escape_warnings(module, sources));
+    }
+    out
 }
 
 pub(crate) fn cost(module: &CheckedModule, ty: &Type) -> CopyCost {

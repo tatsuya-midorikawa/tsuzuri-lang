@@ -5,10 +5,12 @@
 // instructions (PX10): the array pipelines that the fusion law turns into one loop, next to the loop of the reference.
 
 // A group of the function-style survey (PX09; _reports/fp-perf-100x-improvement-plan.md, appendix B.2). `size` holds
-// `n` (elements at -O3) and `reps` (repetitions of the kernel), and where they apply `visitsPerN` (elements visited per
-// input element; default 1), `visitsPerRep` (elements visited per repetition, when that does not depend on `n`),
-// `setup` (the mode that only builds the input; default 0) and `scaling` (the group also runs at twice `n`). A third
-// element of a formulation is its `kernel`.
+// `n` (elements at -O3) and `reps` (repetitions of the kernel), and where they apply `baselineReps` (repetitions for
+// the reference alone when its instruction count at `reps` sits near the setup noise floor; PX11), `repsO3`
+// (repetitions for all formulations at -O3 when -O3 optimizations bring the variants down to the reference's order
+// while -O0 remains much slower; PX11), `visitsPerN` (elements visited per input element; default 1), `visitsPerRep`
+// (elements visited per repetition, when that does not depend on `n`), `setup` (the mode that only builds the input;
+// default 0) and `scaling` (the group also runs at twice `n`). A third element of a formulation is its `kernel`.
 function survey(program, group, reference, variants, size) {
   const formulation = ([variant, mode, kernel]) => (kernel === undefined ? { variant, mode } : { variant, mode, kernel });
   return {
@@ -293,7 +295,7 @@ export const GROUPS = Object.freeze([
   survey("multi", "fdot", ["imp", 15], [["map2-sum", 16]], { n: 1_000_000, reps: 10 }),
   survey("multi", "result", ["imp", 20], [["bind", 21], ["ce", 22], ["array", 23]], { n: 1_000_000, reps: 10 }),
   survey("multi", "push", ["imp-vec-push", 30], [["push-owned", 31], ["cons-rev", 33]], { n: 1_000_000, reps: 5 }),
-  survey("multi", "push-append", ["imp-vec-push", 30], [["append-fold", 32]], { n: 20_000, reps: 2, scaling: true }),
+  survey("multi", "push-append", ["imp-vec-push", 30], [["append-fold", 32]], { n: 20_000, reps: 2, baselineReps: 40, repsO3: 40, scaling: true }),
   survey("multi", "qsort", ["imp-in-place", 40], [["filter-append", 41]], { n: 200_000, reps: 2 }),
   survey("fn2", "callback", ["imp", 1],
     [["own-callback", 2], ["read-callback", 3], ["read-nocapture", 4], ["param-direct", 5], ["param-wrapped", 6], ["chosen", 7], ["strategy", 8]],
@@ -322,9 +324,11 @@ export const GROUPS = Object.freeze([
   // A repetition reads the first 5 to 8 elements (6.5 on average), or one element, whatever the length.
   survey("fuse", "fuse-prefix", ["imp", 50], [["map-take", 51], ["take-map", 52], ["iter-take", 53]],
     { n: 10_000, reps: 100_000, visitsPerRep: 6.5, scaling: true }),
-  survey("fuse", "fuse-pick", ["imp", 55], [["map-index", 56]], { n: 10_000, reps: 100_000, visitsPerRep: 1, scaling: true }),
+  survey("fuse", "fuse-pick", ["imp", 55], [["map-index", 56]], { n: 10_000, reps: 100_000, baselineReps: 1_500_000, repsO3: 1_500_000, visitsPerRep: 1, scaling: true }),
   survey("fuse", "fuse-build", ["imp", 60, "imp_build"], [["iter-to-array", 61, "fp_iter_to_array"], ["map", 62, "fp_map_build"]],
     { n: 1_000_000, reps: 5 }),
+  survey("fuse_ps26", "fuse-trap-exists", ["imp", 1], [["map-exists", 2]], { n: 100_000, reps: 10 }),
+  survey("fuse_ps26", "fuse-list-take", ["imp", 10], [["map-take", 11]], { n: 10_000, reps: 100_000, visitsPerRep: 6.5 }),
 ]);
 
 // list-scaling (how the cost grows with the length) and budget-* (the specialisation budget) each answer one question

@@ -129,6 +129,13 @@ static void tz_stack_register(uintptr_t low, uintptr_t grows_from) {
 }
 
 #if defined(__linux__)
+/* GE23: RLIMIT_STACK soft limit before TZ_STACK_RESERVE raised it, stored as (orig_cur + 1) so 0
+   means unchanged or unlinked (PM22: mutable static storage stays zero-initialized in .bss).
+   src/runtime/os.c reads this weak symbol when spawning child processes so children inherit the
+   original shell soft limit instead of the raised reservation. */
+__attribute__((visibility("hidden")))
+uint64_t tsuzuri_saved_rlimit_stack_plus1;
+
 /* The main thread's stack grows on demand, down to RLIMIT_STACK below the end of its mapping, which
    is the end of the executable's file name. pthread_getattr_np cannot be used for it: musl reports
    only what is mapped right now, glibc reads /proc. A fault beyond the limit hits just below it.
@@ -137,18 +144,22 @@ static void tz_stack_register(uintptr_t low, uintptr_t grows_from) {
    PM36: the driver builds this file with TZ_STACK_RESERVE, the bytes that `--stack-size` reserves
    for the main thread. Linux has no such size in the executable, so a soft limit below it is raised
    here, as far as the hard limit allows; a larger limit of the environment stays. The kernel reads
-   the limit at each growth, so the raise holds for the rest of the run, and the processes that this
-   one starts inherit it. */
+   the limit at each growth, so the raise holds for the rest of the run, while Process.run restores
+   `tsuzuri_saved_rlimit_stack_plus1 - 1` in child processes (GE23). */
 static uintptr_t tz_stack_main_low(uintptr_t *top) {
     struct rlimit limit;
     if (getrlimit(RLIMIT_STACK, &limit) != 0) return 0;
 #if defined(TZ_STACK_RESERVE)
     if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < (rlim_t)TZ_STACK_RESERVE) {
+        rlim_t orig_cur = limit.rlim_cur;
         struct rlimit raised = limit;
         raised.rlim_cur = limit.rlim_max == RLIM_INFINITY || limit.rlim_max > (rlim_t)TZ_STACK_RESERVE
             ? (rlim_t)TZ_STACK_RESERVE
             : limit.rlim_max;
-        if (setrlimit(RLIMIT_STACK, &raised) == 0) limit = raised;
+        if (raised.rlim_cur > orig_cur && setrlimit(RLIMIT_STACK, &raised) == 0) {
+            tsuzuri_saved_rlimit_stack_plus1 = (uint64_t)orig_cur + 1u;
+            limit = raised;
+        }
     }
 #endif
     if (limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur == 0) return 0;

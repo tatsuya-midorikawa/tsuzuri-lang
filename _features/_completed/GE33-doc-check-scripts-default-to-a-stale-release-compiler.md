@@ -7,10 +7,10 @@
 | 優先度 | P3（コンパイラと生成物は正しい。開発者とエージェントが、自分の変更と関係のない 950 件以上のエラーの調査に時間を使う） |
 | 規模 | S |
 | 依存 | ([GE32](GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md)) |
-| 後続 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 親 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 関連 | [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)（作業中に検出したチケット）・[AGENTS.md](../AGENTS.md)（Verification の T2） |
-| 状態 | todo |
+| 後続 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 親 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 関連 | [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)（作業中に検出したチケット）・[AGENTS.md](../../AGENTS.md)（Verification の T2） |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 3） |
 | 承認 | 不要（開発用スクリプトの既定値と、失敗時のメッセージの変更。`TSUZURI_BIN` と `--bin` を指定した実行の動作は変えない） |
 | 主な影響ファイル | `scripts/gen-docs.mjs`, `scripts/check-cli-docs.mjs`, `scripts/check-docs.mjs`, `scripts/check-guide.mjs`, `scripts/conformance.mjs`, `tests/gen_docs.mjs`, `tests/check_cli_docs.mjs`, `README.md`, `AGENTS.md` |
@@ -72,8 +72,48 @@
 
 ## 受け入れ条件
 
-- [ ] `target/release/tsuzuri` が `target/debug/tsuzuri` より古い作業ツリーで、`TSUZURI_BIN` を指定せずに `node scripts/gen-docs.mjs --check` を実行すると、古い release バイナリで `std/` を処理した結果のエラーにならない（新しい方のバイナリが使われるか、`TSUZURI_BIN` を指定するよう求めるメッセージで終了する）。
-- [ ] 5 本のスクリプトが、同じ 1 つの関数で既定のコンパイラを決める。`rg "target/release/tsuzuri" scripts/gen-docs.mjs scripts/check-cli-docs.mjs scripts/check-docs.mjs scripts/check-guide.mjs scripts/conformance.mjs` が、既定値の式を返さない。
-- [ ] コンパイラがソースより古いときの警告と、コンパイラの実行が失敗したときのメッセージに、コンパイラのパスが含まれることを、`tests/gen_docs.mjs` のテストが検査する（一時ディレクトリに置いた、更新時刻の古いスタブのコンパイラを使う）。
-- [ ] `TSUZURI_BIN` または `--bin` を指定した実行の出力と終了コードが、古いコンパイラの警告の 1 行を除いて、変更の前後で一致する。
-- [ ] README と AGENTS.md の T2 の記載が、スクリプトの動作と一致する。`node scripts/check-pr-ready.mjs` が通過する。
+- [x] `target/release/tsuzuri` が `target/debug/tsuzuri` より古い作業ツリーで、`TSUZURI_BIN` を指定せずに `node scripts/gen-docs.mjs --check` を実行すると、古い release バイナリで `std/` を処理した結果のエラーにならない（新しい方のバイナリが使われるか、`TSUZURI_BIN` を指定するよう求めるメッセージで終了する）。
+- [x] 5 本のスクリプトが、同じ 1 つの関数で既定のコンパイラを決める。`rg "target/release/tsuzuri" scripts/gen-docs.mjs scripts/check-cli-docs.mjs scripts/check-docs.mjs scripts/check-guide.mjs scripts/conformance.mjs` が、既定値の式を返さない。
+- [x] コンパイラがソースより古いときの警告と、コンパイラの実行が失敗したときのメッセージに、コンパイラのパスが含まれることを、`tests/gen_docs.mjs` のテストが検査する（一時ディレクトリに置いた、更新時刻の古いスタブのコンパイラを使う）。
+- [x] `TSUZURI_BIN` または `--bin` を指定した実行の出力と終了コードが、古いコンパイラの警告の 1 行を除いて、変更の前後で一致する。
+- [x] README と AGENTS.md の T2 の記載が、スクリプトの動作と一致する。`node scripts/check-pr-ready.mjs` が通過する。
+
+## 実装と検証（2027-01-02）
+
+### 実装内容
+- **Phase 1 (`scripts/compiler-bin.mjs` と 5 本のスクリプト共通化)**:
+  - `scripts/compiler-bin.mjs` を新設し、`resolveCompilerBin`・`warnIfCompilerStale`・`newestSourceMtime` を実装した。
+  - `explicit`（`--bin`・位置引数）または `TSUZURI_BIN` が指定されたときは、そのまま使用して自動選択ログを出力しない。どちらも未指定のときは `target/debug/tsuzuri` と `target/release/tsuzuri`（Windows は `.exe`）のうち存在し更新時刻（`mtimeMs`）が新しい方を選び、選択したパスを標準エラーへ 1 行出力する。両方とも存在しない場合は両パスを含むメッセージを出して終了コード 2 で終了し、`cargo` は起動しない。
+  - `scripts/gen-docs.mjs`・`scripts/check-cli-docs.mjs`・`scripts/check-docs.mjs`・`scripts/check-guide.mjs`・`scripts/conformance.mjs` の 5 本すべてから `target/release/tsuzuri` の固定式を削除し、`resolveCompilerBin` へ統一した。
+- **Phase 2（古いコンパイラの警告と失敗メッセージへのパス付与）**:
+  - 選んだコンパイラの `mtimeMs` が `Cargo.toml` および `src/`・`crates/`・`std/` 配下のソース（`Cargo.toml`, `.rs`, `.c`, `.h`, `.ll`, `.tz`, `.tc`, `.tt`, `.part`）の最新 `mtimeMs` より古い場合、コンパイラのパスとタイムスタンプを含む警告を標準エラーへ 1 行出力する（終了コードは変更しない）。
+  - 5 本のスクリプト内のコンパイラ実行エラーメッセージすべてに、実行したコンパイラのパスを含めた。
+- **文書・テスト**:
+  - `README.md` と `AGENTS.md` の T2 の行に、文書・適合性検査スクリプトのコンパイラ決定規則と古いバイナリ警告の動作を追記した。
+  - `tests/gen_docs.mjs` に `resolveCompilerBin` の選択・不在エラー・古いバイナリ警告の単体テストと、古いタイムスタンプのスタブコンパイラを使った `gen-docs.mjs` の警告・失敗メッセージ・成功終了コード維持テストを追加した。`tests/check_cli_docs.mjs` でも失敗メッセージにコンパイラパスが含まれることを検証した。
+
+### 検証コマンドと結果
+- `grep -n "target/release/tsuzuri" scripts/gen-docs.mjs scripts/check-cli-docs.mjs scripts/check-docs.mjs scripts/check-guide.mjs scripts/conformance.mjs`: 0 件
+- `node tests/gen_docs.mjs`: 24 passed, 0 failed
+- `node tests/check_cli_docs.mjs`: 12 passed, 0 failed
+- `node tests/check_pr_ready.mjs`: 10 passed, 0 failed
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-cli-docs.mjs`: `4 checks, 0 failed`（自動選択ログなし）
+- `node scripts/check-cli-docs.mjs`（`TSUZURI_BIN` 省略、`target/release/tsuzuri` より新しい `target/debug/tsuzuri` が存在する環境）: `check-cli-docs: using compiler .../target/debug/tsuzuri` が出力され、`4 checks, 0 failed`
+- `node scripts/check-guide.mjs`・`node scripts/conformance.mjs --list --area OWN`・`node scripts/check-docs.mjs _docs/stability.md`: すべて通過
+
+### 変更したファイル
+- `scripts/compiler-bin.mjs`（新規）
+- `scripts/gen-docs.mjs`
+- `scripts/check-cli-docs.mjs`
+- `scripts/check-docs.mjs`
+- `scripts/check-guide.mjs`
+- `scripts/conformance.mjs`
+- `tests/gen_docs.mjs`
+- `tests/check_cli_docs.mjs`
+- `README.md`
+- `AGENTS.md`
+- `_features/_completed/GE33-doc-check-scripts-default-to-a-stale-release-compiler.md`（移動・更新）
+- `_features/_completed/GE36-local-node-suites-fail-on-node-26-and-old-python.md`（`GE33` への相対リンクを完了後の場所へ更新）
+
+### 文書更新
+- 開発ツールおよびリポジトリ内検証手順（`README.md`・`AGENTS.md`）の変更であり、利用者向け言語仕様および `tsuzuri-docs` の更新は不要である。

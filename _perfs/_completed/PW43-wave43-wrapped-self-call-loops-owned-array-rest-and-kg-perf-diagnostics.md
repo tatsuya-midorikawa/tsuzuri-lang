@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。`src/self_tail.rs` と `FunctionEmitter::wrap_plan` を共有するラップ自己呼び出しループ化 2 件、その採用判定を共有する知識グラフ・`W1006`・`W1016` 診断整合 2 件、および非 `Copy` 所有配列の先頭消費分解 1 件の一括編成） |
 | 優先度 | P2（`PS02`・`PS03`・`GE20` の実装後に残っている再帰スタック枯渇（`Int.min`／`max`、浮動小数点／`@checked`／オーバーフローレポート時 `+`・`*`、`Drop` 共存下の転送コールバック）と、コード生成のループ化計画が知識グラフ・`W1006`・`E1031`・`W1016` に反映されない不整合、および非 `Copy` 所有配列の先頭分解手段の欠落を一括で解消する） |
 | 規模 | XL（子チケット 5 件：`PS30` M・`PS25` M・`GE25` M・`GE31` M・`GE26` L） |
-| 依存 | ([PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), ([PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md)), [PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md), [PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md), [GE25](../_features/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md), [GE31](../_features/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md), [GE26](../_features/GE26-owned-rest-pattern-for-non-copy-array-elements.md) |
+| 依存 | ([PW41](../PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), ([PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md)), [PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md), [PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md), [GE25](../../_features/_completed/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md), [GE31](../../_features/_completed/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md), [GE26](../../_features/_completed/GE26-owned-rest-pattern-for-non-copy-array-elements.md) |
 | 後続 | [PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS03](_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md)・[GE20](../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[PW34](_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)・[PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PS02](PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS03](PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md)・[GE20](../../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)・[PW41](../PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
 | 子チケット | PS30, PS25, GE25, GE31, GE26 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2027-01-02（Wave 33〜35 実装・レビュー検出チケットのうち `src/self_tail.rs`・`wrap_plan`・所有配列分解を共有する 5 件を集約して起票） |
 | 承認 | 一部要承認（`PS25` Phase 2 の深さ比例ヒープ記録ループ、`GE25` で知識グラフ `recursion` に新規分類値を追加する場合、および `GE26` の非 `Copy` 所有配列分解構文／標準 API 仕様のみ要承認。`PS30`、`PS25` Phase 1、`GE25` の既存 `"self_tail"` 統合＋複写診断整合、および `GE31` は承認不要で即着手可能） |
 | 主な影響ファイル | `src/self_tail.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_io_direct.rs`, `src/llvm_control.rs`, `src/llvm_quadratic.rs`, `src/llvm_drop_plan.rs`, `src/kg_capture.rs`, `src/copies.rs`, `src/effects.rs`, `src/control.rs`, `src/syntax.rs`, `src/ownership.rs`, `benchmarks/list-memory/Main.tz`, `tests/tail_recursion.rs`, `tests/overflow_report.rs`, `tests/stack_overflow.mjs`, `tests/kg.rs`, `tests/copy_cost.rs`, `tests/diagnostics.rs`, `tests/ownership.rs`, `tests/pattern_matching.rs`, `_docs/language/05-control-and-expressions.md`, `_docs/language/06-numerics-recursion-abi.md`, `_docs/language/07-diagnostics.md`, `_docs/architecture/04-ownership-and-lowering.md`, `_docs/architecture/05-llvm-wasm-and-abi.md` |
@@ -49,10 +49,10 @@
 | ID | 領域 | 内容 | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- |
 | [PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) | 再帰ループ化・解放観測 | `Drop`／`Rc`／`Arc` を扱うプログラムで仮引数のまま転送するコールバックを持つラップ自己呼び出しのループ化 | P2 | M | 不要 |
-| [PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md) | 再帰ループ化・数値順序 | Phase 1: `Int.min`／`Int.max` アキュムレータ。Phase 2: 浮動小数点・`@checked`・オーバーフローレポート時の順序保持定数スタック化 | P2 | M | Phase 2 のみ要承認 |
-| [GE25](../_features/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) | 知識グラフ・複写診断 | `wrap_plan` 採用条件の共通関数化、知識グラフ `recursion` への反映、`PS03` `ArrayView` の `W1006`／`E1031` 除外 | P3 | M | 新規分類値追加時のみ要承認 |
-| [GE31](../_features/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | `--warn perf`（`W1016`）精度 | 非ループ化自己呼び出し残り複写と `..`／`^k` スライスの検出、および局所 1 チャンクリスト添字誤検出の抑止 | P3 | M | 不要 |
-| [GE26](../_features/GE26-owned-rest-pattern-for-non-copy-array-elements.md) | 言語機能／所有配列分解 | 非 `Copy` 要素の所有配列を先頭から複製なしで消費する構文（または標準 API）と未消費範囲の解放計画 | P3 | L | 要承認 |
+| [PS25](PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md) | 再帰ループ化・数値順序 | Phase 1: `Int.min`／`Int.max` アキュムレータ。Phase 2: 浮動小数点・`@checked`・オーバーフローレポート時の順序保持定数スタック化 | P2 | M | 承認済み（2027-01-02、委任決定） |
+| [GE25](../../_features/_completed/GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md) | 知識グラフ・複写診断 | `wrap_plan` 採用条件の共通関数化、知識グラフ `recursion` への反映、`PS03` `ArrayView` の `W1006`／`E1031` 除外 | P3 | M | 不要（既存 `"self_tail"` 使用） |
+| [GE31](../../_features/_completed/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) | `--warn perf`（`W1016`）精度 | 非ループ化自己呼び出し残り複写と `..`／`^k` スライスの検出、および局所 1 チャンクリスト添字誤検出の抑止 | P3 | M | 不要 |
+| [GE26](../../_features/_completed/GE26-owned-rest-pattern-for-non-copy-array-elements.md) | 言語機能／所有配列分解 | 非 `Copy` 要素の所有配列を先頭から複製なしで消費する構文（または標準 API）と未消費範囲の解放計画 | P3 | L | 承認済み（2027-01-02、委任決定・候補 3） |
 
 ## 仕様・レーン構成（G70）
 
@@ -73,8 +73,8 @@
 
 ## 受け入れ条件
 
-- [ ] 全子チケット（`PS30`・`PS25`・`GE25`・`GE31`・`GE26`）が完了（または未承認 Phase 分離規則に従い整理）され、`_completed/` へ移動されている。
-- [ ] `PS30`・`PS25` の対象再帰が native・`wasm32` の `-O0`・`-O3` で深さ 1,000,000 を完走し、`Drop` 実行順・`Arc.strong_count`・浮動小数点丸め・`@checked` 例外・オーバーフローレポートが再帰実行と一致する。
-- [ ] 知識グラフ `recursion`・`W1006`・`@no_copy`／`@no_alloc`（`E1031`）・`W1016` の判定が実際のコード生成ループ化および 1 チャンクリスト表現と一致し、`examples/`・`benchmarks/` で `W1016` の誤検出が 0 件である。
-- [ ] `GE26` で承認された方式により、非 `Copy` 所有配列の先頭消費走査と途中脱出時の未消費要素 1 回解放が native・`wasm32` で検証されている。
-- [ ] `node scripts/check-pr-ready.mjs`・ワークスペース全 Rust テスト・対象 Node スイートがすべて通過する。
+- [x] 全子チケット（`PS30`・`PS25`・`GE25`・`GE31`・`GE26`）が完了（または未承認 Phase 分離規則に従い整理）され、`_completed/` へ移動されている。
+- [x] `PS30`・`PS25` の対象再帰が native・`wasm32` の `-O0`・`-O3` で深さ 1,000,000 を完走し、`Drop` 実行順・`Arc.strong_count`・浮動小数点丸め・`@checked` 例外・オーバーフローレポートが再帰実行と一致する。
+- [x] 知識グラフ `recursion`・`W1006`・`@no_copy`／`@no_alloc`（`E1031`）・`W1016` の判定が実際のコード生成ループ化および 1 チャンクリスト表現と一致し、`examples/`・`benchmarks/` で `W1016` の誤検出が 0 件である。
+- [x] `GE26` で承認された方式により、非 `Copy` 所有配列の先頭消費走査と途中脱出時の未消費要素 1 回解放が native・`wasm32` で検証されている。
+- [x] `node scripts/check-pr-ready.mjs`・ワークスペース全 Rust テスト・対象 Node スイートがすべて通過する。

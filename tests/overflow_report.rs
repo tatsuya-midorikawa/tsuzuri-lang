@@ -170,8 +170,9 @@ fn tail_call_arguments_are_sites_at_their_own_span() {
     }
 }
 
-/// PS02: the report names the `+` and the `*` that wrap, so a self call that one of them takes
-/// stays a call with its site. The bitwise operators are no sites and still loop.
+/// PS02 + PS25: under the overflow report, `+` and `*` keep their per-operation overflow sites;
+/// on native (`!wasm_limited_heap`) PS25 lowers them into order-preserving deferred loops while
+/// limited-heap WASM keeps them as recursive calls. Bitwise operators are no sites and always loop.
 #[test]
 fn wrapped_self_calls_stay_sites_under_the_report() {
     let source = "def rec count :: i64 -> i64 = \\n -> if n == 0 then 0 else 1 + count (n - 1)\n\
@@ -191,12 +192,21 @@ fn wrapped_self_calls_stay_sites_under_the_report() {
             ("scale", "3 * scale (n - 1)", Operation::Multiply),
         ] {
             let body = function(&ir, name);
-            assert_eq!(
-                body.matches(&format!("@tz.fn.Main.{name}(")).count(),
-                2,
-                "wasm: {wasm}\n{body}"
-            );
-            assert!(!body.contains("br label %loop"), "wasm: {wasm}\n{body}");
+            if wasm {
+                assert_eq!(
+                    body.matches(&format!("@tz.fn.Main.{name}(")).count(),
+                    2,
+                    "wasm: {wasm}\n{body}"
+                );
+                assert!(!body.contains("br label %loop"), "wasm: {wasm}\n{body}");
+            } else {
+                assert_eq!(
+                    body.matches(&format!("@tz.fn.Main.{name}(")).count(),
+                    1,
+                    "wasm: {wasm}\n{body}"
+                );
+                assert!(body.contains("br label %loop"), "wasm: {wasm}\n{body}");
+            }
             assert!(
                 sites.iter().any(
                     |site| &source[site.start..site.end] == text && site.operation == operation
@@ -226,6 +236,66 @@ fn wrapped_self_calls_stay_sites_under_the_report() {
             );
             assert!(body.contains("br label %loop"), "wasm: {wasm}\n{body}");
         }
+    }
+}
+
+/// PS25: under `tsuzuri test` overflow reporting on native, `1 + f (n - 1)` completes depth
+/// 1,000,000 in constant stack and reports the exact site when an addition overflows.
+#[test]
+fn ps25_overflow_report_wrapped_self_calls_run_1m_and_report_exact_site() {
+    use tsuzuri::driver::{OverflowTests, Target, TestOptions, run_tests};
+
+    let source = r#"
+def rec count :: i64 -> i64
+fn rec count n = if n == 0 then 0 else 1 + count (n - 1)
+
+def rec wrap_add :: i64 -> i64
+fn rec wrap_add n = if n == 0 then 9223372036854775807 else 1 + wrap_add (n - 1)
+
+test "depth 1,000,000 under overflow report" =
+    assert (count 1000000 == 1000000)
+
+test "overflowing wrapped addition reports exact site" =
+    let _ = wrap_add 40
+    assert true
+"#;
+    let module = analyze(source).unwrap();
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                stack_size: Some(8 << 20),
+                overflow: Some(OverflowTests {
+                    fail: true,
+                    sources: vec![Source {
+                        path: "./Main.tz".into(),
+                        text: source.to_owned(),
+                        reported: true,
+                    }],
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("-O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization} 1m: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+        assert!(
+            report.results[1].failure.is_some(),
+            "-O{optimization} wrap_add must fail with overflow report"
+        );
+        assert_eq!(
+            report.results[1].overflow,
+            ["integer overflow wrapped at ./Main.tz:6:63 (i64 add)"],
+            "-O{optimization} sites: {:?}",
+            report.results[1].overflow
+        );
     }
 }
 

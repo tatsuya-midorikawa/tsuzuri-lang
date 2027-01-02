@@ -1657,15 +1657,16 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             moving = !self.is_copy(&base.ty);
             if moving && place.fields.contains(&ELEMENT) {
-                return Err(error(
+                let diagnostic = error(
                     DiagnosticKind::MoveOutOfCollectionElement,
                     "cannot move a non-Copy value out of an array or list element; borrow it instead",
                     base.span,
-                ));
+                );
+                return Err(self.with_array_into_iter_help(diagnostic, Some(&place), Some(&via)));
             }
             if moving && !via.is_empty() {
                 self.note_list_view_move(&via);
-                return Err(error(
+                let diagnostic = error(
                     DiagnosticKind::MoveOutOfReferenceBinding,
                     if via.iter().any(|id| self.loans[*id].view.is_some()) {
                         "cannot move a non-Copy pattern variable bound through a reference or a collection element; borrow it with 'ref' instead"
@@ -1673,7 +1674,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                         "cannot move a non-Copy value out of a reference"
                     },
                     base.span,
-                ));
+                );
+                return Err(self.with_array_into_iter_help(diagnostic, Some(&place), Some(&via)));
             }
             if moving && place.through_drop {
                 return Err(error(
@@ -8753,6 +8755,36 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    /// GE26: attaches a targeted help hint pointing to `Array.into_iter` when `E1012` fires on a
+    /// non-`Copy` array element or `..rest` slice binding borrowed from an owned array.
+    fn with_array_into_iter_help(
+        &self,
+        diagnostic: Diagnostic,
+        place: Option<&Place>,
+        via: Option<&BTreeSet<usize>>,
+    ) -> Diagnostic {
+        let owned_array_local = |root: usize| {
+            self.state
+                .locals
+                .get(&root)
+                .is_some_and(|(local, _)| matches!(local.ty, Type::Array(_)))
+        };
+        let array_source = place
+            .is_some_and(|p| p.fields.contains(&ELEMENT) && owned_array_local(p.root))
+            || via.is_some_and(|loans| {
+                loans
+                    .iter()
+                    .any(|id| owned_array_local(self.loans[*id].place.root))
+            });
+        if array_source {
+            diagnostic.with_help(
+                "to consume an owned array of non-Copy elements from the front without copying, iterate over 'Array.into_iter array'",
+            )
+        } else {
+            diagnostic
+        }
+    }
+
     pub(in crate::ownership) fn note_list_view_move(&mut self, via: &BTreeSet<usize>) {
         let mut stack: Vec<usize> = via.iter().copied().collect();
         let mut seen = BTreeSet::new();
@@ -8848,15 +8880,16 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             moving = usage == Use::Consume && !self.is_copy(&expression.ty);
             if moving && place.fields.contains(&ELEMENT) {
-                return Err(error(
+                let diagnostic = error(
                     DiagnosticKind::MoveOutOfCollectionElement,
                     "cannot move a non-Copy value out of an array or list element; borrow it instead",
                     expression.span,
-                ));
+                );
+                return Err(self.with_array_into_iter_help(diagnostic, Some(&place), Some(&via)));
             }
             if moving && !via.is_empty() {
                 self.note_list_view_move(&via);
-                return Err(error(
+                let diagnostic = error(
                     DiagnosticKind::MoveOutOfReferenceBinding,
                     if via.iter().any(|id| self.loans[*id].view.is_some()) {
                         "cannot move a non-Copy pattern variable bound through a reference or a collection element; borrow it with 'ref' instead"
@@ -8864,7 +8897,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                         "cannot move a non-Copy value out of a reference"
                     },
                     expression.span,
-                ));
+                );
+                return Err(self.with_array_into_iter_help(diagnostic, Some(&place), Some(&via)));
             }
             if moving && place.through_drop {
                 return Err(error(
@@ -13567,7 +13601,8 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::Index(value, index) => {
                 if !self.is_copy(&expression.ty) && !self.require_copy(&expression.ty) {
-                    return Err(error(DiagnosticKind::MoveOutOfCollectionElement,
+                    return Err(error(
+                        DiagnosticKind::MoveOutOfCollectionElement,
                         "cannot move a non-Copy array or list element; borrow it instead",
                         expression.span,
                     ));
@@ -13691,7 +13726,8 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::GenericFloat(_)
             | E::ConstParam(_)
             // A dispatch passes its parameters on; `closed` keeps its result tied to them (A14).
-            | E::DynDispatch { .. } => {}
+            | E::DynDispatch { .. }
+            | E::CoverageCounter(_) => {}
             E::Local(_) | E::Dereference(_) | E::ReferenceOperand(_) | E::ListTail(..) => {
                 unreachable!("places handled above")
             }

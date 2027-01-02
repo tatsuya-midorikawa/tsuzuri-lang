@@ -6,11 +6,11 @@
 | 分類 | 診断・ツール（知識グラフの `recursion` と、`--warn implicit-copy`・`@no_copy`・`@no_alloc` の判定が、PS02・PS03 でループになった自己呼び出しを反映していない） |
 | 優先度 | P3（生成コードは正しい。知識グラフは定数スタックで実行される関数を通常の再帰と表示し、複写の診断は実行時に確保しない位置を複写として報告する） |
 | 規模 | M |
-| 依存 | [PS02](../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), ([PS30](../_perfs/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)), ([PS25](../_perfs/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)) |
-| 後続 | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 親 | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 関連 | [GE19](_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md)・[GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md)・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PS25](../_perfs/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS30](../_perfs/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)・[A61](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
-| 状態 | todo |
+| 依存 | [PS02](../../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](../../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), [PS30](../../_perfs/_completed/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md), [PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md) |
+| 後続 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 関連 | [GE19](GE19-fusion-and-optimization-budget-diagnostic-reports.md)・[GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md)・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS30](../../_perfs/_completed/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)・[A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02・PS03 の実装報告の起票候補 1・5 と、PS02 の決定事項 D2、PS03 の決定事項 D8） |
 | 承認 | 知識グラフの `recursion` に新しい値を追加する場合は要承認（出力の形式が変わる）。既存の値 `self_tail` に含める場合と、複写の診断の変更は不要 |
 | 主な影響ファイル | `src/self_tail.rs`, `src/kg_capture.rs`, `src/copies.rs`, `src/effects.rs`, `tests/kg.rs`, `tests/copy_cost.rs`, `tests/tail_recursion.rs`, `_docs/language/06-numerics-recursion-abi.md`, `_docs/language/07-diagnostics.md`, `_docs/architecture/05-llvm-wasm-and-abi.md` |
@@ -48,7 +48,7 @@
 - PS03 の決定事項 D8: 「`W1006`（`--warn implicit-copy`）と `@no_copy`・`@no_alloc`（`E1031`）は、この位置を引き続き複写として数える。ワーカーが仮引数を呼び出し元から借りる特殊化など、コード生成がループにしない構成では複写が残り、検査（`copies::sites`）はコード生成より前にこの位置を数えるためである。」
 - PS03 の「残る課題」: 「規則 8 で省かれる複写を `copies::sites` から外すには、コード生成がループにしない構成（借用ワーカー）を検査の時点で判定する必要がある。」
 - `src/copies.rs` の `sites` は、`self_tail::plan` の `skips_argument`（ジャンプになる自己末尾呼び出しへ転送する `FunctionCarrier` の引数。GD90）が真の読み取りだけを一覧から除く。PS03 で追加した `ParamPass::ArrayView` の引数は、この判定の対象になっていない。
-- [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) は、最終使用でない所有配列の `[v, ..rest]` の再帰分解に対する警告を追加する。GE20 の警告と PS03 の変換の対象が一致しているかは、このチケットで確認する。
+- [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) は、最終使用でない所有配列の `[v, ..rest]` の再帰分解に対する警告を追加する。GE20 の警告と PS03 の変換の対象が一致しているかは、このチケットで確認する。
 
 ## 変えてはいけない意味
 
@@ -81,10 +81,29 @@
 
 ## 受け入れ条件
 
-- [ ] `tests/kg.rs` に、`n + f (n - 1)`、`List.cons (g v) (f rest)`、再帰する共用体のコンストラクタで結果を作る関数の `recursion` の検査を追加し、決めた分類の値が出力される。`f (n - 1) + f (n - 2)` と、浮動小数点の加算の再帰は `"self"` のままである。
-- [ ] 早期 `return` を持つ関数、保証された末尾呼び出しを持つ関数、`Drop` を実装した値を扱うプログラムで関数値の仮引数を持つ関数（`List.cons (f v) (map f rest)`）の `recursion` は、コード生成が再帰のまま出力するので `"self"` である。`Drop` の実装を持たない同じプログラムでは、決めた分類の値になる。
-- [ ] 同じソースの `recursion` が、`-O0`・`-O3`・`--overflow-report` の有無で変わらない。
-- [ ] `def rec walk :: own [i64] -> own i64 -> i64` の `[v, ..rest] -> walk rest (acc + v)` について、`--warn implicit-copy` の `W1006` と `@no_copy`・`@no_alloc` の `E1031` が、決めた条件を満たす場合に報告されない。
-- [ ] 上の条件で受理された関数の IR に、native と `wasm32` の `-O0`・`-O3` で `rest` の複写の確保（`@tz.alloc`）がないことを、テストが検査する。借用ワーカーへ特殊化される呼び出し元を持つ関数は、引き続き `W1006`・`E1031` が報告される。
-- [ ] 別の関数へ `rest` を渡す位置と、ローカル変数へ束縛する `let ys = deref rest` の診断は、変更前と同じである。同じ仮引数へ渡す明示の `walk (deref rest) (acc + v)` は、暗黙の複写と同じ判定になる（PS03 の決定事項 D1 は、この位置の暗黙の複写と `deref` の両方を省く）。
-- [ ] `_docs/language/06-numerics-recursion-abi.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/05-llvm-wasm-and-abi.md` に、分類と診断の規則を記載する。`node scripts/gen-docs.mjs --check` が通過する。
+- [x] `tests/kg.rs` に、`n + f (n - 1)`、`List.cons (g v) (f rest)`、再帰する共用体のコンストラクタで結果を作る関数の `recursion` の検査を追加し、決めた分類の値（`"self_tail"`）が出力される。`f (n - 1) + f (n - 2)`、整数の `-`、および `@no_alloc` の浮動小数点加算は `"self"` のままである（PS25 Phase 2 の導入により、`@no_alloc` でない浮動小数点加算は既定ネイティブ構成で遅延ループになるため `"self_tail"` になる）。
+- [x] 早期 `return` を持つ関数、保証された末尾呼び出しを持つ関数（`mutual_wrap` は `"mutual"`、`adopt_wrapped_plan` は `has_guaranteed_tail` で `None`）、`Drop` を実装した値を扱うプログラムでコールバックをローカルへ複製する関数（`map_cloned`）および `Drop` ローカルを保持する関数（`plus_drop`）の `recursion` は `"self"` である。`Drop` を扱わない同じプログラムでは `map_cloned` も `"self_tail"` になり、PS30 に従って転送のみを行う `map_wrap` は `Drop` 観測環境でも `"self_tail"` になる。
+- [x] 同じソースの `recursion` が、`-O0`・`-O3`・`--overflow-report` の有無で変わらない（`overflow::Scope` 有効時と無効時で `facts/Main.jsonl` がバイト一致する）。
+- [x] `def rec walk :: own [i64] -> own i64 -> i64` の `[v, ..rest] -> walk rest (acc + v)` について、`--warn implicit-copy` の `W1006` と `@no_copy`・`@no_alloc` の `E1031` が、借用ワーカー特殊化が起きないと証明できる場合に報告されない。
+- [x] 上の条件で受理された関数の IR に、native と `wasm32` の `-O0`・`-O3` で `rest` の複写の確保（`@tz.alloc`）がないことを、テストが検査する。借用ワーカーへ特殊化される呼び出し元（部分適用・クロージャ化）を持つ関数は、引き続き `W1006`・`E1031` が報告される。
+- [x] 別の関数へ `rest` を渡す位置と、ローカル変数へ束縛する `let ys = deref rest` の診断は、変更前と同じである。同じ仮引数へ渡す明示の `walk (deref rest) (acc + v)` は、暗黙の複写と同じ判定になる（PS03 の決定事項 D1 は、この位置の暗黙の複写と `deref` の両方を省く）。
+- [x] `_docs/language/06-numerics-recursion-abi.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/05-llvm-wasm-and-abi.md` に、分類と診断の規則を記載する（生成文書 `_docs/language.md`・`_docs/architecture.md` と索引の更新は統合ブランチで一括実行する）。
+
+## 実装と検証（2027-01-02）
+
+### 決定事項と実装
+
+- **Phase 1（採用判定の単一化と知識グラフ反映）**:
+  - `src/self_tail.rs` に `pub(crate) struct WrapAdoption<'a>` と `pub(crate) fn adopt_wrapped_plan(...)` を追加し、保証された末尾呼び出しの不在・早期 `return` の不在・PS02 D10 / PS30 の転送コールバック例外（`io_direct::may_jump_wrapped_plan`）・PS25 の `@no_alloc` / `overflow_counted` / `wasm_limited_heap` 規則を 1 箇所へ集約した。`FunctionEmitter::wrap_plan`（`src/llvm/emitter_expr.rs`）と `self_tail::plan_for_kg` の双方が同一関数を呼び出し、後続の GE31（`copied_array_parts`）からもそのまま呼び出せる。
+  - 知識グラフの `recursion` には後方互換性を保つため既存の `"self_tail"` を採用した。`src/kg_capture.rs::recursion` は、`builder.capture.include_std` が偽のとき非標準ライブラリ関数から参照グラフ経由で到達可能な関数だけに限定して `io_direct::watches_matching` を評価し、未使用の標準ライブラリ宣言（`Channel`・`Arc` など）によって純粋な利用者プログラムが `Drop` 観測ありと誤判定される問題を防いだ。ビルドオプション（`-O0`・`-O3`・`--overflow-report`）に依存しないよう、`plan_for_kg` は既定ネイティブ設定（`overflow_counted: false, wasm_limited_heap: false`）で判定する。
+  - PS25 Phase 2・PS30 との整合: PS25 Phase 2 により `@no_alloc` でない浮動小数点 `+` は既定ネイティブ構成で遅延ループになるため `"self_tail"`、`@no_alloc` 付きの浮動小数点 `+` および整数 `-` は `"self"` と分類される。PS30 により、`Drop` 観測環境でも無変更転送コールバックのみの `map_wrap` は `"self_tail"`、ローカル複製を行う `map_cloned` と `Drop` ローカルを保持する `plus_drop` は `"self"` と分類される。
+- **Phase 2（`ParamPass::ArrayView` の複写診断除外）**:
+  - `src/self_tail.rs` の `Plan` に `array_view_args` と `Plan::array_view_param` を追加し、`src/copies.rs::sites_of` で `ParamPass::ArrayView` の自己末尾呼び出し実引数（暗黙複写・明示 `deref` の双方）を判定する。
+  - `src/copies.rs` にモジュール全体を 1 回走査する `max_borrowed_bounds` を追加し、飽和直接呼び出し・飽和パイプ呼び出し以外の部分適用・クロージャ捕捉によって対象仮引数が借用ワーカー特殊化され得る上限位置を計算した。`!function.owned_captures && !DynDispatch && function.origin.cpu == 0 && max_borrowed <= param_index` が成り立つ関数に限り `copies::sites` から該当位置を除外する。これにより `W1006` と、`copies::sites` を参照する `src/effects.rs` の `@no_copy`・`@no_alloc`（`E1031`）のすべてが一貫して更新される。
+  - `tests/copy_cost.rs` と `tests/tail_recursion.rs` で、受理された `@no_copy`・`@no_alloc` 関数（暗黙 `rest`・明示 `deref rest`）が native・`wasm32` の `-O0`・`-O3` すべてで `@tz.alloc` 0 件であることを検証し、部分適用・クロージャ化により借用ワーカーが発生する関数および別関数渡し・`let ys = deref rest` 束縛では従来どおり `W1006`・`E1031` が維持されることを確認した。
+
+### 検証結果
+
+- `cargo fmt --all -- --check`: PASS
+- `cargo clippy --workspace --all-targets -- -D warnings`: PASS
+- `cargo nextest run --locked --test suite_tooling --test suite_codegen --test suite_ownership --test suite_types`: PASS（追加テスト `kg::ge25_wrapped_self_calls_reflect_codegen_adoption_in_recursion`・`copy_cost::ge25_array_view_self_tail_excludes_non_borrowed_workers_and_keeps_borrowed_ones`・`tail_recursion::ge25_no_copy_and_no_alloc_array_view_self_tail_runs_with_zero_allocs` を含む全件通過）

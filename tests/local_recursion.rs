@@ -707,6 +707,23 @@ fn unused_local_let_rec_warns() {
     );
 }
 
+/// Runs a native test binary with an 8 MiB soft stack limit on Unix (GE22), matching
+/// `executeWith8MiBStack` in `tests/stack_overflow.mjs`.
+fn run_with_8mib_stack(program: &std::path::Path) -> std::process::Output {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "ulimit -S -s 8192 && exec \"$0\" \"$@\""])
+            .arg(program)
+            .output()
+            .unwrap()
+    }
+    #[cfg(not(unix))]
+    {
+        std::process::Command::new(program).output().unwrap()
+    }
+}
+
 /// A depth of 1,000,000 would overflow the stack of a native program at `-O0` if the tail call of
 /// the lifted function were a call, whether the function captures numbers or a borrowed array.
 #[test]
@@ -719,15 +736,45 @@ fn deep_local_tail_recursion_does_not_grow_the_stack() {
         "{ir}"
     );
     let root = std::env::temp_dir().join(format!("tsuzuri-deep-let-rec-{}", std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("Main.tz"), source).unwrap();
-    let run = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
-        .arg("run")
-        .arg(&root)
-        .arg("-O0")
-        .arg("--no-cache")
+    let project = root.join("tail");
+    let control = root.join("non-tail");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&control).unwrap();
+    std::fs::write(project.join("Main.tz"), source).unwrap();
+    // GE22 negative control: a non-tail local recursion at the same depth (1,000,000) overflows
+    // under the same 8 MiB stack size and reports `trap: stack overflow`.
+    let non_tail = "def depth :: i64 -> i64 = \\limit ->\n    let rec go = \\n -> if n == 0 then 0 else (go (n - 1) * 3 + n) % 1000003\n    go limit\n\ndef main :: unit -> i32 = \\() ->\n    IO.puts (str (depth 1000000))\n    0\n";
+    std::fs::write(control.join("Main.tz"), non_tail).unwrap();
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let tail_exe = root.join(format!("tail-bin{exe_suffix}"));
+    let control_exe = root.join(format!("control-bin{exe_suffix}"));
+    let compiler = env!("CARGO_BIN_EXE_tsuzuri");
+    let build_tail = std::process::Command::new(compiler)
+        .arg("build")
+        .arg(&project)
+        .args(["-O0", "--stack-size", "8MiB", "--no-cache", "-o"])
+        .arg(&tail_exe)
         .output()
         .unwrap();
+    assert!(
+        build_tail.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build_tail.stderr)
+    );
+    let run = run_with_8mib_stack(&tail_exe);
+    let build_control = std::process::Command::new(compiler)
+        .arg("build")
+        .arg(&control)
+        .args(["-O0", "--stack-size", "8MiB", "--no-cache", "-o"])
+        .arg(&control_exe)
+        .output()
+        .unwrap();
+    assert!(
+        build_control.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build_control.stderr)
+    );
+    let control_run = run_with_8mib_stack(&control_exe);
     std::fs::remove_dir_all(&root).unwrap();
     assert!(
         run.status.success(),
@@ -737,6 +784,15 @@ fn deep_local_tail_recursion_does_not_grow_the_stack() {
     assert_eq!(
         String::from_utf8(run.stdout).unwrap(),
         "drop 30\ndrop 20\ndrop 10\n10\n500000500000\n999999000000\n"
+    );
+    assert!(
+        !control_run.status.success(),
+        "GE22 negative control must overflow 8 MiB stack"
+    );
+    let control_err = String::from_utf8_lossy(&control_run.stderr);
+    assert!(
+        control_err.contains("trap: stack overflow"),
+        "GE22 negative control stderr: {control_err}"
     );
 }
 
@@ -913,14 +969,22 @@ process.stdout.write(Buffer.concat(chunks));
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(project.join("Main.tz"), source).unwrap();
     let compiler = env!("CARGO_BIN_EXE_tsuzuri");
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
     let mut runs = Vec::new();
     for optimization in ["-O0", "-O3"] {
-        let native = std::process::Command::new(compiler)
-            .arg("run")
+        let native_exe = root.join(format!("main{optimization}{exe_suffix}"));
+        let native_build = std::process::Command::new(compiler)
+            .arg("build")
             .arg(&project)
-            .args([optimization, "--no-cache"])
+            .args([optimization, "--stack-size", "8MiB", "--no-cache", "-o"])
+            .arg(&native_exe)
             .output()
             .unwrap();
+        let native = if native_build.status.success() {
+            run_with_8mib_stack(&native_exe)
+        } else {
+            native_build
+        };
         runs.push((format!("native {optimization}"), native));
         let wasm = root.join(format!("main{optimization}.wasm"));
         let build = std::process::Command::new(compiler)

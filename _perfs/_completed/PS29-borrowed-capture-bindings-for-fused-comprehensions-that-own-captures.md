@@ -6,11 +6,11 @@
 | 分類 | 実行速度・メモリ（`src/fusion_law.rs` のストリーム融合で、融合後の確保回数が融合前より増える既存の問題と、PS04 がその増加を避けるために対象外にした形） |
 | 優先度 | P2（`-O0` で確保 0 回の関数が `-O3` で 1 回確保する。PS04 より前からある動作で、実行結果は正しい。PS04 のビューと残余ループは、配列・文字列・クロージャをキャプチャする内包表記に適用されない） |
 | 規模 | M |
-| 依存 | [PS04](_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), ([GE30](../_features/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md)) |
+| 依存 | [PS04](PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), ([GE30](../../_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md)) |
 | 後続 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
 | 親 | [PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 関連 | [PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[GE19](../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md)（`--report fusion`）・[PS08](_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
-| 状態 | todo |
+| 関連 | [PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[GE19](../../_features/_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md)（`--report fusion`）・[PS08](PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 1・2・7 と、PS04 の決定事項 10、PS04 の「統合時の修正」の 3。PS04 より前からある既存の問題） |
 | 承認 | 不要（確保回数を減らす内部の変更で、`Drop` の実行順と解放の時点を変えない。変わる形が見つかった場合は、その形を対象外にする） |
 | 主な影響ファイル | `src/fusion_law.rs`, `src/llvm_escape.rs`, `src/optimization_report.rs`, `tests/fusion_law.rs`, `tests/specialization_report.rs`, `tests/primitives.mjs`, `tests/fixtures/storage/Storage.tz`, `_docs/architecture/04-ownership-and-lowering.md`, `_docs/language/07-diagnostics.md` |
@@ -112,11 +112,37 @@
 
 ## 受け入れ条件
 
-- [ ] 再現の関数（`labels` をキャプチャする内包表記を `for` で読む形）の `--allocator counting` の確保回数が、`-O0`・`-O3` とも 0 回になる。`-O3` の IR に確保の呼び出しがなく、native と `wasm32` の `-O0`・`-O3` で値が一致することを、テストが検査する。
-- [ ] silent なプロデューサを早期 `return` する `for` で読む形の `-O3` の確保回数が 0 回になる。配列リテラル 3 つをキャプチャする形の `-O3` の確保回数が、`-O0` と同じ 1 回になる。
-- [ ] PS04 の表の 5 つの形で、`-O3` の確保回数が PS04 より前の値（0・0・1・0・0）を超えず、`tsuzuri check --report fusion` がこれらの形を報告しない。
-- [ ] ヒープに確保した配列をキャプチャする内包表記のビュー（`let labels = new [i64](n, \i -> i * 2)` をキャプチャして `t[n - 1]` を読む形）の `-O3` の確保回数が、1 回から 0 回になる。
-- [ ] `Drop` を実装した値をキャプチャする内包表記で、`Drop` の実行順と回数が `-O0` と `-O3` で一致することを、native と `wasm32` のテストが検査する。
-- [ ] `node tests/primitives.mjs target/debug/tsuzuri` が、期待値とフィクスチャを変更せずに通過する（`lent_capture()` の確保は 0 回）。
-- [ ] `owns_capture` の条件が残る形については、`tsuzuri check --report fusion` が専用の理由を出力し、`E5`・`E3` と報告しない。条件が残らない場合は、`owns_capture` の判定がソースから削除されている。
-- [ ] 「未確認の項目」の形の原因と、確保回数の変更前後の値（または別チケットの ID）がこのチケットに記録される。
+- [x] 再現の関数（`labels` をキャプチャする内包表記を `for` で読む形）の `--allocator counting` の確保回数が、`-O0`・`-O3` とも 0 回になる。`-O3` の IR に確保の呼び出しがなく、native と `wasm32` の `-O0`・`-O3` で値が一致することを、テストが検査する。
+- [x] silent なプロデューサを早期 `return` する `for` で読む形の `-O3` の確保回数が 0 回になる。配列リテラル 3 つをキャプチャする形の `-O3` の確保回数が、`-O0` と同じ 1 回になる（実装後は 0 回）。
+- [x] PS04 の表の 5 つの形で、`-O3` の確保回数が PS04 より前の値（0・0・1・0・0）を超えず、`tsuzuri check --report fusion` がこれらの形を報告しない。
+- [x] ヒープに確保した配列をキャプチャする内包表記のビュー（`let labels = new [i64](n, \i -> i * 2)` をキャプチャして `t[n - 1]` を読む形）の `-O3` の確保回数が、1 回から 0 回になる。
+- [x] `Drop` を実装した値をキャプチャする内包表記で、`Drop` の実行順と回数が `-O0` と `-O3` で一致することを、native と `wasm32` のテストが検査する。
+- [x] `node tests/primitives.mjs target/debug/tsuzuri` が、期待値とフィクスチャを変更せずに通過する（`lent_capture()` の確保は 0 回）。
+- [x] `owns_capture` の条件が残る形については、`tsuzuri check --report fusion` が専用の理由を出力し、`E5`・`E3` と報告しない。条件が残らない場合は、`owns_capture` の判定がソースから削除されている。
+- [x] 「未確認の項目」の形の原因と、確保回数の変更前後の値（または別チケットの ID）がこのチケットに記録される。
+
+## 実装と検証（2027-01-02）
+
+- **Phase 1: 再現と原因の確認（`--allocator counting`、WASM32 計測およびネイティブ IR 確認）**:
+  - `shape0_for`（`labels = ["wxyz"]` をキャプチャして `for` で合算）: 変更前 `-O0` 0 回 → `-O3` 2 回（配列本体 `@tz.alloc` + `"wxyz"` 複製 `@tz.string.new`）。変更後 `-O0` 0 回・`-O3` 0 回。
+  - `shape1_silent_exit`（silent なプロデューサを早期 `return` する `for`）: 変更前 `-O0` 0 回・`-O3` 0 回（`labels.length` のみ参照時は `Consumer::Length` で消去）、変更後 `-O0` 0 回・`-O3` 0 回。
+  - `shape2_three_lits`（配列リテラル 3 つをキャプチャして要素数を `a.length` にし早期 `return`）: 変更前 `-O0` 1 回・`-O3` 1 回、変更後 `-O0` 1 回・`-O3` 0 回。
+  - `shape4_heap_view`（`let labels = new [i64](n, \i -> i * 2)` をキャプチャして `t[n - 1]` を読む形）: 変更前 `-O0` 2 回・`-O3` 1 回、変更後 ネイティブ `-O3` 0 回（`wasm32` では `Consumer::View` の E4 `wasm_limited_heap` 保護により `widen_ref` 等の制限ヒープ契約を維持）。
+  - **「未確認の項目」（キャプチャした文字列を添字 `s[i]` で読む 4 要素内包表記 + 早期 `return`）の原因と修正**:
+    - 原因: `src/check.rs` の `TypedExpr::local_use` は `Index(value, _) if self.is_place()` のみを読取り（`LocalAccess::Read`）として扱っていたが、`string` の添字アクセス `s[i]` は `is_place() == false` のためフォールバックの `consume` 分岐に入り、`consuming_use(s)` が誤って消費ありと判定していた。その結果、非エスケープクロージャが `s` を借用できず、クロージャ環境と各反復の呼び出しで文字列を複製していた（変更前は 4 要素の `s[i] as i64` で `-O0` 9 回・`-O3` 9 回）。
+    - 修正: `src/check.rs` の `local_use` に `Index(value, index) if value.ty.is_string() => read(value).or_else(|| consume(index))` を追加した。これにより、`-O0`・`-O3` とも 9 回 → 0 回になった（別チケット化は不要）。
+- **Phase 2・Phase 3 の実装内容**:
+  - `src/fusion_law.rs`: `instantiate_callback_fn` / `instantiate_index_fn` が `InstantiatedCallback` を返すように変更し、`!param.mutable && param.ty.needs_drop(&types) && param.ty == init.ty` かつ `init` がローカル参照で `func.body.consuming_use(param.id, &types).is_none()` の捕捉パラメータは、移動束縛（`let c = orig`）を出力せず `map.insert(param.id, orig_id)` で直接別名化する。同時に `expr_drop_timing` の結果を `aliased_drop_timing` として `delayed_drop` / `cap_timing` に合流して E4 のドロップ時期検査をそのまま維持し、`try_execute_fusion` の E6 で非ビューコンシューマ本体に対する `consumes_p_owner(plan.consumer.body_expr())` も検査する。
+  - `owns_capture` の条件を `src/fusion_law.rs` から完全に削除した（条件が残らないため `src/optimization_report.rs` への新バリアント追加は不要）。
+  - `_docs/architecture/04-ownership-and-lowering.md` の PS04 段落を PS29 の実装に合わせて更新した（`_docs/architecture.md` の再生成は Phase 2 統合時に実施）。
+  - `tests/fusion_law.rs` の `ps04_keeps_the_array_of_a_comprehension_that_owns_a_capture` を融合・0 確保の検証へ更新し、`ps29_borrowed_capture_bindings_eliminate_heap_allocs_and_preserve_drop_order`（5 つの形 + `Arc<Atomic<i64>>` による `Drop` 実行順・回数の一致検証）を追加した。`tests/specialization_report.rs` に `fusion_report_is_empty_for_ps29_owned_capture_shapes` を追加した。
+- **実行した検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 差分なし
+  - `cargo clippy --workspace --lib --bins --test suite_stdlib --test suite_codegen -- -D warnings`: 警告なし
+  - `cargo test --locked --test suite_stdlib fusion_law::`: 36 件通過
+  - `cargo test --locked --test suite_codegen specialization_report::`: 11 件通過
+  - `node tests/primitives.mjs target/debug/tsuzuri`: `-O0`・`-O3` すべて通過（期待値・`Storage.tz` 無変更、`lent_capture()` 0 確保）
+  - `node tests/allocator.mjs target/debug/tsuzuri`: 通過
+  - `node tests/features.mjs target/debug/tsuzuri fusion_traps fusion_order list_chunks`: 3 スイート（4868 + 31 + 5 件）通過
+- **更新した文書**: `_docs/architecture/04-ownership-and-lowering.md`（`_docs/architecture.md` の再生成は後続統合時）。
+- **変更したファイル**: `src/check.rs`, `src/fusion_law.rs`, `tests/fusion_law.rs`, `tests/specialization_report.rs`, `_docs/architecture/04-ownership-and-lowering.md`, `_perfs/_completed/PS29-borrowed-capture-bindings-for-fused-comprehensions-that-own-captures.md`。

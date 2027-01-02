@@ -518,6 +518,25 @@ function runGuiStage(compiler, clang, directory) {
   assert.equal(launchWithoutHandles(deepExe, [], { launcher, debugStrings: deepOds }), 0xc00000fd);
   assert.deepEqual(readFileSync(deepOds, "utf8").trimEnd().split("\n"), ["trap: stack overflow"]);
 
+  // GE23: Windows main-thread stack reservation (default 256 MiB) runs non-tail recursion that exceeds the
+  // 1 MiB Windows default stack, while `--stack-size 1MiB` overflows and reports `trap: stack overflow`.
+  const winStackDir = join(directory, "ge23-stack-reserve");
+  mkdirSync(winStackDir, { recursive: true });
+  writeFileSync(
+    join(winStackDir, "Main.tz"),
+    "def rec walk :: i64 -> i64\nfn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003\ndef main :: unit -> i32 = \\() ->\n    IO.puts (walk 1000000)\n    0\n",
+  );
+  let winWalkExpected = 0;
+  for (let n = 1; n <= 1_000_000; n++) winWalkExpected = (winWalkExpected * 3 + n) % 1_000_003;
+  const winStackDefault = join(directory, "ge23-stack-default.exe");
+  execute(compiler, ["build", winStackDir, "--no-cache", "-O0", "-o", winStackDefault]);
+  assert.equal(execute(winStackDefault, []).stdout.trim(), String(winWalkExpected));
+  const winStack1MiB = join(directory, "ge23-stack-1mib.exe");
+  execute(compiler, ["build", winStackDir, "--no-cache", "-O0", "--stack-size", "1MiB", "-o", winStack1MiB]);
+  const winStack1MiBRun = execute(winStack1MiB, [], false);
+  assert.equal(winStack1MiBRun.status >>> 0, 0xc00000fd, `GE23 1MiB expected 0xC00000FD, got ${winStack1MiBRun.status}\n${winStack1MiBRun.stderr}`);
+  assert.match(winStack1MiBRun.stderr, /^trap: stack overflow\r?\n/, `GE23 1MiB stderr: ${winStack1MiBRun.stderr}`);
+
   // W07: VEH ignores non-ud2 illegal instructions (such as ud1 on x86_64) caught by C SEH `__try`/`__except`.
   if (!isBundledClang(clang) && process.arch === "x64") {
     const ud1Dir = join(directory, "ud1-seh");

@@ -1023,6 +1023,7 @@ pub(super) fn validate_expr(
             | K::RaisedException
             | K::Reraise
             | K::DynDispatch { .. }
+            | K::CoverageCounter(_)
             | K::Static(_) => return Err(rejected(span)),
         }
         // What every accepted expression yields is plain data or a local `Vec<T>` (which must be

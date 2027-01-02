@@ -526,7 +526,7 @@ fn budgets_report_names_the_cell_reuse_limit_only_where_a_cell_could_be_reused()
 fn pass_and_lambda_limit_source() -> String {
     let mut chain = String::from("xs");
     for index in 1..=30 {
-        chain = format!("Array.map (\\x -> x + {index}) ({chain})");
+        chain = format!("Array.map ({{ let c = xs.length + {index}; \\x -> x + c }}) ({chain})");
     }
     let mut source = format!(
         "def chain :: ref [i64] -> i64 = \\xs ->\n    {chain} |> Array.sum\n\n\
@@ -611,6 +611,54 @@ fn fusion_and_budgets_reports_are_empty_for_a_small_program() {
     assert_eq!(
         report(&directory, "budgets", true),
         "{\"schema\":\"tz-report-budgets/1\",\"reached\":0}\n"
+    );
+}
+
+#[test]
+fn fusion_report_is_empty_for_ps29_owned_capture_shapes() {
+    let source = r#"
+@inline(never)
+def owned_index :: own i64 -> i64 = \k ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    t[k] * 100
+
+@inline(never)
+def owned_length :: own i64 -> i64 = \k ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    t.length * 10 + t[k]
+
+@inline(never)
+def owned_slice :: own i64 -> own i64 -> [i64] = \lo hi ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    deref (ref t[lo ..< hi])
+
+@inline(never)
+def owned_exit :: own i64 -> i64 = \want ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> 100 / (labels[0].length - i))
+    for v in t do
+        if v == want then return 1
+    0
+
+@inline(never)
+def owned_trap_fold :: own i64 -> i64 = \d ->
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels.length)
+    let mut total = 0
+    for v in t do total = total + 100 / (v + d)
+    total
+
+def main :: unit -> i32 = \() ->
+    IO.puts (owned_index 2 + owned_length 0 + (owned_slice 1 3).length + owned_exit 50 + owned_trap_fold 1)
+    0
+"#;
+    let directory = project("fusion_report_ps29_owned_captures", source);
+    assert_eq!(
+        report(&directory, "fusion", false),
+        "fusion report: 0 unfused producers\n"
     );
 }
 

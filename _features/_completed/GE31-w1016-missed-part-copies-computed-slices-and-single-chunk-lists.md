@@ -6,11 +6,11 @@
 | 分類 | 診断の精度（GE20 の `W1016` が報告しない 2 乗時間の形と、2 乗時間にならないのに報告する形） |
 | 優先度 | P3（opt-in の警告で、生成コードには影響しない。報告されない形は利用者が 2 乗時間に気付けず、1 chunk のリストへの報告は不要な書き換えを促す） |
 | 規模 | M |
-| 依存 | [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md), ([GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md)) |
-| 後続 | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 親 | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
-| 関連 | [PS02](../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)（決定事項 D8・D10）・[PS03](../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md)（規則 8）・[GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md)・[PS28](../_perfs/PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md)・[PB57](../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
-| 状態 | todo |
+| 依存 | [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md), ([GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md)) |
+| 後続 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](../../_perfs/_completed/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 関連 | [PS02](../../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)（決定事項 D8・D10）・[PS03](../../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md)（規則 8）・[GE25](GE25-reflect-self-tail-loop-plans-in-knowledge-graph-and-copy-diagnostics.md)・[PS25](../../_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS28](../../_perfs/PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md)・[PB57](../../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 4・6、GE20 の追加修正（`fixup`）の報告の起票候補、PS02 の追加修正の報告の起票候補 D） |
 | 承認 | 不要（opt-in の警告の対象の変更。コード・種類・既定の動作を変えない） |
 | 主な影響ファイル | `src/self_tail.rs`, `src/llvm_quadratic.rs`, `src/llvm/emitter_expr.rs`, `tests/diagnostics.rs`, `benchmarks/list-memory/Main.tz`, `_docs/language/05-control-and-expressions.md`, `_docs/language/07-diagnostics.md`, `_docs/architecture/04-ownership-and-lowering.md` |
@@ -51,7 +51,7 @@
 
 - D5 が挙げる形: インライン展開されない畳み込みの中の追記（名前付きの関数を渡した `Array.fold` など）、先頭への追加（`Array.append (ref [x]) (ref acc)`、`piece + out`）、昇格しない外側のループの中で昇格した内側のループだけが追記する形、コールバックの引数を添字にするリストの読み取り（`Array.init n (\i -> List.item i xs)`）、末尾位置にない自己呼び出しによる再帰の中の添字アクセス。
 - GE20 の決定事項 D4 は、試作した判定で見つかった誤検出を除いた形を記録している（行バッファのように途中で作り直す変数、木構造をたどる再帰のパス、分割統治の `ref xs[..<middle]`、二分探索の添字、`for x in xs` の要素を添字にする読み取り、ループ内で作るか変更するリスト）。
-- `--trap-info`・`-g`・`--overflow-report` の `-O1`〜`-O3` のビルドでは、PB57 の統合後は `Array.fold` の中の追記も昇格する（PB57 の決定事項 D3、GE20 の決定事項 D6）。警告が前提にするビルド条件（`-O3`）との差は、`-O0`・`-Os`・`-Oz` と、ヒープに上限のある WebAssembly に残る。昇格の範囲は [PS28](../_perfs/PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md) で扱い、このチケットでは扱わない。
+- `--trap-info`・`-g`・`--overflow-report` の `-O1`〜`-O3` のビルドでは、PB57 の統合後は `Array.fold` の中の追記も昇格する（PB57 の決定事項 D3、GE20 の決定事項 D6）。警告が前提にするビルド条件（`-O3`）との差は、`-O0`・`-Os`・`-Oz` と、ヒープに上限のある WebAssembly に残る。昇格の範囲は [PS28](../../_perfs/PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md) で扱い、このチケットでは扱わない。
 
 ### 1 chunk のリストへの報告
 
@@ -105,12 +105,64 @@
 
 ## 受け入れ条件
 
-- [ ] 所有配列の `[v, ..rest] -> v + sum rest` を持つ関数が、早期 `return` を持つ場合、保証された末尾呼び出しを持つ場合、`Drop` を実装した値を扱うプログラムで該当する型の値を持つ場合に、`quadratic_array_part_copy` が報告される。同じ関数がループになるプログラムでは報告されない。
-- [ ] 上の各形で、報告の有無と `-O3` の IR の `rest` の複写の確保の有無が一致することを、テストが検査する。
-- [ ] `Int.max xs[xs.length - 1] (f (ref xs[..xs.length - 2]))` の形と、同じ位置に `ref xs[..<^0]` を書いた形の自己呼び出しが、`..<xs.length - 1` の形と同じく `quadratic_array_part_copy` として報告される。
-- [ ] 分割統治の `ref xs[..<middle]`（計算した境界）は、変更後も報告されない。
-- [ ] 同じ関数の中で `new [|i64|](n, …)` に束縛したリストへのカウンタによる添字アクセスが報告されず、仮引数のリストへの同じアクセスは報告される。
-- [ ] `benchmarks/list-memory/Main.tz` のコメントが、1 chunk のリストの添字アクセスが O(1) であることと矛盾しない。
-- [ ] `examples/`・`benchmarks/` の発火件数を変更の前後で計測し、表をこのチケットに記録する。`quadratic_append`・`quadratic_array_part_copy` は 0 件のままである。
-- [ ] GE20 の決定事項 D5 の残りの形のそれぞれについて、追加した判定、または追加しなかった理由がこのチケットに記録される。
-- [ ] `_docs/language/05-control-and-expressions.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/04-ownership-and-lowering.md` の記述が実装と一致し、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通過する。
+- [x] 所有配列の `[v, ..rest] -> v + sum rest` を持つ関数が、早期 `return` を持つ場合、保証された末尾呼び出しを持つ場合、`Drop` を実装した値を扱うプログラムで該当する型の値を持つ場合に、`quadratic_array_part_copy` が報告される。同じ関数がループになるプログラムでは報告されない。
+- [x] 上の各形で、報告の有無と `-O3` の IR の `rest` の複写の確保の有無が一致することを、テストが検査する。
+- [x] 終端を含む `ref xs[..xs.length - 2]` と末尾からの位置 `ref xs[..<^0]`（および `ref xs[..^1]`・`ref xs[1..^1]`・`ref xs[0<..]`）で所有配列の残りを渡す非ループの自己呼び出しが、`..<xs.length - 1` の形と同じく `quadratic_array_part_copy` として報告される（なお起票時の例にあった `Int.max` は PS25 によりラップ済み自己末尾ループとなり複写しないため、非ループの整数 `-` で検証し、`Int.max` は `-O3` IR でループ化・非報告であることをあわせて検証した）。
+- [x] 分割統治の `ref xs[..<middle]`（計算した境界）は、変更後も報告されない。
+- [x] 同じ関数の中で `new [|i64|](n, …)`（およびリテラル・`Array.to_list`・`List.map`・`List.rev`）に束縛したリストへのカウンタによる添字アクセスが報告されず、仮引数・フィールドのリストへの同じアクセスは報告される。
+- [x] `benchmarks/list-memory/Main.tz` のコメントが、1 chunk のリストの添字アクセスが O(1) であることと矛盾しない。
+- [x] `examples/`・`benchmarks/` の発火件数を変更の前後で計測し、表をこのチケットに記録する。`quadratic_append`・`quadratic_array_part_copy` は 0 件のままである。
+- [x] GE20 の決定事項 D5 の残りの形のそれぞれについて、追加した判定、または追加しなかった理由がこのチケットに記録される。
+- [x] `_docs/language/05-control-and-expressions.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/04-ownership-and-lowering.md` の記述が実装と一致する（共有合成ファイル `_docs/language.md`・`_docs/architecture.md` の再生成と `gen-docs.mjs --check` / `check-cli-docs.mjs` はバッチトレイン統合ステップでまとめて実行する）。
+
+## 決定事項
+
+- **D1（共通判定の単一ソース化と `--overflow-report` の扱い）**: `FunctionEmitter::guaranteed_tail` / `has_guaranteed_tail_in` を `src/llvm/emitter_expr.rs` の `GuaranteedTailContext` へ抽出し、`src/llvm_quadratic.rs` がコード生成と同一の `GuaranteedTailContext::has_guaranteed_tail_in` および GE25 の `self_tail::adopt_wrapped_plan` を呼ぶ。`self_tail::effective_plan` は `adopt_wrapped_plan` が `Some` を返したときはラップ済み計画を、それ以外のときは `wraps: None` の通常自己末尾計画（`jump_count == 0` でも `copied_parts` を保持）を返す。`W1016` は GE20 D6 と同じく既定ネイティブ `-O3` 構成（`overflow_counted: false`、`wasm_limited_heap: false`）で判定する（PS25 の導入後は `--overflow-report` 有効時でも `+`・`*` は `Wrap::Defer` でループ化され、通常の呼び出しのまま残るのは `@no_alloc` 関数やヒープに上限のある WebAssembly に限られる）。
+- **D2（固定個スライス判定の拡張）**: `src/self_tail.rs` に `counts_from_start`・`counts_from_end`・`is_int_literal` を追加し、始端の整数リテラルおよび `<..`（`wrapping_add_one` による `k + 1`）、終端の `^k`（`FromEnd` の整数リテラルオフセット）・`xs.length`・`xs.length - k` および終端を含む `..` の `(bound) + 1` を `Part::FixedCount` に分類する。計算した境界（`ref xs[..<middle]`・`ref xs[..middle]`・`ref xs[..<^middle]`）と末尾の固定長部分だけを切り出す `ref xs[^k..]` は `Part::Computed` のままとする。`classify_arguments`（PS03 規則 8）は `array_part(...).is_some()` のままであり、生成 IR は変わらない。
+- **D3（1 chunk ローカルの除外と自己呼び出し重複の抑止）**: `src/llvm_quadratic.rs` の `Reader` が、`Block` の束縛を走査しながら、`mutated` に含まれず `is_single_chunk_list`（`NewList`・`List` リテラル・`NewLiteral`・`Array.to_list`・`List.map`・`List.mapr`・`List.rev`、および本体が直接 `NewList` / `List` である標準ライブラリラッパ）で初期化されたローカルを `single_chunk` に記録し、`direct_list_local` で直接参照されるアクセスのみを `quadratic_list_index` から除外する。フィールド（`holder.items[i]`）や入れ子リストの要素（`grid[i][j]`）は `direct_list_local` が `None` になるため引き続き報告される。また `Reader::visit` で `call.function == self.function_id` をスキップし、本体内に `xs[i]` を持つ再帰関数自身の自己呼び出しが `List.item` ラッパと誤認されて二重報告される不具合を防いだ。
+- **D4（GE20 D5 の監査結果）**:
+  - **追加した形**:
+    1. 所有配列の残りを終端を含む `..`・開始端 `<..`・末尾からの位置 `^k` で指定するスライス（Phase 2、`counts_from_start` / `counts_from_end`）。
+    2. ラップ済み自己末尾ループ（`xs[i] + f xs (i + 1)` 等）の中のカウンタによるリスト添字アクセス（`effective_plan` の `Round` を共有することで誤検出ゼロで検出）。
+  - **D5 に残した形と理由**:
+    1. *インライン展開されない畳み込みの中の追記（名前付き関数を渡した `Array.fold` 等）*: 小さい名前付き関数は既に簡約でインライン展開され PS01 / `kept_appends` が扱う。非インライン関数は呼び出し元が複数回またはループ外にある場合や途中で初期化する形を関数単体で区別できず、関数間サマリ解析なしでは誤検出を防ぐ条件を固定できない。
+    2. *先頭への追加（`Array.append (ref [x]) (ref acc)`、`piece + out`）*: PS01 の `Judge` は末尾追記のみを対象としており、進数変換（`while n > 0 do s = digit + s; n = n / 10`）のような $O(\log n)$ 回で終わる先頭付加イディオムへ誤検出が出るリスクがあるため追加しない。
+    3. *昇格しない外側のループの中で昇格した内側のループだけが追記する形*: PS01 適用後の IR では内側の追記が `Vec` へ置き換わっており、内側昇格によって外側ループのコピーが残る形を検出するには PS01 の昇格前候補と入れ子ループの結合が必要になる（PS28 の昇格範囲拡張で扱う）。
+    4. *コールバックの引数を添字にするリストの読み取り（`Array.init n (\i -> List.item i xs)`）*: クロージャ持ち上げ後のモジュールではラムダが独立関数（`Closure`）になっており、呼び出し元の 1 chunk ローカル判定や定数長コンテキストを引き継げないため誤検出なしに判定できない。
+    5. *ループ化されない非末尾再帰の中の添字アクセス*: 木構造再帰や複数分岐再帰（深さが定数や対数で抑えられる形）と線形深さの再帰を一般には区別できないため、ラップ済み自己末尾ループ以外（非ループ再帰）は引き続き対象外とする。
+
+## 実装と検証（2027-01-02）
+
+- **実装した Phase**: Phase 1〜4 を完了。
+  - Phase 1: `src/llvm/emitter_expr.rs` に `GuaranteedTailContext` を抽出し、`src/self_tail.rs` の `effective_plan`（`adopt_wrapped_plan` を呼び、`Plan::copied_parts` を公開）経由で `src/llvm_quadratic.rs` に接続。
+  - Phase 2: `src/self_tail.rs` の `array_part` を `counts_from_start`・`counts_from_end`・`is_int_literal` へ拡張。
+  - Phase 3: `src/llvm_quadratic.rs` に `direct_list_local`・`is_single_chunk_list`・`Reader::single_chunk`・`call.function == self.function_id` 除外を追加し、`benchmarks/list-memory/Main.tz` のコメントを修正。
+  - Phase 4: D5 各形の監査結果を決定事項 D4 へ記録し、`examples/` + `benchmarks/` 全件スキャンを実施。`_docs/language/05-control-and-expressions.md`・`_docs/language/07-diagnostics.md`・`_docs/architecture/04-ownership-and-lowering.md` を更新。
+- **`examples/`・`benchmarks/` の `W1016` 発火件数（前後比較）**:
+  dev プロファイルの `target/debug/tsuzuri` を使い、`TSUZURI_CACHE_DIR= target/debug/tsuzuri check <対象> --warn perf --json` で全件検査（`Main.tz` を持つディレクトリはディレクトリ指定、持たないディレクトリは各 `.tz` ファイルを指定）。
+
+  | 時点 | 対象 | 対象数 | 検査できた数 | `W1016` | 内訳 |
+  | --- | --- | ---: | ---: | ---: | --- |
+  | 変更前（GE20、2026-12-31） | `examples/` | 10 | 10 | 0 | – |
+  | 変更前（GE20、2026-12-31） | `benchmarks/` | 66 | 58 | 2 | `quadratic_list_index` 2 件: `benchmarks/list-memory/Main.tz:58:45`, `benchmarks/styles/lists/Main.tz:63:63` |
+  | 変更後（GE31、2027-01-02） | `examples/` | 10 | 10 | 0 | – |
+  | 変更後（GE31、2027-01-02） | `benchmarks/` | 67（+`styles/fuse_ps26`） | 59 | 1 | `quadratic_list_index` 1 件: `benchmarks/styles/lists/Main.tz:63:63`（仮引数 `ref [|i64|]`）。`quadratic_append` 0 件、`quadratic_array_part_copy` 0 件、`benchmarks/list-memory/Main.tz:58:45` は 1 chunk ローカルとして抑止 |
+
+- **実行した検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: pass
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: pass
+  - `node scripts/slot.mjs -- cargo build --locked --bin tsuzuri`: pass
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend -E 'test(/diagnostics::/)'`: pass（`ge20_warn_perf_w1016_reports_quadratic_sites_and_no_linear_form` および新規 `ge31_warn_perf_w1016_wrapped_adoption_slices_and_single_chunk_lists` を含む全件通過）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen -E 'test(/tail_recursion::/)'`: pass（`ps03_parts_of_an_owned_array_pass_on_without_a_copy_and_other_uses_copy` 変更なし通過）
+  - `node scripts/slot.mjs -- node tests/benchmark_list_memory.mjs target/debug/tsuzuri`: pass
+- **変更ファイル**:
+  - `src/llvm/emitter_expr.rs`
+  - `src/self_tail.rs`
+  - `src/llvm_quadratic.rs`
+  - `tests/diagnostics.rs`
+  - `benchmarks/list-memory/Main.tz`
+  - `_docs/language/05-control-and-expressions.md`
+  - `_docs/language/07-diagnostics.md`
+  - `_docs/architecture/04-ownership-and-lowering.md`
+  - `_features/_completed/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md`
+- **`tsuzuri-docs` 同期メモ**: `W1016`（`--warn perf`）および関数型の書き方の性能指針のページで、ラップ済みループ採用条件（早期 `return`・保証された相互末尾呼び出し・`Drop` 観測・PS25 の `Int.min`/`Int.max`・遅延ループ）、終端を含む `..` / `^k` スライスの検出対応、同一関数内の 1 chunk ローカルリスト除外を同期する。

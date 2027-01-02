@@ -646,6 +646,7 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
 7. **非同等ワークロードの注記**: 安全検査の有無やアルゴリズム・データ構造の差異など同じ仕事でない比較は、表の注記に明記する。
 8. **同一計測機・構成の原則**: 前後比較（版間比較を含む）は同一の計測機・OS・構成の値同士で行う。計測機が異なる値を並べる場合は計測機を明記し、その差を退行または改善と呼ばない（例: D16 完了時の `rational_mixed_accum` 20.204 ms は Windows x86-64、現行公開値 31.284 ms は Apple M1 Max の値であり直接比較できない）。
 9. **ツールチェーンの固定**: 命令数と時間の前後比較は、`tsuzuri toolchain info` の `TSUZURI_CLANG` が同じ Clang でビルドした値同士で行う。基準にする値は、配布物に同梱するツールチェーンと同じ LLVM 21 系列の Clang で測る（開発構成では `/usr/bin/clang` の Apple Clang 21）。Clang のバージョンを更新するときは、同じコンパイラを新旧の Clang でビルドして `benchmarks/run-styles.mjs` を測り直し、Clang による差を、コンパイラの変更による差と分けて記録する（例: `list-reduce/pipeline` の `-O3` の命令数比は、Clang 23.1.7 で 2.10、Apple Clang 21.0.0 で 3.02）。
+10. **Windows の解放回数（`counting`）の比較規則（PX11）**: Windows の解放回数（`frees: "counting"`）は、同じ Windows ホスト上の `counting` 値同士の前後比較にのみ使用し、macOS・Linux の `measured` 値とは直接比較しない。OS をまたいで解放回数を照合する場合は、macOS・Linux 側でも `--allocator counting` で計測した `counting` 値同士を比べる。
 
 ### 実行命令数と所有値の受け渡しの計測（PX07）
 
@@ -827,6 +828,7 @@ node benchmarks/run-handoff.mjs target/release/tsuzuri --profile --lto full   # 
 - `list-scaling`（長さに対する増え方）と `budget-*`（特殊化の上限）は、`O3` と `O0` の命令数だけを測ります。`--profiles` と `--time` の対象は、この 4 グループを除く 70 グループ、関数型の書き方 174 個です。
 - PX09 で足した 48 グループは、`-O0` の要素数を `-O3` の 1/4 にします。PX08 の 26 グループの要素数は、どちらも 1,000,000 です。
 - `format-fold`・`push-append`・`fuse-prefix`・`fuse-pick` は、要素数 N と 2N の 2 通りで測ります。要約の `per_visit_growth` は、2N の 1 要素あたり（`fuse-prefix` と `fuse-pick` は 1 反復あたり）の値を N の値で割った比です。計算量が要素数に比例する書き方では約 1、要素数の 2 乗に比例する書き方では約 2 になります。
+- `push-append` と `fuse-pick` は、`-O3` の基準の総命令数がセットアップのノイズ幅（最大約 100 万命令）を常に上回るように、`baselineReps`（`push-append`: 40、`fuse-pick`: 1,500,000）と `-O3` 用の `repsO3` を設定しています（PX11）。`-O0` では関数型変種のみ従来の `reps`（2・100,000）を保ち、`instructions_per_visit`・`ratio`・`frees_per_rep` はそれぞれの反復回数・走査要素数で割って算出します。独立 3 試行の `--merge` では、`push-append`（基準 `8.35〜8.45`、変種 `8.37〜8.50`、同等）・`fuse-pick`（基準 `6.88〜6.91`、変種 `6.90〜6.94`、同等）ともに「ノイズ以下」は 0 件です。
 
 #### 実行時間の測り方（`--time`）
 
@@ -837,6 +839,8 @@ node benchmarks/run-handoff.mjs target/release/tsuzuri --profile --lto full   # 
 3. 求めた回数で `--samples` 回実行し、中央値から、入力を作るモードの中央値を引く。この値を反復の回数と要素数で割って、ns/要素にする。
 
 反復の回数は書き方ごとに違うので、手順 3 の出力は照合しません。`--quick` では、回数を探さず、命令数と同じ回数で測ります。
+
+- **arm64 における 4 KiB 境界またぎによる配置感度の明示（PS27）**: Apple Silicon（Apple M3）では、同一の機械語命令列のホットループであっても、ループ本体 `[start, start + loop_bytes)` が 4 KiB 境界（`0x1000`）をまたぐ配置（例: 40 バイトのループが `0xfdc`〜`0xffc` から始まる場合。32 バイト境界に整列した `0xfe0` を含む）では、非 4 KiB の 64 バイト境界またぎでは発生しない 16〜23% の CPU 時間増加が生じます。この現象は `-falign-loops=16`／`-falign-loops=32` では回避できないため、コンパイラの既定出力は変更せず、`benchmarks/run-styles.mjs`（単一実行および `--merge`）は命令数比が 1.05 以下かつ時間比が 1.10 を超える書き方に `placement_sensitive: true` を記録し、表の時間比列へ `（配置の影響の可能性あり）` と表示して命令数由来の劣化と区別します。
 
 #### 独立した 3 回の試行の集計（`--merge`）
 
@@ -861,7 +865,7 @@ node benchmarks/run-styles.mjs target/release/tsuzuri --only max,fuse-pick --opt
 | Linux | `perf stat`。使えないときは `null` | GNU `time -v`。ないときは `null` | `free_probe.c` を読み込む（`measured`） | 測る | 検査する |
 | Windows | `null` | `null` | 計数アロケータの解放回数（`counting`） | 測る | 検査する |
 
-Windows では、共有ライブラリを実行ファイルへ読み込ませて `free` を数える方法が使えません。代わりに、`--allocator counting` でビルドした実行ファイルへ `benchmarks/handoff/alloc_stats.c` をリンクし、計数アロケータが数えた解放回数（`tsuzuri_alloc_stats`）を終了時に出力させます。`measured` はシステムのアロケータのビルドの値、`counting` は計数アロケータのビルドの値なので、2 つの値は直接比べません。macOS で両方を測ると、`--quick` の実行で、70 グループの基準と書き方 244 個のうち 8 個の値が違い、どれも `counting` のほうが大きい値でした（例: `callback/read-callback` は `measured` が 0、`counting` が 1 反復あたり 1,000）。システムのアロケータのビルドでは LLVM が `malloc` と `free` の組を取り除けることが原因と考えられますが、IR では確認していません。
+Windows では、共有ライブラリを実行ファイルへ読み込ませて `free` を数える方法が使えません。代わりに、`--allocator counting` でビルドした実行ファイルへ `benchmarks/handoff/alloc_stats.c` をリンクし、計数アロケータが数えた解放回数（`tsuzuri_alloc_stats`）を終了時に出力させます。`measured` はシステムのアロケータのビルドの値、`counting` は計数アロケータのビルドの値なので、2 つの値は直接比べません。`--allocator system` のビルドでは、`@tz.alloc`／`@tz.free` が `@malloc`／`@free` を直接呼ぶだけで他の副作用を持たないため、関数外へエスケープしない一時確保を LLVM が確保・解放ごと消去できます（`measured` は消去後に残った実行時の `free` 呼び出し回数）。一方、`--allocator counting` のビルドでは、基礎の `@malloc`／`@free` が同様に消去されても、`@tz.heap.change` がグローバル変数 `@tz.heap.counts` へ発行する `atomicrmw add`／`atomicrmw umax` は観測可能な副作用として残ります（`counting` は LLVM による確保・解放消去前の回数）。したがって常に `counting >= measured` となります（PX11）。現行コンパイラ（`PW40` 統合後）の全 73 グループ・258 項目（`--quick --opt O3`）では、`reduce/iter-chain` の 1 件のみ差が残ります（`measured = 0`、`counting = 1`）。
 
 #### 融合したループのベクトル命令の検査（`--check-simd`、PX10）
 
@@ -877,13 +881,13 @@ Windows では、共有ライブラリを実行ファイルへ読み込ませて
 | `neon` | `--target=arm64-apple-macos14` |
 | `sse2` | `--target=x86_64-unknown-linux-gnu` |
 | `avx2` | `--target=x86_64-unknown-linux-gnu -mavx2` |
-| `simd128` | `--target=wasm64 -msimd128` |
+| `simd128` | `--target=wasm32 -msimd128`（IR は `build -O3 --target wasm32 --wasm-host wasi --emit llvm --no-kg`） |
 
 要約の各書き方の `simd` は、命令セットごとの `loops`（ループの数）と `vector_loops`（ベクトルのループの数）です。`simd_fallback` は「スカラ落ち」の命令セットの配列です。`TSUZURI_CLANG` の Clang がターゲットのバックエンドを持たないときは、その命令セットの値が `status`（Clang のエラーの 1 行目）になり、ランナーは終了コード 0 で終わります。
 
 検査には次の制約があります。
 
-- 検査するのは実行ファイルの逆アセンブルではなく、同じ IR から作ったアセンブリです。実行ファイルでは、検査する関数が呼び出し元へインライン展開されて、呼び出し元のループと区別できないためです。`simd128` は、64 ビットのホスト用の IR を `wasm64` 向けにコンパイルします（`benchmarks/styles` のプログラムは `Env.args` を使うので、`--target wasm32 --emit llvm` ではビルドできません）。
+- 検査するのは実行ファイルの逆アセンブルではなく、同じ IR から作ったアセンブリです。実行ファイルでは、検査する関数が呼び出し元へインライン展開されて、呼び出し元のループと区別できないためです。`simd128` は `--target wasm32 --wasm-host wasi --emit llvm` で生成した `wasm32` 向け IR を `--target=wasm32 -msimd128` でアセンブリ化して検査します（GE24）。旧 `wasm64` 近似と比べると、全 36 カーネル中 31 件は一致し、5 件に差が出ます（`reduce` の `pipeline-fold`・`pipeline-sum`・`let-callbacks`・`compose` は `1/2 → 1/3`、`fuse-len/filter-len` は `1/2 → 0/1` で `simd128` のスカラ落ちを検出）。
 - 「スカラ落ち」は、基準が「ベクトルのループ」を持つ命令セットだけで判定します。基準がベクトル化されない組み合わせ（下の表の `reduce` の全命令セット、`max` の `neon`・`sse2` など）では、変更の前後の要約の `vector_loops` を比べます。
 - 検査するのはベクトル命令の有無で、速度ではありません。速度は、命令/要素と `--time` で比べます。
 

@@ -684,6 +684,143 @@ fn recursion_classes() {
 }
 
 #[test]
+fn ge25_wrapped_self_calls_reflect_codegen_adoption_in_recursion() {
+    let pure_source = "\
+union Chain =
+    | End
+    | Link of i64 * Chain
+
+def rec sum_wrap :: own i64 -> i64
+fn rec sum_wrap n = if n == 0 then 0 else n + sum_wrap (n - 1)
+
+def rec map_wrap :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_wrap f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_wrap f rest)
+
+def rec map_cloned :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_cloned f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest ->
+        let copy = f
+        List.cons (copy v) (map_cloned f rest)
+
+def rec chain_wrap :: own i64 -> Chain
+fn rec chain_wrap n = if n == 0 then Chain.End else Chain.Link (n, chain_wrap (n - 1))
+
+def rec max_wrap :: own i64 -> i64
+fn rec max_wrap n = if n == 0 then 0 else Int.max n (max_wrap (n - 1))
+
+def rec float_wrap :: own i64 -> f64
+fn rec float_wrap n = if n == 0 then 0.0 else 0.5 + float_wrap (n - 1)
+
+@no_alloc
+def rec float_no_alloc :: own i64 -> f64
+fn rec float_no_alloc n = if n == 0 then 0.0 else 0.5 + float_no_alloc (n - 1)
+
+def rec sub_wrap :: own i64 -> i64
+fn rec sub_wrap n = if n == 0 then 0 else n - sub_wrap (n - 1)
+
+def rec two_calls :: own i64 -> i64
+fn rec two_calls n = if n < 2 then n else two_calls (n - 1) + two_calls (n - 2)
+
+def rec early_ret :: own i64 -> i64
+fn rec early_ret n =
+    if n < 0 then return 0
+    if n == 0 then 0 else n + early_ret (n - 1)
+
+def rec mutual_wrap :: own i64 -> i64
+def and mutual_peer :: own i64 -> i64
+fn rec mutual_wrap n = if n == 0 then 0 else if n % 2 == 0 then mutual_peer (n - 1) else 1 + mutual_wrap (n - 1)
+and mutual_peer n = if n == 0 then 1 else mutual_wrap (n - 1)
+";
+    let pure_program = one(pure_source);
+    let pure_facts = text(|o| pure_program.write_facts("Main", o));
+    {
+        let _scope = tsuzuri::overflow::Scope::enter(vec![tsuzuri::overflow::Source {
+            path: "Main.tz".into(),
+            text: pure_source.into(),
+            reported: true,
+        }]);
+        let reported_program = one(pure_source);
+        assert_eq!(
+            text(|o| reported_program.write_facts("Main", o)),
+            pure_facts,
+            "KG recursion must not depend on --overflow-report"
+        );
+    }
+    for (name, expected) in [
+        ("sum_wrap", "self_tail"),
+        ("map_wrap", "self_tail"),
+        // No `Drop`-observing types in the program, so `map_cloned` also lowers to a loop.
+        ("map_cloned", "self_tail"),
+        ("chain_wrap", "self_tail"),
+        ("max_wrap", "self_tail"),
+        // PS25 Phase 2: non-`@no_alloc` float `+` lowers to a deferred loop on default native.
+        ("float_wrap", "self_tail"),
+        // `@no_alloc` disables Phase 2 deferred heap loops, so it stays `"self"`.
+        ("float_no_alloc", "self"),
+        ("sub_wrap", "self"),
+        ("two_calls", "self"),
+        ("early_ret", "self"),
+        ("mutual_wrap", "mutual"),
+        ("mutual_peer", "mutual"),
+    ] {
+        assert_eq!(
+            facts_of(&pure_program, "Main", &format!("Main.{name}"))["recursion"],
+            expected,
+            "{name}"
+        );
+    }
+
+    // In a `Drop`-observing program, forwarded `FunctionCarrier` callbacks still loop (PS30 ->
+    // `"self_tail"`), whereas cloning the callback or holding a `Drop` local stays `"self"`.
+    let drop_program = one("\
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+def rec map_wrap :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_wrap f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_wrap f rest)
+
+def rec map_cloned :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_cloned f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest ->
+        let copy = f
+        List.cons (copy v) (map_cloned f rest)
+
+def rec plus_drop :: own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec plus_drop n log =
+    if n == 0 then 0
+    else
+        let held = Token { digit: n, log: Arc.share log }
+        held.digit + plus_drop (n - 1) log
+");
+    assert_eq!(
+        facts_of(&drop_program, "Main", "Main.map_wrap")["recursion"],
+        "self_tail"
+    );
+    assert_eq!(
+        facts_of(&drop_program, "Main", "Main.map_cloned")["recursion"],
+        "self"
+    );
+    assert_eq!(
+        facts_of(&drop_program, "Main", "Main.plus_drop")["recursion"],
+        "self"
+    );
+}
+
+#[test]
 fn loops_kinds() {
     let model = kg_basic();
     let countdown = facts_of(&model, "Main", "Acme::Kg::Main.countdown");

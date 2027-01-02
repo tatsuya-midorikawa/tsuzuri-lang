@@ -3228,10 +3228,9 @@ def main :: unit -> i32 = \\() ->
   for (const [extra, expected] of [
     [["--target", "wasm32", "--wasm-host", "nope"], "unknown wasm host 'nope'; the supported host is wasi"],
     [["--target", "wasm32", "--wasm-host", "wasi", "--wasm-host", "wasi"], "--wasm-host specified more than once"],
-    [["--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
-    [["--target", "wasm64", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
-    [["--target", "wasm32", "--emit", "llvm", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
-    [["--target", "wasm32", "--emit", "header", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 object or WASM output"],
+    [["--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output"],
+    [["--target", "wasm64", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output"],
+    [["--target", "wasm32", "--emit", "header", "--wasm-host", "wasi"], "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output"],
     [["--target", "wasm32", "--wasm-feature", "threads", "--emit", "object", "--wasm-host", "wasi"], "--wasm-host wasi cannot be combined with --wasm-feature threads"],
   ]) {
     const result = build(...extra);
@@ -3240,12 +3239,19 @@ def main :: unit -> i32 = \\() ->
   }
   assert.ok(!existsSync(join(root, "wasi-cli-output")), "a rejected option writes nothing");
   assert.ok(execute(compiler, ["run", wasiProject, "--wasm-host", "wasi"], {}, false).stderr.includes("--wasm-host is only valid with build"));
-  // LLVM IR keeps the tsuzuri_io imports of the default output: the WASI runtime is compiled in only for objects and WASM.
+  // Plain LLVM IR keeps the tsuzuri_io imports of the default output; `--wasm-host wasi --emit llvm` (GE24) emits
+  // wasm32 IR whose WASI runtime calls remain plain `declare`s (without `tsuzuri_io` import attributes).
   const imports = ir => ir.split("\n").filter(line => line.startsWith("declare") && line.includes("@tsuzuri_io_"));
   const plain = join(root, "wasi-plain.ll");
   execute(compiler, ["build", wasiProject, "--target", "wasm32", "--emit", "llvm", "-o", plain]);
   assert.equal(imports(readFileSync(plain, "utf8")).length, 2);
   assert.ok(imports(readFileSync(plain, "utf8")).every(line => line.includes('"wasm-import-module"="tsuzuri_io"')));
+  const hostedIr = join(root, "wasi-hosted.ll");
+  execute(compiler, ["build", wasiProject, "--target", "wasm32", "--emit", "llvm", "--wasm-host", "wasi", "-o", hostedIr]);
+  const hostedText = readFileSync(hostedIr, "utf8");
+  assert.match(hostedText, /^target datalayout = "e-m:e-p:32:32-/m);
+  assert.equal(imports(hostedText).length, 2);
+  assert.ok(imports(hostedText).every(line => !line.includes('"wasm-import-module"="tsuzuri_io"')));
   const hostedObject = join(root, "wasi-hosted.o");
   execute(compiler, ["build", join(root, "project-files"), "--target", "wasm32", "--emit", "object", "--wasm-host", "wasi", "-o", hostedObject]);
   assert.deepEqual([...readFileSync(hostedObject).subarray(0, 4)], [0, 0x61, 0x73, 0x6d]);
@@ -3801,6 +3807,36 @@ char *tz_test_strdup(const char *);
     const result = run(executable, scratch("tracked", optimization), { args: ["one", "two"], env: { TZ_E08: "tracked-value" } });
     assert.equal(lines(result).length, 16 * 64);
   }
+  // GE23: on Linux (and POSIX generally), a default-reserved recursive executable that raises
+  // RLIMIT_STACK to 256 MiB must restore the pre-raise soft limit in child processes spawned by
+  // Process.run so children observe the parent shell's `ulimit -s`, not 262144, and must never
+  // fall back to /bin/sh on ENOEXEC for a headerless executable.
+  const childLimitProg = program("ge23-child-ulimit", `
+def rec depth :: i64 -> i64
+fn rec depth n = if n == 0 then 0 else (depth (n - 1) * 3 + n) % 1000003
+
+def main :: unit -> i32 = \\() ->
+    let _ = depth 10
+    match Process.run "/bin/sh" ["-c", "ulimit -s"] [] with
+    | Result.Ok out ->
+        match Os.decode out.stdout with
+        | Result.Ok text -> IO.puts (String.trim (ref text))
+        | Result.Error _ -> IO.puts "bad-utf8"
+    | Result.Error e -> IO.puts (Os.message (ref e))
+    match Process.run "./headerless" [] [] with
+    | Result.Ok _ -> IO.puts "ran-shell"
+    | Result.Error _ -> IO.puts "enoexec-ok"
+    0
+`);
+  for (const optimization of optimizations) {
+    const cwd = scratch("ge23-child-ulimit", optimization);
+    const headerless = join(cwd, "headerless");
+    writeFileSync(headerless, "echo ran-through-shell\n", { mode: 0o755 });
+    const bin = childLimitProg(optimization);
+    const res = execute("/bin/sh", ["-c", 'ulimit -S -s 8192 && exec "$0"', bin], { cwd });
+    assert.deepEqual(lines(res), ["8192", "enoexec-ok"], `GE23 child ulimit/enoexec -O${optimization}: ${res.stdout}\n${res.stderr}`);
+  }
+
   // GC15: EINTR retries in opendir/readdir/mkdir/rmdir/getcwd/stat/lstat/unlink on macOS.
   if (process.platform === "darwin") {
     const eintrC = join(root, "gc15_eintr.c");

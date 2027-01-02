@@ -158,3 +158,84 @@ export def std_get :: i64 -> i64 -> i64 = \n k ->
 export def std_last :: i64 -> i64 = \n ->
     let xs = divisors n
     mapped_last (ref xs)
+
+@inline(never)
+def shifted :: i64 -> i64 -> [i64] = \n start -> new [i64] (n, \i -> start + i)
+
+@inline(never)
+def mapped_forall :: i64 -> ref [i64] -> bool = \limit xs -> Array.map (\x -> 10 / x) xs |> Array.forall (\y -> y <= limit)
+
+@inline(never)
+def mapped_skip :: i64 -> ref [i64] -> i64 = \k xs -> Array.map (\x -> 10 / x) xs |> Array.skip k |> Array.sum
+
+@inline(never)
+def mapped_sub :: i64 -> i64 -> ref [i64] -> i64 = \start count xs -> Array.map (\x -> 10 / x) xs |> Array.sub start count |> Array.sum
+
+@inline(never)
+def mapped_tail :: ref [i64] -> i64 = \xs -> Array.map (\x -> 10 / x) xs |> Array.tail |> Array.sum
+
+@inline(never)
+def mapped_map2_left :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.map2 (\a b -> 10 / a + b) (Array.map (\v -> v + 1) xs) ys |> Array.sum
+
+@inline(never)
+def mapped_map2_right :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    Array.map2 (\a b -> a + 10 / b) xs (Array.map (\v -> v + 1) ys) |> Array.sum
+
+@inline(never)
+def mapped_zip :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
+    let s = Array.zip xs (Array.map (\v -> v + 1) ys) |> Array.fold (\acc p -> { let (a, b) = p; acc + a * b }) 0
+    1000 / s
+
+export def std_forall :: i64 -> i64 -> i64 = \n limit ->
+    let xs = divisors n
+    if mapped_forall limit (ref xs) then 1 else 0
+
+export def std_skip :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    mapped_skip k (ref xs)
+
+export def std_sub :: i64 -> i64 -> i64 -> i64 = \n start count ->
+    let xs = divisors n
+    mapped_sub start count (ref xs)
+
+export def std_tail :: i64 -> i64 -> i64 = \n start ->
+    let xs = shifted n start
+    mapped_tail (ref xs)
+
+export def std_map2_left :: i64 -> i64 -> i64 -> i64 = \n start m ->
+    let xs = shifted n start
+    let ys = divisors m
+    mapped_map2_left (ref xs) (ref ys)
+
+export def std_map2_right :: i64 -> i64 -> i64 -> i64 = \n m start ->
+    let xs = divisors n
+    let ys = shifted m start
+    mapped_map2_right (ref xs) (ref ys)
+
+export def std_zip :: i64 -> i64 -> i64 -> i64 = \n m start ->
+    let xs = divisors n
+    let ys = shifted m start
+    mapped_zip (ref xs) (ref ys)
+
+@inline(never)
+def slice_take_map :: i64 -> ref [i64] -> i64 = \k xs -> xs |> Array.take k |> Array.map (\x -> 10 / x) |> Array.sum
+
+@inline(never)
+def slice_sub_map :: i64 -> i64 -> ref [i64] -> i64 = \start count xs -> xs |> Array.sub start count |> Array.map (\x -> 10 / x) |> Array.sum
+
+@inline(never)
+def list_map_take :: i64 -> ref [|i64|] -> i64 = \k ls -> List.map (\x -> 10 / x) ls |> List.take k |> List.sum
+
+export def std_slice_take_map :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    slice_take_map k (ref xs)
+
+export def std_slice_sub_map :: i64 -> i64 -> i64 -> i64 = \n start count ->
+    let xs = divisors n
+    slice_sub_map start count (ref xs)
+
+export def std_list_map_take :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    let ls = List.of_array (ref xs)
+    list_map_take k (ref ls)

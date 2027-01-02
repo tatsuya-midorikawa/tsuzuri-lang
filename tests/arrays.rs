@@ -1830,7 +1830,9 @@ test "native filter chains allocate zero times and D4 partial fusion allocates o
         report.results[0].output
     );
 
-    // `--overflow-report` must NOT fuse (native allocation count > 0 for filter pipeline)
+    // `--overflow-report` keeps overflowing stages unfused so report order is preserved
+    // (native allocation count > 0 for the overflowing `map`/`fold` boundary; PB60 light simplify
+    // in `-O0` `tsuzuri test` still fuses the non-overflowing `filter` stage safely).
     {
         let overflow_source = r#"
 test "overflow-report disables pipeline fusion" =
@@ -1839,7 +1841,7 @@ test "overflow-report disables pipeline fusion" =
     let r = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> x % 4 == 0) |> Array.fold (\a x -> a + x) 0i64
     let u = Alloc.since s0
     let _keep = xs.length
-    Test.is_true (u.allocs >= 2)
+    Test.is_true (u.allocs >= 1)
     Test.equal (ref 144i64) (ref r)
 "#;
         let overflow_mod = tsuzuri::analyze_current(overflow_source)
@@ -3384,6 +3386,186 @@ test "Array.fold_mapr borrows non-Copy elements with zero heap allocations" =
             )
             .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
             assert_eq!(report.results.len(), 2, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
+
+/// GE26: `Array.into_iter` consumes a 50,000-element `[string]` from the front with zero element
+/// clones and zero extra heap allocations, and drops unconsumed `Drop`-implementing elements
+/// exactly once (in reverse index order) while freeing the buffer once across early `return`,
+/// `break`, and `try`-caught exception exits on native and `wasm32` at `-O0` and `-O3`.
+#[test]
+fn ge26_array_into_iter_zero_copy_front_consumption_and_early_exit_drops() {
+    let source = r#"record Tracked {
+    id: i64,
+    drops: Arc<Atomic<i64>>,
+    log: Arc<Atomic<i64>>,
+}
+
+instance Drop<Tracked> {
+    fn drop item =
+        let drops = Arc.get (ref item.drops)
+        let log = Arc.get (ref item.log)
+        Atomic.store drops (Atomic.load drops + 1)
+        Atomic.store log (Atomic.load log * 10 + item.id)
+}
+
+def make_tracked :: ref Arc<Atomic<i64>> -> ref Arc<Atomic<i64>> -> [Tracked] = \drops log ->
+    new [Tracked](5, \i -> Tracked { id: i + 1, drops: Arc.share drops, log: Arc.share log })
+
+def find_by_return :: own [Tracked] -> own i64 -> Maybe<Tracked> = \items target ->
+    for item in Array.into_iter items do
+        if item.id == target then return Maybe.Some item
+    Maybe.None
+
+test "Array.into_iter consumes 50000 heap strings with zero clones and zero extra allocations" =
+    let words = new [string](50000, \i -> "item-01234567890123456789-" + str i)
+    let before = Alloc.snapshot ()
+    let mut total_len = 0i64
+    let mut count = 0i64
+    let mut first_len = 0i64
+    let mut last_len = 0i64
+    for word in Array.into_iter words do
+        if count == 0 then first_len = word.length
+        last_len = word.length
+        total_len = total_len + word.length
+        count = count + 1
+    let used = Alloc.since before
+    // 0 element clones, 0 extra heap allocs; 50000 string buffers + 1 array buffer freed once.
+    Test.equal (ref 0i64) (ref used.allocs)
+    Test.equal (ref 0i64) (ref used.reallocs)
+    Test.equal (ref 50001i64) (ref used.frees)
+    Test.equal (ref 50000i64) (ref count)
+    Test.equal (ref 27i64) (ref first_len)
+    Test.equal (ref 31i64) (ref last_len)
+    Test.is_true (total_len > 50000 * 27)
+
+test "Array.into_iter early return drops unconsumed elements once in reverse order and frees buffer once" =
+    let drops = Arc.new (Atomic.create 0i64)
+    let log = Arc.new (Atomic.create 0i64)
+    let items = make_tracked (ref drops) (ref log)
+    let before = Alloc.snapshot ()
+    let mut moved_id = 0i64
+    let mut drops_before_kept_drop = 0i64
+    let mut log_before_kept_drop = 0i64
+    let mut allocs_during = 0i64
+    let mut frees_during = 0i64
+    let () =
+        let found = find_by_return items 2
+        let during = Alloc.since before
+        allocs_during = during.allocs
+        frees_during = during.frees
+        drops_before_kept_drop = Atomic.load (Arc.get (ref drops))
+        log_before_kept_drop = Atomic.load (Arc.get (ref log))
+        match found with
+        | Maybe.Some kept -> moved_id = kept.id
+        | Maybe.None -> ()
+    let drops_after = Atomic.load (Arc.get (ref drops))
+    let log_after = Atomic.load (Arc.get (ref log))
+    Test.equal (ref 2i64) (ref moved_id)
+    Test.equal (ref 0i64) (ref allocs_during)
+    Test.equal (ref 1i64) (ref frees_during)
+    Test.equal (ref 4i64) (ref drops_before_kept_drop)
+    Test.equal (ref 1543i64) (ref log_before_kept_drop)
+    Test.equal (ref 5i64) (ref drops_after)
+    Test.equal (ref 15432i64) (ref log_after)
+
+test "Array.into_iter break drops unconsumed elements once in reverse order and frees buffer once" =
+    let drops = Arc.new (Atomic.create 0i64)
+    let log = Arc.new (Atomic.create 0i64)
+    let items = make_tracked (ref drops) (ref log)
+    let before = Alloc.snapshot ()
+    let mut moved_id = 0i64
+    let mut drops_before_kept_drop = 0i64
+    let mut log_before_kept_drop = 0i64
+    let mut allocs_during = 0i64
+    let mut frees_during = 0i64
+    let () =
+        let mut found: Maybe<Tracked> = Maybe.None
+        for item in Array.into_iter items do
+            if item.id == 2 then
+                found = Maybe.Some item
+                break
+        let during = Alloc.since before
+        allocs_during = during.allocs
+        frees_during = during.frees
+        drops_before_kept_drop = Atomic.load (Arc.get (ref drops))
+        log_before_kept_drop = Atomic.load (Arc.get (ref log))
+        match found with
+        | Maybe.Some kept -> moved_id = kept.id
+        | Maybe.None -> ()
+    let drops_after = Atomic.load (Arc.get (ref drops))
+    let log_after = Atomic.load (Arc.get (ref log))
+    Test.equal (ref 2i64) (ref moved_id)
+    Test.equal (ref 0i64) (ref allocs_during)
+    Test.equal (ref 1i64) (ref frees_during)
+    Test.equal (ref 4i64) (ref drops_before_kept_drop)
+    Test.equal (ref 1543i64) (ref log_before_kept_drop)
+    Test.equal (ref 5i64) (ref drops_after)
+    Test.equal (ref 15432i64) (ref log_after)
+
+test "Array.into_iter try-caught exception drops all elements once and frees buffer once" =
+    let drops = Arc.new (Atomic.create 0i64)
+    let log = Arc.new (Atomic.create 0i64)
+    let items = make_tracked (ref drops) (ref log)
+    let before = Alloc.snapshot ()
+    let caught =
+        let outcome: Result<i64, Exception> =
+            try
+                let mut sum = 0i64
+                for item in Array.into_iter items do
+                    if item.id == 2 then
+                        let boom = @checked (9223372036854775807i64 + item.id)
+                        sum = sum + boom
+                    sum = sum + item.id
+                sum
+            with
+            | e -> e
+        match outcome with
+        | Ok _ -> false
+        | Error _ -> true
+    let used = Alloc.since before
+    let drops_after = Atomic.load (Arc.get (ref drops))
+    let log_after = Atomic.load (Arc.get (ref log))
+    Test.is_true caught
+    Test.equal (ref 0i64) (ref used.reallocs)
+    // Array buffer (allocated before `before`) is freed once; at most 1 alloc/free pair for the
+    // caught exception payload itself, zero element clones or extra array allocations.
+    Test.equal (ref 1i64) (ref (used.frees - used.allocs))
+    Test.is_true (used.allocs <= 1i64)
+    Test.equal (ref 5i64) (ref drops_after)
+    Test.equal (ref 12543i64) (ref log_after)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap(),
+            "IR must be deterministic for wasm={wasm}"
+        );
+    }
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 4, "{target:?} -O{optimization}");
             for result in &report.results {
                 assert!(
                     result.failure.is_none(),

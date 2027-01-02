@@ -14,9 +14,9 @@
 //! What leaves the emitter (trap sites, debug locations, reports, diagnostics) names files again:
 //! [`Inlined::written`] and [`Inlined::trap_position`] turn a span back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::check::{TypedExpr, TypedExprKind};
+use crate::check::{Type, TypedExpr, TypedExprKind};
 use crate::diagnostic::{Diagnostic, Span};
 
 /// The first `Span::source` that names an instance. A project has far fewer source files.
@@ -64,6 +64,56 @@ pub(crate) struct Frame {
     pub site: Span,
 }
 
+/// The runtime value or storage of a parameter replaced during inlining without keeping a binding
+/// slot of its own (GE35).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ParamValue {
+    /// Value held by an enclosing local in the caller's local-ID space.
+    Local(usize),
+    /// Borrow (`ref` / `ref mut`) of an enclosing local in the caller's local-ID space.
+    BorrowLocal { id: usize, pointee: Type },
+    /// Compile-time integer constant (`Type::Integer`, `Char`, `Utf8Char`, `FixedPoint`).
+    Int(u128),
+    /// Compile-time floating-point constant (formatted as an LLVM literal).
+    Float(String),
+    /// Compile-time boolean constant.
+    Bool(bool),
+    /// Compile-time unit constant.
+    Unit,
+}
+
+/// A replaced user parameter recorded on an inlined copy chain for `-g` debug info (GE35).
+#[derive(Clone, Debug)]
+pub(crate) struct InlinedParam {
+    /// 1-based parameter position in the callee's parameter list (`DILocalVariable::arg`).
+    pub arg: usize,
+    pub name: String,
+    /// Span of the parameter in the callee's source file.
+    pub span: Span,
+    pub ty: Type,
+    pub value: ParamValue,
+}
+
+/// Extracts a zero-cost runtime value or storage reference from `expr` when it already exists at
+/// inlined body entry without adding computation or allocation (GE35).
+pub(crate) fn param_value_from_expr(expr: &TypedExpr) -> Option<ParamValue> {
+    match &expr.kind {
+        TypedExprKind::Local(id) => Some(ParamValue::Local(*id)),
+        TypedExprKind::Borrow(inner, _) => match &inner.kind {
+            TypedExprKind::Local(id) => Some(ParamValue::BorrowLocal {
+                id: *id,
+                pointee: inner.ty.clone(),
+            }),
+            _ => None,
+        },
+        TypedExprKind::Int(value) => Some(ParamValue::Int(*value)),
+        TypedExprKind::Float(value) => Some(ParamValue::Float(value.clone())),
+        TypedExprKind::Bool(value) => Some(ParamValue::Bool(*value)),
+        TypedExprKind::Unit => Some(ParamValue::Unit),
+        _ => None,
+    }
+}
+
 /// The instances of a module, in the order that the passes made them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Inlined {
@@ -76,6 +126,9 @@ pub(crate) struct Inlined {
     /// With the integer overflow report: by the span of an operation of the checked code, the
     /// end of its left operand and the start of its right one (`llvm_overflow::operands`).
     operands: Operands,
+    /// GE35: with `-g`, substituted user parameters keyed by copy chain (`[inner, ..., outer]`)
+    /// in the enclosing function's local-ID space. Empty when `-g` is off.
+    params: BTreeMap<Vec<usize>, Vec<InlinedParam>>,
 }
 
 /// See `Inlined::operands`; `None` for a span that two operations with other operands share.
@@ -277,6 +330,128 @@ impl Inlined {
         let copy = self.copies[copy];
         self.position(within, copy.inherits)
             .or_else(|| self.position(copy.site, inherits))
+    }
+
+    /// The copy chain (`[copy, ...outer_copies]`) for a copy inserted at `site`.
+    pub(crate) fn copy_chain(&self, copy: usize, site: Span) -> Vec<usize> {
+        let mut chain = vec![copy];
+        chain.extend(self.frames(site).into_iter().map(|frame| frame.copy));
+        chain
+    }
+
+    /// Records replaced parameters for `chain` in a `-g` build (GE35).
+    pub(crate) fn record_params(&mut self, chain: Vec<usize>, params: Vec<InlinedParam>) {
+        if params.is_empty() {
+            return;
+        }
+        let entry = self.params.entry(chain).or_default();
+        for param in params {
+            if !entry.iter().any(|existing| existing.arg == param.arg) {
+                entry.push(param);
+            }
+        }
+    }
+
+    /// Returns any replaced parameters recorded for `chain` (GE35).
+    pub(crate) fn params_for(&self, chain: &[usize]) -> Option<&[InlinedParam]> {
+        self.params.get(chain).map(Vec::as_slice)
+    }
+
+    /// Whether any replaced inlined parameters have been recorded (always `false` without `-g`).
+    pub(crate) fn has_params(&self) -> bool {
+        !self.params.is_empty()
+    }
+
+    /// Propagates recorded parameters of inner copies inside `source_body` (before `place`) into
+    /// `outer_copy` at `outer_site`, remapping local IDs through `remap` and `resolve_subst`.
+    pub(crate) fn remap_nested_params(
+        &mut self,
+        outer_copy: usize,
+        outer_site: Span,
+        source_body: &TypedExpr,
+        remap: &BTreeMap<usize, usize>,
+        resolve_subst: impl Fn(usize) -> Option<Option<ParamValue>>,
+    ) {
+        if self.params.is_empty() {
+            return;
+        }
+        let mut seen_instances = BTreeSet::new();
+        let mut pending = vec![source_body];
+        while let Some(expr) = pending.pop() {
+            if let Some(source) = expr.span.source
+                && self.entry(Some(source)).is_some()
+            {
+                seen_instances.insert(source);
+            }
+            pending.extend(expr.children());
+        }
+        if seen_instances.is_empty() {
+            return;
+        }
+        let mut inner_chains = BTreeSet::new();
+        for inst in seen_instances {
+            let frames = self.frames(Span {
+                source: Some(inst),
+                start: 0,
+                end: 0,
+            });
+            for start in 0..frames.len() {
+                let chain: Vec<usize> = frames[start..].iter().map(|frame| frame.copy).collect();
+                if self.params.contains_key(&chain) {
+                    inner_chains.insert(chain);
+                }
+            }
+        }
+        if inner_chains.is_empty() {
+            return;
+        }
+        let outer_chain = self.copy_chain(outer_copy, outer_site);
+        let mut additions = Vec::new();
+        for inner_chain in inner_chains {
+            let mut remapped = Vec::new();
+            for param in &self.params[&inner_chain] {
+                let value = match &param.value {
+                    ParamValue::Local(id) => {
+                        let new_id = remap.get(id).copied().unwrap_or(*id);
+                        match resolve_subst(new_id) {
+                            None => ParamValue::Local(new_id),
+                            Some(Some(val)) => val,
+                            Some(None) => continue,
+                        }
+                    }
+                    ParamValue::BorrowLocal { id, pointee } => {
+                        let new_id = remap.get(id).copied().unwrap_or(*id);
+                        match resolve_subst(new_id) {
+                            None => ParamValue::BorrowLocal {
+                                id: new_id,
+                                pointee: pointee.clone(),
+                            },
+                            Some(Some(ParamValue::Local(outer_id))) => ParamValue::BorrowLocal {
+                                id: outer_id,
+                                pointee: pointee.clone(),
+                            },
+                            Some(_) => continue,
+                        }
+                    }
+                    other => other.clone(),
+                };
+                remapped.push(InlinedParam {
+                    arg: param.arg,
+                    name: param.name.clone(),
+                    span: param.span,
+                    ty: param.ty.clone(),
+                    value,
+                });
+            }
+            if !remapped.is_empty() {
+                let mut combined = inner_chain;
+                combined.extend_from_slice(&outer_chain);
+                additions.push((combined, remapped));
+            }
+        }
+        for (chain, params) in additions {
+            self.record_params(chain, params);
+        }
     }
 
     /// The copies around the node at `span`, from the one that holds it outwards: the node is

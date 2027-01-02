@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。Wave 35 `PB57`・`PB58` の後続として残された `-O0`／`tsuzuri test` 軽量簡約の既定化判断、`--coverage` カウンタの型付き AST ノード化による計測対象関数の融合解禁、および `-g -O1`〜`-O3` 展開フレームの DWARF 引数表示の一括編成） |
 | 優先度 | P2（`-O0` スタイル命令数比の幾何平均 4.08→1.99 短縮とビルド時間のトレードオフに基づく既定動作の確定、`tsuzuri test --coverage -O1`〜`-O3` でルートパッケージ関数だけ簡約・融合されない非対称の解消、および最適化デバッグビルドでのインライン展開フレーム引数表示を `ci.yml` スコープ内で完結させる） |
 | 規模 | L（子チケット 3 件：`GE35` M・`PB60` S・`PB61` M） |
-| 依存 | ([PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), ([PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md)), [GE35](../_features/GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md), [PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md), [PB61](PB61-coverage-counters-as-typed-ast-nodes-for-simplified-and-fused-bodies.md) |
+| 依存 | ([PW41](../PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), ([PW42](PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md)), [GE35](../../_features/_completed/GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md), [PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md), [PB61](PB61-coverage-counters-as-typed-ast-nodes-for-simplified-and-fused-bodies.md) |
 | 後続 | [PW45](PW45-wave45-cross-platform-stack-reservation-clang-compat-and-style-bench-ci.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[PW35](_completed/PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md)・[PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md)・[PB58](_completed/PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[PW35](PW35-wave35-build-mode-optimization-parity-and-thinlto-cgu-placement.md)・[PB57](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md)・[PB58](PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md) |
 | 子チケット | GE35, PB60, PB61 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2027-01-02（Wave 35 `PB57`・`PB58` の後続チケット 3 件が `src/llvm_simplify.rs`・`src/inlined.rs`・`src/test_runner.rs`・`_docs/language/01-overview-and-declarations.md` を密に共有するため、単一 Wave として起票） |
 | 承認 | 一部要承認（`GE35` Phase 1 および `PB60` Phase 1 計測は承認不要。`PB60` D1〜D3 の `-O0`／`tsuzuri test` 既定切り替え範囲、`PB61` D1 の型付き AST カウンタノード追加、および `GE35` Phase 2 で `tsuzuri test -g -O1+` の簡約動作を変更する場合は要承認） |
 | 主な影響ファイル | `src/llvm_simplify.rs`, `src/inlined.rs`, `src/llvm_debug.rs`, `src/coverage.rs`, `src/check.rs`, `src/fusion_law.rs`, `src/llvm_accumulate.rs`, `src/llvm/emitter_expr.rs`, `src/llvm.rs`, `src/driver.rs`, `src/test_runner.rs`, `src/main.rs`, `README.md`, `_docs/language/01-overview-and-declarations.md`, `_docs/architecture/04-ownership-and-lowering.md`, `tests/debug_info.rs`, `tests/debugger.mjs`, `tests/size.mjs`, `tests/overflow_report.mjs`, `tests/trap_locations.rs`, `tests/coverage.rs` |
@@ -47,9 +47,9 @@
 
 | ID | 領域 | 内容 | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- |
-| [GE35](../_features/GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | デバッグ情報（DWARF） | `-g -O1`〜`-O3` で簡約展開されたフレームの `DILocalVariable` 引数出力と `tsuzuri test -g -O1+` の簡約方針確定 | P3 | M | Phase 2 変更時のみ要確認 |
-| [PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md) | `-O0`／`test` ビルド・実行速度 | `TSUZURI_SIMPLIFY=light` を `-O0` ビルドおよび `tsuzuri test` の既定にするかの 4 指標計測・承認判断・実装 | P2 | S | 要承認（D1〜D3） |
-| [PB61](PB61-coverage-counters-as-typed-ast-nodes-for-simplified-and-fused-bodies.md) | `--coverage` 簡約・融合 | カバレッジ領域カウンタの型付き AST ノード化による `tsuzuri test --coverage -O1`〜`-O3` 計測対象関数の簡約・融合 | P3 | M | 要承認（D1） |
+| [GE35](../../_features/_completed/GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md) | デバッグ情報（DWARF） | `-g -O1`〜`-O3` で簡約展開されたフレームの `DILocalVariable` 引数出力と `tsuzuri test -g -O1+` の簡約方針確定 | P3 | M | 承認済み（2027-01-02、委任決定） |
+| [PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md) | `-O0`／`test` ビルド・実行速度 | `TSUZURI_SIMPLIFY=light` を `-O0` ビルドおよび `tsuzuri test` の既定にするかの 4 指標計測・承認判断・実装 | P2 | S | 承認済み（2027-01-02、委任決定・案 A） |
+| [PB61](PB61-coverage-counters-as-typed-ast-nodes-for-simplified-and-fused-bodies.md) | `--coverage` 簡約・融合 | カバレッジ領域カウンタの型付き AST ノード化による `tsuzuri test --coverage -O1`〜`-O3` 計測対象関数の簡約・融合 | P3 | M | 承認済み（2027-01-02、委任決定） |
 
 ## 仕様・レーン構成（G70）
 
@@ -67,8 +67,8 @@
 
 ## 受け入れ条件
 
-- [ ] 全子チケット（`GE35`・`PB60`・`PB61`）が完了し、`_completed/` へ移動されている。
-- [ ] `-g -O1`〜`-O3` で展開されたラムダ・標準ライブラリ関数のフレーム引数が DWARF／デバッガ検査を通過し、デバッグ情報を除いた `-O3` 命令列が不変である。
-- [ ] `PB60` の 4 計測値と承認案が記録され、採用案に応じた既定動作・`TSUZURI_SIMPLIFY=off` 退避・CLI／仕様書記載が一致している。
-- [ ] `tsuzuri test --coverage -O3` でルートパッケージ関数のパイプラインが簡約・融合され、`-O0`・`-O1`・`-O3` の LCOV 出力が一致し、`--coverage` なしの生成 IR が変更前後で一致する。
-- [ ] `node scripts/check-pr-ready.mjs`・ワークスペース全 Rust テスト・対象 Node スイートがすべて通過する。
+- [x] 全子チケット（`GE35`・`PB60`・`PB61`）が完了し、`_completed/` へ移動されている。
+- [x] `-g -O1`〜`-O3` で展開されたラムダ・標準ライブラリ関数のフレーム引数が DWARF／デバッガ検査を通過し、デバッグ情報を除いた `-O3` 命令列が不変である。
+- [x] `PB60` の 4 計測値と承認案が記録され、採用案に応じた既定動作・`TSUZURI_SIMPLIFY=off` 退避・CLI／仕様書記載が一致している。
+- [x] `tsuzuri test --coverage -O3` でルートパッケージ関数のパイプラインが簡約・融合され、`-O0`・`-O1`・`-O3` の LCOV 出力が一致し、`--coverage` なしの生成 IR が変更前後で一致する。
+- [x] `node scripts/check-pr-ready.mjs`・ワークスペース全 Rust テスト・対象 Node スイートがすべて通過する。

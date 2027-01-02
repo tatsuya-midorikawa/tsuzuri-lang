@@ -84,3 +84,107 @@ jobs:
       os: ${{ matrix.os }}
       f16: ${{ matrix.f16 }}
       slices: ${{ matrix.slices }}
+
+  # GE28: verify Clang 17–20 compatibility for `i128` alignment (GE17 D5), `target datalayout`
+  # matching across all supported targets, and warning-free `llvm-link` (`--emit bitcode`).
+  clang-compat:
+    if: ${{ github.event_name != 'pull_request' || ((contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:targets')) && (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:targets')) }}
+    name: clang-compat (LLVM ${{ matrix.llvm }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        llvm: [17, 18, 19, 20]
+    env:
+      TSUZURI_CLANG: /usr/lib/llvm-${{ matrix.llvm }}/bin/clang
+      TSUZURI_WASM_LD: /usr/lib/llvm-${{ matrix.llvm }}/bin/wasm-ld
+      TSUZURI_LLVM_LINK: /usr/lib/llvm-${{ matrix.llvm }}/bin/llvm-link
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/.fingerprint
+            target/debug/build
+            target/debug/deps
+            !target/debug/deps/suite_*
+            !target/debug/deps/fast_backend*
+            !target/debug/deps/tsuzuri-*
+          key: targets-${{ runner.os }}-${{ runner.arch }}-tests-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: targets-${{ runner.os }}-${{ runner.arch }}-tests-
+      - name: Install LLVM ${{ matrix.llvm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          LLVM_VER="${{ matrix.llvm }}"
+          sudo -n apt-get update
+          if ! apt-cache show "clang-${LLVM_VER}" "lld-${LLVM_VER}" "llvm-${LLVM_VER}" >/dev/null 2>&1; then
+            sudo -n apt-get install -y ca-certificates wget gnupg
+            wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | gpg --dearmor | sudo -n tee /usr/share/keyrings/llvm.gpg >/dev/null
+            printf 'deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-%s main\n' "${LLVM_VER}" \
+              | sudo -n tee "/etc/apt/sources.list.d/llvm${LLVM_VER}.list" >/dev/null
+            sudo -n apt-get update
+          fi
+          pkgs=("clang-${LLVM_VER}" "lld-${LLVM_VER}" "llvm-${LLVM_VER}")
+          if apt-cache show "libclang-rt-${LLVM_VER}-dev" >/dev/null 2>&1; then
+            pkgs+=("libclang-rt-${LLVM_VER}-dev")
+          fi
+          sudo -n apt-get install -y "${pkgs[@]}"
+          "${TSUZURI_CLANG}" --version
+          "${TSUZURI_WASM_LD}" --version
+          "${TSUZURI_LLVM_LINK}" --version
+      - name: Print 12-target datalayout strings for LLVM ${{ matrix.llvm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in \
+            arm64-apple-macosx12.0.0 \
+            x86_64-apple-macosx12.0.0 \
+            aarch64-unknown-linux-gnu \
+            x86_64-unknown-linux-gnu \
+            aarch64-pc-windows-msvc \
+            x86_64-pc-windows-msvc \
+            aarch64-unknown-linux-musl \
+            x86_64-unknown-linux-musl \
+            aarch64-w64-windows-gnu \
+            x86_64-w64-windows-gnu \
+            wasm32-unknown-unknown \
+            wasm64-unknown-unknown; do
+            layout="$(printf 'void tsuzuri_probe(void) {}\n' | "${TSUZURI_CLANG}" "--target=${target}" -x c -S -emit-llvm -o - - | grep '^target datalayout' || echo '<unavailable>')"
+            printf '%s: %s\n' "${target}" "${layout}"
+          done
+      - name: Run i128 execution and datalayout tests under LLVM ${{ matrix.llvm }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --test suite_codegen targets::records_tuples_and_unions_with_an_i128_keep_their_values -- --exact
+          cargo test --locked --test suite_codegen targets::the_datalayout_table_matches_clang -- --exact
+      - name: Check --emit bitcode and llvm-link warning-free runtime IR merge
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --bin tsuzuri
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+          cat > "${workdir}/Main.tz" <<'EOF'
+          record Wide { tag: i8, value: i128 }
+          io def main :: unit -> i32 = \() ->
+              let w = Wide { tag: 1y, value: 18446744073709551616q + 7q }
+              IO.puts (str ((w.tag as i64) + (w.value as i64)))
+              0
+          EOF
+          stderr_log="${workdir}/bitcode.stderr"
+          target/debug/tsuzuri build "${workdir}/Main.tz" --emit bitcode --no-cache -o "${workdir}/out.bc" 2>"${stderr_log}"
+          cat "${stderr_log}"
+          if grep -iE 'warning|different data layouts' "${stderr_log}"; then
+            echo "Unexpected datalayout or llvm-link warning under LLVM ${{ matrix.llvm }}" >&2
+            exit 1
+          fi

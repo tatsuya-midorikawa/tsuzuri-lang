@@ -300,6 +300,7 @@ test "exact headerless node byte sizes for Tree and Expr" =
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )

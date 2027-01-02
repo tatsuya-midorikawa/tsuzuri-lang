@@ -1037,10 +1037,15 @@ def rec dashes :: own string -> own i64 -> string = \line n ->
 def rec largest :: own [i64] -> i64 = \xs ->
     match xs with
     | [] -> 0
-    | [v, ..others] -> Int.max v (largest others)
+    | [v, ..others] -> v - (largest others)
 
 def rec longest :: own [i64] -> i64 = \xs ->
-    if xs.length == 0 then 0 else Int.max xs[0] (longest (ref xs[1..]))
+    if xs.length == 0 then 0 else xs[0] - longest (ref xs[1..])
+
+def rec max_rec :: own [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> 0
+    | [v, ..rest] -> Int.max v (max_rec rest)
 
 def rec sum_until :: own [i64] -> i64 = \xs ->
     if xs.length == 3 then return 0
@@ -1208,6 +1213,7 @@ def main :: unit -> i32 = \() ->
     IO.puts (dashes "" 4)
     IO.puts (largest [3, 9, 2])
     IO.puts (longest [3, 9, 2])
+    IO.puts (max_rec [3, 9, 2])
     IO.puts (sum_until [3, 9, 2, 5, 4])
     IO.puts (total (ref list))
     IO.puts (pairs (ref list))
@@ -1295,7 +1301,7 @@ def main :: unit -> i32 = \() ->
             "self call passes the string",
             "String.join",
         ),
-        // The rest of an owned array, copied where the self call is not the last thing.
+        // The rest of an owned array, copied where the self call is not wrapped as a loop.
         (
             "others)",
             "quadratic_array_part_copy",
@@ -1461,6 +1467,331 @@ def main :: unit -> i32 = \() ->
         let stdout = String::from_utf8_lossy(&explained.stdout);
         assert!(stdout.contains("--warn perf"), "{query}: {stdout}");
     }
+}
+
+// GE31: `W1016` matches the actual wrapped-plan adoption predicate (early return, guaranteed
+// mutual `musttail`, D10 drop-observing values) against `-O3` LLVM IR, classifies inclusive `..`
+// and `^k` slices as `Part::FixedCount` while leaving computed bounds unreported, and suppresses
+// `quadratic_list_index` for unmutated local single-chunk lists while keeping parameter/field
+// lists reported.
+#[test]
+fn ge31_warn_perf_w1016_wrapped_adoption_slices_and_single_chunk_lists() {
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let extract_ir_fn = |ir: &str, name: &str| -> String {
+        let marker = format!("@tz.fn.Main.{name}(");
+        let mut offset = 0;
+        let start = loop {
+            let line_end = ir[offset..]
+                .find('\n')
+                .map_or(ir.len(), |idx| offset + idx + 1);
+            let line = &ir[offset..line_end];
+            if line.starts_with("define ") && line.contains(&marker) {
+                break offset;
+            }
+            assert!(line_end < ir.len(), "missing definition for {name} in IR");
+            offset = line_end;
+        };
+        let rest = &ir[start..];
+        let end = rest
+            .find("\n}\n")
+            .map_or(rest.len(), |idx| idx + "\n}\n".len());
+        rest[..end].to_string()
+    };
+
+    // Program 1 (no `Drop` in program): wrapped loop, PS25 `Int.max` loop, early `return`,
+    // guaranteed mutual `musttail`, inclusive `..` / `^k` / computed slices, and single-chunk vs
+    // parameter/field lists.
+    let source = r#"record Holder { items: [|i64|] }
+
+def rec sum_loop :: own [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> 0
+    | [v, ..rest] -> v + sum_loop rest
+
+def rec max_loop :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else Int.max xs[xs.length - 1] (max_loop (ref xs[..xs.length - 2]))
+
+def rec sum_early :: own [i64] -> i64 = \xs ->
+    if xs.length == 3 then return 0
+    match xs with
+    | [] -> 0
+    | [v, ..early_rest] -> v + sum_early early_rest
+
+def rec mut_a :: own [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> mut_b []
+    | [v, ..mut_rest] -> v + mut_a mut_rest
+
+def rec mut_b :: own [i64] -> i64 = \xs ->
+    if xs.length == 0 then 0 else mut_a xs
+
+def rec sub_excl_len :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else xs[xs.length - 1] - sub_excl_len (ref xs[..<xs.length - 1])
+
+def rec sub_incl_len :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else xs[xs.length - 1] - sub_incl_len (ref xs[..xs.length - 2])
+
+def rec sub_from_end_excl :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else xs[xs.length - 1] - sub_from_end_excl (ref xs[..<^0])
+
+def rec sub_from_end_incl :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else xs[xs.length - 1] - sub_from_end_incl (ref xs[..^1])
+
+def rec sub_both_ends :: own [i64] -> i64 = \xs ->
+    if xs.length <= 2 then 0 else xs[0] - sub_both_ends (ref xs[1..^1])
+
+def rec sub_open_start :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else xs[0] - sub_open_start (ref xs[0<..])
+
+def rec sub_computed :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else
+        let middle = xs.length / 2
+        sub_computed (ref xs[..<middle]) - sub_computed (ref xs[middle..])
+
+def rec sub_computed_incl :: own [i64] -> i64 = \xs ->
+    if xs.length <= 2 then 0 else
+        let middle = xs.length / 2
+        sub_computed_incl (ref xs[..middle])
+
+def rec sub_computed_from_end :: own [i64] -> i64 = \xs ->
+    if xs.length <= 2 then 0 else
+        let middle = xs.length / 2
+        sub_computed_from_end (ref xs[..<^middle])
+
+def rec sub_tail_only :: own [i64] -> i64 = \xs ->
+    if xs.length <= 1 then 0 else xs[0] - sub_tail_only (ref xs[^0..])
+
+def index_new_list :: own i64 -> i64 = \n ->
+    let values = new [|i64|](n, \i -> i)
+    let mut sum = 0
+    for i in 0 ..< values.length do sum = sum + values[i]
+    sum
+
+def index_literal_list :: unit -> i64 = \() ->
+    let values = [|1, 2, 3, 4|]
+    let mut sum = 0
+    for i in 0 ..< values.length do sum = sum + List.item i (ref values)
+    sum
+
+def index_array_to_list :: ref [i64] -> i64 = \arr ->
+    let values = Array.to_list arr
+    let mut sum = 0
+    for i in 0 ..< values.length do sum = sum + values[i]
+    sum
+
+def index_mapped_list :: ref [|i64|] -> i64 = \xs ->
+    let values = List.map (\v -> v + 1) xs
+    let mut sum = 0
+    for i in 0 ..< values.length do sum = sum + values[i]
+    sum
+
+def index_reversed_list :: ref [|i64|] -> i64 = \xs ->
+    let values = List.rev xs
+    let mut sum = 0
+    for i in 0 ..< values.length do sum = sum + values[i]
+    sum
+
+def index_param_list :: ref [|i64|] -> i64 = \param_xs ->
+    let mut sum = 0
+    for i in 0 ..< param_xs.length do sum = sum + param_xs[i]
+    sum
+
+def index_field_list :: own [|i64|] -> i64 = \xs ->
+    let holder = Holder { items: xs }
+    let mut sum = 0
+    for i in 0 ..< holder.items.length do sum = sum + holder.items[i]
+    sum
+
+def rec index_wrapped_rec :: ref [|i64|] -> own i64 -> i64 = \wrap_xs i ->
+    if i >= wrap_xs.length then 0 else wrap_xs[i] + index_wrapped_rec wrap_xs (i + 1)
+
+def main :: unit -> i32 = \() ->
+    let xs = [4, 7, 10, 3, 8]
+    let list = [|1, 2, 3, 4|]
+    IO.puts (sum_loop [1, 2, 3])
+    IO.puts (max_loop [1, 2, 3])
+    IO.puts (sum_early [1, 2, 3, 4])
+    IO.puts (mut_a [1, 2, 3])
+    IO.puts (sub_excl_len [1, 2, 3])
+    IO.puts (sub_incl_len [1, 2, 3])
+    IO.puts (sub_from_end_excl [1, 2, 3])
+    IO.puts (sub_from_end_incl [1, 2, 3])
+    IO.puts (sub_both_ends [1, 2, 3, 4])
+    IO.puts (sub_open_start [1, 2, 3])
+    IO.puts (sub_computed [1, 2, 3, 4])
+    IO.puts (sub_computed_incl [1, 2, 3, 4])
+    IO.puts (sub_computed_from_end [1, 2, 3, 4])
+    IO.puts (sub_tail_only [1, 2, 3])
+    IO.puts (index_new_list 4)
+    IO.puts (index_literal_list ())
+    IO.puts (index_array_to_list (ref xs))
+    IO.puts (index_mapped_list (ref list))
+    IO.puts (index_reversed_list (ref list))
+    IO.puts (index_param_list (ref list))
+    IO.puts (index_field_list [|1, 2, 3|])
+    IO.puts (index_wrapped_rec (ref list) 0)
+    0
+"#;
+    let dir = a61_temp_dir("ge31-warn-perf");
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let dir_str = dir.to_str().unwrap();
+
+    let warn_out = run(&["check", "--json", "--warn", "perf", dir_str]);
+    assert_eq!(warn_out.status.code(), Some(0), "{warn_out:?}");
+    let warnings: Vec<serde_json::Value> = a61_json_lines(&warn_out.stderr)
+        .into_iter()
+        .filter(|diagnostic| diagnostic["code"] == "W1016")
+        .collect();
+    let mut reported: Vec<(u64, u64, String)> = warnings
+        .iter()
+        .map(|warning| {
+            (
+                warning["span"]["line"].as_u64().unwrap(),
+                warning["span"]["column"].as_u64().unwrap(),
+                warning["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    reported.sort();
+    let expected = [
+        ("early_rest\n", "quadratic_array_part_copy"),
+        ("mut_rest\n", "quadratic_array_part_copy"),
+        ("(ref xs[..<xs.length - 1])", "quadratic_array_part_copy"),
+        ("(ref xs[..xs.length - 2])\n", "quadratic_array_part_copy"),
+        ("(ref xs[..<^0])", "quadratic_array_part_copy"),
+        ("(ref xs[..^1])", "quadratic_array_part_copy"),
+        ("(ref xs[1..^1])", "quadratic_array_part_copy"),
+        ("(ref xs[0<..])", "quadratic_array_part_copy"),
+        ("param_xs[i]", "quadratic_list_index"),
+        ("holder.items[i]", "quadratic_list_index"),
+        ("wrap_xs[i]", "quadratic_list_index"),
+    ];
+    let mut wanted: Vec<(u64, u64, String)> = expected
+        .iter()
+        .map(|(needle, kind)| {
+            let (line, column) = ge20_position(source, needle);
+            (line, column, (*kind).to_string())
+        })
+        .collect();
+    wanted.sort();
+    assert_eq!(reported, wanted, "{warnings:#?}");
+
+    // Cross-check `-O3` LLVM IR: wrapped loops that adopt `ArrayView` do not call `@tz.alloc(`,
+    // while unadopted wrapped functions (early `return`, guaranteed `musttail`) do copy `rest`.
+    let ir_path = dir.join("out.ll");
+    let build_out = run(&[
+        "build",
+        "-O3",
+        "--emit",
+        "llvm",
+        "-o",
+        ir_path.to_str().unwrap(),
+        dir_str,
+    ]);
+    assert_eq!(build_out.status.code(), Some(0), "{build_out:?}");
+    let ir = std::fs::read_to_string(&ir_path).unwrap();
+    let sum_loop_ir = extract_ir_fn(&ir, "sum_loop");
+    assert!(
+        sum_loop_ir.contains("br label %loop") && !sum_loop_ir.contains("@tz.alloc("),
+        "sum_loop should loop without copying:\n{sum_loop_ir}"
+    );
+    let max_loop_ir = extract_ir_fn(&ir, "max_loop");
+    assert!(
+        max_loop_ir.contains("br label %loop") && !max_loop_ir.contains("@tz.alloc("),
+        "max_loop should loop without copying:\n{max_loop_ir}"
+    );
+    let sum_early_ir = extract_ir_fn(&ir, "sum_early");
+    assert!(
+        sum_early_ir.contains("@tz.alloc("),
+        "sum_early has early return so it must copy rest:\n{sum_early_ir}"
+    );
+    let mut_a_ir = extract_ir_fn(&ir, "mut_a");
+    assert!(
+        mut_a_ir.contains("musttail call") && mut_a_ir.contains("@tz.alloc("),
+        "mut_a has guaranteed musttail so it must copy rest:\n{mut_a_ir}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // Program 2 (with `Drop` in program, PS02 D10): a function holding a drop-observing value
+    // cannot adopt a wrapped loop and copies `rest` (reported), while a sibling function in the
+    // same program that holds no drop-observing value still loops (not reported).
+    let drop_source = r#"record Watch { id: i64 }
+
+instance Drop<Watch> {
+    fn drop w =
+        if w.id < 0 then IO.puts "drop" else ()
+}
+
+def rec sum_with_drop :: own [i64] -> own Watch -> i64 = \xs w ->
+    match xs with
+    | [] -> w.id
+    | [v, ..drop_rest] -> v + sum_with_drop drop_rest (Watch { id: w.id })
+
+def rec sum_no_drop :: own [i64] -> i64 = \xs ->
+    match xs with
+    | [] -> 0
+    | [v, ..clean_rest] -> v + sum_no_drop clean_rest
+
+def main :: unit -> i32 = \() ->
+    IO.puts (sum_with_drop [1, 2, 3] (Watch { id: 1 }))
+    IO.puts (sum_no_drop [1, 2, 3])
+    0
+"#;
+    let drop_dir = a61_temp_dir("ge31-warn-perf-drop");
+    std::fs::write(drop_dir.join("Main.tz"), drop_source).unwrap();
+    let drop_dir_str = drop_dir.to_str().unwrap();
+
+    let drop_warn = run(&["check", "--json", "--warn", "perf", drop_dir_str]);
+    assert_eq!(drop_warn.status.code(), Some(0), "{drop_warn:?}");
+    let drop_warnings: Vec<serde_json::Value> = a61_json_lines(&drop_warn.stderr)
+        .into_iter()
+        .filter(|diagnostic| diagnostic["code"] == "W1016")
+        .collect();
+    let drop_reported: Vec<(u64, u64, String)> = drop_warnings
+        .iter()
+        .map(|warning| {
+            (
+                warning["span"]["line"].as_u64().unwrap(),
+                warning["span"]["column"].as_u64().unwrap(),
+                warning["kind"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let (drop_line, drop_col) = ge20_position(drop_source, "drop_rest (");
+    assert_eq!(
+        drop_reported,
+        vec![(drop_line, drop_col, "quadratic_array_part_copy".to_string())],
+        "{drop_warnings:#?}"
+    );
+
+    let drop_ir_path = drop_dir.join("out.ll");
+    let drop_build = run(&[
+        "build",
+        "-O3",
+        "--emit",
+        "llvm",
+        "-o",
+        drop_ir_path.to_str().unwrap(),
+        drop_dir_str,
+    ]);
+    assert_eq!(drop_build.status.code(), Some(0), "{drop_build:?}");
+    let drop_ir = std::fs::read_to_string(&drop_ir_path).unwrap();
+    let sum_with_drop_ir = extract_ir_fn(&drop_ir, "sum_with_drop");
+    assert!(
+        sum_with_drop_ir.contains("@tz.alloc("),
+        "sum_with_drop observes Drop so it must copy rest:\n{sum_with_drop_ir}"
+    );
+    let sum_no_drop_ir = extract_ir_fn(&drop_ir, "sum_no_drop");
+    assert!(
+        sum_no_drop_ir.contains("br label %loop") && !sum_no_drop_ir.contains("@tz.alloc("),
+        "sum_no_drop has no drop-observing values so it must loop without copying:\n{sum_no_drop_ir}"
+    );
+    std::fs::remove_dir_all(&drop_dir).unwrap();
 }
 
 #[test]

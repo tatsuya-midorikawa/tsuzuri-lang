@@ -514,6 +514,22 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
             "define internal i64 @tz.fn.A(i64 %x) {\nentry:\n  %v = call i64 @tz.apply.B(i64 %x)\n  ret i64 %v\n}\n\
              define internal i64 @tz.apply.B(i64 %x) {\nentry:\n  %v = tail call i64 @tz.fn.A(i64 %x)\n  ret i64 %v\n}\n"
         ));
+        // GE23: indirect/closure calls in program functions trigger `has_indirect_calls`,
+        // while leaf programs and runtime ABI scaffolding (`@tz.abi.*`) do not.
+        let indirect =
+            |source: &str| has_indirect_calls(&emit(&checked(source), Entry::Console).unwrap());
+        assert!(!indirect("export fn run() -> i64 { 6 * 7 }\nrun()"));
+        assert!(indirect(
+            "record Knot { f: Knot -> i64 -> i64 }
+             def step :: Knot -> i64 -> i64 = \\k n ->
+                 if n == 0 then 0 else (k.f k (n - 1) * 3 + n) % 1000003
+             def main :: unit -> i32 = \\() ->
+                 let k = Knot { f: step }
+                 (k.f k 10) as i32"
+        ));
+        assert!(!has_indirect_calls(
+            "define internal ptr @tz.abi.alloc(i64 %size) {\nentry:\n  %p = call ptr %allocate(i64 %size)\n  ret ptr %p\n}\n"
+        ));
     }
 
     #[test]
@@ -3407,5 +3423,62 @@ fn a_library_entry_does_not_convert_the_value_that_it_drops() {
         assert!(drops_value(&library), "{library}");
         let console = emit_with_options(&module, options(Entry::Console)).unwrap();
         assert!(!drops_value(&console), "{console}");
+    }
+}
+
+/// PB59: fusion and simplification must scan a long `let`-chained `Array.map` block linearly in
+/// binding count (`visits(2N) <= 2.5 * visits(N)`), without wall-clock thresholds.
+#[test]
+fn pb59_long_let_chain_binding_visits_scale_linearly() {
+    use std::fmt::Write as _;
+
+    let measure_visits = |count: usize| -> usize {
+        let mut source = String::from(
+            "def chain :: ref [i64] -> i64 = \\xs ->\n\
+             \x20   let a0 = Array.map (\\x -> x + 1) xs\n",
+        );
+        for i in 1..count {
+            let prev = i - 1;
+            writeln!(
+                source,
+                "    let a{i} = Array.map (\\x -> x + 1) (ref a{prev})"
+            )
+            .unwrap();
+        }
+        let last = count - 1;
+        writeln!(
+            source,
+            "    Array.sum (ref a{last})\n\
+             def main :: unit -> i32 = \\() -> {{ IO.puts (chain (ref [1, 2, 3])); 0 }}"
+        )
+        .unwrap();
+        let module = crate::analyze_current(&source).unwrap_or_else(|e| panic!("{}", e.message));
+        let _ = super::fusion_law::take_binding_visits();
+        let _ir = emit_simplified(
+            &module,
+            EmitOptions {
+                entry: Entry::Console,
+                wasm: false,
+                wasm_simd128: false,
+                debug_output: false,
+                runtime_objects: true,
+                allocator: Allocator::default(),
+                f16: F16Path::Soft,
+            },
+        )
+        .unwrap();
+        super::fusion_law::take_binding_visits()
+    };
+
+    // Fully fused regime (100 -> 200) and mixed fused + unfused suffix regime (500 -> 1000).
+    for (small, large) in [(100usize, 200usize), (500, 1000)] {
+        let v_small = measure_visits(small);
+        let v_large = measure_visits(large);
+        assert!(v_small > 0, "expected nonzero binding visits for N={small}");
+        assert!(
+            v_large * 10 <= v_small * 25,
+            "PB59 binding visits grew super-linearly for N={small}->{large}: {v_small} -> {v_large} ({:.2}x > 2.5x)",
+            v_large as f64 / v_small as f64
+        );
     }
 }

@@ -4,14 +4,17 @@
 // usage: node scripts/conformance.mjs [compiler] [--area A[,B]] [--rule ID[,ID]] [--filter WORD]
 //            [--jobs N] [--targets all|native] [--timeout SECONDS] [--list] [--json] [--keep]
 //            [--timing] [--root DIR]
-// The compiler is the first argument, else TSUZURI_BIN, else target/release/tsuzuri. Exit status:
+// The compiler is the first argument, else TSUZURI_BIN, else the newer of target/debug and target/release
+// via compiler-bin.mjs. Exit status:
 // 0 when every chosen test passes, 1 when one fails, 2 for a usage error, a malformed test, a
 // missing compiler, an unusable wasm32 toolchain, or an empty selection.
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { resolveCompilerBin } from './compiler-bin.mjs';
 
 import { AREAS } from './conformance/directives.mjs';
 import { discoverTests } from './conformance/discover.mjs';
@@ -58,7 +61,6 @@ export async function main(argv) {
         return usage(failure.message);
     }
     const root = resolve(options['--root'] ?? repository);
-    const compiler = resolve(options.positional[0] ?? process.env.TSUZURI_BIN ?? join(repository, 'target/release/tsuzuri'));
     const targets = options['--targets'] ?? 'all';
     if (!['all', 'native'].includes(targets)) return usage('--targets must be all or native');
     const jobs = Number(options['--jobs'] ?? Math.min(4, availableParallelism()));
@@ -99,7 +101,17 @@ export async function main(argv) {
         }
         return;
     }
-    if (!existsSync(compiler)) return usage(`no compiler at ${compiler}; build it or pass its path`);
+    let compiler;
+    try {
+        compiler = resolveCompilerBin({ root: repository, explicit: options.positional[0], scriptName: 'conformance' });
+    } catch (error) {
+        if (error.code === 'ENOENT_COMPILER') {
+            process.stderr.write(`${error.message}\n`);
+            process.exitCode = 2;
+            return;
+        }
+        throw error;
+    }
     const work = mkdtempSync(join(tmpdir(), 'tsuzuri-conformance-'));
     const ctx = { compiler, work, timeout, nativeOnly, env: process.env };
     try {

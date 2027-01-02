@@ -760,13 +760,11 @@ test "a trap of the producer comes before a trap of the read" =
     run_native_modes(&format!("{functions}{traps}"));
 }
 
-/// PS04: a comprehension whose element function captures a value with a destructor keeps its
-/// array in the forms PS04 adds (a view, a residual loop, a trap in the consumer of a silent
-/// producer). The binding of such a capture moves the value out of the local that lent it, so
-/// an array literal leaves the stack for the heap and the fused code allocates where the array
-/// did not (`lent_capture` of `tests/fixtures/storage/Storage.tz`). The expected values are
-/// computed by hand: `labels[0].length` is 4 and `labels.length` is 1, so the three arrays are
-/// `[4, 5, 6]`, `[25, 33, 50]` and `[1, 2, 3]`.
+/// PS04 / PS29: a comprehension whose element function captures a value with a destructor now
+/// aliases the captured local instead of moving it (`PS29`), so views, residual loops, and silent
+/// producers with trapping consumers all fuse while keeping `labels` on the stack (0 allocations
+/// for `owned_index`, `owned_length`, `owned_exit`, `owned_trap_fold`, and 1 for `owned_slice`'s
+/// copy, with no intermediate `@tz.specialized` closure calls).
 #[test]
 fn ps04_keeps_the_array_of_a_comprehension_that_owns_a_capture() {
     let functions = r#"
@@ -825,16 +823,20 @@ test "a comprehension that owns a capture" =
     ] {
         let body = fn_body(&ir, name);
         assert!(
-            !body.contains("@tz.alloc("),
-            "{name} must keep `labels` and the array on the stack:\n{body}"
+            !body.contains("@tz.alloc(") && !body.contains("@tz.specialized."),
+            "{name} must fuse and keep `labels` on the stack:\n{body}"
         );
     }
-    // The copy of the range is the only allocation.
+    // The copy of the range is the only allocation, and the comprehension fuses away.
     let body = fn_body(&ir, "owned_slice");
     assert_eq!(
         body.matches("@tz.alloc(").count() + body.matches("@tz.builtin.Vec.with_cap").count(),
         1,
         "owned_slice must allocate only the copy:\n{body}"
+    );
+    assert!(
+        !body.contains("@tz.specialized."),
+        "owned_slice must fuse its comprehension:\n{body}"
     );
 
     run_all_modes(&all);
@@ -6104,4 +6106,424 @@ test "PS15 FP-I05 Vec.exists, Vec.all, Vec.find fuse with Vec.convert_all" =
         );
     }
     run_all_modes(source);
+}
+
+/// PS29: comprehensions capturing owned values (`[string]`, `[i64]`, `string`) alias the
+/// captured local instead of moving it, eliminating the `-O3` heap-allocation increase across
+/// native and `wasm32` while preserving exact `Drop` order and count.
+#[test]
+fn ps29_borrowed_capture_bindings_eliminate_heap_allocs_and_preserve_drop_order() {
+    let source = r#"
+@inline(never)
+def labels_for :: i64 =
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels[0].length)
+    let mut total = 0
+    for v in t do total = total + v
+    total
+
+@inline(never)
+def silent_early_exit :: i64 =
+    let labels = ["wxyz"]
+    let t = new [i64](3, \i -> i + labels.length)
+    for v in t do
+        if v == 2 then return 1
+    0
+
+@inline(never)
+def three_literals_early_exit :: i64 =
+    let a = [1, 2, 3]
+    let b = [4, 5, 6]
+    let c = [7, 8, 9]
+    let t = new [i64](a.length, \i -> i + a[0] + b[0] + c[0])
+    for v in t do
+        if v == 13 then return 1
+    0
+
+@inline(never)
+def captured_string_index_exit :: i64 =
+    let s = "abcd"
+    let t = new [i64](4, \i -> s[i] as i64)
+    for v in t do
+        if v == 98 then return 1
+    0
+
+@inline(never)
+def heap_array_capture_view :: own i64 -> i64 = \n ->
+    let labels = new [i64](n, \i -> i * 2)
+    let t = new [i64](n, \i -> i + labels[i])
+    t[n - 1]
+
+test "PS29 borrowed capture bindings values" =
+    Test.equal (ref 15i64) (ref (labels_for()))
+    Test.equal (ref 1i64) (ref (silent_early_exit()))
+    Test.equal (ref 1i64) (ref (three_literals_early_exit()))
+    Test.equal (ref 1i64) (ref (captured_string_index_exit()))
+    Test.equal (ref 27i64) (ref (heap_array_capture_view 10))
+"#;
+    for wasm in [false, true] {
+        let ir = emit_test_ir(source, wasm, llvm::Allocator::Counting, false);
+        for name in [
+            "labels_for",
+            "silent_early_exit",
+            "three_literals_early_exit",
+            "captured_string_index_exit",
+        ] {
+            let body = fn_body(&ir, name);
+            assert!(
+                !body.contains("@tz.alloc(")
+                    && !body.contains("@tz.builtin.Vec.with_cap")
+                    && !body.contains("@tz.string.new("),
+                "PS29 {name} (wasm={wasm}) must not allocate:\n{body}"
+            );
+        }
+        if !wasm {
+            let body = fn_body(&ir, "heap_array_capture_view");
+            assert!(
+                !body.contains("@tz.alloc(") && !body.contains("@tz.builtin.Vec.with_cap"),
+                "PS29 heap_array_capture_view (native) must not allocate:\n{body}"
+            );
+        }
+    }
+    run_all_modes(source);
+
+    // Verify `Drop` execution order and count match across `-O0` and `-O3` on native and `wasm32`
+    // for both owned `Drop` captures (`Arc<Logged>`, where E4 keeps the exact drop point) and
+    // borrowed `ref Logged` captures (which fuse cleanly).
+    let drop_source = r#"
+record Logged { tag: i64, log: Arc<Atomic<i64>> }
+
+def record_event :: ref Arc<Atomic<i64>> -> own i64 -> unit = \log digit ->
+    let cell = Arc.get log
+    Atomic.store cell (Atomic.load cell * 10 + digit)
+
+instance Drop<Logged> {
+    fn drop self = record_event (ref self.log) self.tag
+}
+
+@inline(never)
+def owned_drop_for :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let a = Arc.new (Logged { tag: 1, log: Arc.share log })
+    let b = Logged { tag: 2, log: Arc.share log }
+    let t = new [i64](3, \i -> i + (Arc.get a).tag)
+    record_event log 3
+    let mut sum = 0
+    for v in t do sum = sum + v
+    record_event log 4
+    sum + b.tag
+
+@inline(never)
+def owned_drop_view :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    let a = Arc.new (Logged { tag: 5, log: Arc.share log })
+    let t = new [i64](3, \i -> i + (Arc.get a).tag)
+    record_event log 6
+    t[2]
+
+@inline(never)
+def borrowed_drop_for :: ref Logged -> i64 = \a ->
+    let t = new [i64](3, \i -> i + a.tag)
+    let mut sum = 0
+    for v in t do sum = sum + v
+    sum
+
+test "PS29 Drop capture order and count" =
+    let log1 = Arc.new (Atomic.create 0)
+    Test.equal (ref 8i64) (ref (owned_drop_for (ref log1)))
+    Test.equal (ref 1342i64) (ref (Atomic.load (Arc.get (ref log1))))
+
+    let log2 = Arc.new (Atomic.create 0)
+    Test.equal (ref 7i64) (ref (owned_drop_view (ref log2)))
+    Test.equal (ref 56i64) (ref (Atomic.load (Arc.get (ref log2))))
+
+    let log3 = Arc.new (Atomic.create 0)
+    let res = {
+        let c = Logged { tag: 7, log: Arc.share (ref log3) };
+        let s = borrowed_drop_for (ref c);
+        record_event (ref log3) 8;
+        s
+    }
+    Test.equal (ref 24i64) (ref res)
+    Test.equal (ref 87i64) (ref (Atomic.load (Arc.get (ref log3))))
+"#;
+    let drop_ir = emit_test_ir(drop_source, false, llvm::Allocator::Counting, false);
+    let borrowed_body = fn_body(&drop_ir, "borrowed_drop_for");
+    assert!(
+        !borrowed_body.contains("@tz.alloc("),
+        "borrowed_drop_for must fuse:\n{borrowed_body}"
+    );
+    run_all_modes(drop_source);
+}
+
+#[test]
+fn ps26_nested_map_chains_slice_producers_list_take_and_residual_iv() {
+    let source = r#"
+def f1 :: own i64 -> i64 = \x -> x + 1
+def f2 :: own i64 -> i64 = \x -> x * 2
+def f3 :: own i64 -> i64 = \x -> x - 3
+def f4 :: own i64 -> i64 = \x -> x ^ 5
+def f5 :: own i64 -> i64 = \x -> x + 7
+def f6 :: own i64 -> i64 = \x -> x - 2
+def f7 :: own i64 -> i64 = \x -> x * 3
+def f8 :: own i64 -> i64 = \x -> x + 11
+
+@inline(never)
+def chain3_sum :: ref [i64] -> i64 = \xs ->
+    Array.map f3 (Array.map f2 (Array.map f1 xs)) |> Array.sum
+
+@inline(never)
+def chain5_sum :: ref [i64] -> i64 = \xs ->
+    Array.map f5 (Array.map f4 (Array.map f3 (Array.map f2 (Array.map f1 xs)))) |> Array.sum
+
+@inline(never)
+def chain8_sum :: ref [i64] -> i64 = \xs ->
+    Array.map f8 (Array.map f7 (Array.map f6 (Array.map f5 (Array.map f4 (Array.map f3 (Array.map f2 (Array.map f1 xs))))))) |> Array.sum
+
+@inline(never)
+def chain5_ret :: ref [i64] -> [i64] = \xs ->
+    Array.map (\x -> x + 5) (Array.map (\x -> x + 4) (Array.map (\x -> x + 3) (Array.map (\x -> x + 2) (Array.map (\x -> x + 1) xs))))
+
+@inline(never)
+def chain5_div_sum :: ref [i64] -> i64 = \xs ->
+    Array.map (\x -> x + 5) (Array.map (\x -> x + 4) (Array.map (\x -> 100 / x) (Array.map (\x -> x + 2) (Array.map (\x -> x + 1) xs)))) |> Array.sum
+
+@inline(never)
+def take_map_sum :: own i64 -> ref [i64] -> i64 = \k xs ->
+    xs |> Array.take k |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def skip_map_sum :: own i64 -> ref [i64] -> i64 = \k xs ->
+    xs |> Array.skip k |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def sub_map_sum :: own i64 -> own i64 -> ref [i64] -> i64 = \s c xs ->
+    xs |> Array.sub s c |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def tail_map_sum :: ref [i64] -> i64 = \xs ->
+    xs |> Array.tail |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def slice_expr_map_sum :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let view = deref (ref xs[a ..< b])
+    Array.map (\v -> v * 3 + 1) (ref view) |> Array.sum
+
+@inline(never)
+def list_map_take_sum :: own i64 -> ref [|i64|] -> i64 = \k ls ->
+    List.map (\v -> v * 3 + 1) ls |> List.take k |> List.sum
+
+@inline(never)
+def list_map_trap_take_sum :: own i64 -> ref [|i64|] -> i64 = \k ls ->
+    List.map (\v -> 100 / v) ls |> List.take k |> List.sum
+
+@inline(never)
+def list_map_take_only :: own i64 -> ref [|i64|] -> [|i64|] = \k ls ->
+    List.map (\v -> v * 3 + 1) ls |> List.take k
+
+@inline(never)
+def trap_exists :: own i64 -> ref [i64] -> bool = \want xs ->
+    Array.map (\x -> 1000000 / x) xs |> Array.exists (\y -> y == want)
+
+test "PS26 fused nested chains, slice producers, List.take, and residual IV values" =
+    let xs = [1, 2, 3, 4, 5]
+    let ls = [|1, 2, 3, 4, 5|]
+    Test.equal (ref 25i64) (ref (chain3_sum (ref xs)))
+    Test.equal (ref 59i64) (ref (chain5_sum (ref xs)))
+    Test.equal (ref 202i64) (ref (chain8_sum (ref xs)))
+    let r5 = chain5_ret (ref xs)
+    Test.equal (ref 5i64) (ref r5.length)
+    Test.equal (ref 16i64) (ref r5[0])
+    Test.equal (ref 20i64) (ref r5[4])
+    Test.equal (ref 132i64) (ref (chain5_div_sum (ref xs)))
+    Test.equal (ref 21i64) (ref (take_map_sum 3 (ref xs)))
+    Test.equal (ref 39i64) (ref (skip_map_sum 2 (ref xs)))
+    Test.equal (ref 30i64) (ref (sub_map_sum 1 3 (ref xs)))
+    Test.equal (ref 46i64) (ref (tail_map_sum (ref xs)))
+    Test.equal (ref 30i64) (ref (slice_expr_map_sum 1 4 (ref xs)))
+    Test.equal (ref 21i64) (ref (list_map_take_sum 3 (ref ls)))
+    Test.equal (ref 183i64) (ref (list_map_trap_take_sum 3 (ref ls)))
+    let lt = list_map_take_only 3 (ref ls)
+    Test.equal (ref 3i64) (ref lt.length)
+    Test.equal (ref 21i64) (ref (List.sum (ref lt)))
+    Test.equal (ref false) (ref (trap_exists 99999999 (ref xs)))
+    Test.equal (ref true) (ref (trap_exists 500000 (ref xs)))
+"#;
+    // Verify 0 fusion report items for all PS26 functions.
+    let module = tsuzuri::analyze_current(source).expect("PS26 source should analyze");
+    let opts = llvm::EmitOptions {
+        entry: llvm::Entry::TestRunner,
+        wasm: false,
+        wasm_simd128: false,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: llvm::Allocator::Counting,
+        f16: llvm::F16Path::Soft,
+    };
+    let (_, records) =
+        tsuzuri::optimization_report::collect(|| llvm::emit_simplified(&module, opts).unwrap());
+    struct OneSource<'a>(&'a str);
+    impl tsuzuri::parallel_report::Sources for OneSource<'_> {
+        fn text(&self, _span: tsuzuri::diagnostic::Span) -> &str {
+            self.0
+        }
+        fn path(&self, _span: tsuzuri::diagnostic::Span) -> String {
+            String::from("Main.tz")
+        }
+    }
+    let entries = tsuzuri::optimization_report::unfused(&module, &records, &OneSource(source));
+    let unexpected: Vec<_> = entries
+        .iter()
+        .filter(|item| {
+            !item.function.contains("test")
+                && item.function != "Main.mutated_arg_before_chain"
+                && item.function != "Main.step2_break_sum"
+        })
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "PS26 functions must have 0 unfused producers in --report fusion: {unexpected:?}"
+    );
+
+    // Verify 0 intermediate allocations in `-O3` IR on native and wasm32.
+    for wasm in [false, true] {
+        let ir = emit_test_ir(source, wasm, llvm::Allocator::Counting, false);
+        for name in [
+            "chain3_sum",
+            "chain5_sum",
+            "chain8_sum",
+            "chain5_div_sum",
+            "take_map_sum",
+            "skip_map_sum",
+            "sub_map_sum",
+            "tail_map_sum",
+            "slice_expr_map_sum",
+            "list_map_take_sum",
+            "list_map_trap_take_sum",
+            "trap_exists",
+        ] {
+            let body = fn_body(&ir, name);
+            assert!(
+                !body.contains("@tz.alloc(")
+                    && !body.contains("@tz.builtin.Vec.with_cap")
+                    && !body.contains("@tz.fn.Array.")
+                    && !body.contains("@tz.fn.List."),
+                "PS26 {name} (wasm={wasm}) must have 0 intermediate allocations:\n{body}"
+            );
+        }
+        let ret_body = fn_body(&ir, "chain5_ret");
+        assert_eq!(
+            ret_body.matches("@tz.builtin.Vec.with_cap").count(),
+            1,
+            "PS26 chain5_ret (wasm={wasm}) must allocate only the single output array:\n{ret_body}"
+        );
+        assert!(
+            !ret_body.contains("@tz.alloc("),
+            "PS26 chain5_ret (wasm={wasm}) must not allocate intermediate arrays:\n{ret_body}"
+        );
+        let take_only = fn_body(&ir, "list_map_take_only");
+        assert!(
+            !take_only.contains("@tz.fn.List.map") && !take_only.contains("@tz.fn.List.take"),
+            "PS26 list_map_take_only (wasm={wasm}) must fuse List.map and List.take:\n{take_only}"
+        );
+    }
+    run_all_modes(source);
+}
+
+#[test]
+fn ps26_regressions_mutated_arg_order_multihop_forwarding_and_step2_break() {
+    let source = r#"
+@inline(never)
+def mutated_arg_before_chain :: unit -> i64 = \() ->
+    let mut start = 0
+    Array.sub start 1 (Array.map (\x -> x + 1) ({ start = 1; new [i64](3, \i -> i + 10) })) |> Array.sum
+
+@inline(never)
+def mutated_capture_before_chain :: unit -> i64 = \() ->
+    let mut delta = 10
+    Array.map (\x -> x + delta) (Array.map (\x -> x + 1) ({ delta = 100; new [i64](3, \i -> i) })) |> Array.sum
+
+def make_arr_c :: own i64 -> [i64] = \n -> new [i64](n, \i -> i + 1)
+def make_arr_b :: own i64 -> [i64] = \n -> make_arr_c n
+def make_arr_a :: own i64 -> [i64] = \n ->
+    assert (n >= 0)
+    make_arr_b n
+
+@inline(never)
+def forward_3hop_sum :: own i64 -> i64 = \n -> make_arr_a n |> Array.sum
+
+def make_arr_b2 :: own i64 -> [i64] = \n ->
+    let lim = n + 1
+    assert (lim > 0)
+    make_arr_c n
+
+def make_arr_a2 :: own i64 -> [i64] = \n ->
+    let ok = n <= 100
+    assert ok
+    make_arr_b2 n
+
+@inline(never)
+def forward_3hop_multi_prefix_sum :: own i64 -> i64 = \n -> make_arr_a2 n |> Array.sum
+
+@inline(never)
+def step2_break_sum :: own i64 -> ref [|i64|] -> i64 = \k xs ->
+    let mapped = List.map (\x -> 10 / x) xs
+    assert (k >= 0 && k <= mapped.length)
+    let mut i = 0
+    let mut total = 0
+    for v in mapped do
+        if i == k then break
+        total = total + v
+        i = i + 2
+    total
+
+test "PS26 regressions preserve eval order, 3-hop forwarding prefixes, and non-unit break loops" =
+    Test.equal (ref 11i64) (ref (mutated_arg_before_chain ()))
+    Test.equal (ref 36i64) (ref (mutated_capture_before_chain ()))
+    Test.equal (ref 10i64) (ref (forward_3hop_sum 4))
+    Test.equal (ref 10i64) (ref (forward_3hop_multi_prefix_sum 4))
+    let ls = [|1i64, 2, 5, 10|]
+    Test.equal (ref 18i64) (ref (step2_break_sum 3 (ref ls)))
+    Test.equal (ref 10i64) (ref (step2_break_sum 2 (ref ls)))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in ["forward_3hop_sum", "forward_3hop_multi_prefix_sum"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("@tz.fn.Main.make_arr_"),
+            "{name} must fuse 3-hop forwarding without allocating:\n{body}"
+        );
+    }
+    run_all_modes(source);
+
+    let trap_source = r#"
+def make_arr_c :: own i64 -> [i64] = \n -> new [i64](n, \i -> i + 1)
+def make_arr_b :: own i64 -> [i64] = \n -> make_arr_c n
+def make_arr_a :: own i64 -> [i64] = \n ->
+    assert (n >= 0)
+    make_arr_b n
+
+@inline(never)
+def forward_3hop_sum :: own i64 -> i64 = \n -> make_arr_a n |> Array.sum
+
+def make_arr_b2 :: own i64 -> [i64] = \n ->
+    let lim = n + 1
+    assert (lim > 0)
+    make_arr_c n
+
+def make_arr_a2 :: own i64 -> [i64] = \n ->
+    let ok = n <= 100
+    assert ok
+    make_arr_b2 n
+
+@inline(never)
+def forward_3hop_multi_prefix_sum :: own i64 -> i64 = \n -> make_arr_a2 n |> Array.sum
+
+test "PS26 3-hop forwarding preserves prefix assertions" =
+    match Domain.run (\() -> forward_3hop_sum (-1)) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+    match Domain.run (\() -> forward_3hop_multi_prefix_sum 101) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+"#;
+    run_native_modes(trap_source);
 }

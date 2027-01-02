@@ -13,6 +13,12 @@ pub struct TestOptions {
     pub wasm_max_memory: Option<u64>,
     /// `None` selects [`DEFAULT_WASM_STACK_SIZE`]; only valid for WASM targets.
     pub wasm_stack_size: Option<u64>,
+    /// `--stack-size` (PM36, GE22): bytes reserved for the main thread's stack in a native test
+    /// runner; `None` selects [`DEFAULT_STACK_SIZE`] (256 MiB).
+    pub stack_size: Option<u64>,
+    /// `--tzroutine-stack-size` (PM36, GE22): bytes for unbounded tzroutine stacks in a native
+    /// test runner; `None` selects the runtime default (8 MiB).
+    pub tzroutine_stack_size: Option<u64>,
     /// Count the regions of the user's code that passing tests run (`--coverage`, native only).
     pub coverage: bool,
     /// The property-test seed (`--seed`) instead of `llvm::DEFAULT_PROPERTY_SEED`.
@@ -56,6 +62,8 @@ impl Default for TestOptions {
             indices: Vec::new(),
             wasm_max_memory: None,
             wasm_stack_size: None,
+            stack_size: None,
+            tzroutine_stack_size: None,
             coverage: false,
             seed: None,
             triple: None,
@@ -164,6 +172,11 @@ fn run_with_timeout(
             "--wasm-max-memory and --wasm-stack-size require --target wasm32 or wasm64",
         ));
     }
+    crate::driver::validate_native_stack_sizes(
+        options.target == Target::Native,
+        options.stack_size,
+        options.tzroutine_stack_size,
+    )?;
     if options.coverage && options.target.is_wasm() {
         return Err(driver_error_of(
             DiagnosticKind::OptionRequiresBuild,
@@ -473,6 +486,11 @@ pub fn build_debug_runner(
             "debugging a test requires the native target",
         ));
     }
+    crate::driver::validate_native_stack_sizes(
+        true,
+        options.stack_size,
+        options.tzroutine_stack_size,
+    )?;
     let platform = options.platform();
     if platform.cross() {
         return Err(driver_error_of(
@@ -543,6 +561,7 @@ pub fn build_debug_runner(
     } else {
         options.backend
     };
+    let simplify_mode = llvm::SimplifyMode::from_environment()?;
     let mut text = project.with_trap_sources(|sources| {
         llvm::emit_test_runner_with(
             module,
@@ -551,6 +570,7 @@ pub fn build_debug_runner(
                 seed: options.seed,
                 allocator: debug_allocator,
                 debug: Some((sources, options.optimization != 0)),
+                simplify: options.optimization != 0 && simplify_mode != llvm::SimplifyMode::Off,
                 f16: f16_path_for(
                     effective_debug_backend,
                     platform,
@@ -644,6 +664,17 @@ pub fn build_debug_runner(
     let objc_pools = crate::driver::objc_pools_runtime(&text, platform);
     let macos_choice = crate::driver::effective_macos_version(platform, options.macos_min_version)?;
     let mut sources = native_runtime_sources(&text, platform)?;
+    let stack_reserve = options.stack_size.unwrap_or(DEFAULT_STACK_SIZE);
+    let has_tzroutine = sources.iter().any(|(name, _)| *name == "tzroutine.c");
+    let stack_runtime = platform.unix()
+        && (llvm::has_recursion(&text)
+            || llvm::has_indirect_calls(&text)
+            || llvm::large_stack_allocas(&[text.as_str()])
+            || has_tzroutine
+            || options.stack_size.is_some());
+    if stack_runtime {
+        sources.push(("stack.c", include_str!("runtime/stack.c").to_owned()));
+    }
     if let Some(tzapi) = debug_tzapi.as_ref() {
         let needs_os = tzapi
             .runtime_symbols
@@ -780,11 +811,17 @@ pub fn build_debug_runner(
     };
     // The entry and the runtime have no debug information; `-g` only makes the link keep the
     // program's (and on Windows write the PDB).
-    let mut link = Command::new(tool("TSUZURI_CLANG", "clang"));
+    let clang_path = tool("TSUZURI_CLANG", "clang");
+    let mut link = Command::new(&clang_path);
     link.args(["-g", &optimization])
         .args(compile_args(platform, macos_choice))
         .args(sdk_args(platform)?)
         .args(link_args(platform))
+        .args(crate::driver::stack_link_args(
+            platform,
+            stack_reserve,
+            &clang_path,
+        ))
         .args(windows_hardening_link_args(
             platform,
             options.target,
@@ -817,8 +854,19 @@ pub fn build_debug_runner(
         if name == "os.c" && map_runtime {
             c_args.push("-DTZ_OS_MAP".into());
         }
-        if name == "tzroutine.c" && objc_pools {
-            c_args.push(crate::driver::OBJC_POOLS_DEFINE.into());
+        if name == "tzroutine.c" {
+            if objc_pools {
+                c_args.push(crate::driver::OBJC_POOLS_DEFINE.into());
+            }
+            if stack_runtime {
+                c_args.push("-DTZ_STACK_GUARD".into());
+            }
+            if let Some(bytes) = options.tzroutine_stack_size {
+                c_args.push(format!("-DTZR_DEFAULT_STACK={bytes}u").into());
+            }
+        }
+        if name == "stack.c" {
+            c_args.push(crate::driver::stack_reserve_define_bytes(stack_reserve));
         }
         if !platform.windows() {
             c_args.push("-pthread".into());
@@ -1117,11 +1165,12 @@ fn build_runner(
         .map(|(path, text)| crate::trap::TrapSource { path, text })
         .collect();
     let simplify_mode = llvm::SimplifyMode::from_environment()?;
-    // PB58: a runner at `-O0` runs the light rules when `TSUZURI_SIMPLIFY=light` asks for them.
+    // PB58 / PB60: a runner at `-O0` runs the light rules by default (`TSUZURI_SIMPLIFY=off`
+    // disables them); `build_debug_runner` keeps `-g -O0` un-simplified.
     let simplify_effort = if options.optimization >= 1 {
         Some(llvm::SimplifyEffort::Full)
     } else {
-        (simplify_mode == llvm::SimplifyMode::Light).then_some(llvm::SimplifyEffort::Light)
+        (simplify_mode != llvm::SimplifyMode::Off).then_some(llvm::SimplifyEffort::Light)
     };
     let _simplify_effort = simplify_effort.map(llvm::SimplifyEffortScope::enter);
     let opt_level = OptLevel::from_speed_level(options.optimization).unwrap_or(OptLevel::O0);
@@ -1191,6 +1240,8 @@ fn build_runner(
                 macos_min_version: options.macos_min_version,
                 cet_compat: options.cet_compat,
                 cf_guard: options.cf_guard,
+                stack_size: options.stack_size,
+                tzroutine_stack_size: options.tzroutine_stack_size,
                 tzapi: tzapi_link.as_ref(),
             },
             links,
@@ -1383,7 +1434,8 @@ fn build_runner(
             object.clone().into_os_string()
         } else {
             fs::write(&ir, &text).map_err(|error| io_error("write test IR", &ir, error))?;
-            let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
+            let clang_path = tool("TSUZURI_CLANG", "clang");
+            let mut clang = Command::new(&clang_path);
             clang
                 .args(["-x", "ir", "-Wno-override-module"])
                 .arg(crate::driver::UNROLL_REPORT_OFF)
@@ -1560,6 +1612,8 @@ struct NativeRunner<'a> {
     macos_min_version: Option<crate::target::MacosVersion>,
     cet_compat: Option<bool>,
     cf_guard: Option<CfGuard>,
+    stack_size: Option<u64>,
+    tzroutine_stack_size: Option<u64>,
     tzapi: Option<&'a crate::driver::ValidatedTzapiLink>,
 }
 
@@ -1707,6 +1761,13 @@ fn compile_native_runner(
         || tzapi_has_prefix("tsuzuri_os_unmap");
     let macos_choice = crate::driver::effective_macos_version(platform, runner.macos_min_version)?;
     let objc_pools = tzroutine_runtime && crate::driver::objc_pools_runtime(&text, platform);
+    let stack_reserve = runner.stack_size.unwrap_or(DEFAULT_STACK_SIZE);
+    let stack_runtime = platform.unix()
+        && (llvm::has_recursion(&text)
+            || llvm::has_indirect_calls(&text)
+            || llvm::large_stack_allocas(&[text.as_str()])
+            || tzroutine_runtime
+            || runner.stack_size.is_some());
 
     // PB12 Phase 2a: whole-build runner executable cache.
     let cache_root = crate::cache::default_root();
@@ -1718,7 +1779,7 @@ fn compile_native_runner(
         .map(|v| v.cache_fingerprint.as_str())
         .unwrap_or("");
     let native_summary = format!(
-        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}:libs={sys_libraries:?}:frameworks={sys_frameworks:?}:tzapi={tzapi_fp}",
+        "native:{}:{:?}:opt={}:backend={:?}:defs={:?}:macos={:?}:cet={:?}:cf={:?}:{effective_cf:?}:pools={objc_pools}:stack={stack_reserve}:tzstack={:?}:stack_rt={stack_runtime}:libs={sys_libraries:?}:frameworks={sys_frameworks:?}:tzapi={tzapi_fp}",
         runner.kind,
         platform,
         runner.optimization,
@@ -1727,6 +1788,7 @@ fn compile_native_runner(
         runner.macos_min_version,
         runner.cet_compat,
         runner.cf_guard,
+        runner.tzroutine_stack_size,
     );
     let runner_cache = match (&cache_root, &clang_id) {
         (Some(root), Some(cid)) if links.is_cacheable() => {
@@ -1854,7 +1916,12 @@ fn compile_native_runner(
             .map(OsString::from),
     );
     if !platform.windows()
-        && (net_runtime || gpu_runtime || trap_runtime || tzroutine_runtime || main_thread_runtime)
+        && (net_runtime
+            || gpu_runtime
+            || trap_runtime
+            || tzroutine_runtime
+            || main_thread_runtime
+            || stack_runtime)
     {
         base_c_args.push("-pthread".into());
     }
@@ -1935,11 +2002,31 @@ fn compile_native_runner(
         if objc_pools {
             tz_args.push(crate::driver::OBJC_POOLS_DEFINE.into());
         }
+        if stack_runtime {
+            tz_args.push("-DTZ_STACK_GUARD".into());
+        }
+        if let Some(bytes) = runner.tzroutine_stack_size {
+            tz_args.push(format!("-DTZR_DEFAULT_STACK={bytes}u").into());
+        }
         runtime_objs.push(crate::driver::compile_runtime_object(
             "runner-tzroutine",
             &crate::driver::tzroutine_runtime_source_for(platform),
             "tzroutine.c",
             &tz_args,
+            directory,
+            clang_id.as_ref(),
+            &hint_text,
+            messages,
+        )?);
+    }
+    if stack_runtime {
+        let mut stack_args = base_c_args.clone();
+        stack_args.push(crate::driver::stack_reserve_define_bytes(stack_reserve));
+        runtime_objs.push(crate::driver::compile_runtime_object(
+            "runner-stack",
+            include_str!("runtime/stack.c"),
+            "stack.c",
+            &stack_args,
             directory,
             clang_id.as_ref(),
             &hint_text,
@@ -1959,7 +2046,8 @@ fn compile_native_runner(
         )?);
     }
 
-    let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
+    let clang_path = tool("TSUZURI_CLANG", "clang");
+    let mut clang = Command::new(&clang_path);
     if let Some(objs) = &unit_objects {
         let rsp = crate::driver::units::response_file(objs, directory)?;
         clang.arg(format!("-O{}", runner.optimization)).arg(rsp);
@@ -1982,6 +2070,11 @@ fn compile_native_runner(
         .args(compile_args(platform, macos_choice))
         .args(sdk_args(platform)?)
         .args(link_args(platform))
+        .args(crate::driver::stack_link_args(
+            platform,
+            stack_reserve,
+            &clang_path,
+        ))
         .args(windows_hardening_link_args(
             platform,
             Target::Native,
@@ -2049,7 +2142,12 @@ fn compile_native_runner(
     if !platform.windows() {
         clang.arg("-lm");
     }
-    if (net_runtime || gpu_runtime || trap_runtime || tzroutine_runtime || main_thread_runtime)
+    if (net_runtime
+        || gpu_runtime
+        || trap_runtime
+        || tzroutine_runtime
+        || main_thread_runtime
+        || stack_runtime)
         && !platform.windows()
     {
         clang.arg("-pthread");
@@ -2105,6 +2203,12 @@ pub struct BenchOptions {
     pub macos_min_version: Option<crate::target::MacosVersion>,
     pub cet_compat: Option<bool>,
     pub cf_guard: Option<CfGuard>,
+    /// `--stack-size` (PM36, GE22): bytes reserved for the main thread's stack in the bench
+    /// runner; `None` selects [`DEFAULT_STACK_SIZE`] (256 MiB).
+    pub stack_size: Option<u64>,
+    /// `--tzroutine-stack-size` (PM36, GE22): bytes for unbounded tzroutine stacks in the bench
+    /// runner; `None` selects the runtime default (8 MiB).
+    pub tzroutine_stack_size: Option<u64>,
 }
 
 impl Default for BenchOptions {
@@ -2120,6 +2224,8 @@ impl Default for BenchOptions {
             macos_min_version: None,
             cet_compat: None,
             cf_guard: None,
+            stack_size: None,
+            tzroutine_stack_size: None,
         }
     }
 }
@@ -2217,6 +2323,11 @@ pub fn run_benches_linked(
         options.cet_compat,
         options.cf_guard,
     )?;
+    crate::driver::validate_native_stack_sizes(
+        true,
+        options.stack_size,
+        options.tzroutine_stack_size,
+    )?;
     if !(1..=1000).contains(&options.samples) {
         return Err(driver_error_of(
             DiagnosticKind::OptionInvalidValue,
@@ -2292,6 +2403,8 @@ pub fn run_benches_linked(
             macos_min_version: options.macos_min_version,
             cet_compat: options.cet_compat,
             cf_guard: options.cf_guard,
+            stack_size: options.stack_size,
+            tzroutine_stack_size: options.tzroutine_stack_size,
             tzapi: bench_tzapi.as_ref(),
         },
         links,
@@ -2342,6 +2455,8 @@ pub fn run_benches_linked(
                 macos_min_version: options.macos_min_version,
                 cet_compat: options.cet_compat,
                 cf_guard: options.cf_guard,
+                stack_size: options.stack_size,
+                tzroutine_stack_size: options.tzroutine_stack_size,
                 tzapi: bench_tzapi.as_ref(),
             },
             links,
@@ -2849,6 +2964,8 @@ mod tests {
                 macos_min_version: None,
                 cet_compat: None,
                 cf_guard: None,
+                stack_size: None,
+                tzroutine_stack_size: None,
                 tzapi: None,
             },
             &LinkInputs::default(),

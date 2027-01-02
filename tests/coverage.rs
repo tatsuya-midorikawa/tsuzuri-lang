@@ -168,7 +168,7 @@ fn coverage_counts_calls_that_the_code_generator_shortcuts() {
 
 #[test]
 fn coverage_counts_pipelines_and_small_functions_that_the_passes_leave_alone() {
-    // PB57: simplification and loop fusion run in an optimized coverage build, but not on the
+    // PB57 / PB61: simplification and loop fusion run in an optimized coverage build, including on
     // bodies that coverage counts. `half` runs for the two elements that the filter keeps and
     // twice in `both`; the callback of the filter runs for each of the 3 elements, the ones of
     // the map and of the fold for the 2 that are left.
@@ -200,6 +200,48 @@ fn coverage_counts_pipelines_and_small_functions_that_the_passes_leave_alone() {
             "{optimization}"
         );
     }
+
+    // PB61: verify that the simplified `--coverage` runner IR fuses `Pipes.total` into a single
+    // loop with no `Array.filter`/`Array.map`/`Array.fold` calls and no intermediate allocations.
+    let module = tsuzuri::analyze(source).unwrap();
+    let plan = tsuzuri::coverage::plan(&module);
+    let ir = tsuzuri::llvm::emit_test_runner_with(
+        &module,
+        &[0, 1],
+        tsuzuri::llvm::TestRunnerOptions {
+            coverage: Some(&plan),
+            simplify: true,
+            ..tsuzuri::llvm::TestRunnerOptions::default()
+        },
+    )
+    .unwrap();
+    let body_of = |symbol: &str| -> String {
+        let start = ir
+            .lines()
+            .position(|line| line.starts_with("define ") && line.contains(symbol))
+            .unwrap_or_else(|| panic!("missing {symbol} in coverage IR"));
+        ir.lines()
+            .skip(start)
+            .take_while(|line| *line != "}")
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let total_ir = body_of("@tz.fn.Main.total(");
+    assert!(!total_ir.contains("Array.filter"), "{total_ir}");
+    assert!(!total_ir.contains("Array.map"), "{total_ir}");
+    assert!(!total_ir.contains("Array.fold"), "{total_ir}");
+    assert!(!total_ir.contains("@tz.specialized"), "{total_ir}");
+    assert!(!total_ir.contains("Vec.empty"), "{total_ir}");
+    assert!(!total_ir.contains("Vec.push_mut"), "{total_ir}");
+    assert!(!total_ir.contains("Vec.to_array"), "{total_ir}");
+    assert!(!total_ir.contains("@tz.alloc"), "{total_ir}");
+    // 1 for `total`, 1 for `filter` lambda, 1 for `map` lambda, 1 for `fold` lambda.
+    let total_counters = total_ir
+        .lines()
+        .filter(|line| line.contains("atomicrmw add"))
+        .count();
+    assert!(total_counters >= 4, "{total_ir}");
+
     clean(&root);
 }
 
@@ -705,7 +747,13 @@ test "gb45 ownership under coverage" =
         let report = root.join(format!("gb45{optimization}.info"));
         let output = tsuzuri(
             &root,
-            &["--coverage", report.to_str().unwrap(), optimization],
+            &[
+                "--coverage",
+                report.to_str().unwrap(),
+                "--stack-size",
+                "8MiB",
+                optimization,
+            ],
         );
         assert!(output.status.success(), "{optimization}: {output:?}");
         let lcov = fs::read_to_string(&report).unwrap();
@@ -715,5 +763,215 @@ test "gb45 ownership under coverage" =
         // `with_block`'s inlined continuation line ran once.
         assert!(lcov.contains("DA:19,1\n"), "{optimization}:\n{lcov}");
     }
+    clean(&root);
+}
+
+#[test]
+fn pb61_coverage_matches_o0_and_o3_across_lambdas_matches_control_and_traps() {
+    // PB61: immediate lambdas, known-constructor `match`, short-circuit `&&`/`||`, early
+    // `return`, `try`, multi-callsite inlined helpers, non-trapping fused pipelines, and
+    // `Domain.run` catching a mid-pipeline trap must all produce identical LCOV at `-O0` and `-O3`.
+    let source = r#"def half :: own i64 -> i64 = \x ->
+    x / 2
+
+def imm_and_known :: own i64 -> i64 = \n ->
+    let doubled = (\v ->
+        v * 2
+    ) n
+    let matched = match Maybe.Some doubled with
+    | Maybe.Some v ->
+        v + 1
+    | Maybe.None ->
+        999
+    matched
+
+def logic_and_return :: own i64 -> own i64 -> i64 = \a b ->
+    if a < 0 then
+        return -1
+    let ok = a > 0 && (
+        b > 0
+    )
+    let any = a == 0 || (
+        b == 0
+    )
+    let base = half a + half b + half (a + b)
+    if ok || any then
+        base + 1
+    else
+        base
+
+def apply_twice :: own (i64 -> i64) -> i64 -> i64 = \f x ->
+    f x + f (x + 2)
+
+def inlined_both :: own i64 -> i64 = \x ->
+    let h = \v -> half v
+    apply_twice h x
+
+def with_try :: own i64 -> i64 = \x ->
+    let r = try
+        @checked (x + 1)
+    with
+    | e ->
+        e
+    match r with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+
+def step_val :: own i64 -> i64 = \v ->
+    v + 1
+
+def trapping_pipe :: ref [i64] -> i64 = \xs ->
+    xs
+    |> Array.map (\v -> step_val v)
+    |> Array.map (\v -> 100 / (v - 1))
+    |> Array.sum
+
+def safe_pipe :: ref [i64] -> i64 = \xs ->
+    xs
+    |> Array.filter (\v -> v % 2 == 0)
+    |> Array.map (\v -> v * 3 + 1)
+    |> Array.fold (\acc v -> acc + v) 0
+
+test "pb61_all" =
+    assert (imm_and_known 5 == 11)
+    assert (logic_and_return (-2) 3 == -1)
+    assert (logic_and_return 4 2 == 7)
+    assert (logic_and_return 0 5 == 5)
+    assert (inlined_both 4 == 5)
+    assert (with_try 10 == 11)
+    assert (with_try 9223372036854775807 == -1)
+    assert (safe_pipe (ref [1, 2, 3, 4, 5, 6]) == 39)
+    let trapped = Domain.run (\() -> trapping_pipe (ref [1, 0, 2]))
+    assert (Result.is_err (ref trapped))
+"#;
+    let root = project("pb61-all", &[("Main.tz", source)]);
+    let o0_report = root.join("o0.info");
+    let o3_report = root.join("o3.info");
+    for (opt, report) in [("-O0", &o0_report), ("-O3", &o3_report)] {
+        let output = tsuzuri(&root, &["--coverage", report.to_str().unwrap(), opt]);
+        assert!(
+            output.status.success(),
+            "{opt}: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let o0_lcov = fs::read_to_string(&o0_report).unwrap();
+    let o3_lcov = fs::read_to_string(&o3_report).unwrap();
+    assert_eq!(
+        o0_lcov, o3_lcov,
+        "LCOV must match identically between -O0 and -O3"
+    );
+    // Verify `step_val` ran for all 3 elements of `[1, 0, 2]` before the second stage trapped on 0.
+    assert!(o3_lcov.contains("FNDA:3,Main.step_val\n"), "{o3_lcov}");
+    // Verify `half` ran 8 times (6 across `logic_and_return` + 2 inlined inside `inlined_both`).
+    assert!(o3_lcov.contains("FNDA:8,Main.half\n"), "{o3_lcov}");
+    // Verify `Maybe.None` dead arm stayed 0 and `try` handler ran once.
+    assert!(o3_lcov.contains("DA:12,0\n"), "{o3_lcov}");
+    assert!(o3_lcov.contains("DA:42,1\n"), "{o3_lcov}");
+
+    // Verify `safe_pipe` is fully fused and `inlined_both` inlines `apply_twice` + `half` at both
+    // call sites while duplicating `half`'s coverage counter 1-to-1.
+    let module = tsuzuri::analyze(source).unwrap();
+    let plan = tsuzuri::coverage::plan(&module);
+    let ir = tsuzuri::llvm::emit_test_runner_with(
+        &module,
+        &[0],
+        tsuzuri::llvm::TestRunnerOptions {
+            coverage: Some(&plan),
+            simplify: true,
+            ..tsuzuri::llvm::TestRunnerOptions::default()
+        },
+    )
+    .unwrap();
+    let body_of = |symbol: &str| -> String {
+        let start = ir
+            .lines()
+            .position(|line| line.starts_with("define ") && line.contains(symbol))
+            .unwrap_or_else(|| panic!("missing {symbol}"));
+        ir.lines()
+            .skip(start)
+            .take_while(|line| *line != "}")
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let safe_ir = body_of("@tz.fn.Main.safe_pipe(");
+    assert!(!safe_ir.contains("Array.filter"), "{safe_ir}");
+    assert!(!safe_ir.contains("Array.map"), "{safe_ir}");
+    assert!(!safe_ir.contains("Array.fold"), "{safe_ir}");
+    assert!(!safe_ir.contains("@tz.specialized"), "{safe_ir}");
+    assert!(!safe_ir.contains("Vec.empty"), "{safe_ir}");
+    assert!(!safe_ir.contains("Vec.push_mut"), "{safe_ir}");
+    assert!(!safe_ir.contains("Vec.to_array"), "{safe_ir}");
+    assert!(!safe_ir.contains("@tz.alloc"), "{safe_ir}");
+    let safe_counters = safe_ir
+        .lines()
+        .filter(|line| line.contains("atomicrmw add"))
+        .count();
+    assert_eq!(safe_counters, 4, "{safe_ir}");
+
+    let both_ir = body_of("@tz.fn.Main.inlined_both(");
+    assert!(!both_ir.contains("@tz.fn.Main.apply_twice("), "{both_ir}");
+    assert!(!both_ir.contains("$lambda"), "{both_ir}");
+    // 1 for `inlined_both`, 1 for inlined `apply_twice`, 2 for the two inlined copies of `h`.
+    let both_counters = both_ir
+        .lines()
+        .filter(|line| line.contains("atomicrmw add"))
+        .count();
+    assert_eq!(both_counters, 4, "{both_ir}");
+    clean(&root);
+}
+
+#[test]
+fn pb61_non_inlined_counted_callees_preserve_coverage_counts_under_o3() {
+    let source = r#"@inline(never)
+def is_even_counted :: i64 -> bool = \v -> v % 2 == 0
+
+@inline(never)
+def bump_counted :: i64 -> i64 = \v -> v + 1
+
+def check_non_inlined :: ref [i64] -> i64 = \xs ->
+    let evens = Array.filter is_even_counted xs
+    let mapped = Array.map bump_counted xs
+    let has_big = Array.exists (\v -> v > 3) (ref mapped)
+    let mapped_len = (Array.map bump_counted xs).length
+    evens.length + mapped_len + (if has_big then 1 else 0)
+
+test "non-inlined counted helpers" =
+    assert (check_non_inlined (ref [1, 2, 3, 4]) == 7)
+"#;
+    let root = project("pb61-non-inlined", &[("Main.tz", source)]);
+    let o0_report = root.join("o0.info");
+    let o3_report = root.join("o3.info");
+    let o0_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("test")
+        .arg(&root)
+        .args(["--coverage", o0_report.to_str().unwrap(), "-O0"])
+        .env(tsuzuri::llvm::SIMPLIFY_VARIABLE, "off")
+        .output()
+        .unwrap();
+    assert!(
+        o0_out.status.success(),
+        "-O0 off: stdout={} stderr={}",
+        String::from_utf8_lossy(&o0_out.stdout),
+        String::from_utf8_lossy(&o0_out.stderr)
+    );
+    let o3_out = tsuzuri(&root, &["--coverage", o3_report.to_str().unwrap(), "-O3"]);
+    assert!(
+        o3_out.status.success(),
+        "-O3: stdout={} stderr={}",
+        String::from_utf8_lossy(&o3_out.stdout),
+        String::from_utf8_lossy(&o3_out.stderr)
+    );
+    let o0_lcov = fs::read_to_string(&o0_report).unwrap();
+    let o3_lcov = fs::read_to_string(&o3_report).unwrap();
+    assert_eq!(o3_lcov, o0_lcov, "non-inlined counted helper LCOV drift");
+    // `is_even_counted` must run exactly 4 times (not 8 via 2-pass filter).
+    assert!(
+        o3_lcov.contains("FNDA:4,Main.is_even_counted\n"),
+        "{o3_lcov}"
+    );
+    // `bump_counted` runs 4 times for `mapped` + 4 times for `mapped_len` (not skipped by len/exists).
+    assert!(o3_lcov.contains("FNDA:8,Main.bump_counted\n"), "{o3_lcov}");
     clean(&root);
 }

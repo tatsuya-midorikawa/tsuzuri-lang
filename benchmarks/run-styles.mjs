@@ -33,13 +33,14 @@ export const PROFILES = Object.freeze({
   ltofull: Object.freeze(["--lto", "full"]),
   ltothin: Object.freeze(["--lto", "thin"]),
 });
-// --check-simd: the instruction sets, each as a target of Clang and the syntax of its listing in assembly.mjs. The IR
-// of a 64-bit host compiles for each of them; simd128 is the 64-bit WebAssembly target for that reason.
+// --check-simd: the instruction sets, each as a target of Clang, the IR flavor it compiles, and the syntax of its
+// listing in assembly.mjs. Native sets compile the host's 64-bit IR; simd128 compiles the wasm32 IR emitted with
+// `--target wasm32 --wasm-host wasi --emit llvm` (GE24).
 export const SIMD_TARGETS = Object.freeze({
-  neon: Object.freeze({ syntax: "arm64", flags: Object.freeze(["--target=arm64-apple-macos14"]) }),
-  sse2: Object.freeze({ syntax: "x86_64", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu"]) }),
-  avx2: Object.freeze({ syntax: "x86_64", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu", "-mavx2"]) }),
-  simd128: Object.freeze({ syntax: "wasm", flags: Object.freeze(["--target=wasm64", "-msimd128"]) }),
+  neon: Object.freeze({ syntax: "arm64", ir: "native", flags: Object.freeze(["--target=arm64-apple-macos14"]) }),
+  sse2: Object.freeze({ syntax: "x86_64", ir: "native", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu"]) }),
+  avx2: Object.freeze({ syntax: "x86_64", ir: "native", flags: Object.freeze(["--target=x86_64-unknown-linux-gnu", "-mavx2"]) }),
+  simd128: Object.freeze({ syntax: "wasm", ir: "wasm32", flags: Object.freeze(["--target=wasm32", "-msimd128"]) }),
 });
 // --time: a kernel is repeated until it runs for about TIME_TARGET_MS. The count is found by quadrupling it until the
 // kernel takes TIME_FLOOR_MS, which is well above the difference between two runs of the setup.
@@ -153,6 +154,19 @@ function kernelArgs(program, mode, size) {
   return program === "list-scaling"
     ? [String(mode), String(size.n)]
     : [String(mode), String(size.n), String(size.reps)];
+}
+
+// Effective `{ n, reps, visits }` for one formulation (the reference or a variant). When `item.reps`,
+// `spec.baselineReps`, or `spec.repsO3` (at `-O3`) overrides the group's `reps` in a non-quick run (PX11), `visits`
+// scales proportionally with `reps`.
+export function variantSize(spec, size, item, opt, quick) {
+  if (quick || size.reps === null) return size;
+  const isRef = item.variant === spec.reference.variant;
+  const reps = item.reps
+    ?? (isRef ? spec.baselineReps : undefined)
+    ?? (opt === "O3" ? spec.repsO3 : undefined);
+  if (reps === undefined || reps === size.reps) return size;
+  return { n: size.n, reps, visits: Math.round(reps * (size.visits / size.reps)) };
 }
 
 function sha256(file) {
@@ -287,16 +301,27 @@ function timeKernels(executable, spec, size, items, { samples, quick, label }) {
 // { loops, vector_loops } for each set, or to { status } where the set could not be checked.
 function checkKernels(compiler, directory, program, kernels) {
   const clang = process.env.TSUZURI_CLANG ?? "clang";
-  const ir = join(directory, `${program}-simd.ll`);
+  const irFiles = new Map();
+  const irPathFor = (flavor) => {
+    if (irFiles.has(flavor)) return irFiles.get(flavor);
+    const ir = join(directory, `${program}-simd-${flavor}.ll`);
+    const extra = flavor === "wasm32"
+      ? ["--target", "wasm32", "--wasm-host", "wasi", "--emit", "llvm"]
+      : ["--cpu", "generic", "--allocator", "small", "--emit", "llvm"];
+    execute(compiler, ["build", join(root, "benchmarks/styles", program), "-O3", "--no-kg", ...extra, "-o", ir],
+      { env: { ...process.env, TSUZURI_CACHE_DIR: join(directory, `cache-simd-${flavor}`) } });
+    irFiles.set(flavor, ir);
+    return ir;
+  };
   console.error(`[styles] check ${program} (${Object.keys(SIMD_TARGETS).join(", ")})`);
-  execute(compiler, ["build", join(root, "benchmarks/styles", program), "-O3", "--cpu", "generic", "--no-kg", "--allocator", "small", "--emit", "llvm", "-o", ir],
-    { env: { ...process.env, TSUZURI_CACHE_DIR: join(directory, "cache-simd") } });
   const symbol = (kernel) => `tz.fn.Main.${kernel}`;
   const found = new Map(kernels.map((kernel) => [kernel, {}]));
-  for (const [set, { syntax, flags }] of Object.entries(SIMD_TARGETS)) {
+  for (const [set, { syntax, ir: flavor, flags }] of Object.entries(SIMD_TARGETS)) {
+    const ir = irPathFor(flavor);
     const listing = join(directory, `${program}-${set}.s`);
+    const pic = flavor === "wasm32" ? [] : ["-fPIC"];
     const child = spawnSync(clang, [
-      "-O3", "-S", ...flags, "-fPIC", "-fno-fast-math", "-ffp-contract=off", "-Wno-override-module",
+      "-O3", "-S", ...flags, ...pic, "-fno-fast-math", "-ffp-contract=off", "-Wno-override-module",
       ...kernels.flatMap((kernel) => ["-mllvm", `-force-attribute=${symbol(kernel)}:noinline`]), ir, "-o", listing,
     ], { cwd: root, encoding: "utf8", timeout: 600_000, maxBuffer: 64 * 1024 * 1024 });
     if (child.error) throw new Error(`${clang}: ${child.error.message}`);
@@ -328,7 +353,30 @@ function groupLabel(group) {
   return group.scale === undefined || group.scale === 1 ? group.group : `${group.group} (N×${group.scale})`;
 }
 
-function printSummaryTable(summary, system) {
+// PS27: a variant whose instruction ratio is at most 1.05 while its time ratio exceeds 1.10 likely reflects
+// microarchitectural code placement (such as an arm64 hot loop straddling a 4 KiB boundary) rather than extra
+// executed instructions.
+export function isPlacementSensitive(instructionRatio, timeRatio) {
+  return typeof instructionRatio === "number" && typeof timeRatio === "number"
+    && instructionRatio <= 1.05 && timeRatio > 1.10;
+}
+
+function formatRatio(entry) {
+  if (!entry) return "-";
+  if (entry.status !== "ok") return `完走しない（${entry.status}）`;
+  if (entry.below_noise) return "ノイズ以下";
+  return typeof entry.ratio === "number" ? entry.ratio.toFixed(2) : "-";
+}
+
+function formatTimeRatio(entry) {
+  if (!entry?.time) return "-";
+  if (entry.time.status !== undefined) return `完走しない（${entry.time.status}）`;
+  if (entry.time.below_noise) return "ノイズ以下";
+  const text = entry.time.ratio.toFixed(2);
+  return entry.time.placement_sensitive ? `${text}（配置の影響の可能性あり）` : text;
+}
+
+export function printSummaryTable(summary, system) {
   const byKey = new Map();
   const order = [];
   const conditions = [];
@@ -350,12 +398,6 @@ function printSummaryTable(summary, system) {
       byKey.get(key).entries.set(condition, entry);
     }
   }
-  const formatRatio = (entry) => {
-    if (!entry) return "-";
-    if (entry.status !== "ok") return `完走しない（${entry.status}）`;
-    if (entry.below_noise) return "ノイズ以下";
-    return typeof entry.ratio === "number" ? entry.ratio.toFixed(2) : "-";
-  };
   const formatLoops = (entry) => (entry?.simd
     ? Object.entries(entry.simd).map(([set, found]) => `${set} ${found.status === undefined ? `${found.vector_loops}/${found.loops}` : "-"}`).join("、")
     : "-");
@@ -363,12 +405,6 @@ function printSummaryTable(summary, system) {
     if (!entry?.simd) return "-";
     if (row.isRef) return "基準";
     return entry.simd_fallback.length > 0 ? entry.simd_fallback.join("・") : "なし";
-  };
-  const formatTimeRatio = (entry) => {
-    if (!entry?.time) return "-";
-    if (entry.time.status !== undefined) return `完走しない（${entry.time.status}）`;
-    if (entry.time.below_noise) return "ノイズ以下";
-    return entry.time.ratio.toFixed(2);
   };
   const others = conditions.filter((condition) => condition !== "O3");
   // --time measures the plain builds only.
@@ -472,7 +508,7 @@ export function runStyles(options, { system = platform() } = {}) {
     }
 
     const summaryGroups = [];
-    // The kernel instructions of every reference of the plain -O3 build, which a profile is also compared with.
+    // The kernel instructions per visit of every reference of the plain -O3 build, which a profile is also compared with.
     const plainReference = new Map();
     for (const condition of conditions) {
       const { opt } = condition;
@@ -484,22 +520,33 @@ export function runStyles(options, { system = platform() } = {}) {
         const previous = new Map();
         for (const size of sizes) {
           const label = `${spec.group}/${condition.name}`;
-          const setupRun = runVariant(executable, spec.program, setupMode, size, samples, {
-            system,
-            setupMedian: 0,
-            counted,
-            expectedStdout: null,
-            label: `${label}/mode${setupMode}`,
-          });
-          if (!setupRun.completed) {
-            throw new Error(`MODE ${setupMode} failed for ${spec.group} (${condition.name}, n=${size.n}): ${setupRun.reason}`);
-          }
-          const setupMedian = counted ? median(setupRun.instSamples) : 0;
-          const setupSpread = counted ? spread(setupRun.instSamples) : null;
+          const setupCache = new Map();
+          const setupFor = (targetSize) => {
+            const key = targetSize.reps;
+            if (setupCache.has(key)) return setupCache.get(key);
+            const run = runVariant(executable, spec.program, setupMode, targetSize, samples, {
+              system,
+              setupMedian: 0,
+              counted,
+              expectedStdout: null,
+              label: `${label}/mode${setupMode}`,
+            });
+            if (!run.completed) {
+              throw new Error(`MODE ${setupMode} failed for ${spec.group} (${condition.name}, n=${targetSize.n}): ${run.reason}`);
+            }
+            const result = {
+              median: counted ? median(run.instSamples) : 0,
+              spread: counted ? spread(run.instSamples) : null,
+            };
+            setupCache.set(key, result);
+            return result;
+          };
 
-          const refRun = runVariant(executable, spec.program, spec.reference.mode, size, samples, {
+          const refSize = variantSize(spec, size, spec.reference, opt, quick);
+          const refSetup = setupFor(refSize);
+          const refRun = runVariant(executable, spec.program, spec.reference.mode, refSize, samples, {
             system,
-            setupMedian,
+            setupMedian: refSetup.median,
             counted,
             expectedStdout: null,
             label: `${label}/${spec.reference.variant}`,
@@ -508,26 +555,52 @@ export function runStyles(options, { system = platform() } = {}) {
             throw new Error(`reference ${spec.reference.variant} failed for ${spec.group} (${condition.name}, n=${size.n}): ${refRun.reason}`);
           }
 
-          let baseFrees = null;
-          const setupArgs = kernelArgs(spec.program, setupMode, size);
-          if (freesExecutable) baseFrees = frees.count(freesExecutable, setupArgs, { timeoutMs: RUN_TIMEOUT_MS }).frees;
+          const refChecksums = new Map([[refSize.reps, refRun.checksum]]);
+          const expectedChecksumFor = (targetSize) => {
+            if (refChecksums.has(targetSize.reps)) return refChecksums.get(targetSize.reps);
+            const check = runVariant(executable, spec.program, spec.reference.mode, targetSize, 1, {
+              system,
+              setupMedian: 0,
+              counted: false,
+              expectedStdout: null,
+              label: `${label}/${spec.reference.variant}/checksum`,
+            });
+            if (!check.completed) {
+              throw new Error(`reference ${spec.reference.variant} failed checksum check for ${spec.group} (${condition.name}, n=${targetSize.n}): ${check.reason}`);
+            }
+            refChecksums.set(targetSize.reps, check.checksum);
+            return check.checksum;
+          };
+
+          const baseFreesCache = new Map();
+          const baseFreesFor = (targetSize) => {
+            if (!freesExecutable) return null;
+            const key = targetSize.reps;
+            if (!baseFreesCache.has(key)) {
+              baseFreesCache.set(key, frees.count(freesExecutable, kernelArgs(spec.program, setupMode, targetSize), { timeoutMs: RUN_TIMEOUT_MS }).frees);
+            }
+            return baseFreesCache.get(key);
+          };
 
           const refMedian = counted ? median(refRun.instSamples) : null;
-          const belowNoise = counted && refMedian <= setupSpread;
+          const refPerVisit = counted ? refMedian / refSize.visits : null;
+          const belowNoise = counted && refMedian <= refSetup.spread;
           const plainKey = `${spec.group}\0${size.n}`;
-          if (condition.name === "O3" && counted && !belowNoise) plainReference.set(plainKey, refMedian);
-          const candidates = [{ ...spec.reference, measures: [], run: refRun }];
+          if (condition.name === "O3" && counted && !belowNoise) plainReference.set(plainKey, refPerVisit);
+          const candidates = [{ ...spec.reference, measures: [], size: refSize, setup: refSetup, run: refRun }];
           const loops = condition.name === "O3" ? simd.get(spec.program) : undefined;
           for (const formulation of spec.formulations) {
             if (formulation.maxN !== undefined && size.n > formulation.maxN) continue;
-            const run = runVariant(executable, spec.program, formulation.mode, size, samples, {
+            const itemSize = variantSize(spec, size, formulation, opt, quick);
+            const itemSetup = setupFor(itemSize);
+            const run = runVariant(executable, spec.program, formulation.mode, itemSize, samples, {
               system,
-              setupMedian,
+              setupMedian: itemSetup.median,
               counted,
-              expectedStdout: refRun.checksum,
+              expectedStdout: expectedChecksumFor(itemSize),
               label: `${label}/${formulation.variant}`,
             });
-            candidates.push({ ...formulation, run });
+            candidates.push({ ...formulation, size: itemSize, setup: itemSetup, run });
           }
           const completed = candidates.filter((item) => item.run.completed);
           const timing = time && condition.profile === null && inConditionMatrix(spec)
@@ -535,7 +608,6 @@ export function runStyles(options, { system = platform() } = {}) {
             : null;
 
           const entries = [];
-          const repsDivisor = size.reps ?? 1;
           const suiteRecords = [];
           for (const item of candidates) {
             if (!item.run.completed) {
@@ -545,40 +617,48 @@ export function runStyles(options, { system = platform() } = {}) {
               entries.push(failed);
               continue;
             }
+            const itemSize = item.size;
+            const itemSetup = item.setup;
             const entry = {
               variant: item.variant,
               measures: item.measures,
               status: "ok",
               checksum: item.run.checksum,
             };
+            if (itemSize.reps !== size.reps) {
+              entry.reps = itemSize.reps;
+              entry.visits = itemSize.visits;
+            }
             const before = previous.get(item.variant);
-            const scaling = { visits: size.visits };
+            const scaling = { visits: itemSize.visits };
             if (counted) {
               const med = median(item.run.instSamples);
-              entry.instructions_per_visit = Number((med / size.visits).toFixed(4));
+              const perVisit = med / itemSize.visits;
+              entry.instructions_per_visit = Number(perVisit.toFixed(4));
               if (belowNoise) {
                 entry.below_noise = true;
               } else {
-                entry.ratio = med / refMedian;
+                entry.ratio = perVisit / refPerVisit;
                 if (condition.profile !== null && plainReference.has(plainKey)) {
-                  entry.ratio_to_plain_reference = med / plainReference.get(plainKey);
+                  entry.ratio_to_plain_reference = perVisit / plainReference.get(plainKey);
                 }
               }
-              if (before?.median > before?.noise && med > setupSpread) {
+              if (before?.median > before?.noise && med > itemSetup.spread) {
                 if (spec.program === "list-scaling") entry.growth = med / before.median;
-                entry.per_visit_growth = (med / size.visits) / (before.median / before.visits);
+                entry.per_visit_growth = perVisit / (before.median / before.visits);
               }
               scaling.median = med;
-              scaling.noise = setupSpread;
+              scaling.noise = itemSetup.spread;
             } else {
               entry.instructions_per_visit = null;
               entry.ratio = null;
             }
             entry.peak_rss_bytes = item.run.rssSamples.length > 0 ? Math.round(median(item.run.rssSamples)) : null;
             if (freesExecutable) {
-              const freed = frees.count(freesExecutable, kernelArgs(spec.program, item.mode, size), { timeoutMs: RUN_TIMEOUT_MS });
-              assert.equal(freed.stdout.trim(), refRun.checksum, `${spec.group}/${item.variant}: checksum of the run that counts frees`);
-              entry.frees_per_rep = (freed.frees - baseFrees) / repsDivisor;
+              const baseFrees = baseFreesFor(itemSize);
+              const freed = frees.count(freesExecutable, kernelArgs(spec.program, item.mode, itemSize), { timeoutMs: RUN_TIMEOUT_MS });
+              assert.equal(freed.stdout.trim(), item.run.checksum, `${spec.group}/${item.variant}: checksum of the run that counts frees`);
+              entry.frees_per_rep = (freed.frees - baseFrees) / (itemSize.reps ?? 1);
             }
             if (loops && item.kernel !== undefined) {
               entry.simd = loops.get(item.kernel);
@@ -593,7 +673,12 @@ export function runStyles(options, { system = platform() } = {}) {
             if (timed?.completed) {
               entry.time = { reps: timed.reps, ns_per_visit: Number(timed.nsPerVisit.toFixed(4)) };
               if (timing.reference.belowNoise) entry.time.below_noise = true;
-              else entry.time.ratio = timed.nsPerVisit / timing.reference.nsPerVisit;
+              else {
+                entry.time.ratio = timed.nsPerVisit / timing.reference.nsPerVisit;
+                if (item.variant !== spec.reference.variant && isPlacementSensitive(entry.ratio, entry.time.ratio)) {
+                  entry.time.placement_sensitive = true;
+                }
+              }
               if (timed.aboveNoise && before?.nsPerVisit !== undefined) {
                 entry.time.per_visit_growth = timed.nsPerVisit / before.nsPerVisit;
               }
@@ -613,8 +698,8 @@ export function runStyles(options, { system = platform() } = {}) {
                 opt,
                 cpu_mode: "generic",
               };
-              if (counted) suiteRecords.push(makeRecord(context, { ...fields, size: size.visits, metric: "instructions", samples: item.run.instSamples }));
-              if (item.run.rssSamples.length > 0) suiteRecords.push(makeRecord(context, { ...fields, size: size.visits, metric: "peak_rss", samples: item.run.rssSamples }));
+              if (counted) suiteRecords.push(makeRecord(context, { ...fields, size: itemSize.visits, metric: "instructions", samples: item.run.instSamples }));
+              if (item.run.rssSamples.length > 0) suiteRecords.push(makeRecord(context, { ...fields, size: itemSize.visits, metric: "peak_rss", samples: item.run.rssSamples }));
               // The time of one repetition over `n` elements: the chosen repetition count is not part of the key.
               if (timed?.completed) suiteRecords.push(makeRecord(context, { ...fields, size: size.n, metric: "wall_time", samples: timed.msPerRepSamples }));
             }
@@ -634,9 +719,13 @@ export function runStyles(options, { system = platform() } = {}) {
             reference: spec.reference.variant,
             formulations: entries,
           };
+          if (refSize.reps !== size.reps) {
+            groupRecord.reference_reps = refSize.reps;
+            groupRecord.reference_visits = refSize.visits;
+          }
           if (condition.profile !== null) groupRecord.profile = condition.profile;
           if (sizes.length > 1) groupRecord.scale = size.n / sizes[0].n;
-          if (counted) groupRecord.setup_spread = Math.round(setupSpread);
+          if (counted) groupRecord.setup_spread = Math.round(refSetup.spread);
           if (timing) groupRecord.time_setup_ms = Number(timing.setupMs.toFixed(3));
           summaryGroups.push(groupRecord);
         }
@@ -764,6 +853,8 @@ export function mergeSummaries(summaries) {
     }
   }
   const merged = [];
+  const mergedRatio = (measured) => (measured?.verdict === "同等" ? 1
+    : measured?.verdict === "差あり" ? Math.sqrt(measured.ratio.min * measured.ratio.max) : null);
   for (const row of rows.values()) {
     assert.equal(row.instructions.length, summaries.length, `${row.group}/${row.variant} (${row.condition}): missing in a later trial`);
     const reference = rows.get(JSON.stringify([row.condition, row.group, row.n, row.reference]));
@@ -774,6 +865,9 @@ export function mergeSummaries(summaries) {
     };
     for (const metric of ["instructions", "time"]) {
       if (row[metric].every((trial) => trial !== null)) result[metric] = mergeMeasurement(row[metric], reference[metric], isReference);
+    }
+    if (!isReference && isPlacementSensitive(mergedRatio(result.instructions), mergedRatio(result.time))) {
+      result.time.placement_sensitive = true;
     }
     merged.push(result);
   }
@@ -800,13 +894,14 @@ export function mergeSummaries(summaries) {
   };
 }
 
-function printMergedTables(merged) {
+export function printMergedTables(merged) {
   const range = ({ min, max }, digits) => (min.toFixed(digits) === max.toFixed(digits) ? min.toFixed(digits) : `${min.toFixed(digits)}〜${max.toFixed(digits)}`);
   const value = (measured, digits) => (measured?.value ? range(measured.value, digits) : "-");
   const verdict = (measured) => {
     if (!measured) return "-";
     if (measured.verdict === "完走しない") return `完走しない（${measured.status.join(" / ")}）`;
-    return measured.verdict === "差あり" ? range(measured.ratio, 2) : measured.verdict;
+    const text = measured.verdict === "差あり" ? range(measured.ratio, 2) : measured.verdict;
+    return measured.placement_sensitive ? `${text}（配置の影響の可能性あり）` : text;
   };
   const byKey = new Map();
   for (const row of merged.rows) {

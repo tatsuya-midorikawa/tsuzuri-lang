@@ -707,8 +707,8 @@ fn members_that_differ_only_in_purity_are_rejected() {
     ] {
         rejects(source, "E1041", "anonymous_union_indistinct_members");
     }
-    // Two pure function types that differ only in their currying read alike (`Type::display`
-    // writes both `pure (i64 -> i64 -> i64)`), so a diagnostic could not name one of them.
+    // Two pure function types that differ only in their currying remain rejected in an anonymous
+    // union, while their displayed types distinguish the unflattened result (GE27).
     let error = rejects(
         "def f :: own (pure (i64 -> (i64 -> i64)) | pure (i64 -> i64 -> i64)) -> i64 = \\v -> 0\n",
         "E1041",
@@ -716,7 +716,7 @@ fn members_that_differ_only_in_purity_are_rejected() {
     );
     assert_eq!(
         error.message,
-        "pure (i64 -> i64 -> i64) and pure (i64 -> i64 -> i64) differ only in how a pure function type is curried, which their text does not show, so they cannot both be members of an anonymous union"
+        "pure (i64 -> (i64 -> i64)) and pure (i64 -> i64 -> i64) differ only in how a pure function type is curried, which their text does not show, so they cannot both be members of an anonymous union"
     );
     rejects(
         "def f :: own (pure (i64 -> i64) | pure (i64 -> i64)) -> i64 = \\v -> 0\n",
@@ -4916,6 +4916,114 @@ fn function_results_keep_their_purity() {
         "def call :: own ((i64 -> i64) | string) -> i64 = \\v ->\n    match v with\n    | :? (i64 -> i64) as g -> g 41\n    | :? string as s -> s.length\n\ntest \"the value's own purity is adapted\" =\n    let inc: pure (i64 -> i64) = \\x -> x + 1\n    assert (call inc == 42)\n",
         Edition::E2026,
     );
+}
+
+#[test]
+fn ge27_displays_unflattened_function_types_distinctly_and_round_trips() {
+    // 1. E1003 distinguishes unflattened `pure (i64 -> (i64 -> i64))` from flat
+    //    `pure (i64 -> i64 -> i64)` in both human message and JSON `expected`/`found`.
+    let source = "let two: pure (i64 -> (i64 -> i64)) = \\a b -> a * 10 + b\n0\n";
+    let error = rejects(source, "E1003", "type_mismatch");
+    assert_eq!(
+        error.message,
+        "expected pure (i64 -> (i64 -> i64)), found pure (i64 -> i64 -> i64)"
+    );
+    assert_eq!(
+        error.detail.expected.as_deref(),
+        Some("pure (i64 -> (i64 -> i64))")
+    );
+    assert_eq!(
+        error.detail.found.as_deref(),
+        Some("pure (i64 -> i64 -> i64)")
+    );
+    let json_text = error.json_with("error", "Main.tz", source, &|_| None);
+    let parsed_json: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(
+        parsed_json["message"].as_str(),
+        Some("expected pure (i64 -> (i64 -> i64)), found pure (i64 -> i64 -> i64)")
+    );
+    assert_eq!(
+        parsed_json["expected"].as_str(),
+        Some("pure (i64 -> (i64 -> i64))")
+    );
+    assert_eq!(
+        parsed_json["found"].as_str(),
+        Some("pure (i64 -> i64 -> i64)")
+    );
+
+    // Helper: resolve a type expression via parameter position and capture its displayed form.
+    let resolve_type = |ty_src: &str| -> Type {
+        let program = format!("def f :: ({ty_src}) -> i64 = \\_ -> 0\n");
+        let module = analyze(&program)
+            .unwrap_or_else(|err| panic!("{ty_src}: {}: {}", err.code, err.message));
+        let func = module.functions.iter().find(|f| f.name == "f").unwrap();
+        func.signature.parameters[0].clone()
+    };
+    let display_type = |ty_src: &str| -> String {
+        let program = format!("def f :: ({ty_src}) -> i64 = \\v -> v\n");
+        let err = rejects(&program, "E1003", "type_mismatch");
+        err.detail
+            .found
+            .clone()
+            .expect("type_mismatch should carry found")
+    };
+
+    // 2. Round-trip parse test across normal/`pure` outer & inner purity and 1-3 parameters.
+    let param_chains = ["i64", "i64 -> bool", "i64 -> bool -> string"];
+    let mut round_trip_cases = Vec::new();
+    for outer_pure in [false, true] {
+        for inner_pure in [false, true] {
+            for outer_params in param_chains {
+                for inner_params in param_chains {
+                    let inner = if inner_pure {
+                        format!("pure ({inner_params} -> i64)")
+                    } else {
+                        format!("({inner_params} -> i64)")
+                    };
+                    let whole = if outer_pure {
+                        format!("pure ({outer_params} -> {inner})")
+                    } else {
+                        format!("{outer_params} -> {inner}")
+                    };
+                    round_trip_cases.push(whole);
+                }
+            }
+        }
+    }
+    // Also cover 0-parameter outer/inner combinations (`fn() -> ...`).
+    round_trip_cases.extend([
+        "fn() -> (i64 -> i64)".to_owned(),
+        "fn() -> pure (i64 -> i64)".to_owned(),
+        "pure (fn() -> (i64 -> i64))".to_owned(),
+        "i64 -> (fn() -> i64)".to_owned(),
+        "pure (i64 -> (fn() -> i64))".to_owned(),
+    ]);
+    for case in &round_trip_cases {
+        let original = resolve_type(case);
+        let displayed = display_type(case);
+        let reparsed = resolve_type(&displayed);
+        assert_eq!(
+            reparsed, original,
+            "displayed `{displayed}` (from `{case}`) did not parse back to equal type"
+        );
+    }
+
+    // 3. Flat function types, function parameters, and purity-qualified results remain unchanged.
+    for (source_ty, expected_display) in [
+        ("i64 -> i64 -> i64", "i64 -> i64 -> i64"),
+        ("(i64 -> i64) -> i64", "(i64 -> i64) -> i64"),
+        ("i64 -> pure (i64 -> i64)", "i64 -> pure (i64 -> i64)"),
+        (
+            "pure (i64 -> pure (i64 -> i64))",
+            "pure (i64 -> pure (i64 -> i64))",
+        ),
+        ("pure (i64 -> (i64 -> i64))", "pure (i64 -> (i64 -> i64))"),
+        ("pure (i64 -> i64 -> i64)", "pure (i64 -> i64 -> i64)"),
+        ("fn() -> (i64 -> i64)", "fn() -> (i64 -> i64)"),
+        ("fn() -> pure (i64 -> i64)", "fn() -> pure (i64 -> i64)"),
+    ] {
+        assert_eq!(display_type(source_ty), expected_display, "{source_ty}");
+    }
 }
 
 /// Review round 2: a function that fits no member as it is reaches the member that differs in a

@@ -467,7 +467,8 @@ impl StdRemap {
             | TypedExprKind::ConstParam(_)
             | TypedExprKind::RaisedException
             | TypedExprKind::Reraise
-            | TypedExprKind::DynDispatch { .. } => {}
+            | TypedExprKind::DynDispatch { .. }
+            | TypedExprKind::CoverageCounter(_) => {}
             TypedExprKind::Function(reference) => match reference {
                 FunctionRef::User(id) => *id = self.functions[*id],
                 FunctionRef::Builtin(instance) => {

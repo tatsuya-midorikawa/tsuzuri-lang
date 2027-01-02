@@ -26,6 +26,7 @@ test "even" = Gen.for_all (Gen.range (-1000) 1000) (\n -> double n % 2 == 0)
 - `bench "name" = Bench.of (\_ -> work)`; `tsuzuri bench .` measures natively at `-O3` (median of 11 samples).
 - A trap (index out of bounds, division by zero, `assert`) under `run` is E2005 with the source position (`build` needs `--trap-info` for that).
 - `tsuzuri check . --warn implicit-copy` shows hidden O(n) copies (W1006).
+- `tsuzuri check . --warn perf` reports quadratic loops, recursion and list indexing (W1016).
 
 ## When stuck
 - `tsuzuri guide --list`, `tsuzuri guide --topic ownership`, `tsuzuri guide std Array`, `tsuzuri explain E1014`.

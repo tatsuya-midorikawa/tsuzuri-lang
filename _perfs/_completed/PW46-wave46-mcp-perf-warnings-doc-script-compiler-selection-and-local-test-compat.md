@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。承認不要かつコンパイラバックエンド／標準ライブラリとファイル競合しない AI エージェント MCP 拡張・ローカル T2 検証スクリプト改善 3 件の独立編成） |
 | 優先度 | P3（生成コードには影響しないが、MCP 利用エージェントが `W1016`・`W1015` を取得できない制限 `GE32`、T2 手順の直接実行時に古い `target/release/tsuzuri` を黙って使って大量エラーを出す問題 `GE33`、および手元の Node.js 26・Python 3.9 環境で T2 スイートが失敗する問題 `GE36` を解消し、日常の開発・検証速度を引き上げる） |
 | 規模 | M（子チケット 3 件：`GE32` S・`GE33` S・`GE36` S。全件承認不要） |
-| 依存 | [GE32](../_features/GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md), [GE33](../_features/GE33-doc-check-scripts-default-to-a-stale-release-compiler.md), [GE36](../_features/GE36-local-node-suites-fail-on-node-26-and-old-python.md) |
+| 依存 | [GE32](../../_features/_completed/GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md), [GE33](../../_features/_completed/GE33-doc-check-scripts-default-to-a-stale-release-compiler.md), [GE36](../../_features/_completed/GE36-local-node-suites-fail-on-node-26-and-old-python.md) |
 | 後続 | – |
-| 関連 | [GE20](../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[A61](../_features/_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md)・[PW33](_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
+| 関連 | [GE20](../../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[A61](../../_features/_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md)・[PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md) |
 | 子チケット | GE32, GE33, GE36 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2027-01-02（Wave 33〜35 の実装・最終 T2 検証中に検出された承認不要の開発体験・MCP ツール改善 3 件を、他 Wave と競合しない即時実行可能 Wave として起票） |
 | 承認 | 不要（3 件すべて承認不要。`tools.json` への省略可能キー追加は `_docs/stability.md` の後方互換範囲内であり、残る 2 件は開発・テスト用スクリプトの互換性と診断性の改善） |
 | 主な影響ファイル | `src/mcp/check.rs`, `src/mcp/tools.json`, `vsc/package.json`, `vsc/src/test/ai.test.ts`, `guide/workflow.md`, `scripts/gen-docs.mjs`, `scripts/check-cli-docs.mjs`, `scripts/check-docs.mjs`, `scripts/check-guide.mjs`, `scripts/conformance.mjs`, `tests/mcp.rs`, `tests/guide.rs`, `tests/gen_docs.mjs`, `tests/check_cli_docs.mjs`, `tests/ai_cost.mjs`, `tests/integer_format_reference.py`, `tests/display_parse_reference.py`, `README.md`, `AGENTS.md` |
@@ -42,9 +42,9 @@
 
 | ID | 領域 | 内容 | CI スコープ | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [GE32](../_features/GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | MCP・VS Code・ガイド | `tz_check` への `perf`（`W1016`）・`stack_escape`（`W1015`）引数追加、`vsc/package.json` 同期、`guide/workflow.md` 更新 | `ci:vscode` | P3 | S | 不要 |
-| [GE33](../_features/GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | 文書・適合性検査スクリプト | 5 検査スクリプトの既定コンパイラ解決関数の共通化と、ソースより古いバイナリ使用時の警告・パス表示 | `ci:targets`（`conformance.mjs`） | P3 | S | 不要 |
-| [GE36](../_features/GE36-local-node-suites-fail-on-node-26-and-old-python.md) | ローカルテスト互換性 | `tests/ai_cost.mjs` の Node.js 26 互換化と Python 参照値生成スクリプト 2 本の Python 3.9 互換化 | `ci.yml` | P3 | S | 不要 |
+| [GE32](../../_features/_completed/GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md) | MCP・VS Code・ガイド | `tz_check` への `perf`（`W1016`）・`stack_escape`（`W1015`）引数追加、`vsc/package.json` 同期、`guide/workflow.md` 更新 | `ci:vscode` | P3 | S | 不要 |
+| [GE33](../../_features/_completed/GE33-doc-check-scripts-default-to-a-stale-release-compiler.md) | 文書・適合性検査スクリプト | 5 検査スクリプトの既定コンパイラ解決関数の共通化と、ソースより古いバイナリ使用時の警告・パス表示 | `ci:targets`（`conformance.mjs`） | P3 | S | 不要 |
+| [GE36](../../_features/_completed/GE36-local-node-suites-fail-on-node-26-and-old-python.md) | ローカルテスト互換性 | `tests/ai_cost.mjs` の Node.js 26 互換化と Python 参照値生成スクリプト 2 本の Python 3.9 互換化 | `ci.yml` | P3 | S | 不要 |
 
 ## 仕様・レーン構成（G70）
 
@@ -63,8 +63,8 @@
 
 ## 受け入れ条件
 
-- [ ] 全子チケット（`GE32`・`GE33`・`GE36`）が完了し、`_features/_completed/` へ移動されている。
-- [ ] `tz_check` の `perf`・`stack_escape` スキーマと診断出力が CLI `--warn` および `vsc/package.json` と一致し、`guide/workflow.md` が文字数上限内で通過する。
-- [ ] 5 本の検査スクリプトが共通関数でコンパイラパスを解決し、古いバイナリ警告とパス付きエラー表示が `tests/gen_docs.mjs` で検証されている。
-- [ ] `tests/ai_cost.mjs`（Node.js 24／26）および Python 参照値スクリプト 2 本（Python 3.9／3.11+）が通過する。
-- [ ] `node scripts/check-pr-ready.mjs`・対象 CI ワークフロー（`ci.yml`・`ci:vscode`・`ci:targets`）が通過する。
+- [x] 全子チケット（`GE32`・`GE33`・`GE36`）が完了し、`_features/_completed/` へ移動されている。
+- [x] `tz_check` の `perf`・`stack_escape` スキーマと診断出力が CLI `--warn` および `vsc/package.json` と一致し、`guide/workflow.md` が文字数上限内で通過する。
+- [x] 5 本の検査スクリプトが共通関数でコンパイラパスを解決し、古いバイナリ警告とパス付きエラー表示が `tests/gen_docs.mjs` で検証されている。
+- [x] `tests/ai_cost.mjs`（Node.js 24／26）および Python 参照値スクリプト 2 本（Python 3.9／3.11+）が通過する。
+- [x] `node scripts/check-pr-ready.mjs`・対象 CI ワークフロー（`ci.yml`・`ci:vscode`・`ci:targets`）が通過する。

@@ -358,7 +358,6 @@ impl FunctionEmitter<'_, '_> {
             scope_base: self.scopes.len(),
             temporary_base: self.temporaries.len(),
         });
-        self.cover(crate::coverage::RegionKind::Loop, body.span);
         self.with_temp_scope(|this| {
             this.expression(body);
         });

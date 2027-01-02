@@ -100,6 +100,14 @@ pub(crate) fn run(
         .get("implicit_copy")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let perf = arguments
+        .get("perf")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let stack_escape = arguments
+        .get("stack_escape")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let input = resolve_path(root, path, Wanted::Source)?;
     let (project, hash) = match load_for_check(&input) {
         Ok(project) => {
@@ -160,9 +168,14 @@ pub(crate) fn run(
             };
             if denied.is_empty() {
                 let mut warnings = module.warnings.clone();
-                if implicit_copy {
-                    warnings.extend(crate::copies::warnings(&module));
-                }
+                warnings.sort_by_key(|warning| (warning.span.source, warning.span.start));
+                warnings.extend(crate::copies::collect_opt_in_warnings(
+                    &module,
+                    &project.sources,
+                    implicit_copy,
+                    perf,
+                    stack_escape,
+                ));
                 let pending = capture.map(|capture| (module, capture));
                 (DiagnosticSet::from_diagnostics(warnings, 0), true, pending)
             } else {

@@ -6,11 +6,11 @@
 | 分類 | ツール（AI エージェント向けの入出力。CLI の `--warn` の 5 つの値のうち、MCP の `tz_check` が受け付けるのは `implicit_copy` だけである） |
 | 優先度 | P3（CLI では `--warn perf`・`--warn stack-escape` を指定できる。MCP だけを使うエージェントは `W1016`・`W1015` を取得できず、`tsuzuri guide` も `--warn perf` を案内しない） |
 | 規模 | S |
-| 依存 | [GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
-| 後続 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 親 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 関連 | [A61](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md)（`--warn stack-escape`、`W1015`）・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) |
-| 状態 | todo |
+| 依存 | [GE20](GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md) |
+| 後続 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 親 | [PW46](../../_perfs/_completed/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 関連 | [A61](A61-ownership-propagation-traces-and-stack-escape-warnings.md)（`--warn stack-escape`、`W1015`）・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。GE20 の実装報告の起票候補 1・2 と、GE20 の決定事項 D9） |
 | 承認 | 不要（`tools.json` へ省略可能な引数のキーを追加する。`_docs/stability.md` は、キーの削除と改名を互換のない変更とし、キーの追加は互換のない変更に含めていない） |
 | 主な影響ファイル | `src/mcp/check.rs`, `src/mcp/tools.json`, `vsc/package.json`, `guide/workflow.md`, `tests/mcp.rs`, `tests/guide.rs`, `vsc/src/test/ai.test.ts`, `README.md` |
@@ -67,10 +67,52 @@
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri mcp` の `tools/list` が返す `tz_check` のスキーマに、`perf` と `stack_escape` の `boolean` の引数（既定値 `false`）がある。
-- [ ] `perf: true` を指定した `tz_check` が、`tests/diagnostics.rs` の `ge20_warn_perf_w1016_reports_quadratic_sites_and_no_linear_form` と同じ入力に対して、CLI の `--warn perf --json` と同じ `W1016` の診断（種類 3 つ、位置、件数）を返すことを、`tests/mcp.rs` のテストが検査する。
-- [ ] `stack_escape: true` を指定した `tz_check` が、CLI の `--warn stack-escape --json` と同じ `W1015` の診断を返す。
-- [ ] 引数を指定しない `tz_check` の結果が、変更の前後で一致する。
-- [ ] `vsc/src/test/ai.test.ts` の「VS Code languageModelTools schemas match MCP tools.json constraints」が通過する。
-- [ ] `guide/workflow.md` に `--warn perf` と `W1016` の記載があり、`tests/guide.rs` の `guide_sizes_stay_within_the_limits` が、上限の値を変更せずに通過する。
-- [ ] `perf` を指定したときと指定しないときの `tz_check` の所要時間が、このチケットに記録される。
+- [x] `tsuzuri mcp` の `tools/list` が返す `tz_check` のスキーマに、`perf` と `stack_escape` の `boolean` の引数（既定値 `false`）がある。
+- [x] `perf: true` を指定した `tz_check` が、`tests/diagnostics.rs` の `ge20_warn_perf_w1016_reports_quadratic_sites_and_no_linear_form` と同じ入力に対して、CLI の `--warn perf --json` と同じ `W1016` の診断（種類 3 つ、位置、件数）を返すことを、`tests/mcp.rs` のテストが検査する。
+- [x] `stack_escape: true` を指定した `tz_check` が、CLI の `--warn stack-escape --json` と同じ `W1015` の診断を返す。
+- [x] 引数を指定しない `tz_check` の結果が、変更の前後で一致する。
+- [x] `vsc/src/test/ai.test.ts` の「VS Code languageModelTools schemas match MCP tools.json constraints」が通過する。
+- [x] `guide/workflow.md` に `--warn perf` と `W1016` の記載があり、`tests/guide.rs` の `guide_sizes_stay_within_the_limits` が、上限の値を変更せずに通過する。
+- [x] `perf` を指定したときと指定しないときの `tz_check` の所要時間が、このチケットに記録される。
+
+## 実装と検証（2027-01-02）
+
+### 設計判断
+- **`untrusted_extern`・`unwrap` を本チケットで追加しない理由**: `untrusted-extern`（`W1013`）と `unwrap`（`W1014`）は性能解析ではなく安全性・監査向けの検査であり、`untrusted-extern` はマニフェストの信頼ポリシー検証エラー（`Result`）を返す経路を持つ。本チケットでは `tz_check` の追加引数を性能・メモリ解析系の 3 項目（`implicit_copy`・`perf`・`stack_escape`）に統一し、`tools/list` のトークン消費増を最小限に抑えた。
+- **警告収集の共通化**: `src/copies.rs` に `collect_opt_in_warnings` を追加し、D-55 の固定順（`implicit-copy` → `perf` → `stack-escape`）で警告を収集して、`src/mcp/check.rs` が `module.warnings` のソート後に連結して `DiagnosticSet::from_diagnostics(..., 0)` へ渡すことで CLI（`src/main.rs`）と順序・重複除去を一致させた。
+
+### 計測結果（`tz_check` の所要時間）
+macOS arm64、dev バイナリ（`target/debug/tsuzuri`、`TSUZURI_CACHE_DIR=""`、ウォームアップ 1 回 + 5 回計測の中央値）:
+
+| プロジェクト | ファイル数 | `perf` 省略（中央値） | `perf: true`（中央値） | 差分 |
+| --- | --- | --- | --- | --- |
+| `benchmarks/ai/corpus/shop` | 6 | 0.9 ms | 1.0 ms | +0.1 ms |
+| `benchmarks/apps` | 1 | 2.3 ms | 2.5 ms | +0.2 ms |
+| `benchmarks/algorithm/deflate/tsuzuri_fp` | 2 | 5.0 ms | 5.0 ms | +0.0 ms |
+
+### `guide/workflow.md` の文字数
+- 変更後: 2,906 文字（上限 2,990 文字、残り 84 文字）。`tests/guide.rs` の `guide_sizes_stay_within_the_limits` および `scripts/check-guide.mjs` を上限変更なしで通過した。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --workspace --all-targets -- -D warnings`: 警告 0 件で成功
+- `cargo build`: 成功
+- `cargo nextest run --locked --test suite_tooling -E "test(/^mcp::/) | test(/^guide::/)"`: 全件通過
+- `cargo nextest run --locked -p tsuzuri --lib`: 全件通過
+- `TSUZURI_BIN=target/debug/tsuzuri node scripts/check-guide.mjs`: `Guide: 9 checked examples, 17 native runs (O0/O3), 2 test projects.`
+- `cd vsc && npm run check-types && npm run lint && npm run test:unit`: 61 passed, 0 failed
+
+### 変更したファイル
+- `src/copies.rs`
+- `src/mcp/tools.json`
+- `src/mcp/check.rs`
+- `vsc/package.json`
+- `vsc/src/test/ai.test.ts`
+- `guide/workflow.md`
+- `README.md`
+- `tests/mcp.rs`
+- `_features/_completed/GE32-mcp-check-perf-and-stack-escape-arguments-and-workflow-guide.md`（移動・更新）
+
+### 文書更新（`tsuzuri-docs` 同期メモ）
+- `README.md` の `MCP サーバー (tsuzuri mcp)` 節へ `tz_check` の `implicit_copy`・`perf`・`stack_escape` 引数を追記した。
+- 伴走リポジトリ `tsuzuri-docs` の `docs/compiler/mcp.md`（`tz_check` の引数表）と `docs/compiler/cli.md` への同期が必要である。

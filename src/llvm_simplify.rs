@@ -50,9 +50,12 @@ pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_SIMPLIFY";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SimplifyMode {
     Off,
+    /// Default (PB60 D1 Plan A): runs `Effort::Full` at `-O1`..`-O3`, `Effort::Size` at
+    /// `-Os`/`-Oz`, and `Effort::Light` in `-O0` `tsuzuri test` (without `-g`). Regular `-O0`
+    /// `build` remains un-simplified under `on` and uses `Effort::Light` only with `light`.
     #[default]
     On,
-    /// `on`, and a build at `-O0` without `-g` runs the passes with [`Effort::Light`] (PB58).
+    /// `on`, and a `-O0` `build` without `-g` also runs [`Effort::Light`] (PB58 / PB60).
     Light,
 }
 
@@ -101,7 +104,8 @@ pub enum Effort {
     /// of it. Simplification adds no more nodes than the function has, fusion copies neither the
     /// element of a producer nor the body of a consumer, and no accumulator gets a buffer (PS01).
     Size,
-    /// `-O0` with `TSUZURI_SIMPLIFY=light`: every rule but the buffers of accumulators (PS01).
+    /// `-O0` in `tsuzuri test` (without `-g`) by default, and `-O0` `build` (without `-g`) with
+    /// `TSUZURI_SIMPLIFY=light` (PB58 / PB60): every rule but the buffers of accumulators (PS01).
     Light,
 }
 
@@ -147,20 +151,17 @@ pub(super) struct Options {
     pub wasm: bool,
     pub wasm_limited_heap: bool,
     pub memory64: bool,
-    /// `tsuzuri test --coverage` (PB57): the bodies that coverage counts keep the shape that
-    /// their counters were planned for. No pass rewrites them, and none copies them.
+    /// `tsuzuri test --coverage` (PB61): coverage counters are represented as
+    /// `TypedExprKind::CoverageCounter` nodes inserted right after `coverage::plan`, so counted
+    /// bodies can be simplified and fused while preserving exact counter execution counts.
     pub coverage: bool,
     /// The integer overflow report is on (PB57): fusion keeps the arithmetic that the report
     /// covers in the order that it runs without fusion.
     pub overflow: bool,
+    /// `-g` debug information is on (GE35): record replaced inlined parameter bindings so
+    /// debuggers can display them in inlined frames without changing non-debug IR.
+    pub debug: bool,
     pub effort: Effort,
-}
-
-impl Options {
-    /// Whether the passes leave `function` as it is: a coverage build counts its regions.
-    pub(super) fn keeps(self, function: &CheckedFunction) -> bool {
-        self.coverage && crate::coverage::counted(function)
-    }
 }
 
 const INLINE_BODY_NODES: usize = 256;
@@ -670,7 +671,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
     fn simplify_function_tracked(&mut self, id: usize) -> (Option<TypedExpr>, bool) {
         self.current_fn = id;
         let func = &self.module.functions[id];
-        if self.options.keeps(func) || func.precompiled.is_some() {
+        if func.precompiled.is_some() {
             return (None, false);
         }
         let budget = self.options.effort.added_nodes(self.body_nodes[id]);
@@ -739,7 +740,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         if !f.contracts.is_empty() || !f.callback_contracts.is_empty() {
             return false;
         }
-        if f.is_once || f.owned_captures || self.options.keeps(f) {
+        if f.is_once || f.owned_captures {
             return false;
         }
         if f.origin.module == ModuleOrigin::Std && is_emitter_recognised(f) {
@@ -1656,6 +1657,10 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 match base_inner.kind {
                     TypedExprKind::Record(fields)
                         if !base_inner.ty.has_user_drop(&types)
+                            && !matches!(
+                                base_inner.ty,
+                                Type::Record(id, _) if self.module.records[id].packed.is_some()
+                            )
                             && fields.iter().all(|(fi, fe)| {
                                 *fi == idx
                                     || (!fe.ty.needs_drop(&types)
@@ -1924,6 +1929,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut new_bindings: Vec<(Local, TypedExpr)> = Vec::with_capacity(bindings.len());
 
         for (local, init) in bindings {
+            super::fusion_law::count_binding_visit(1);
             let mut rewritten_init = self.rewrite(init, state);
             if local.mutable && state.mutated.insert(local.id) {
                 saved_mut.push(local.id);
@@ -5336,7 +5342,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         call_span: Span,
         state: &mut FnState,
     ) -> Option<TypedExpr> {
-        if self.options.keeps(func) || func.precompiled.is_some() {
+        if func.precompiled.is_some() {
             return None;
         }
         let bound_len = known.bound.len();
@@ -5351,6 +5357,27 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut ctor_known_entries: Vec<(usize, (usize, Known))> = Vec::new();
         let mut field_arg_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut subst_entries: Vec<(usize, TypedExpr)> = Vec::new();
+        let mut substituted_debug_params: Vec<crate::inlined::InlinedParam> = Vec::new();
+        let mut pre_slot_param_index: BTreeMap<usize, usize> = BTreeMap::new();
+        let debug_params = self.options.debug;
+        let record_subst_param = |out: &mut Vec<crate::inlined::InlinedParam>,
+                                  param: &Local,
+                                  param_idx: usize,
+                                  expr: &TypedExpr| {
+            if debug_params
+                && param.provenance == Provenance::User
+                && param.name != "_"
+                && let Some(value) = crate::inlined::param_value_from_expr(expr)
+            {
+                out.push(crate::inlined::InlinedParam {
+                    arg: param_idx + 1,
+                    name: param.name.clone(),
+                    span: param.span,
+                    ty: param.ty.clone(),
+                    value,
+                });
+            }
+        };
         let mut drop_binding_count: usize = 0;
         let mut kind5_drop_count: usize = 0;
         let mut saw_kind6 = false;
@@ -5359,7 +5386,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         let mut added_record_locals: Vec<usize> = Vec::new();
 
         // Bind already-bound arguments from `known.bound`.
-        for (param, b_arg) in func.parameters[..bound_len].iter().zip(known.bound) {
+        for (param_idx, (param, b_arg)) in func.parameters[..bound_len]
+            .iter()
+            .zip(known.bound)
+            .enumerate()
+        {
             let fresh = self.fresh_local_id();
             remap.insert(param.id, fresh);
             match b_arg {
@@ -5380,17 +5411,18 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         && (matches!(atom, Atom::Local(..))
                             || !param_is_directly_borrowed(&func.body, param.id)) =>
                 {
-                    subst_entries.push((fresh, atom.to_expr()));
+                    let expr = atom.to_expr();
+                    record_subst_param(&mut substituted_debug_params, param, param_idx, &expr);
+                    subst_entries.push((fresh, expr));
                 }
                 KnownArg::ReadOnlyLocal(id, ty, span) if !param.mutable => {
-                    subst_entries.push((
-                        fresh,
-                        TypedExpr {
-                            kind: TypedExprKind::Local(id),
-                            ty,
-                            span,
-                        },
-                    ));
+                    let expr = TypedExpr {
+                        kind: TypedExprKind::Local(id),
+                        ty,
+                        span,
+                    };
+                    record_subst_param(&mut substituted_debug_params, param, param_idx, &expr);
+                    subst_entries.push((fresh, expr));
                 }
                 KnownArg::ReadOnlyLocal(id, ty, span) | KnownArg::ScopedLocal(id, ty, span) => {
                     let local = Local {
@@ -5407,6 +5439,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     if param.ty.needs_drop(&self.module.types()) {
                         drop_binding_count += 1;
                         saw_kind6 = true;
+                    }
+                    if self.options.debug
+                        && param.provenance == Provenance::User
+                        && param.name != "_"
+                    {
+                        pre_slot_param_index.insert(fresh, param_idx + 1);
                     }
                     pre_slots.push(Some((
                         local,
@@ -5429,6 +5467,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     if param.mutable {
                         added_mutated.push(fresh);
                     }
+                    if self.options.debug
+                        && param.provenance == Provenance::User
+                        && param.name != "_"
+                    {
+                        pre_slot_param_index.insert(fresh, param_idx + 1);
+                    }
                     pre_slots.push(Some((local, atom.to_expr())));
                 }
                 KnownArg::Known(k) => {
@@ -5448,6 +5492,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         drop_binding_count += 1;
                         saw_kind6 = true;
                     }
+                    if self.options.debug
+                        && param.provenance == Provenance::User
+                        && param.name != "_"
+                    {
+                        pre_slot_param_index.insert(fresh, param_idx + 1);
+                    }
                     pre_slots.push(Some((local, mat)));
                 }
             }
@@ -5456,7 +5506,8 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         // Bind call arguments in exact evaluation order (Rules D 1-6).
         let mut arg_opts: Vec<Option<TypedExpr>> = args.into_iter().map(Some).collect();
         for &arg_idx in eval_order {
-            let param = &func.parameters[bound_len + arg_idx];
+            let param_idx = bound_len + arg_idx;
+            let param = &func.parameters[param_idx];
             let arg = arg_opts[arg_idx].take()?;
             if drop_binding_count > 0 && expr_may_jump(&arg, state.caught) {
                 return None;
@@ -5579,7 +5630,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && (matches!(atom, Atom::Local(..))
                     || !param_is_directly_borrowed(&func.body, param.id))
             {
-                subst_entries.push((fresh, atom.to_expr()));
+                let expr = atom.to_expr();
+                record_subst_param(&mut substituted_debug_params, param, param_idx, &expr);
+                subst_entries.push((fresh, expr));
                 continue;
             }
 
@@ -5609,6 +5662,12 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
                 && !param_is_directly_borrowed(&func.body, param.id)
             {
+                record_subst_param(
+                    &mut substituted_debug_params,
+                    param,
+                    param_idx,
+                    &borrow_expr,
+                );
                 subst_entries.push((fresh, borrow_expr));
                 continue;
             }
@@ -5644,21 +5703,25 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                     provenance: Provenance::Generated,
                 };
                 pre_slots.push(Some((t_local, *inner)));
-                subst_entries.push((
-                    fresh,
-                    TypedExpr {
-                        kind: TypedExprKind::Borrow(
-                            Box::new(TypedExpr {
-                                kind: TypedExprKind::Local(t_id),
-                                ty: t_ty,
-                                span: arg.span,
-                            }),
-                            false,
-                        ),
-                        ty: arg.ty,
-                        span: arg.span,
-                    },
-                ));
+                let borrow_expr = TypedExpr {
+                    kind: TypedExprKind::Borrow(
+                        Box::new(TypedExpr {
+                            kind: TypedExprKind::Local(t_id),
+                            ty: t_ty,
+                            span: arg.span,
+                        }),
+                        false,
+                    ),
+                    ty: arg.ty,
+                    span: arg.span,
+                };
+                record_subst_param(
+                    &mut substituted_debug_params,
+                    param,
+                    param_idx,
+                    &borrow_expr,
+                );
+                subst_entries.push((fresh, borrow_expr));
                 continue;
             }
 
@@ -5759,6 +5822,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             if record_arg {
                 added_record_locals.push(fresh);
             }
+            if self.options.debug && param.provenance == Provenance::User && param.name != "_" {
+                pre_slot_param_index.insert(fresh, param_idx + 1);
+            }
             pre_slots.push(Some((local, arg)));
         }
 
@@ -5850,6 +5916,15 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 }
             }
         }
+        let subst_debug_map: BTreeMap<usize, Option<crate::inlined::ParamValue>> =
+            if self.options.debug && self.inlined.has_params() {
+                subst_entries
+                    .iter()
+                    .map(|(id, expr)| (*id, crate::inlined::param_value_from_expr(expr)))
+                    .collect()
+            } else {
+                BTreeMap::new()
+            };
         let mut saved_subst = Vec::new();
         for (id, expr) in subst_entries {
             saved_subst.push((id, state.env_subst.insert(id, expr)));
@@ -6074,10 +6149,30 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 && !live.contains(&local.id)
                 && self.is_pure_binding_init(&init, state)
             {
+                if self.options.debug
+                    && let Some(&arg) = pre_slot_param_index.get(&local.id)
+                    && let Some(value) = crate::inlined::param_value_from_expr(&init)
+                {
+                    substituted_debug_params.push(crate::inlined::InlinedParam {
+                        arg,
+                        name: local.name,
+                        span: self.inlined.written(local.span),
+                        ty: local.ty,
+                        value,
+                    });
+                }
                 continue;
             }
             collect_locals(&init, &mut live);
             kept_rev.push((local, init));
+        }
+        if self.options.debug {
+            let chain = self.inlined.copy_chain(copy, call_span);
+            self.inlined.record_params(chain, substituted_debug_params);
+            self.inlined
+                .remap_nested_params(copy, call_span, &func.body, &remap, |fresh_id| {
+                    subst_debug_map.get(&fresh_id).cloned()
+                });
         }
         kept_rev.reverse();
         let rewritten_body = self.fold_rule_f_block_match(&mut kept_rev, rewritten_body, state);
@@ -9659,6 +9754,7 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                         Vec::with_capacity(bindings.len());
                     let total = bindings.len();
                     for idx in 0..total {
+                        super::fusion_law::count_binding_visit(1);
                         let (local, init) = bindings[idx].clone();
                         let remaining_uses_root = |root: usize| {
                             bindings[idx + 1..]

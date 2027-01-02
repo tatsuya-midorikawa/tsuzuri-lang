@@ -1537,27 +1537,11 @@ impl BuildOptions {
                 ));
             }
         }
-        for (option, size, largest) in [
-            ("--stack-size", self.stack_size, MAX_STACK_SIZE),
-            (
-                "--tzroutine-stack-size",
-                self.tzroutine_stack_size,
-                MAX_TZROUTINE_STACK_SIZE,
-            ),
-        ] {
-            let Some(bytes) = size else { continue };
-            if !self.native_executable() {
-                return Err(driver_error_of(
-                    DiagnosticKind::OptionRequiresBuild,
-                    format!(
-                        "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
-                    ),
-                ));
-            }
-            if let Some(message) = stack_size_error(option, bytes, largest) {
-                return Err(driver_error_of(DiagnosticKind::OptionInvalidValue, message));
-            }
-        }
+        validate_native_stack_sizes(
+            self.native_executable(),
+            self.stack_size,
+            self.tzroutine_stack_size,
+        )?;
         if self.emit == Emit::App {
             self.validate_app(cfg!(target_os = "macos"))?;
             // Every other rule is the rule of the executable inside the bundle.
@@ -1701,11 +1685,12 @@ impl BuildOptions {
             ));
         }
         if self.wasm_host.is_some()
-            && (self.target != Target::Wasm32 || !matches!(self.emit, Emit::Object | Emit::Wasm))
+            && (self.target != Target::Wasm32
+                || !matches!(self.emit, Emit::Llvm | Emit::Object | Emit::Wasm))
         {
             return Err(driver_error_of(
                 DiagnosticKind::OptionRequiresBuild,
-                "--wasm-host wasi requires wasm32 object or WASM output",
+                "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output",
             ));
         }
         if self.wasm_host.is_some() && self.wasm_threads {
@@ -6392,8 +6377,9 @@ fn build_complete_keyed_inner(
     // inline (PM02) is for `-O1` to `-O3`; the other levels of native code leave the inlining to the compiler. The
     // notes of a WebAssembly build tell whoever compiles the IR by hand which flags its instructions need.
     let simplify_mode = llvm::SimplifyMode::from_environment()?;
-    // PB58: `-Os` and `-Oz` run the passes with a smaller budget of growth, and `-O0` runs the light rules when
-    // `TSUZURI_SIMPLIFY=light` asks for them; a debugger at `-O0` reads the code as it is written.
+    // PB58 / PB60 (D1 Plan A): `-Os` and `-Oz` run the passes with a smaller budget of growth,
+    // and `-O0` `build` runs the light rules only when `TSUZURI_SIMPLIFY=light` asks for them; a
+    // debugger at `-O0` reads the code as it is written.
     let simplify_effort = match options.optimization {
         OptLevel::O1 | OptLevel::O2 | OptLevel::O3 => Some(llvm::SimplifyEffort::Full),
         OptLevel::Os | OptLevel::Oz => Some(llvm::SimplifyEffort::Size),
@@ -6996,8 +6982,9 @@ fn build_complete_keyed_inner(
     // Only a WASM module with a `tsuzuri_main` is a WASI command; objects leave `_start` to the embedder.
     let wasi_command = options.emit == Emit::Wasm && llvm::host_entry(module);
     // With `--wasm-host wasi` the standard IO, the OS APIs, and a command's `_start` come from
-    // src/runtime/os-wasi.c.
+    // src/runtime/os-wasi.c (skipped for `--emit llvm`, where WASI runtime functions remain `declare`s).
     let wasi_runtime = options.wasm_host == Some(WasmHost::Wasi)
+        && matches!(options.emit, Emit::Object | Emit::Wasm)
         && (io_runtime || os_runtime || arguments_runtime || wasi_command);
     // Only objects, libraries and bitcode embed it: a host that links the LLVM output provides src/runtime/trap.c itself.
     // B10: so do the executables, objects and libraries of a program with failure domains.
@@ -7032,20 +7019,29 @@ fn build_complete_keyed_inner(
         trap_runtime,
         other_native_runtime,
     );
-    // Native executables of programs that can recurse or hold large local stack frames report a
-    // stack overflow themselves (E14 Phase 3, GB28); objects leave the host's signals alone, and
-    // small non-recursive programs skip linking stack.c to keep builds fast. A tzroutine's stack
-    // is smaller than a thread's, so a program with tzroutines reports its overflows too (TZ02).
+    // Native executables of programs that can recurse (directly or via indirect/closure calls),
+    // hold large local stack frames, spawn tzroutines, or explicitly request `--stack-size` /
+    // `[stack] main` link `stack.c` so stack overflows are reported and Linux raises `RLIMIT_STACK`
+    // (E14 Phase 3, GB28, PM36, GE23). Objects leave the host's signals alone, and small leaf
+    // programs without explicit stack settings still skip `stack.c` to keep builds fast and lean.
     let stack_runtime = options.target == Target::Native
         && options.emit == Emit::Executable
         && platform.unix()
-        && (match &direct_sections {
-            Some(secs) => {
-                let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
-                secs.iter().any(|s| llvm::has_recursion(s)) || llvm::large_stack_allocas(&refs)
-            }
-            None => llvm::has_recursion(&text) || llvm::large_stack_allocas(&[text.as_str()]),
-        } || tzroutine_runtime);
+        && (options.stack_size.is_some()
+            || tzroutine_runtime
+            || match &direct_sections {
+                Some(secs) => {
+                    let refs: Vec<&str> = secs.iter().map(String::as_str).collect();
+                    secs.iter()
+                        .any(|s| llvm::has_recursion(s) || llvm::has_indirect_calls(s))
+                        || llvm::large_stack_allocas(&refs)
+                }
+                None => {
+                    llvm::has_recursion(&text)
+                        || llvm::has_indirect_calls(&text)
+                        || llvm::large_stack_allocas(&[text.as_str()])
+                }
+            });
     // TZ10 Phase 2: an executable that spawns stops a tzroutine that runs generated code without a
     // check with SIGURG (macOS and Linux). The generated code goes into its own section, which tells
     // the signal handler where it may stop a thread; the runtime is built with the handler. Objects
@@ -9906,12 +9902,42 @@ pub(crate) fn msvc_linker_for(platform: Platform) -> bool {
     platform.msvc() && msvc_linker()
 }
 
+/// PM36, GE22: validates `--stack-size` and `--tzroutine-stack-size` for `build`, `run`, `test`, and `bench`.
+pub(crate) fn validate_native_stack_sizes(
+    native_executable: bool,
+    stack_size: Option<u64>,
+    tzroutine_stack_size: Option<u64>,
+) -> Result<(), Diagnostic> {
+    for (option, size, largest) in [
+        ("--stack-size", stack_size, MAX_STACK_SIZE),
+        (
+            "--tzroutine-stack-size",
+            tzroutine_stack_size,
+            MAX_TZROUTINE_STACK_SIZE,
+        ),
+    ] {
+        let Some(bytes) = size else { continue };
+        if !native_executable {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionRequiresBuild,
+                format!(
+                    "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
+                ),
+            ));
+        }
+        if let Some(message) = stack_size_error(option, bytes, largest) {
+            return Err(driver_error_of(DiagnosticKind::OptionInvalidValue, message));
+        }
+    }
+    Ok(())
+}
+
 /// PM36: the linker arguments that reserve `bytes` of address space for the stack of the main thread of an
 /// executable. Mach-O and PE carry the size in the executable. An ELF executable has no such size: there
 /// `src/runtime/stack.c` raises the limit of the stack when the program starts (`stack_reserve_define`).
 /// The linker of the target reads the PE argument, so `clang` decides its spelling and not the machine
 /// that builds: a cross link of an MSVC target runs `lld-link`, which has no `--stack`.
-fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsString> {
+pub(crate) fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsString> {
     if platform.mach_o() {
         vec![format!("-Wl,-stack_size,{bytes:#x}").into()]
     } else if !platform.windows() {
@@ -9923,9 +9949,14 @@ fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsStrin
     }
 }
 
+/// PM36, GE22: the macro that tells `src/runtime/stack.c` the bytes of `--stack-size`.
+pub(crate) fn stack_reserve_define_bytes(bytes: u64) -> OsString {
+    format!("-DTZ_STACK_RESERVE={bytes}").into()
+}
+
 /// PM36: the macro that tells `src/runtime/stack.c` the bytes of `--stack-size`.
 fn stack_reserve_define(options: BuildOptions) -> OsString {
-    format!("-DTZ_STACK_RESERVE={}", options.stack_reserve()).into()
+    stack_reserve_define_bytes(options.stack_reserve())
 }
 
 /// W09: Clang linker flags selecting the Windows PE subsystem while keeping C `main` as entry.
@@ -11950,7 +11981,9 @@ fn native_c_args(cfg: &NativeCConfig<'_>) -> Result<Vec<OsString>, Diagnostic> {
     if cfg.trap_runtime {
         args.push(OsString::from("-DTZ_TRAP_BOUNDARY"));
     }
-    if cfg.stack_runtime {
+    // Only tzroutine.c reads TZ_STACK_GUARD; keeping io.c/cpu.c-only units free of it preserves
+    // prebuilt runtime object matching when stack.c is linked without tzroutines (GE23).
+    if cfg.stack_runtime && cfg.tzroutine_runtime {
         args.push(OsString::from("-DTZ_STACK_GUARD"));
     }
     // M19: only a unit with a C runtime that reports (tzroutine.c, cpu.c, mainthread-darwin.c). A unit

@@ -4,17 +4,252 @@ use super::inplace::{Convention, PreparedCall};
 use super::*;
 use crate::optimization_report::{self, Exclusion};
 
-/// Where a function whose wrapped self calls jump (PS02) keeps what its rounds set aside. No
+/// Inline stack capacity (in elements) for `WrapSlots::Defer` before spilling to heap (PS25).
+const DEFER_INLINE_CAP: u64 = 32;
+
+/// GE35: resolved debug intrinsic binding for a substituted inlined parameter.
+enum ParamDebugBinding {
+    Declare(String),
+    Value { operand: String, expr: &'static str },
+}
+
+/// Where a function whose wrapped self calls jump (PS02, PS25) keeps what its rounds set aside. No
 /// `return` leaves such a function and a trap runs no drop, so nothing else owns the values here.
 #[derive(Clone)]
 pub(in crate::llvm) enum WrapSlots {
     /// The slot of the operands that the rounds have folded with `opcode`.
     Accumulate { opcode: &'static str, slot: String },
+    /// PS25 Phase 1: the slot of the operands folded with `@llvm.{s|u}{min|max}.{ty}`.
+    MinMax { intrinsic: String, slot: String },
+    /// PS25 Phase 2: order-preserving deferred operand buffer (inline stack buffer spilling to a
+    /// capacity-doubling heap buffer, replayed LIFO at the exit).
+    Defer {
+        kind: crate::self_tail::DeferKind,
+        op: BinaryOp,
+        call_on_right: bool,
+        site: Option<(Span, usize, usize)>,
+        inline: String,
+        buf: String,
+        len: String,
+        cap: String,
+        elem_bytes: u64,
+    },
     /// The slot of the `Vec` of the heads that wait, in the order of the rounds.
     Cons(String),
     /// The slot of the first node, and the slot of the address that the next node or the value of
     /// the last round goes to: the first slot, then the open field of the newest node.
     Construct { root: String, open: String },
+}
+
+/// Shared context for deciding whether a tail-position direct call is a guaranteed `musttail` call
+/// (PM09 D1, GE31). Used by both [`FunctionEmitter`] and quadratic-copy analysis (`llvm_quadratic`)
+/// so the adoption predicate never diverges from code generation.
+pub(in crate::llvm) struct GuaranteedTailContext<'a> {
+    pub(in crate::llvm) module: &'a CheckedModule,
+    pub(in crate::llvm) tail_groups: &'a [usize],
+    pub(in crate::llvm) tail_reusable_byval: &'a BTreeSet<(usize, usize)>,
+    pub(in crate::llvm) tail_scratch: &'a tail_scratch::TailScratchPlan,
+    pub(in crate::llvm) multiversion: bool,
+}
+
+impl<'a> GuaranteedTailContext<'a> {
+    fn is_tail_reusable_byval(&self, function: usize, param: usize) -> bool {
+        self.tail_reusable_byval.contains(&(function, param))
+    }
+
+    /// Whether any jumping self-tail call in `function`'s body rebinds promoted parameter
+    /// `param_index` to a local self-tail slot (making `%p{param_index}` point into this stack
+    /// frame and therefore unsafe to forward through `musttail`).
+    pub(in crate::llvm) fn body_rebinds_promoted_param(
+        &self,
+        function_id: usize,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed: &[bool],
+        param_index: usize,
+    ) -> bool {
+        let Some(plan) = self_tail else {
+            return false;
+        };
+        let function = &self.module.functions[function_id];
+        let types = self.module.types();
+        let param_id = function.parameters[param_index].id;
+        let param_mutable = function.parameters[param_index].mutable;
+        let mut stack = vec![&function.body];
+        while let Some(expr) = stack.pop() {
+            let args = plan
+                .is_jump_for(expr, function, &types, borrowed)
+                .then(|| crate::self_tail::self_call_args(expr, function_id))
+                .flatten()
+                .map(|(args, _)| args);
+            if let Some(args) = args
+                && args.len() == function.parameters.len()
+            {
+                let arg = args[param_index];
+                let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
+                    || (!param_mutable
+                        && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
+                if !caller_owned {
+                    return true;
+                }
+            }
+            let _ = expr.try_for_each_child(&mut |child| {
+                stack.push(child);
+                Ok(())
+            });
+        }
+        false
+    }
+
+    pub(in crate::llvm) fn guaranteed_tail(
+        &self,
+        function_id: usize,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed: &[bool],
+        callee: &TypedExpr,
+        arguments: &[TypedExpr],
+    ) -> Option<usize> {
+        let count = arguments.len();
+        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+            return None;
+        };
+        // A call of the function itself is a jump to its loop, or an ordinary call if it holds a borrow.
+        if id == function_id || self.tail_groups.is_empty() {
+            return None;
+        }
+        let function = &self.module.functions[function_id];
+        let target = &self.module.functions[id];
+        let types = self.module.types();
+        let (own, other) = (&function.signature, &target.signature);
+        let result = llvm_type(&own.result, self.module);
+        let same_parameters = own.parameters.len() == other.parameters.len()
+            && own
+                .parameters
+                .iter()
+                .zip(&other.parameters)
+                .all(|(own, other)| {
+                    facts::param_llvm_type(own, self.module)
+                        == facts::param_llvm_type(other, self.module)
+                });
+        let in_tail_scratch = self.tail_scratch.same_group(function_id, id).is_some();
+        // PR20 / PR57 UAR safety: `musttail` tears down this stack frame before entering the callee,
+        // so any promoted `ptr` argument must be proven to outlive this frame. A read-only one is a
+        // static global or an unmodified caller-owned promoted parameter of this function. An owned
+        // one is written into the memory that this function got its own parameter in, which the
+        // caller of this function keeps until it returns, so both parameters have to be of one type.
+        // GD04: groups planned in `tail_scratch` pass scalarized fields in registers and write new
+        // aggregate arguments into caller-allocated `%tz.scratch` compartments.
+        let promoted_safe = in_tail_scratch
+            || other
+                .parameters
+                .iter()
+                .enumerate()
+                .all(|(index, param_ty)| {
+                    if facts::promoted_param(param_ty, self.module).is_none() {
+                        return true;
+                    }
+                    if facts::promoted_owned_param(param_ty, self.module).is_some() {
+                        return own.parameters.get(index) == Some(param_ty);
+                    }
+                    if self.is_tail_reusable_byval(id, index) {
+                        return self.is_tail_reusable_byval(function_id, index)
+                            && own.parameters.get(index) == Some(param_ty);
+                    }
+                    let Some(argument) = arguments.get(index) else {
+                        return false;
+                    };
+                    match argument.kind {
+                        TypedExprKind::Static(_) => true,
+                        TypedExprKind::Local(local_id) => function
+                            .parameters
+                            .iter()
+                            .enumerate()
+                            .any(|(param_index, param)| {
+                                param.id == local_id
+                                    && !param.mutable
+                                    && facts::promoted_byval_param(&param.ty, self.module).is_some()
+                                    && !self.is_tail_reusable_byval(function_id, param_index)
+                                    && !self.body_rebinds_promoted_param(
+                                        function_id,
+                                        self_tail,
+                                        borrowed,
+                                        param_index,
+                                    )
+                            }),
+                        _ => false,
+                    }
+                });
+        // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
+        let dispatched = self.multiversion && (function.origin.cpu != 0 || target.origin.cpu != 0);
+        let ok = self.tail_groups[id] == self.tail_groups[function_id]
+            && count == target.parameters.len()
+            && same_parameters
+            && promoted_safe
+            && function.capture_count == 0
+            && target.capture_count == 0
+            && !function.is_once
+            && !target.is_once
+            && !dispatched
+            && !own
+                .parameters
+                .iter()
+                .chain(&other.parameters)
+                .any(|ty| ty.carries_loans(&types))
+            && !other.result.carries_loans(&types)
+            && result == llvm_type(&other.result, self.module)
+            && escape::guaranteed_result(&own.result)
+            && escape::guaranteed_result(&other.result);
+        if ok {
+            debug_assert!(
+                matches!(
+                    result.as_str(),
+                    "i1" | "i8" | "i16" | "i32" | "i64" | "float" | "double"
+                ),
+                "a guaranteed result is a scalar: {result}"
+            );
+        }
+        ok.then_some(id)
+    }
+
+    pub(in crate::llvm) fn has_guaranteed_tail_in(
+        &self,
+        function_id: usize,
+        self_tail: Option<&crate::self_tail::Plan>,
+        borrowed: &[bool],
+        expression: &TypedExpr,
+    ) -> bool {
+        match &expression.kind {
+            TypedExprKind::Block { result, .. } => {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, result)
+            }
+            TypedExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, then_branch)
+                    || self.has_guaranteed_tail_in(function_id, self_tail, borrowed, else_branch)
+            }
+            TypedExprKind::Match(m) => m.arms.iter().any(|arm| {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, &arm.body)
+            }),
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
+                self.has_guaranteed_tail_in(function_id, self_tail, borrowed, right)
+            }
+            TypedExprKind::Call(callee, arguments) => self
+                .guaranteed_tail(function_id, self_tail, borrowed, callee, arguments)
+                .is_some(),
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => self
+                .guaranteed_tail(
+                    function_id,
+                    self_tail,
+                    borrowed,
+                    callee,
+                    std::slice::from_ref(argument.as_ref()),
+                )
+                .is_some(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -127,6 +362,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             debug_declarations: Vec::new(),
             debug_scope: None,
             debug_switch: false,
+            debug_allocas: BTreeSet::new(),
+            debug_local_types: BTreeMap::new(),
+            emitted_debug_instances: BTreeSet::new(),
+            emitted_inlined_chains: BTreeSet::new(),
+            declared_inlined_params: BTreeSet::new(),
             locals: BTreeMap::new(),
             ssa_locals: BTreeMap::new(),
             scalar_param_values: BTreeMap::new(),
@@ -402,7 +642,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     }
                 }
             }
-            self.cover_body(self.function);
             self.emit_body();
         }
         if forward::Again::needed(&self) {
@@ -1090,20 +1329,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.assumed_nonneg_block.clear();
     }
 
-    /// Counts one entry into the coverage region of `kind` at `span`, if the plan has it.
-    pub(in crate::llvm) fn cover(&mut self, kind: crate::coverage::RegionKind, span: Span) {
-        if self.counted {
-            self.count_region(kind, span);
-        }
-    }
-
-    /// Counts one entry into the `Body` region of `function` when this body is counted.
-    pub(in crate::llvm) fn cover_body(&mut self, function: &CheckedFunction) {
-        if self.counted {
-            self.count_body(function);
-        }
-    }
-
     /// Counts one entry into the body of user function `id` where this body replaced a call of it
     /// by the call's effect (an identity call, an inline `x + y` helper), whether or not this
     /// body is counted: the callee ran, as far as the program can tell.
@@ -1112,16 +1337,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if self.globals.coverage.is_some() && crate::coverage::counted(function) {
             self.count_body(function);
         }
-    }
-
-    pub(in crate::llvm) fn count_region(&mut self, kind: crate::coverage::RegionKind, span: Span) {
-        let Some(plan) = &self.globals.coverage else {
-            return;
-        };
-        let Some(region) = plan.region(kind, span) else {
-            return;
-        };
-        self.increment_coverage(plan.len(), region);
     }
 
     pub(in crate::llvm) fn count_body(&mut self, function: &CheckedFunction) {
@@ -1331,6 +1546,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let slot = self.fresh();
         self.allocas
             .push(format!("{slot} = alloca {}, align {align}", self.ty(ty)));
+        if self.debug_scope.is_some() {
+            self.debug_allocas.insert(slot.clone());
+        }
         slot
     }
 
@@ -2005,48 +2223,234 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         index: usize,
         pointer: &str,
     ) {
-        if let Some(scope) = self.debug_scope
-            && parameter.provenance == crate::syntax::Provenance::User
-            && parameter.name != "_"
-            && let Some((variable, location)) =
-                self.globals
-                    .debug_variable(self.module, scope, parameter, Some(index + 1))
-        {
-            let dbg_slot = self.fresh();
-            self.allocas
-                .push(format!("{dbg_slot} = alloca ptr, align 8"));
-            self.lines
-                .push(format!("  store ptr {pointer}, ptr {dbg_slot}"));
-            self.intrinsics
-                .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
-            self.debug_declarations.push(format!(
-                "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
-            ));
+        if let Some(scope) = self.debug_scope {
+            self.debug_local_types
+                .insert(parameter.id, parameter.ty.clone());
+            if parameter.provenance == crate::syntax::Provenance::User
+                && parameter.name != "_"
+                && let Some((_, _, variable, location)) =
+                    self.globals
+                        .debug_variable(self.module, scope, parameter, Some(index + 1))
+            {
+                let dbg_slot = self.fresh();
+                self.allocas
+                    .push(format!("{dbg_slot} = alloca ptr, align 8"));
+                self.lines
+                    .push(format!("  store ptr {pointer}, ptr {dbg_slot}"));
+                self.intrinsics
+                    .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
+                self.debug_declarations.push(format!(
+                    "call void @llvm.dbg.declare(metadata ptr {dbg_slot}, metadata !{variable}, metadata !DIExpression(DW_OP_deref)), !dbg !{location}"
+                ));
+            }
         }
+    }
+
+    /// GE35: returns the 1-based parameter position when `local` is a bound parameter of an
+    /// inlined callee (placed in the callee's copy instance).
+    fn inlined_parameter_index(&self, local: &Local) -> Option<usize> {
+        let crate::inlined::Origin::Function(callee_id) = self.module.inlined.origin(local.span)
+        else {
+            return None;
+        };
+        let written = self.module.inlined.written(local.span);
+        if written == Span::default() {
+            return None;
+        }
+        let callee = self.module.functions.get(callee_id)?;
+        callee
+            .parameters
+            .iter()
+            .enumerate()
+            .find(|(_, param)| {
+                param.provenance == crate::syntax::Provenance::User
+                    && param.name != "_"
+                    && param.name == local.name
+                    && param.span == written
+                    && codegen_identity(&param.ty) == codegen_identity(&local.ty)
+            })
+            .map(|(index, _)| index + 1)
     }
 
     /// Declares `local`, whose value is in `slot`, for a debugger.
     pub(in crate::llvm) fn declare_debug_slot(&mut self, local: &Local, slot: &str) {
-        if let Some(scope) = self.debug_scope
-            && local.provenance == crate::syntax::Provenance::User
-            && local.name != "_"
-        {
-            let parameter = self
-                .function
+        let Some(scope) = self.debug_scope else {
+            return;
+        };
+        self.debug_local_types.insert(local.id, local.ty.clone());
+        if local.name == "_" {
+            return;
+        }
+        let parameter = if self.module.inlined.is_instance(local.span) {
+            match self.inlined_parameter_index(local) {
+                Some(arg) => Some(arg),
+                None if local.provenance == crate::syntax::Provenance::User => None,
+                None => return,
+            }
+        } else if local.provenance == crate::syntax::Provenance::User {
+            self.function
                 .parameters
                 .iter()
                 .position(|parameter| parameter.id == local.id)
-                .map(|index| index + 1);
-            if let Some((variable, location)) =
-                self.globals
-                    .debug_variable(self.module, scope, local, parameter)
+                .map(|index| index + 1)
+        } else {
+            return;
+        };
+        if let Some((frame_scope, inlined_at, variable, location)) =
+            self.globals
+                .debug_variable(self.module, scope, local, parameter)
+        {
+            if let Some(arg) = parameter
+                && inlined_at.is_some()
+                && !self
+                    .declared_inlined_params
+                    .insert((frame_scope, inlined_at, arg))
             {
-                self.intrinsics
-                    .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
-                self.debug_declarations.push(format!(
-                    "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
-                ));
+                return;
             }
+            self.intrinsics
+                .insert("declare void @llvm.dbg.declare(metadata, metadata, metadata)".into());
+            self.debug_declarations.push(format!(
+                "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
+            ));
+        }
+    }
+
+    /// GE35: emits `llvm.dbg.declare` / `llvm.dbg.value` for any substituted parameters recorded
+    /// on the inlined frames surrounding `span` when first entering that copy instance.
+    fn emit_inlined_debug_args(&mut self, span: Span) {
+        let Some(scope) = self.debug_scope else {
+            return;
+        };
+        if !self.module.inlined.has_params() {
+            return;
+        }
+        let Some(instance) = span
+            .source
+            .filter(|_| self.module.inlined.is_instance(span))
+        else {
+            return;
+        };
+        if !self.emitted_debug_instances.insert(instance) {
+            return;
+        }
+        let frames = self.module.inlined.frames(span);
+        for start in (0..frames.len()).rev() {
+            let suffix = &frames[start..];
+            let chain: Vec<usize> = suffix.iter().map(|frame| frame.copy).collect();
+            let Some(params) = self.module.inlined.params_for(&chain) else {
+                continue;
+            };
+            if !self.emitted_inlined_chains.insert(chain) {
+                continue;
+            }
+            for param in params {
+                let Some(binding) = self.resolve_param_debug_binding(param) else {
+                    continue;
+                };
+                let Some((frame_scope, inlined_at, variable, location)) = self
+                    .globals
+                    .debug_inlined_param(self.module, scope, suffix, param)
+                else {
+                    continue;
+                };
+                if !self
+                    .declared_inlined_params
+                    .insert((frame_scope, inlined_at, param.arg))
+                {
+                    continue;
+                }
+                match binding {
+                    ParamDebugBinding::Declare(slot) => {
+                        self.intrinsics.insert(
+                            "declare void @llvm.dbg.declare(metadata, metadata, metadata)".into(),
+                        );
+                        self.debug_declarations.push(format!(
+                            "call void @llvm.dbg.declare(metadata ptr {slot}, metadata !{variable}, metadata !DIExpression()), !dbg !{location}"
+                        ));
+                    }
+                    ParamDebugBinding::Value { operand, expr } => {
+                        self.intrinsics.insert(
+                            "declare void @llvm.dbg.value(metadata, metadata, metadata)".into(),
+                        );
+                        self.lines.push(format!(
+                            "  call void @llvm.dbg.value(metadata {operand}, metadata !{variable}, metadata !DIExpression({expr})), !dbg !{location}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn current_block_terminated(&self) -> bool {
+        self.lines.last().is_some_and(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("br ")
+                || trimmed.starts_with("ret ")
+                || trimmed.starts_with("unreachable")
+                || trimmed.starts_with("switch ")
+        })
+    }
+
+    fn resolve_param_debug_binding(
+        &self,
+        param: &crate::inlined::InlinedParam,
+    ) -> Option<ParamDebugBinding> {
+        let value_binding = |operand: String, expr: &'static str| {
+            (!self.current_block_terminated()).then_some(ParamDebugBinding::Value { operand, expr })
+        };
+        match &param.value {
+            crate::inlined::ParamValue::Local(id) => {
+                if let Some(outer_ty) = self.debug_local_types.get(id)
+                    && codegen_identity(outer_ty) != codegen_identity(&param.ty)
+                {
+                    return None;
+                }
+                if let Some(slot) = self.locals.get(id).cloned() {
+                    if self.debug_allocas.contains(&slot) {
+                        Some(ParamDebugBinding::Declare(slot))
+                    } else {
+                        value_binding(format!("ptr {slot}"), "DW_OP_deref")
+                    }
+                } else {
+                    let val = self.ssa_locals.get(id)?.clone();
+                    let ty = self.ty(&param.ty);
+                    value_binding(format!("{ty} {val}"), "")
+                }
+            }
+            crate::inlined::ParamValue::BorrowLocal { id, pointee } => {
+                if let Some(outer_ty) = self.debug_local_types.get(id)
+                    && codegen_identity(outer_ty) != codegen_identity(pointee)
+                {
+                    return None;
+                }
+                if param.ty.is_descriptor_ref() && *pointee == Type::Utf8String && self.uses_sso() {
+                    return None;
+                }
+                let slot = self.locals.get(id)?.clone();
+                if param.ty.is_descriptor_ref() {
+                    if self.debug_allocas.contains(&slot) {
+                        Some(ParamDebugBinding::Declare(slot))
+                    } else {
+                        value_binding(format!("ptr {slot}"), "DW_OP_deref")
+                    }
+                } else {
+                    value_binding(format!("ptr {slot}"), "")
+                }
+            }
+            crate::inlined::ParamValue::Int(value) => {
+                let ty = self.ty(&param.ty);
+                value_binding(format!("{ty} {value}"), "")
+            }
+            crate::inlined::ParamValue::Float(value) => {
+                let ty = self.ty(&param.ty);
+                value_binding(format!("{ty} {value}"), "")
+            }
+            crate::inlined::ParamValue::Bool(value) => {
+                let lit = if *value { "1" } else { "0" };
+                value_binding(format!("i1 {lit}"), "")
+            }
+            crate::inlined::ParamValue::Unit => value_binding("i8 0".into(), ""),
         }
     }
 
@@ -2181,11 +2585,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let virtual_plan = self.plan_virtual_concats(bindings, block_result);
         let mut created_virtual = Vec::new();
         for (bind_index, (local, expression)) in bindings.iter().enumerate() {
-            if self.counted
-                && let Some((_, prev)) = bind_index.checked_sub(1).and_then(|i| bindings.get(i))
-                && crate::coverage::may_exit_early(prev)
-            {
-                self.cover(crate::coverage::RegionKind::Continuation, prev.span);
+            if let TypedExprKind::CoverageCounter(region) = expression.kind {
+                if let Some(plan) = &self.globals.coverage {
+                    self.increment_coverage(plan.len(), region);
+                }
+                self.emit_early_frees(local.id);
+                continue;
             }
             if let Some(&(peel_lhs, peel_rhs)) = virtual_plan.get(&local.id) {
                 let vc = self.emit_virtual_concat_binding(expression, peel_lhs, peel_rhs);
@@ -2225,15 +2630,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             ) {
                 self.deferred_joins.insert(local.id, deferred);
                 self.emit_early_frees(local.id);
-                continue;
-            }
-            if local.provenance == crate::syntax::Provenance::Generated
-                && let Some(rest) = local.name.strip_prefix("$cover.body.")
-                && let Ok(lambda_id) = rest.parse::<usize>()
-            {
-                if self.counted {
-                    self.cover_body(&self.module.functions[lambda_id]);
-                }
                 continue;
             }
             if local.name == "$contract.result"
@@ -2443,12 +2839,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     .insert((local.id, path), field_target);
             }
             self.emit_early_frees(local.id);
-        }
-        if self.counted
-            && let Some((_, last)) = bindings.last()
-            && crate::coverage::may_exit_early(last)
-        {
-            self.cover(crate::coverage::RegionKind::Continuation, last.span);
         }
         created_virtual
     }
@@ -2805,38 +3195,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         slot
     }
 
+    fn tail_context(&self) -> GuaranteedTailContext<'_> {
+        GuaranteedTailContext {
+            module: self.module,
+            tail_groups: &self.globals.tail_groups,
+            tail_reusable_byval: &self.globals.tail_reusable_byval,
+            tail_scratch: &self.globals.tail_scratch,
+            multiversion: self.globals.multiversion,
+        }
+    }
+
     /// Whether any self-tail-call in `self.function.body` rebinds promoted parameter `param_index`
     /// to a local self-tail slot (making `%p{param_index}` point into this stack frame and therefore
     /// unsafe to forward through `musttail`).
     fn body_rebinds_promoted_param(&self, param_index: usize) -> bool {
-        let param_id = self.function.parameters[param_index].id;
-        let param_mutable = self.function.parameters[param_index].mutable;
-        let mut rebinds = false;
-        let mut stack = vec![&self.function.body];
-        while let Some(expr) = stack.pop() {
-            let args = self
-                .is_self_expr(expr)
-                .then(|| crate::self_tail::self_call_args(expr, self.function_id))
-                .flatten()
-                .map(|(args, _)| args);
-            if let Some(args) = args
-                && args.len() == self.function.parameters.len()
-            {
-                let arg = args[param_index];
-                let caller_owned = matches!(arg.kind, TypedExprKind::Static(_))
-                    || (!param_mutable
-                        && matches!(arg.kind, TypedExprKind::Local(id) if id == param_id));
-                if !caller_owned {
-                    rebinds = true;
-                    break;
-                }
-            }
-            let _ = expr.try_for_each_child(&mut |child| {
-                stack.push(child);
-                Ok(())
-            });
-        }
-        rebinds
+        let borrowed = self.borrowed_param_flags();
+        self.tail_context().body_rebinds_promoted_param(
+            self.function_id,
+            self.self_tail.as_ref(),
+            &borrowed,
+            param_index,
+        )
     }
 
     /// The callee of a call at the end of this function that the language guarantees to be a tail
@@ -2852,112 +3231,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         callee: &TypedExpr,
         arguments: &[TypedExpr],
     ) -> Option<usize> {
-        let count = arguments.len();
-        let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
-            return None;
-        };
-        // A call of the function itself is a jump to its loop, or an ordinary call if it holds a borrow.
         if !self.globals.tail_calls
             || self.borrowed_worker
-            || id == self.function_id
             || self.symbol.starts_with("@tz.specialized.")
         {
             return None;
         }
-        let target = &self.module.functions[id];
-        let types = self.module.types();
-        let (own, other) = (&self.function.signature, &target.signature);
-        let result = self.ty(&own.result);
-        let same_parameters = own.parameters.len() == other.parameters.len()
-            && own
-                .parameters
-                .iter()
-                .zip(&other.parameters)
-                .all(|(own, other)| {
-                    facts::param_llvm_type(own, self.module)
-                        == facts::param_llvm_type(other, self.module)
-                });
-        let in_tail_scratch = self
-            .globals
-            .tail_scratch
-            .same_group(self.function_id, id)
-            .is_some();
-        // PR20 / PR57 UAR safety: `musttail` tears down this stack frame before entering the callee,
-        // so any promoted `ptr` argument must be proven to outlive this frame. A read-only one is a
-        // static global or an unmodified caller-owned promoted parameter of this function. An owned
-        // one is written into the memory that this function got its own parameter in, which the
-        // caller of this function keeps until it returns, so both parameters have to be of one type.
-        // GD04: groups planned in `tail_scratch` pass scalarized fields in registers and write new
-        // aggregate arguments into caller-allocated `%tz.scratch` compartments.
-        let promoted_safe = in_tail_scratch
-            || other
-                .parameters
-                .iter()
-                .enumerate()
-                .all(|(index, param_ty)| {
-                    if facts::promoted_param(param_ty, self.module).is_none() {
-                        return true;
-                    }
-                    if facts::promoted_owned_param(param_ty, self.module).is_some() {
-                        return own.parameters.get(index) == Some(param_ty);
-                    }
-                    if self.globals.is_tail_reusable_byval(id, index) {
-                        return self.globals.is_tail_reusable_byval(self.function_id, index)
-                            && own.parameters.get(index) == Some(param_ty);
-                    }
-                    let Some(argument) = arguments.get(index) else {
-                        return false;
-                    };
-                    match argument.kind {
-                        TypedExprKind::Static(_) => true,
-                        TypedExprKind::Local(local_id) => {
-                            self.function.parameters.iter().enumerate().any(
-                                |(param_index, param)| {
-                                    param.id == local_id
-                                        && !param.mutable
-                                        && facts::promoted_byval_param(&param.ty, self.module)
-                                            .is_some()
-                                        && !self
-                                            .globals
-                                            .is_tail_reusable_byval(self.function_id, param_index)
-                                        && !self.body_rebinds_promoted_param(param_index)
-                                },
-                            )
-                        }
-                        _ => false,
-                    }
-                });
-        // `@cpu` functions become stubs that call a version, which no `musttail` can reach through.
-        let dispatched =
-            self.globals.multiversion && (self.function.origin.cpu != 0 || target.origin.cpu != 0);
-        let ok = self.globals.tail_groups[id] == self.globals.tail_groups[self.function_id]
-            && count == target.parameters.len()
-            && same_parameters
-            && promoted_safe
-            && self.function.capture_count == 0
-            && target.capture_count == 0
-            && !self.function.is_once
-            && !target.is_once
-            && !dispatched
-            && !own
-                .parameters
-                .iter()
-                .chain(&other.parameters)
-                .any(|ty| ty.carries_loans(&types))
-            && !other.result.carries_loans(&types)
-            && result == self.ty(&other.result)
-            && escape::guaranteed_result(&own.result)
-            && escape::guaranteed_result(&other.result);
-        if ok {
-            debug_assert!(
-                matches!(
-                    result.as_str(),
-                    "i1" | "i8" | "i16" | "i32" | "i64" | "float" | "double"
-                ),
-                "a guaranteed result is a scalar: {result}"
-            );
-        }
-        ok.then_some(id)
+        let borrowed = self.borrowed_param_flags();
+        self.tail_context().guaranteed_tail(
+            self.function_id,
+            self.self_tail.as_ref(),
+            &borrowed,
+            callee,
+            arguments,
+        )
     }
 
     /// Calls function `id`, which `guaranteed_tail` accepted, as the last thing that this function
@@ -3476,30 +3763,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn has_guaranteed_tail_in(&self, expression: &TypedExpr) -> bool {
-        match &expression.kind {
-            TypedExprKind::Block { result, .. } => self.has_guaranteed_tail_in(result),
-            TypedExprKind::If {
-                then_branch,
-                else_branch,
-                ..
-            } => {
-                self.has_guaranteed_tail_in(then_branch) || self.has_guaranteed_tail_in(else_branch)
-            }
-            TypedExprKind::Match(m) => m
-                .arms
-                .iter()
-                .any(|arm| self.has_guaranteed_tail_in(&arm.body)),
-            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
-                self.has_guaranteed_tail_in(right)
-            }
-            TypedExprKind::Call(callee, arguments) => {
-                self.guaranteed_tail(callee, arguments).is_some()
-            }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => self
-                .guaranteed_tail(callee, std::slice::from_ref(argument.as_ref()))
-                .is_some(),
-            _ => false,
+        if !self.globals.tail_calls
+            || self.borrowed_worker
+            || self.symbol.starts_with("@tz.specialized.")
+        {
+            return false;
         }
+        let borrowed = self.borrowed_param_flags();
+        self.tail_context().has_guaranteed_tail_in(
+            self.function_id,
+            self.self_tail.as_ref(),
+            &borrowed,
+            expression,
+        )
     }
 
     /// Jumps to the next round of the loop for the self tail call `expression`. `before_drops`
@@ -3824,6 +4100,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
 
     pub(in crate::llvm) fn tail(&mut self, expression: &TypedExpr) {
         let previous = std::mem::replace(&mut self.current_span, expression.span);
+        self.emit_inlined_debug_args(expression.span);
         let base = self.temporaries.len();
         self.emit_tail(expression);
         // What follows is another branch, where an early `return` drops only what that branch made.
@@ -3873,14 +4150,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let no = self.label();
                 self.branch(&test, &yes, &no);
                 self.begin(&yes);
-                self.cover(crate::coverage::RegionKind::Then, then_branch.span);
                 let facts = self.ranges.enter_condition(self.module, condition);
                 self.scopes.push(Vec::new());
                 self.tail(then_branch);
                 self.scopes.pop();
                 self.ranges.leave_condition(facts);
                 self.begin(&no);
-                self.cover(crate::coverage::RegionKind::Else, else_branch.span);
                 let facts = self.ranges.enter_else_condition(self.module, condition);
                 self.scopes.push(Vec::new());
                 self.tail(else_branch);
@@ -3904,7 +4179,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.drop_all();
                 self.instruction(format!("ret i1 {result}"));
                 self.begin(&evaluate_right);
-                self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
                 let facts = if *op == BinaryOp::And {
                     self.ranges.enter_condition(self.module, left)
                 } else {
@@ -3987,32 +4261,24 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
-    /// The plan in which the wrapped self calls of this function jump too (PS02), if its body lets
-    /// every exit of the loop apply their operation (`io_direct::may_jump_wrapped`):
-    /// - a guaranteed tail call hands its result on unchanged (PM09);
-    /// - under the overflow report every `+` and `*` reports its own operands (A23).
+    /// The plan in which the wrapped self calls of this function jump too (PS02, PS25, GE25),
+    /// delegating to the single shared adoption predicate [`crate::self_tail::adopt_wrapped_plan`].
     fn wrap_plan(&self) -> Option<crate::self_tail::Plan> {
-        if self.has_guaranteed_tail_in(&self.function.body) {
-            return None;
-        }
-        let plan = crate::self_tail::plan_wrapped(
+        crate::self_tail::adopt_wrapped_plan(
             self.function_id,
             self.function,
             self.module,
             &self.mutated_locals,
-        )?;
-        let reported = matches!(
-            plan.wrap(),
-            Some(crate::self_tail::Wrap::Accumulate(
-                BinaryOp::Add | BinaryOp::Multiply
-            ))
-        ) && self.overflow_counted;
-        let jumps = super::io_direct::may_jump_wrapped(
-            self.function,
-            &self.module.types(),
-            self.globals.consuming_calls,
-        );
-        (!reported && jumps).then_some(plan)
+            crate::self_tail::WrapAdoption {
+                has_guaranteed_tail: self.has_guaranteed_tail_in(&self.function.body),
+                consuming_calls: self.globals.consuming_calls,
+                overflow_counted: self.overflow_counted,
+                wasm_limited_heap: self.globals.wasm_limited_heap,
+                no_alloc_functions: &self.globals.no_alloc_functions,
+                allow_generic: false,
+                node_budget: None,
+            },
+        )
     }
 
     /// Makes the slots of the wrapped self calls and gives them the state before the first round.
@@ -4040,6 +4306,61 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.entry_lines
                     .push(format!("store {ty} {neutral}, ptr {slot}"));
                 WrapSlots::Accumulate { opcode, slot }
+            }
+            crate::self_tail::Wrap::IntMin | crate::self_tail::Wrap::IntMax => {
+                let Type::Integer(bits, signed) = result else {
+                    unreachable!("`Int.min` / `Int.max` return an integer")
+                };
+                let is_min = wrap == crate::self_tail::Wrap::IntMin;
+                let order = if signed { "s" } else { "u" };
+                let operation = if is_min { "min" } else { "max" };
+                let intrinsic = format!("@llvm.{order}{operation}.{ty}");
+                self.intrinsics
+                    .insert(format!("declare {ty} {intrinsic}({ty}, {ty})"));
+                let neutral = match (is_min, signed) {
+                    (true, true) => format!("{}", (1u128 << (bits - 1)) - 1),
+                    (true, false) => "-1".to_owned(),
+                    (false, true) => format!("-{}", 1u128 << (bits - 1)),
+                    (false, false) => "0".to_owned(),
+                };
+                let slot = self.slot(&result);
+                self.entry_lines
+                    .push(format!("store {ty} {neutral}, ptr {slot}"));
+                WrapSlots::MinMax { intrinsic, slot }
+            }
+            crate::self_tail::Wrap::Defer {
+                kind,
+                op,
+                call_on_right,
+                site,
+            } => {
+                let elem_bytes = match result {
+                    Type::Integer(bits, _) | Type::Binary(bits) => u64::from(bits) / 8,
+                    _ => unreachable!("deferred wrap operates on integer or binary float"),
+                };
+                let inline = self.fresh();
+                self.allocas.push(format!(
+                    "{inline} = alloca [{DEFER_INLINE_CAP} x {ty}], align 16"
+                ));
+                let buf = self.slot(&Type::Reference(Box::new(result), true));
+                let len = self.slot(&Type::Integer(64, true));
+                let cap = self.slot(&Type::Integer(64, true));
+                self.entry_lines
+                    .push(format!("store ptr {inline}, ptr {buf}"));
+                self.entry_lines.push(format!("store i64 0, ptr {len}"));
+                self.entry_lines
+                    .push(format!("store i64 {DEFER_INLINE_CAP}, ptr {cap}"));
+                WrapSlots::Defer {
+                    kind,
+                    op,
+                    call_on_right,
+                    site,
+                    inline,
+                    buf,
+                    len,
+                    cap,
+                    elem_bytes,
+                }
             }
             crate::self_tail::Wrap::Cons => {
                 let Type::List(element) = result else {
@@ -4109,6 +4430,77 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let folded = self.value(format!("load {ty}, ptr {slot}"));
                 let folded = self.value(format!("{opcode} {ty} {folded}, {}", operands[0]));
                 self.instruction(format!("store {ty} {folded}, ptr {slot}"));
+            }
+            WrapSlots::MinMax { intrinsic, slot } => {
+                let folded = self.value(format!("load {ty}, ptr {slot}"));
+                let folded = self.value(format!(
+                    "call {ty} {intrinsic}({ty} {folded}, {ty} {})",
+                    operands[0]
+                ));
+                self.instruction(format!("store {ty} {folded}, ptr {slot}"));
+            }
+            WrapSlots::Defer {
+                inline,
+                buf,
+                len,
+                cap,
+                elem_bytes,
+                ..
+            } => {
+                let cur_len = self.value(format!("load i64, ptr {len}"));
+                let cur_cap = self.value(format!("load i64, ptr {cap}"));
+                let cur_buf = self.value(format!("load ptr, ptr {buf}"));
+                let before_grow = self.block.clone();
+                let full = self.value(format!("icmp eq i64 {cur_len}, {cur_cap}"));
+                let grow = self.label();
+                let store_blk = self.label();
+                self.branch(&full, &grow, &store_blk);
+                self.begin(&grow);
+                let max_cap = (i64::MAX as u64 / 2) / elem_bytes;
+                let ok = self.value(format!("icmp ule i64 {cur_cap}, {max_cap}"));
+                self.guard(&ok, TrapKind::AllocationSize);
+                let new_cap = self.value(format!("shl i64 {cur_cap}, 1"));
+                let old_bytes = self.value(format!("mul i64 {cur_cap}, {elem_bytes}"));
+                let new_bytes = self.value(format!("mul i64 {new_cap}, {elem_bytes}"));
+                let is_inline = self.value(format!("icmp eq ptr {cur_buf}, {inline}"));
+                let spill = self.label();
+                let realloc_blk = self.label();
+                let grown = self.label();
+                self.branch(&is_inline, &spill, &realloc_blk);
+                self.begin(&spill);
+                self.intrinsics.insert(
+                    "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)".into(),
+                );
+                let fresh = self.value(format!("call nonnull ptr @tz.alloc(i64 {new_bytes})"));
+                self.instruction(format!(
+                    "call void @llvm.memcpy.p0.p0.i64(ptr {fresh}, ptr {inline}, i64 {old_bytes}, i1 false)"
+                ));
+                let spill_end = self.block.clone();
+                self.jump(&grown);
+                self.begin(&realloc_blk);
+                let moved = self.value(format!(
+                    "call ptr @tz.realloc(ptr {cur_buf}, i64 {old_bytes}, i64 {new_bytes})"
+                ));
+                let realloc_end = self.block.clone();
+                self.jump(&grown);
+                self.begin(&grown);
+                let next_buf = self.value(format!(
+                    "phi ptr [ {fresh}, %{spill_end} ], [ {moved}, %{realloc_end} ]"
+                ));
+                self.instruction(format!("store ptr {next_buf}, ptr {buf}"));
+                self.instruction(format!("store i64 {new_cap}, ptr {cap}"));
+                let grown_end = self.block.clone();
+                self.jump(&store_blk);
+                self.begin(&store_blk);
+                let active_buf = self.value(format!(
+                    "phi ptr [ {cur_buf}, %{before_grow} ], [ {next_buf}, %{grown_end} ]"
+                ));
+                let dst = self.value(format!(
+                    "getelementptr inbounds {ty}, ptr {active_buf}, i64 {cur_len}"
+                ));
+                self.instruction(format!("store {ty} {}, ptr {dst}", operands[0]));
+                let next_len = self.value(format!("add i64 {cur_len}, 1"));
+                self.instruction(format!("store i64 {next_len}, ptr {len}"));
             }
             WrapSlots::Cons(slot) => {
                 let Type::List(element) = &expression.ty else {
@@ -4182,6 +4574,139 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             Some(WrapSlots::Accumulate { opcode, slot }) => {
                 let folded = self.value(format!("load {ty}, ptr {slot}"));
                 self.value(format!("{opcode} {ty} {folded}, {value}"))
+            }
+            Some(WrapSlots::MinMax { intrinsic, slot }) => {
+                let folded = self.value(format!("load {ty}, ptr {slot}"));
+                self.value(format!(
+                    "call {ty} {intrinsic}({ty} {folded}, {ty} {value})"
+                ))
+            }
+            Some(WrapSlots::Defer {
+                kind,
+                op,
+                call_on_right,
+                site,
+                inline,
+                buf,
+                len,
+                ..
+            }) => {
+                let acc_slot = self.slot(&result);
+                self.instruction(format!("store {ty} {value}, ptr {acc_slot}"));
+                let cur_buf = self.value(format!("load ptr, ptr {buf}"));
+                let check_blk = self.label();
+                let body_blk = self.label();
+                let cleanup_blk = self.label();
+                let free_blk = self.label();
+                let done_blk = self.label();
+                self.jump(&check_blk);
+                self.begin(&check_blk);
+                let rem = self.value(format!("load i64, ptr {len}"));
+                let more = self.value(format!("icmp ne i64 {rem}, 0"));
+                self.branch(&more, &body_blk, &cleanup_blk);
+                self.begin(&body_blk);
+                let prev = self.value(format!("sub i64 {rem}, 1"));
+                self.instruction(format!("store i64 {prev}, ptr {len}"));
+                let elem_ptr = self.value(format!(
+                    "getelementptr inbounds {ty}, ptr {cur_buf}, i64 {prev}"
+                ));
+                let recorded = self.value(format!("load {ty}, ptr {elem_ptr}"));
+                let acc = self.value(format!("load {ty}, ptr {acc_slot}"));
+                let (lhs, rhs) = if call_on_right {
+                    (recorded, acc)
+                } else {
+                    (acc, recorded)
+                };
+                let next_acc = match kind {
+                    crate::self_tail::DeferKind::Float => {
+                        if matches!(result, Type::Binary(16)) {
+                            if self.globals.f16.arithmetic() {
+                                self.half_binary(op, &lhs, &rhs)
+                            } else {
+                                let a = self.spill(&result, &lhs);
+                                let b = self.spill(&result, &rhs);
+                                let nk = numeric_kind(&result);
+                                let op_code = match op {
+                                    BinaryOp::Add => 0,
+                                    BinaryOp::Subtract => 1,
+                                    BinaryOp::Multiply => 2,
+                                    BinaryOp::Divide => 3,
+                                    _ => unreachable!("deferred float op"),
+                                };
+                                let out = self.slot(&result);
+                                self.instruction(format!(
+                                    "call void @tsuzuri_soft_op(ptr {out}, ptr {a}, ptr {b}, i32 {nk}, i32 {op_code})"
+                                ));
+                                self.value(format!("load {ty}, ptr {out}"))
+                            }
+                        } else {
+                            let insn = match op {
+                                BinaryOp::Add => "fadd",
+                                BinaryOp::Subtract => "fsub",
+                                BinaryOp::Multiply => "fmul",
+                                BinaryOp::Divide => "fdiv",
+                                _ => unreachable!("deferred float op"),
+                            };
+                            self.value(format!("{insn} {ty} {lhs}, {rhs}"))
+                        }
+                    }
+                    crate::self_tail::DeferKind::Checked => {
+                        let Type::Integer(bits, signed) = result else {
+                            unreachable!("checked defer operates on integers")
+                        };
+                        let prev_span = self.current_span;
+                        if let Some((site_span, _, _)) = site {
+                            self.current_span = site_span;
+                        }
+                        let op_name = match op {
+                            BinaryOp::Add => "add",
+                            BinaryOp::Subtract => "sub",
+                            BinaryOp::Multiply => "mul",
+                            _ => unreachable!("checked defer op"),
+                        };
+                        let (res, ovf) =
+                            self.checked_integer_arithmetic(bits, signed, op_name, &lhs, &rhs);
+                        let fail_blk = self.label();
+                        let free_fail_blk = self.label();
+                        let raise_blk = self.label();
+                        let ok_blk = self.label();
+                        self.branch(&ovf, &fail_blk, &ok_blk);
+                        self.begin(&fail_blk);
+                        let is_heap = self.value(format!("icmp ne ptr {cur_buf}, {inline}"));
+                        self.branch(&is_heap, &free_fail_blk, &raise_blk);
+                        self.begin(&free_fail_blk);
+                        self.instruction(format!("call void @tz.free(ptr {cur_buf})"));
+                        self.jump(&raise_blk);
+                        self.begin(&raise_blk);
+                        self.raise("0");
+                        self.jump(&ok_blk);
+                        self.begin(&ok_blk);
+                        self.current_span = prev_span;
+                        res
+                    }
+                    crate::self_tail::DeferKind::Reported => {
+                        let (site_span, left_end, right_start) =
+                            site.expect("reported defer has site");
+                        let (ovf_op, sym, insn) = match op {
+                            BinaryOp::Add => (overflow::Operation::Add, "+", "add"),
+                            BinaryOp::Multiply => (overflow::Operation::Multiply, "*", "mul"),
+                            _ => unreachable!("reported defer op"),
+                        };
+                        let anchor = self.overflow_anchor(site_span, left_end, right_start, sym);
+                        self.overflow_check(ovf_op, &result, site_span, anchor, &lhs, &rhs);
+                        self.value(format!("{insn} {ty} {lhs}, {rhs}"))
+                    }
+                };
+                self.instruction(format!("store {ty} {next_acc}, ptr {acc_slot}"));
+                self.jump(&check_blk);
+                self.begin(&cleanup_blk);
+                let is_heap = self.value(format!("icmp ne ptr {cur_buf}, {inline}"));
+                self.branch(&is_heap, &free_blk, &done_blk);
+                self.begin(&free_blk);
+                self.instruction(format!("call void @tz.free(ptr {cur_buf})"));
+                self.jump(&done_blk);
+                self.begin(&done_blk);
+                self.value(format!("load {ty}, ptr {acc_slot}"))
             }
             Some(WrapSlots::Cons(slot)) => {
                 let pending = self.value(format!("load %tz.vec, ptr {slot}"));
@@ -4315,6 +4840,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     }
 
     fn emit_expr_into_sret_tail(&mut self, expression: &TypedExpr, dest: &str, in_tail: bool) {
+        self.emit_inlined_debug_args(expression.span);
         if let Some(sat) = call_specialization::as_saturated_direct_call(expression, self.module)
             && self.can_direct_sret_call(&sat)
         {
@@ -4857,6 +5383,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         take: bool,
     ) -> String {
         let previous = std::mem::replace(&mut self.current_span, expression.span);
+        self.emit_inlined_debug_args(expression.span);
         let base = self.temporaries.len();
         let value = self.emit_expression_mode(expression, take);
         self.temporaries.truncate(base);
@@ -4960,6 +5487,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             TypedExprKind::Bool(value) => if *value { "1" } else { "0" }.into(),
             TypedExprKind::Unit => "0".into(),
+            TypedExprKind::CoverageCounter(region) => {
+                if let Some(plan) = &self.globals.coverage {
+                    self.increment_coverage(plan.len(), *region);
+                }
+                "0".into()
+            }
             TypedExprKind::Break | TypedExprKind::Continue => {
                 self.emit_loop_jump(matches!(expression.kind, TypedExprKind::Break));
                 "0".into()
@@ -12322,7 +12855,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             "1"
         };
         self.begin(&evaluate_right);
-        self.cover(crate::coverage::RegionKind::ShortCircuit, right.span);
         let right = self.with_temp_scope(|this| this.expression(right));
         let right_end = self.block.clone();
         self.jump(&merge);
@@ -15682,7 +16214,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             scope_base: self.scopes.len(),
             temporary_base: self.temporaries.len(),
         });
-        self.cover(crate::coverage::RegionKind::Loop, body.span);
         self.with_temp_scope(|this| {
             this.expression(body);
         });

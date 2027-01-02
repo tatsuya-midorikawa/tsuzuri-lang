@@ -678,23 +678,31 @@ impl Type {
                 std::sync::Arc::make_mut(parameters).purity = FnPurity::Normal;
                 format!("{keyword} ({})", ordinary.display_with(names))
             }
-            Self::Function(parameters, result) if parameters.is_empty() => {
-                format!("fn() -> {}", result.display_with(names))
-            }
             Self::Function(parameters, result) => {
-                let mut parts: Vec<_> = parameters
-                    .iter()
-                    .map(|parameter| {
-                        let text = parameter.display_with(names);
-                        if matches!(parameter, Self::Function(..)) {
-                            format!("({text})")
-                        } else {
-                            text
-                        }
-                    })
-                    .collect();
-                parts.push(result.display_with(names));
-                parts.join(" -> ")
+                let res = result.display_with(names);
+                let result_text = if matches!(&**result, Self::Function(p, _) if p.purity.is_normal())
+                {
+                    format!("({res})")
+                } else {
+                    res
+                };
+                if parameters.is_empty() {
+                    format!("fn() -> {result_text}")
+                } else {
+                    let mut parts: Vec<_> = parameters
+                        .iter()
+                        .map(|parameter| {
+                            let text = parameter.display_with(names);
+                            if matches!(parameter, Self::Function(..)) {
+                                format!("({text})")
+                            } else {
+                                text
+                            }
+                        })
+                        .collect();
+                    parts.push(result_text);
+                    parts.join(" -> ")
+                }
             }
         }
     }
@@ -4742,6 +4750,9 @@ pub enum TypedExprKind {
         slot: u32,
         slots: u32,
     },
+    /// PB61: increments coverage counter `region` (type `Type::Unit`). Inserted only in
+    /// `--coverage` builds right after `coverage::plan`; never constructed otherwise.
+    CoverageCounter(usize),
 }
 
 /// Boxed payload of [`TypedExprKind::TypeFunction`] (PB39 Phase 2).
@@ -4981,6 +4992,7 @@ impl TypedExpr {
                         _ => None,
                     })
             }
+            Index(value, index) if value.ty.is_string() => read(value).or_else(|| consume(index)),
             Length(value) | StringLength(value) | UnionTag(value) => read(value),
             Closure(_, values) if exact => values.iter().find_map(consume).map(|_| self.span),
             Match(m) if exact => self.match_use(&m.value, &m.arms, local, access, types),

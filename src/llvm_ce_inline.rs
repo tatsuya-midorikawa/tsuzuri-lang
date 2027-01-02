@@ -131,7 +131,7 @@ fn module_uses_std_sync_ce(module: &CheckedModule) -> bool {
     })
 }
 
-pub(super) fn inline_std_sync_ces(module: &CheckedModule, cover: bool) -> Cow<'_, CheckedModule> {
+pub(super) fn inline_std_sync_ces(module: &CheckedModule) -> Cow<'_, CheckedModule> {
     if !module_uses_std_sync_ce(module) {
         return Cow::Borrowed(module);
     }
@@ -160,7 +160,6 @@ pub(super) fn inline_std_sync_ces(module: &CheckedModule, cover: bool) -> Cow<'_
             inlined_lambdas: &mut inlined_lambdas,
             in_ce: false,
             caught: false,
-            cover,
             depth: 0,
         };
         func.body = ctx.rewrite(body);
@@ -175,7 +174,6 @@ struct InlineCtx<'a> {
     inlined_lambdas: &'a mut BTreeSet<usize>,
     in_ce: bool,
     caught: bool,
-    cover: bool,
     depth: usize,
 }
 
@@ -340,24 +338,6 @@ impl<'a> InlineCtx<'a> {
                     arg_expr,
                 ));
             }
-        }
-        if self.cover {
-            let fresh = self.fresh_local_id();
-            pre_bindings.push((
-                Local {
-                    id: fresh,
-                    ty: Type::Unit,
-                    name: format!("$cover.body.{lambda_id}"),
-                    mutable: false,
-                    span: lambda.body.span,
-                    provenance: Provenance::Generated,
-                },
-                TypedExpr {
-                    kind: TypedExprKind::Unit,
-                    ty: Type::Unit,
-                    span: lambda.body.span,
-                },
-            ));
         }
         let mut body = lambda.body.clone();
         self.remap_expr(&mut body, &mut remap);
@@ -1679,7 +1659,7 @@ fn remap_expr_inner(
     }
 }
 
-pub(super) fn max_local_id_in_module(module: &CheckedModule) -> usize {
+pub(crate) fn max_local_id_in_module(module: &CheckedModule) -> usize {
     fn walk(expr: &TypedExpr, max: &mut usize) {
         match &expr.kind {
             TypedExprKind::Local(id) => *max = (*max).max(*id),

@@ -11,7 +11,7 @@ const comments = { arm64: /("(?:[^"\\]|\\.)*")|\s*(?:;|\/\/).*$/g, x86_64: hashC
 export function assemblyLines(assembly, target) {
   const comment = comments[target];
   if (!comment) throw new Error(`unknown assembly target: ${target}`);
-  return assembly.split("\n").map((line) => line.replace(comment, "$1").trim()).filter(Boolean);
+  return assembly.split(/\r?\n/).map((line) => line.replace(comment, "$1").trim()).filter(Boolean);
 }
 
 // The length of the shortest edit script (lines inserted plus lines deleted) from `a` to `b`: Myers' O(ND) algorithm, so

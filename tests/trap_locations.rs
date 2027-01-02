@@ -394,33 +394,38 @@ def main :: unit -> i32 = \() ->
     fs::create_dir(&root).unwrap();
     let file = root.join("Main.tz");
     fs::write(&file, format!("{source}{console}")).unwrap();
-    let build = |optimization: &str, simplify: &str| {
-        let program = root.join(format!("program{optimization}-{simplify}"));
-        let built = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+    let build = |optimization: &str, simplify: Option<&str>| {
+        let tag = simplify.unwrap_or("default");
+        let program = root.join(format!("program{optimization}-{tag}"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        command
             .arg("build")
             .arg(&file)
             .args([optimization, "--trap-info", "-o"])
-            .arg(&program)
-            .env(tsuzuri::llvm::SIMPLIFY_VARIABLE, simplify)
-            .output()
-            .unwrap();
+            .arg(&program);
+        match simplify {
+            Some(value) => command.env(tsuzuri::llvm::SIMPLIFY_VARIABLE, value),
+            None => command.env_remove(tsuzuri::llvm::SIMPLIFY_VARIABLE),
+        };
+        let built = command.output().unwrap();
         assert!(
             built.status.success(),
-            "{optimization} {simplify}: {}",
+            "{optimization} {tag}: {}",
             String::from_utf8_lossy(&built.stderr)
         );
         program
     };
-    let reference = build("-O0", "on");
-    // `off` is the build that PB57 replaced: no pass copies a body. PB58: the size levels and
-    // the light rules of `-O0` copy bodies too.
+    let reference = build("-O0", Some("off"));
+    // `off` is the un-simplified baseline; PB58 / PB60 also run light passes at `-O0` when requested (`TSUZURI_SIMPLIFY=light`) and by default in `tsuzuri test`.
     let programs = [
-        build("-O3", "on"),
-        build("-O3", "off"),
-        build("-O1", "on"),
-        build("-Os", "on"),
-        build("-Oz", "on"),
-        build("-O0", "light"),
+        build("-O0", None),
+        build("-O0", Some("on")),
+        build("-O0", Some("light")),
+        build("-O3", Some("on")),
+        build("-O3", Some("off")),
+        build("-O1", Some("on")),
+        build("-Os", Some("on")),
+        build("-Oz", Some("on")),
     ];
     let run = |program: &std::path::Path, mode: &str| {
         let output = Command::new(program).arg(mode).output().unwrap();

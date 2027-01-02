@@ -872,7 +872,10 @@ export def batch5_std_sweep :: i64 -> i64 = \_n ->
     let _pw_seq1 = Seq.fold (\acc x -> acc + x) 0 (Seq.take 2 (Seq.of_iter (Iter.range 1 5)))
     Seq.each (\_x -> ()) (Seq.of_iter (Iter.range 1 3))
     let _pw_seq2 = (Seq.any (\x -> deref x == 2) (Seq.of_iter (Iter.range 1 4)), Seq.find (\x -> deref x == 2) (Seq.of_iter (Iter.range 1 4)))
-    _ba2 + _sw_len
+    let mut _ge26_sum = 0
+    for _ge26_s in Array.into_iter ["a", "b"] do
+        _ge26_sum = _ge26_sum + _ge26_s.length
+    _ba2 + _sw_len + _ge26_sum
 
 test "generators" =
     Gen.for_all (Gen.array Gen.i64()) (\xs -> xs.length >= 0)

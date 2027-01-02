@@ -473,6 +473,45 @@ function verify() {
   assert.match(ioOut("breakpoint set -f Main.tz -l 3"), /`Main\.half \+ \d+ at Main\.tz:3:/);
   assert.match(ioOut("run"), /`Main\.half\(n=84\) at Main\.tz:3:/);
   assert.match(ioOut("continue"), /exited with status = 0/);
+
+  // GE35: `-g -O1` displays parameters of inlined lambda and stdlib frames when stopped in `scale`.
+  const inlinedArgs = join(root, "ge35-inlined-args");
+  mkdirSync(inlinedArgs, { recursive: true });
+  writeFileSync(join(inlinedArgs, "Main.tz"), [
+    "def scale :: own i64 -> own i64 -> i64 = \\v k ->",
+    "    let wide = v * k",
+    "    wide + 1",
+    "",
+    "def total :: ref [i64] -> i64 = \\xs ->",
+    "    xs |> Array.map (\\v -> scale v 3) |> Array.fold (\\acc v -> acc + v) 0",
+    "",
+    "def main :: unit -> i32 = \\() ->",
+    "    let xs = [1, 2, 3, 4]",
+    "    IO.puts (total (ref xs))",
+    "    0",
+    "",
+  ].join("\n"));
+  const inlinedApp = join(root, `app${++sessions}`);
+  execute(compiler, ["build", inlinedArgs, "-g", "-O1", "-o", inlinedApp]);
+  const ge35Parts = sections(debug(inlinedApp, [], [
+    "breakpoint set -n Main.scale",
+    "run",
+    "frame variable",
+    "frame select 1",
+    "frame variable",
+    "frame variable *v",
+    "frame select 3",
+    "frame variable",
+    "kill",
+  ]));
+  const ge35Vars = ge35Parts.filter(part => part.command === "frame variable").map(part => part.text);
+  assert.match(ge35Vars[0], /\(i64\) v = 1\b/);
+  assert.match(ge35Vars[0], /\(i64\) k = 3\b/);
+  assert.match(ge35Parts.find(part => part.command === "frame select 1").text, /Main\.total\.lambda@6:21/);
+  assert.match(ge35Vars[1], /\(ref i64\) v = 0x[0-9a-f]+/);
+  assert.match(ge35Parts.find(part => part.command === "frame variable *v").text, /\(i64\) \*v = 1\b/);
+  assert.match(ge35Parts.find(part => part.command === "frame select 3").text, /Array\.mapr/);
+  assert.match(ge35Vars[2], /\(ref \[i64\]\) values = length=4/);
 }
 
 try {

@@ -968,8 +968,14 @@ fn try_unroll_multibranch_one_level(
         return None;
     }
     let mutated = call_specialization::mutated_locals(function);
-    let plan = crate::self_tail::plan_wrapped(function_id, function, module, &mutated)
-        .or_else(|| crate::self_tail::plan(function_id, function, &types));
+    let plan = crate::self_tail::plan_wrapped(
+        function_id,
+        function,
+        module,
+        &mutated,
+        crate::self_tail::WrapOptions::default(),
+    )
+    .or_else(|| crate::self_tail::plan(function_id, function, &types));
 
     let mut total_self_calls = 0usize;
     let mut target_addrs = BTreeSet::new();

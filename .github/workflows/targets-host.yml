@@ -429,10 +429,10 @@ jobs:
           node tests/trap_return.mjs target/release/tsuzuri
           node tests/domain.mjs target/release/tsuzuri
           node tests/trap_boundary.mjs target/release/tsuzuri
-      # PM09: the calls between the functions of one recursion are guaranteed tail calls. tests/stack.mjs runs a mutual recursion of ten
-      # million calls natively and in V8 (with --wasm-feature tail-call), and checks that the default WebAssembly build has no tail call.
-      # llvm-objdump counts the return_call instructions. The same suite runs again with the fast backend below.
-      - name: Stack depth and guaranteed tail calls (PM09)
+      # PM09 / GE23: guaranteed tail calls (tests/stack.mjs) and main-thread / tzroutine stack reservation and
+      # overflow reporting (tests/stack_overflow.mjs, including Linux hard-limit, refused-growth, secondary-thread,
+      # and indirect-recursion checks across linux-x64, linux-arm64, and darwin-arm64).
+      - name: Stack depth, guaranteed tail calls, and stack overflow reporting (PM09, GE23)
         if: ${{ !cancelled() && matrix.group == 'suites' && steps.bundle.outcome == 'success' }}
         timeout-minutes: 20
         run: |
@@ -440,6 +440,7 @@ jobs:
           export TSUZURI_WASM_LD="${TSUZURI_WASM_LD:-$LLVM_PREFIX/bin/wasm-ld}"
           export TSUZURI_OBJDUMP="$LLVM_PREFIX/bin/llvm-objdump"
           node tests/stack.mjs target/release/tsuzuri
+          node tests/stack_overflow.mjs target/release/tsuzuri
       # PM05: the WASM heap alone, the unit tests of the size-class allocator (plain, ASan+UBSan, TSan), --allocator small end
       # to end, and the vec and storage suites with every block of the size classes accounted for.
       - name: WASM heap and size-class allocator

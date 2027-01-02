@@ -3,8 +3,8 @@
 // claims of the card hold; and every chapter is within the limits of D-56.
 //
 // usage: node scripts/check-guide.mjs
-// TSUZURI_BIN is the compiler (default target/release/tsuzuri); TSUZURI_GUIDE_EXAMPLES is the guide
-// directory to check (default guide/), which only this script reads.
+// TSUZURI_BIN selects the compiler (default: newer of target/debug and target/release via compiler-bin.mjs);
+// TSUZURI_GUIDE_EXAMPLES is the guide directory to check (default guide/), which only this script reads.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -12,8 +12,19 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveCompilerBin } from './compiler-bin.mjs';
+
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const compiler = resolve(process.env.TSUZURI_BIN ?? join(root, 'target/release/tsuzuri'));
+let compiler;
+try {
+  compiler = resolveCompilerBin({ root, scriptName: 'check-guide' });
+} catch (error) {
+  if (error.code === 'ENOENT_COMPILER') {
+    console.error(error.message);
+    process.exit(2);
+  }
+  throw error;
+}
 const guide = resolve(process.env.TSUZURI_GUIDE_EXAMPLES ?? join(root, 'guide'));
 const temporary = mkdtempSync(join(tmpdir(), 'tsuzuri-guide-'));
 const LIMITS = { card: 6000, language: 8500, ownership: 4500, pitfalls: 4000, workflow: 2990 };
@@ -25,7 +36,7 @@ function compile(args, context) {
   try {
     return execFileSync(compiler, args, { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
   } catch (error) {
-    throw new Error(`${context}: ${error.stderr ?? error.message}`, { cause: error });
+    throw new Error(`${context} (${compiler}): ${error.stderr ?? error.message}`, { cause: error });
   }
 }
 
@@ -94,8 +105,8 @@ try {
     const directory = project(new Map([['Main.tz', 'def main :: unit -> i32 = \\() ->\n    let xs = [1, 2, 3]\n    let mut sum = 0\n    for i in 0 ..= xs.length do\n        sum = sum + xs[i]\n    sum\n']]));
     compile(['check', directory], 'the trap claim');
     const run = spawnSync(compiler, ['run', directory], { encoding: 'utf8' });
-    assert.equal(run.status, 1, `the trap claim: ${run.stderr}`);
-    assert.match(run.stderr, /trap/, 'the trap claim');
+    assert.equal(run.status, 1, `the trap claim (${compiler}): ${run.stderr}`);
+    assert.match(run.stderr, /trap/, `the trap claim (${compiler})`);
     executions++;
   }
   // The limits of D-56, for the guide that the compiler prints.

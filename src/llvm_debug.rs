@@ -330,33 +330,23 @@ impl DebugContext {
         Some((line, u16::try_from(column).unwrap_or(0)))
     }
 
-    /// PB57: the frame of the node at `span` in the body whose subprogram is `scope`. The code of
-    /// a copy keeps the subprogram of the function that it was written in, inlined at the call
-    /// that the copy replaced, so a debugger shows the lines, the frames and the variables that
-    /// the call had.
-    fn frame(
+    /// PB57: resolves the debug frame for an explicit chain of inlined copies (innermost first).
+    fn frame_of_copies(
         &mut self,
         module: &CheckedModule,
         function_names: &[String],
         scope: usize,
-        span: Span,
+        copies: &[crate::inlined::Frame],
         next: &mut usize,
         definitions: &mut Vec<String>,
     ) -> Frame {
-        let body = Frame {
+        let mut frame = Frame {
             scope,
             inlined_at: None,
             call: None,
         };
-        let Some(instance) = span.source.filter(|_| module.inlined.is_instance(span)) else {
-            return body;
-        };
-        if let Some(known) = self.frames.get(&(scope, instance)) {
-            return *known;
-        }
-        let mut frame = body;
         // From the copy in the body inwards.
-        for copy in module.inlined.frames(span).into_iter().rev() {
+        for copy in copies.iter().rev() {
             let call = module.inlined.written(copy.site);
             let entered = self
                 .inlined_subprogram(module, copy.callee, function_names, next, definitions)
@@ -381,6 +371,35 @@ impl DebugContext {
             frame.scope = callee;
             frame.inlined_at = Some(at);
         }
+        frame
+    }
+
+    /// PB57: the frame of the node at `span` in the body whose subprogram is `scope`. The code of
+    /// a copy keeps the subprogram of the function that it was written in, inlined at the call
+    /// that the copy replaced, so a debugger shows the lines, the frames and the variables that
+    /// the call had.
+    fn frame(
+        &mut self,
+        module: &CheckedModule,
+        function_names: &[String],
+        scope: usize,
+        span: Span,
+        next: &mut usize,
+        definitions: &mut Vec<String>,
+    ) -> Frame {
+        let body = Frame {
+            scope,
+            inlined_at: None,
+            call: None,
+        };
+        let Some(instance) = span.source.filter(|_| module.inlined.is_instance(span)) else {
+            return body;
+        };
+        if let Some(known) = self.frames.get(&(scope, instance)) {
+            return *known;
+        }
+        let copies = module.inlined.frames(span);
+        let frame = self.frame_of_copies(module, function_names, scope, &copies, next, definitions);
         self.frames.insert((scope, instance), frame);
         frame
     }
@@ -1551,31 +1570,24 @@ impl Globals {
         )
     }
 
-    pub(super) fn debug_variable(
+    #[allow(clippy::too_many_arguments)]
+    fn emit_local_variable(
         &mut self,
         module: &CheckedModule,
-        scope: usize,
-        local: &Local,
+        frame: Frame,
+        name: &str,
+        written_span: Span,
+        var_ty: &Type,
         parameter: Option<usize>,
-    ) -> Option<(usize, usize)> {
-        let context = self.debug.as_mut()?;
-        // The local of a copy is a variable of the function that it was written in (PB57).
-        let frame = context.frame(
-            module,
-            &self.function_names,
-            scope,
-            local.span,
-            &mut self.next_metadata,
-            &mut self.definitions,
-        );
+    ) -> Option<(usize, Option<usize>, usize, usize)> {
         if frame.call.is_some() {
             return None;
         }
+        let context = self.debug.as_mut()?;
         let scope = frame.scope;
-        let span = module.inlined.written(local.span);
-        let (file, line, _) = context.source(span)?;
+        let (file, line, _) = context.source(written_span)?;
         let ty = context.ty(
-            &local.ty,
+            var_ty,
             module,
             &mut self.next_metadata,
             &mut self.definitions,
@@ -1586,16 +1598,64 @@ impl Globals {
             &mut self.definitions,
             format!(
                 "!DILocalVariable(name: {}{arg}, scope: !{scope}, file: !{file}, line: {line}, type: !{ty})",
-                quote(&local.name)
+                quote(name)
             ),
         );
         let location = context.location(
             scope,
-            span,
+            written_span,
             frame.inlined_at,
             &mut self.next_metadata,
             &mut self.definitions,
         )?;
-        Some((variable, location))
+        Some((scope, frame.inlined_at, variable, location))
+    }
+
+    pub(super) fn debug_variable(
+        &mut self,
+        module: &CheckedModule,
+        scope: usize,
+        local: &Local,
+        parameter: Option<usize>,
+    ) -> Option<(usize, Option<usize>, usize, usize)> {
+        let context = self.debug.as_mut()?;
+        // The local of a copy is a variable of the function that it was written in (PB57).
+        let frame = context.frame(
+            module,
+            &self.function_names,
+            scope,
+            local.span,
+            &mut self.next_metadata,
+            &mut self.definitions,
+        );
+        let span = module.inlined.written(local.span);
+        self.emit_local_variable(module, frame, &local.name, span, &local.ty, parameter)
+    }
+
+    /// GE35: declares a replaced user parameter in the scope of the inlined frame `copies`.
+    pub(super) fn debug_inlined_param(
+        &mut self,
+        module: &CheckedModule,
+        scope: usize,
+        copies: &[crate::inlined::Frame],
+        param: &crate::inlined::InlinedParam,
+    ) -> Option<(usize, Option<usize>, usize, usize)> {
+        let context = self.debug.as_mut()?;
+        let frame = context.frame_of_copies(
+            module,
+            &self.function_names,
+            scope,
+            copies,
+            &mut self.next_metadata,
+            &mut self.definitions,
+        );
+        self.emit_local_variable(
+            module,
+            frame,
+            &param.name,
+            param.span,
+            &param.ty,
+            Some(param.arg),
+        )
     }
 }

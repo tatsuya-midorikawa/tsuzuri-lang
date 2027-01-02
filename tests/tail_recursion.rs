@@ -930,6 +930,7 @@ test "100k self tail recursion over >512B owned record runs in O(1) stack" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1071,6 +1072,7 @@ test "every block that a loop passes on is freed" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1297,6 +1299,7 @@ fn mutual_tail_calls_that_pass_owned_values_in_memory_run_in_constant_stack() {
                 target: Target::Native,
                 optimization,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -1346,6 +1349,7 @@ test "the record of a round is dropped before the next round runs" =
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -1442,6 +1446,7 @@ test "100k rounds of a state that comes back, and of a pair that trades places, 
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1591,6 +1596,7 @@ test "depth 1000000 loops and sibling closure consume keeps live == 0" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1756,6 +1762,21 @@ fn ps02_wrapped_self_calls_jump_and_order_sensitive_operations_stay_calls() {
             "store i32 0, ptr",
         ),
         (
+            "Int.min",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 42 else Int.min n (f (n - 1))".to_owned(),
+            "store i64 9223372036854775807, ptr",
+        ),
+        (
+            "Int.max",
+            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else Int.max n (f (n - 1))".to_owned(),
+            "store i64 -9223372036854775808, ptr",
+        ),
+        (
+            "Int.max call on left",
+            "def rec f :: own i64u -> i64u\nfn rec f n = if n == 0 then 0 else Int.max (f (n - 1)) n".to_owned(),
+            "store i64 0, ptr",
+        ),
+        (
             "owned list",
             "def rec f :: own [|i64|] -> i64\nfn rec f xs = match xs with | [||] -> 0 | v :: rest -> v + f rest".to_owned(),
             "store i64 0, ptr",
@@ -1800,15 +1821,15 @@ fn ps02_wrapped_self_calls_jump_and_order_sensitive_operations_stay_calls() {
         assert!(entry.contains(opened), "{label}\n{body}");
     }
 
-    // The operations whose result depends on the order or that can raise keep the ordinary call.
+    // Operations that cannot be accumulated or deferred keep the ordinary call.
     let calls = [
         (
-            "floating-point addition",
-            "def rec f :: own i64 -> f64\nfn rec f n = if n == 0 then 0.0 else 0.5 + f (n - 1)".to_owned(),
+            "no_alloc floating-point addition",
+            "@no_alloc\ndef rec f :: own i64 -> f64\nfn rec f n = if n == 0 then 0.0 else 0.5 + f (n - 1)".to_owned(),
         ),
         (
-            "checked addition",
-            "def rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else @checked (n + f (n - 1))".to_owned(),
+            "no_alloc checked addition",
+            "@no_alloc\ndef rec f :: own i64 -> i64\nfn rec f n = if n == 0 then 0 else @checked (n + f (n - 1))".to_owned(),
         ),
         (
             "subtraction",
@@ -1917,6 +1938,27 @@ fn rec minus n log =
         let held = token log n
         held.digit - minus (n - 1) log
 
+def rec max_held :: own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec max_held n log =
+    if n == 0 then 0
+    else
+        let held = token log n
+        Int.max held.digit (max_held (n - 1) log)
+
+def rec min_held :: own i64 -> ref Arc<Atomic<i64>> -> i64
+fn rec min_held n log =
+    if n == 0 then 99
+    else
+        let held = token log n
+        Int.min held.digit (min_held (n - 1) log)
+
+def rec fplus_held :: own i64 -> ref Arc<Atomic<i64>> -> f64
+fn rec fplus_held n log =
+    if n == 0 then 0.0
+    else
+        let held = token log n
+        (held.digit as f64) + fplus_held (n - 1) log
+
 def rec heads :: own i64 -> ref Arc<Atomic<i64>> -> [|i64|]
 fn rec heads n log =
     if n == 0 then [||]
@@ -1945,6 +1987,33 @@ fn rec owners n cell =
 def rec applied :: own i64 -> own (i64 -> i64) -> i64
 fn rec applied n step = if n == 0 then 0 else step n + applied (n - 1) step
 
+def rec cloned_step :: own i64 -> own (i64 -> i64) -> i64
+fn rec cloned_step n step =
+    if n == 0 then 0
+    else
+        let copy = step
+        copy n + cloned_step (n - 1) step
+
+def rec map_own :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_own f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_own f rest)
+
+def rec map_ref :: ref (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_ref f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons ((deref f) v) (map_ref f rest)
+
+def rec map_curried :: own (i64 -> i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_curried f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v 1) (map_curried f rest)
+
+def rec fold_digits :: ref [|i64|] -> i64 = \xs -> List.fold (\acc v -> acc * 100 + v) 0 xs
+
 def rec walk :: ref [|i64|] -> own i64 -> ref Arc<Atomic<i64>> -> i64
 fn rec walk xs acc log =
     match xs with
@@ -1971,17 +2040,57 @@ test "the values of a wrapped self call drop after it has returned" =
     let c = Arc.new (Atomic.create 0)
     let d = Arc.new (Atomic.create 0)
     let e = Arc.new (Atomic.create 0)
+    let f = Arc.new (Atomic.create 0)
+    let g = Arc.new (Atomic.create 0)
+    let h = Arc.new (Atomic.create 0)
     assert (plus 3 (ref a) == 6 && seen (ref a) == 123)
     assert (minus 3 (ref b) == 2 && seen (ref b) == 123)
     let listed = heads 3 (ref c)
     assert (List.len (ref listed) == 3 && seen (ref c) == 123)
     assert (digits (links 3 (ref d)) 0 == 321 && seen (ref d) == 123)
     assert (passed 3 (token (ref e) 9) (ref e) == 22 && seen (ref e) == 5679)
+    assert (max_held 3 (ref f) == 3 && seen (ref f) == 123)
+    assert (min_held 3 (ref g) == 1 && seen (ref g) == 123)
+    assert (fplus_held 3 (ref h) == 6.0 && seen (ref h) == 123)
 
 test "every round of a wrapped self call owns its Arc" =
     let cell = Arc.new 5
     assert (owners 3 (ref cell) == 4 && Arc.strong_count (ref cell) == 1)
     assert (applied 3 (\v -> v * 2) == 12)
+    assert (cloned_step 3 (\v -> v * 2) == 12)
+
+test "forwarded callbacks keep Arc counts and Drop order" =
+    let log = Arc.new (Atomic.create 0)
+    let cell = Arc.new 10
+    let c1 = Arc.share (ref cell)
+    let m1 = map_own (\v -> Arc.strong_count (ref c1) * 10 + v) [|1, 2, 3|]
+    let after1 = Arc.strong_count (ref cell)
+    let c2 = Arc.share (ref cell)
+    let cb2 = if after1 > 0 then (\v -> Arc.strong_count (ref c2) * 10 + v) else (\v -> v)
+    let m2 = map_own cb2 [|1, 2, 3|]
+    let after2 = Arc.strong_count (ref cell)
+    let c3 = Arc.share (ref cell)
+    let cb3 = if after2 > 0 then (\v -> Arc.strong_count (ref c3) * 10 + v) else (\v -> v)
+    let m3 = map_ref (ref cb3) [|1, 2, 3|]
+    let after3 = Arc.strong_count (ref cell)
+    let c4 = Arc.share (ref cell)
+    let cb4 = if after3 > 0 then (\a b -> Arc.strong_count (ref c4) * 10 + a + b) else (\a b -> a + b)
+    let m4 = map_curried cb4 [|1, 2, 3|]
+    let after4 = Arc.strong_count (ref cell)
+    let tok_arc = Arc.new (Token { digit: 9, log: Arc.share (ref log) })
+    let log2 = Arc.share (ref log)
+    let cb5 = if after4 > 0 then (\v -> {
+        let a = Arc.get (ref log2);
+        Atomic.store a (Atomic.load a * 10 + v);
+        Arc.strong_count (ref tok_arc) * 10 + v
+    }) else (\v -> v)
+    let s5 = applied 3 cb5
+    let log_after5 = seen (ref log)
+    assert (fold_digits (ref m1) == 212223 && after1 == 1)
+    assert (fold_digits (ref m2) == 212223 && after2 == 1)
+    assert (fold_digits (ref m3) == 212223 && after3 == 2)
+    assert (fold_digits (ref m4) == 424344 && after4 == 2)
+    assert (s5 == 36 && log_after5 == 3219)
 
 test "a self tail call over a list suffix drops before the next round" =
     let log = Arc.new (Atomic.create 0)
@@ -1999,11 +2108,20 @@ test "functions that own no such value loop" =
     for (name, jumps) in [
         ("plus", false),
         ("minus", false),
+        ("max_held", false),
+        ("min_held", false),
+        ("fplus_held", false),
         ("heads", false),
         ("links", false),
         ("passed", false),
         ("owners", false),
-        ("applied", false),
+        // PS30: `applied`, `map_own`, `map_ref`, and `map_curried` only call and forward their
+        // `FunctionCarrier` parameter unchanged; `cloned_step` clones it to a local and stays a call.
+        ("applied", true),
+        ("cloned_step", false),
+        ("map_own", true),
+        ("map_ref", true),
+        ("map_curried", true),
         ("walk", true),
         ("xors", true),
         ("range", true),
@@ -2035,6 +2153,7 @@ test "functions that own no such value loop" =
                         target,
                         optimization,
                         wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                        stack_size: (target == Target::Native).then_some(8 << 20),
                         overflow,
                         ..Default::default()
                     },
@@ -2045,7 +2164,7 @@ test "functions that own no such value loop" =
                         e.message
                     )
                 });
-                assert_eq!(report.results.len(), 4);
+                assert_eq!(report.results.len(), 5);
                 for result in &report.results {
                     assert!(
                         result.failure.is_none(),
@@ -2056,6 +2175,806 @@ test "functions that own no such value loop" =
                     );
                 }
             }
+        }
+    }
+}
+
+/// PS30: in a `Drop`-observing program, wrapped self-calls that only call and forward an immutable
+/// `FunctionCarrier` parameter (`List.cons (f v) (map_rec f rest)`) lower to constant-stack loops
+/// completing depth 1,000,000 on native and `wasm32` at `-O0` and `-O3`, whereas functions that
+/// clone the callback, read an owned carrier after its argument position, or hold a `Drop` local
+/// remain recursive calls.
+#[test]
+fn ps30_forwarded_callbacks_loop_in_drop_observing_programs() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Token { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+def rec range :: own i64 -> own i64 -> [|i64|]
+fn rec range a b = if a >= b then [||] else List.cons a (range (a + 1) b)
+
+def rec map_rec :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_rec f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons (f v) (map_rec f rest)
+
+def rec map_ref :: ref (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_ref f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest -> List.cons ((deref f) v) (map_ref f rest)
+
+def rec map_cloned :: own (i64 -> i64) -> own [|i64|] -> [|i64|]
+fn rec map_cloned f xs =
+    match xs with
+    | [||] -> [||]
+    | v :: rest ->
+        let copy = f
+        List.cons (copy v) (map_cloned f rest)
+
+def rec map_with_drop :: own (i64 -> i64) -> own [|i64|] -> ref Arc<Atomic<i64>> -> [|i64|]
+fn rec map_with_drop f xs log =
+    match xs with
+    | [||] -> [||]
+    | v :: rest ->
+        let held = Token { digit: v, log: Arc.share log }
+        List.cons (f held.digit) (map_with_drop f rest log)
+
+def rec own_used_after :: own (i64 -> i64) -> own i64 -> i64
+fn rec own_used_after f n =
+    if n <= 0 then 0 else 1 + own_used_after f (f n)
+
+def sum :: ref [|i64|] -> i64 = \xs -> List.fold (\acc v -> acc + v) 0 xs
+
+test "forwarded callback map_rec runs depth 1,000,000 in a Drop-observing program" =
+    let log = Arc.new (Atomic.create 0)
+    let tok = Token { digit: 7, log: Arc.share (ref log) }
+    let mapped_own = map_rec (\v -> v * 2) (range 0 1000000)
+    let double = \v -> v * 2
+    let mapped_ref = map_ref (ref double) (range 0 1000000)
+    let small_cloned = map_cloned (\v -> v + 1) [|1, 2, 3|]
+    let small_drop = map_with_drop (\v -> v + 1) [|1, 2, 3|] (ref log)
+    let after = own_used_after (\v -> v - 1) 3
+    assert (List.len (ref mapped_own) == 1000000 && sum (ref mapped_own) == 999999000000)
+    assert (List.len (ref mapped_ref) == 1000000 && sum (ref mapped_ref) == 999999000000)
+    assert (sum (ref small_cloned) == 9 && sum (ref small_drop) == 9 && after == 3 && tok.digit == 7)
+"#;
+
+    let ir = native(source);
+    for (name, jumps) in [
+        ("map_rec", true),
+        ("map_ref", true),
+        ("map_cloned", false),
+        ("map_with_drop", false),
+        ("own_used_after", false),
+    ] {
+        let body = definition(&ir, name);
+        assert_eq!(body.contains("br label %loop"), jumps, "{name}\n{body}");
+        assert_eq!(
+            body.contains(&format!("@tz.fn.Main.{name}(")),
+            !jumps,
+            "{name}\n{body}"
+        );
+    }
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(128 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+/// PS25: `Int.min` / `Int.max` accumulate in a zero-allocation slot (Phase 1), and binary float
+/// (`f16`/`f32`/`f64`) `+ * - /` and `@checked` integer `+ * - /` record operands into an inline
+/// stack buffer spilling to a heap buffer and replay LIFO (Phase 2), skipped for `@no_alloc` and
+/// limited-heap WebAssembly (`wasm_limited_heap`).
+#[test]
+fn ps25_int_minmax_and_order_preserving_deferred_wrapped_self_calls() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+def rec max_i64 :: own i64 -> i64
+fn rec max_i64 n = if n == 0 then 0 else Int.max n (max_i64 (n - 1))
+
+def rec min_i64 :: own i64 -> i64
+fn rec min_i64 n = if n == 0 then 10000000 else Int.min n (min_i64 (n - 1))
+
+def rec max_u64 :: own i64u -> i64u
+fn rec max_u64 n = if n == 0 then 0 else Int.max (max_u64 (n - 1)) n
+
+def rec min_u64 :: own i64u -> i64u
+fn rec min_u64 n = if n == 0 then 10000000 else Int.min (min_u64 (n - 1)) n
+
+def rec harmonic :: own i64 -> f64
+fn rec harmonic n = if n == 0 then 0.0 else 1.0 / (n as f64) + harmonic (n - 1)
+
+def rec harmonic_f32 :: own i64 -> f32
+fn rec harmonic_f32 n = if n == 0 then 0.0f32 else 1.0f32 / (n as f32) + harmonic_f32 (n - 1)
+
+def rec fsub_rec :: own i64 -> f64
+fn rec fsub_rec n = if n == 0 then 0.0 else (n as f64) - fsub_rec (n - 1)
+
+def rec fdiv_rec :: own i64 -> f64
+fn rec fdiv_rec n = if n == 0 then 1.0 else (n as f64) / fdiv_rec (n - 1)
+
+def rec checked_sum :: ref [|i64|] -> i64
+fn rec checked_sum xs =
+    match xs with
+    | [||] -> 0
+    | v :: rest -> @checked (v + checked_sum (ref rest))
+
+def rec checked_count :: own i64 -> i64
+fn rec checked_count n = if n == 0 then 0 else @checked (1 + checked_count (n - 1))
+
+def rec checked_sub :: own i64 -> i64
+fn rec checked_sub n = if n == 0 then 0 else @checked (n - checked_sub (n - 1))
+
+def rec checked_mul :: own i64 -> i64
+fn rec checked_mul n = if n == 0 then 1 else @checked (n * checked_mul (n - 1))
+
+@no_alloc
+def rec harmonic_no_alloc :: own i64 -> f64
+fn rec harmonic_no_alloc n = if n == 0 then 0.0 else 1.0 / (n as f64) + harmonic_no_alloc (n - 1)
+
+@no_alloc
+def rec checked_no_alloc :: own i64 -> i64
+fn rec checked_no_alloc n = if n == 0 then 0 else @checked (1 + checked_no_alloc (n - 1))
+
+@no_alloc
+def rec max_no_alloc :: own i64 -> i64
+fn rec max_no_alloc n = if n == 0 then 0 else Int.max n (max_no_alloc (n - 1))
+
+test "Int.min and Int.max run depth 1,000,000 with zero allocations" =
+    let start = Alloc.snapshot ()
+    let a = max_i64 1000000
+    let b = min_i64 1000000
+    let c = max_u64 1000000
+    let d = min_u64 1000000
+    let e = max_no_alloc 1000000
+    let used = Alloc.since start
+    assert (a == 1000000 && b == 1 && c == 1000000 && d == 1 && e == 1000000)
+    assert (used.allocs == 0 && used.frees == 0)
+
+test "float and checked wrapped self calls preserve exact order and no_alloc" =
+    let s1 = Alloc.snapshot ()
+    let h10 = harmonic 10
+    let h10_na = harmonic_no_alloc 10
+    let c10_na = checked_no_alloc 10
+    let sub4 = fsub_rec 4
+    let div3 = fdiv_rec 3
+    let csub4 = checked_sub 4
+    let cmul5 = checked_mul 5
+    let csum = {
+        let late = List.cons 9223372036854775807 (List.cons 1 (List.cons (0 - 1) [||]));
+        checked_sum (ref late)
+    }
+    let u1 = Alloc.since s1
+    assert (h10 == h10_na && c10_na == 10 && sub4 == 2.0 && div3 == 1.5 && csub4 == 2 && cmul5 == 120)
+    assert (csum == 9223372036854775807)
+    // Depth <= 32 uses the inline stack buffer (only `late`'s list chunks allocate and free).
+    assert (u1.allocs == u1.frees)
+    let s2 = Alloc.snapshot ()
+    let h1000 = harmonic 1000
+    let h1000_na = harmonic_no_alloc 1000
+    let u2 = Alloc.since s2
+    assert (h1000 == 7.485470860550343 && h1000 == h1000_na)
+    assert (u2.allocs == u2.frees)
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let native_ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    let wasm_limited_ir = llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    let wasm_host_ir = llvm::emit_with_options(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: true,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::Host,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+
+    // Phase 1 (`Int.min`/`Int.max`): loops with 0 allocations on both native and limited-heap WASM,
+    // including `@no_alloc`.
+    for name in ["max_i64", "min_i64", "max_u64", "min_u64", "max_no_alloc"] {
+        for (label, ir) in [("native", &native_ir), ("wasm_limited", &wasm_limited_ir)] {
+            let body = definition(ir, name);
+            assert!(body.contains("br label %loop"), "{label} {name}\n{body}");
+            assert!(
+                !body.contains(&format!("@tz.fn.Main.{name}(")),
+                "{label} {name}\n{body}"
+            );
+            assert!(!body.contains("@tz.alloc("), "{label} {name}\n{body}");
+        }
+    }
+
+    // Phase 2 (float & `@checked`): loops on native and host-allocator WASM, stays recursive on
+    // limited-heap WASM and `@no_alloc`.
+    for name in [
+        "harmonic",
+        "harmonic_f32",
+        "fsub_rec",
+        "fdiv_rec",
+        "checked_sum",
+        "checked_count",
+        "checked_sub",
+        "checked_mul",
+    ] {
+        for (label, ir) in [("native", &native_ir), ("wasm_host", &wasm_host_ir)] {
+            let body = definition(ir, name);
+            assert!(body.contains("br label %loop"), "{label} {name}\n{body}");
+            assert!(
+                !body.contains(&format!("@tz.fn.Main.{name}(")),
+                "{label} {name}\n{body}"
+            );
+        }
+        let wasm_body = definition(&wasm_limited_ir, name);
+        assert!(
+            !wasm_body.contains("br label %loop")
+                && wasm_body.contains(&format!("@tz.fn.Main.{name}(")),
+            "wasm_limited {name}\n{wasm_body}"
+        );
+    }
+    for name in ["harmonic_no_alloc", "checked_no_alloc"] {
+        let body = definition(&native_ir, name);
+        assert!(
+            !body.contains("br label %loop")
+                && body.contains(&format!("@tz.fn.Main.{name}("))
+                && !body.contains("@tz.alloc("),
+            "no_alloc {name}\n{body}"
+        );
+    }
+
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Native depth-1,000,000 float & `@checked` execution plus `@checked` overflow trap with
+    // prefix side effects and exact `--trap-info` line.
+    let deep_source = r#"
+def rec harmonic :: own i64 -> f64
+fn rec harmonic n = if n == 0 then 0.0 else 1.0 / (n as f64) + harmonic (n - 1)
+
+def rec checked_count :: own i64 -> i64
+fn rec checked_count n = if n == 0 then 0 else @checked (1 + checked_count (n - 1))
+
+def rec checked_spill_overflow :: own i64 -> ref Atomic<i64> -> i64
+fn rec checked_spill_overflow n seen =
+    if n == 0 then 9223372036854775807
+    else
+        let _ = Atomic.store seen (Atomic.load seen + 1)
+        @checked (1 + checked_spill_overflow (n - 1) seen)
+
+test "native float and checked depth 1,000,000" =
+    let start = Alloc.snapshot ()
+    let h = harmonic 1000000
+    let c = checked_count 1000000
+    let used = Alloc.since start
+    assert (h > 14.392726 && h < 14.392727 && c == 1000000)
+    assert (used.allocs == used.frees && used.allocs > 0)
+
+test "checked overflow after heap spill traps at the checked site" =
+    let seen = Atomic.create 0
+    let _ = checked_spill_overflow 50 (ref seen)
+    assert false
+"#;
+    let deep_module = analyze(deep_source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &deep_module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                stack_size: Some(8 << 20),
+                trap_sources: vec![("./Main.tz".into(), deep_source.to_owned())],
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("native -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 2);
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization} deep: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+        assert!(
+            report.results[1].failure.is_some(),
+            "-O{optimization} overflow must trap"
+        );
+        assert!(
+            report.results[1].output.contains("OverflowException")
+                && report.results[1].output.contains("./Main.tz:13:"),
+            "-O{optimization} overflow trap output: {}",
+            report.results[1].output
+        );
+    }
+}
+
+/// PS25: bitwise `f16` deferred-replay execution tests against `@no_alloc` recursion across
+/// inline/spill depths (32/33/65), rounding-sensitive `+`/`*`/`-`/`/`, `NaN`, and `-0.0` for
+/// both `F16Path::Hardware` and `F16Path::Soft`, at `-O0` and `-O3` on native and host-allocator
+/// `wasm32`.
+#[test]
+fn ps25_f16_deferred_replay_bitwise_matches_no_alloc_recursion() {
+    use std::process::Command;
+    use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target, TestOptions, run_tests};
+
+    let source = r#"
+def f16_bits :: own f16 -> i64
+fn f16_bits x =
+    let arr = [x]
+    let bs = Bytes.as_bytes (ref arr)
+    (bs[0] as i64) + (bs[1] as i64) * 256
+
+def small_term :: own i64 -> own i64 -> f16
+fn small_term n big_at = if n == big_at then 1.0f16 else 0.00048828125f16
+
+def sub_term :: own i64 -> f16
+fn sub_term n = (((n % 7) + 1) as f16) / 3.0f16
+
+def mul_term :: own i64 -> f16
+fn mul_term n = if n % 2 == 0 then 1.0009765625f16 else 0.99951171875f16
+
+def div_term :: own i64 -> f16
+fn div_term n =
+    let num = if n % 3 == 0 then 3.0f16 elif n % 3 == 1 then 5.0f16 else 7.0f16
+    num / 4.0f16
+
+def rec f16_add_r :: own i64 -> own i64 -> own f16 -> f16
+fn rec f16_add_r n big_at base =
+    if n == 0 then base else small_term n big_at + f16_add_r (n - 1) big_at base
+
+@no_alloc
+def rec f16_add_r_ref :: own i64 -> own i64 -> own f16 -> f16
+fn rec f16_add_r_ref n big_at base =
+    if n == 0 then base else small_term n big_at + f16_add_r_ref (n - 1) big_at base
+
+def rec f16_add_l :: own i64 -> own i64 -> own f16 -> f16
+fn rec f16_add_l n big_at base =
+    if n == 0 then base
+    else
+        let t = small_term n big_at
+        f16_add_l (n - 1) big_at base + t
+
+@no_alloc
+def rec f16_add_l_ref :: own i64 -> own i64 -> own f16 -> f16
+fn rec f16_add_l_ref n big_at base =
+    if n == 0 then base
+    else
+        let t = small_term n big_at
+        f16_add_l_ref (n - 1) big_at base + t
+
+def rec f16_sub_r :: own i64 -> own f16 -> f16
+fn rec f16_sub_r n base =
+    if n == 0 then base else sub_term n - f16_sub_r (n - 1) base
+
+@no_alloc
+def rec f16_sub_r_ref :: own i64 -> own f16 -> f16
+fn rec f16_sub_r_ref n base =
+    if n == 0 then base else sub_term n - f16_sub_r_ref (n - 1) base
+
+def rec f16_sub_l :: own i64 -> own f16 -> f16
+fn rec f16_sub_l n base =
+    if n == 0 then base
+    else
+        let t = sub_term n
+        f16_sub_l (n - 1) base - t
+
+@no_alloc
+def rec f16_sub_l_ref :: own i64 -> own f16 -> f16
+fn rec f16_sub_l_ref n base =
+    if n == 0 then base
+    else
+        let t = sub_term n
+        f16_sub_l_ref (n - 1) base - t
+
+def rec f16_mul_r :: own i64 -> own f16 -> f16
+fn rec f16_mul_r n base =
+    if n == 0 then base else mul_term n * f16_mul_r (n - 1) base
+
+@no_alloc
+def rec f16_mul_r_ref :: own i64 -> own f16 -> f16
+fn rec f16_mul_r_ref n base =
+    if n == 0 then base else mul_term n * f16_mul_r_ref (n - 1) base
+
+def rec f16_div_r :: own i64 -> own f16 -> f16
+fn rec f16_div_r n base =
+    if n == 0 then base else div_term n / f16_div_r (n - 1) base
+
+@no_alloc
+def rec f16_div_r_ref :: own i64 -> own f16 -> f16
+fn rec f16_div_r_ref n base =
+    if n == 0 then base else div_term n / f16_div_r_ref (n - 1) base
+
+def rec f16_div_l :: own i64 -> own f16 -> f16
+fn rec f16_div_l n base =
+    if n == 0 then base
+    else
+        let t = div_term n
+        f16_div_l (n - 1) base / t
+
+@no_alloc
+def rec f16_div_l_ref :: own i64 -> own f16 -> f16
+fn rec f16_div_l_ref n base =
+    if n == 0 then base
+    else
+        let t = div_term n
+        f16_div_l_ref (n - 1) base / t
+
+def rec f16_neg_zero_add :: own i64 -> own f16 -> f16
+fn rec f16_neg_zero_add n base =
+    if n == 0 then base else (-0.0f16) + f16_neg_zero_add (n - 1) base
+
+@no_alloc
+def rec f16_neg_zero_add_ref :: own i64 -> own f16 -> f16
+fn rec f16_neg_zero_add_ref n base =
+    if n == 0 then base else (-0.0f16) + f16_neg_zero_add_ref (n - 1) base
+
+export def check_all :: own i64 -> i64
+fn check_all _ =
+    let pzero = 0.0f16
+    let nzero = -0.0f16
+    let pnan = 0.0f16 / 0.0f16
+    let nnan = -0.0f16 / 0.0f16
+    assert (f16_bits pzero == 0 && f16_bits nzero == 32768)
+    assert (f16_bits pnan == 32256 && f16_bits nnan == 65024)
+
+    // Rounding-order sensitivity check: placing 1.0f16 at depth 33 vs depth 1 yields different bits.
+    assert (f16_bits (f16_add_r 33 33 pzero) != f16_bits (f16_add_r 33 1 pzero))
+
+    let depths = [0i64, 1, 32, 33, 65]
+    let bases = [pzero, nzero, 1.0f16, -1.5f16, pnan, nnan]
+    for d in depths do
+        for b in bases do
+            assert (f16_bits (f16_add_r d d b) == f16_bits (f16_add_r_ref d d b))
+            assert (f16_bits (f16_add_r d 1 b) == f16_bits (f16_add_r_ref d 1 b))
+            assert (f16_bits (f16_add_l d d b) == f16_bits (f16_add_l_ref d d b))
+            assert (f16_bits (f16_sub_r d b) == f16_bits (f16_sub_r_ref d b))
+            assert (f16_bits (f16_sub_l d b) == f16_bits (f16_sub_l_ref d b))
+            assert (f16_bits (f16_mul_r d b) == f16_bits (f16_mul_r_ref d b))
+            assert (f16_bits (f16_div_r d b) == f16_bits (f16_div_r_ref d b))
+            assert (f16_bits (f16_div_l d b) == f16_bits (f16_div_l_ref d b))
+            assert (f16_bits (f16_neg_zero_add d b) == f16_bits (f16_neg_zero_add_ref d b))
+    // Signed-zero preservation across inline (32) and spill (33) boundaries.
+    assert (f16_bits (f16_neg_zero_add 32 nzero) == 32768)
+    assert (f16_bits (f16_neg_zero_add 33 nzero) == 32768)
+    assert (f16_bits (f16_neg_zero_add 32 pzero) == 0)
+    assert (f16_bits (f16_neg_zero_add 33 pzero) == 0)
+    1
+
+test "f16 deferred replay matches @no_alloc recursion bitwise" =
+    assert (check_all 0 == 1)
+"#;
+
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // 1. IR checks for F16Path::Hardware, F16Path::Soft, and host-allocator WASM.
+    let hw_ir = llvm::emit_with_options(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Hardware,
+        },
+    )
+    .unwrap();
+    let soft_ir = llvm::emit_with_options(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: false,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+    let wasm_host_ir = llvm::emit_with_options(
+        &module,
+        llvm::EmitOptions {
+            entry: llvm::Entry::Library,
+            wasm: true,
+            wasm_simd128: false,
+            debug_output: false,
+            runtime_objects: false,
+            allocator: llvm::Allocator::Host,
+            f16: llvm::F16Path::Soft,
+        },
+    )
+    .unwrap();
+
+    for (name, hw_insn) in [
+        ("f16_add_r", "fadd half"),
+        ("f16_add_l", "fadd half"),
+        ("f16_sub_r", "fsub half"),
+        ("f16_sub_l", "fsub half"),
+        ("f16_mul_r", "fmul half"),
+        ("f16_div_r", "fdiv half"),
+        ("f16_div_l", "fdiv half"),
+        ("f16_neg_zero_add", "fadd half"),
+    ] {
+        let hw_body = definition(&hw_ir, name);
+        assert!(
+            hw_body.contains("br label %loop")
+                && !hw_body.contains(&format!("@tz.fn.Main.{name}("))
+                && hw_body.contains(hw_insn)
+                && !hw_body.contains("@tsuzuri_soft_op"),
+            "hardware {name}:\n{hw_body}"
+        );
+        for (label, ir) in [("soft", &soft_ir), ("wasm_host", &wasm_host_ir)] {
+            let body = definition(ir, name);
+            assert!(
+                body.contains("br label %loop")
+                    && !body.contains(&format!("@tz.fn.Main.{name}("))
+                    && body.contains("call void @tsuzuri_soft_op")
+                    && !body.contains(hw_insn),
+                "{label} {name}:\n{body}"
+            );
+        }
+        let ref_name = format!("{name}_ref");
+        let ref_body = definition(&hw_ir, &ref_name);
+        assert!(
+            !ref_body.contains("br label %loop")
+                && ref_body.contains(&format!("@tz.fn.Main.{ref_name}("))
+                && !ref_body.contains("@tz.alloc("),
+            "no_alloc {ref_name}:\n{ref_body}"
+        );
+    }
+
+    // 2. Native execution via `run_tests` at -O0 and -O3 (exercises Hardware on AArch64 /
+    // AVX512-FP16 hosts, Soft on generic x86-64).
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("native -O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "native -O{optimization}: {:?}\n{}",
+            report.results[0].failure,
+            report.results[0].output
+        );
+    }
+
+    // 3. Native `F16Path::Soft` execution at -O0 and -O3 (so AArch64 hosts also execute the
+    // software fallback path natively, not only the hardware `half` path).
+    let scratch_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch/ps25-f16-defer")
+        .join(format!("{}", std::process::id()));
+    std::fs::create_dir_all(&scratch_root).unwrap();
+    let clang = std::env::var_os("TSUZURI_CLANG").unwrap_or_else(|| "clang".into());
+    let harness = r#"#include <stdint.h>
+extern int64_t tz_check_all(int64_t);
+int main(void) { return tz_check_all(0) == 1 ? 0 : 1; }
+"#;
+    let ll_path = scratch_root.join("soft.ll");
+    let c_path = scratch_root.join("main.c");
+    std::fs::write(&ll_path, &soft_ir).unwrap();
+    std::fs::write(&c_path, harness).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let bin_path = scratch_root.join(format!(
+            "check_soft_{}{}",
+            opt.trim_start_matches('-'),
+            if cfg!(windows) { ".exe" } else { "" }
+        ));
+        let mut cmd = Command::new(&clang);
+        cmd.args(["-Wno-override-module", opt])
+            .arg(&ll_path)
+            .arg(&c_path);
+        if cfg!(windows) {
+            cmd.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime/wasm.ll"));
+        }
+        let compile = cmd.arg("-o").arg(&bin_path).output().unwrap();
+        assert!(
+            compile.status.success(),
+            "soft native clang {opt} failed:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        let run = Command::new(&bin_path).output().unwrap();
+        assert!(
+            run.status.success(),
+            "soft native execution {opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    // 4. Host-allocator `wasm32` execution at -O0 and -O3 via Node.js, proving deferred replay
+    // runs on WASM with `--allocator host`, spills & reallocates at depth 33/65, frees all blocks,
+    // and matches `@no_alloc` recursion bitwise.
+    let wasm_proj_dir = scratch_root.join("wasm_proj");
+    std::fs::create_dir_all(&wasm_proj_dir).unwrap();
+    std::fs::write(wasm_proj_dir.join("Main.tz"), source).unwrap();
+    let project = Project::load(&wasm_proj_dir).unwrap();
+    let wasm_module = project.analyze().unwrap();
+    let runner_js = r#"
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const wasmBytes = readFileSync(process.argv[2]);
+const mod = new WebAssembly.Module(wasmBytes);
+let instance, next = 0, live = 0n, calls = { alloc: 0, free: 0, realloc: 0 };
+const blocks = new Map();
+const allocate = (size) => {
+  const memory = instance.exports.memory;
+  if (next === 0) next = (instance.exports.__heap_base.value + 15) & ~15;
+  const address = next;
+  next += Number((size + 15n) & ~15n);
+  if (next > memory.buffer.byteLength) memory.grow(Math.ceil((next - memory.buffer.byteLength) / 65536));
+  blocks.set(address, size);
+  live += size;
+  return address;
+};
+const release = (address, size) => {
+  assert.equal(blocks.get(address), size);
+  blocks.delete(address);
+  live -= size;
+};
+instance = new WebAssembly.Instance(mod, { tsuzuri_heap: {
+  alloc(size, align) { assert.equal(align, 16n); calls.alloc++; return allocate(size); },
+  free(address, size, align) { assert.equal(align, 16n); calls.free++; release(address, size); },
+  realloc(address, oldSize, newSize, align) {
+    assert.equal(align, 16n);
+    calls.realloc++;
+    const moved = allocate(newSize);
+    const bytes = new Uint8Array(instance.exports.memory.buffer);
+    bytes.copyWithin(moved, address, address + Number(oldSize < newSize ? oldSize : newSize));
+    release(address, oldSize);
+    return moved;
+  },
+} });
+assert.equal(instance.exports.tz_check_all(0n), 1n);
+assert.ok(calls.alloc > 0 && calls.realloc > 0 && calls.alloc === calls.free && live === 0n, JSON.stringify({ calls, live: live.toString() }));
+"#;
+    let runner_path = scratch_root.join("run_wasm_host.mjs");
+    std::fs::write(&runner_path, runner_js).unwrap();
+    for (opt, tag) in [(OptLevel::O0, "O0"), (OptLevel::O3, "O3")] {
+        let wasm_out = scratch_root.join(format!("f16_host_{tag}.wasm"));
+        tsuzuri::driver::build(
+            &wasm_module,
+            &project,
+            &wasm_out,
+            BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                optimization: opt,
+                allocator: llvm::Allocator::Host,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("wasm32 host build {tag}: {}", e.message));
+        let run = Command::new("node")
+            .arg(&runner_path)
+            .arg(&wasm_out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "wasm32 host execution {tag} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch_root);
+}
+
+/// GE25 Phase 2: `@no_copy` / `@no_alloc` functions using `ParamPass::ArrayView` (implicit `rest`
+/// and explicit `deref rest`) compile without `E1031` and execute with zero heap allocations on
+/// native and `wasm32` at `-O0` and `-O3`.
+#[test]
+fn ge25_no_copy_and_no_alloc_array_view_self_tail_runs_with_zero_allocs() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+@no_copy
+@no_alloc
+def rec sum_implicit :: own [i64] -> own i64 -> i64
+fn rec sum_implicit xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> sum_implicit rest (acc + v)
+
+@no_copy
+@no_alloc
+def rec sum_explicit :: own [i64] -> own i64 -> i64
+fn rec sum_explicit xs acc =
+    match xs with
+    | [] -> acc
+    | [v, ..rest] -> sum_explicit (deref rest) (acc + v)
+
+test "ArrayView self-tail functions run with zero extra allocations" =
+    let a = Array.init 100 (\i -> i + 1)
+    let b = Array.init 100 (\i -> i + 1)
+    let start = Alloc.snapshot ()
+    let r1 = sum_implicit a 0
+    let r2 = sum_explicit b 0
+    let used = Alloc.since start
+    assert (r1 == 5050 && r2 == 5050 && used.allocs == 0 && used.frees == 2)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
         }
     }
 }
@@ -2267,6 +3186,7 @@ test "constructor fields" =
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(256 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -2283,6 +3203,31 @@ test "constructor fields" =
             }
         }
     }
+    // GE22 negative control: a non-tail recursion at the same depth (1,000,000) overflows an
+    // 8 MiB native test runner stack and reports `trap: stack overflow`.
+    let control = analyze(
+        "def rec walk :: i64 -> i64\nfn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003\n\ntest \"non-tail 1m overflows 8MiB\" =\n    assert (walk 1000000 >= 0)\n",
+    )
+    .unwrap();
+    let control_report = run_tests(
+        &control,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 0,
+            stack_size: Some(8 << 20),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(control_report.results.len(), 1);
+    assert!(control_report.results[0].failure.is_some());
+    assert!(
+        control_report.results[0]
+            .output
+            .contains("trap: stack overflow"),
+        "GE22 negative control output: {}",
+        control_report.results[0].output
+    );
 }
 
 // PS03: an owned `[T]` parameter that its function only reads in place takes a part of its own
@@ -2564,6 +3509,7 @@ test "other uses of the parameter copy and stay balanced" =
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(256 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -2654,6 +3600,7 @@ test "the token of a round drops before the next round" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -2908,6 +3855,7 @@ fn ga59_large_copy_mutual_tail_calls_run_in_constant_stack() {
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -3112,6 +4060,7 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
         &tsuzuri::driver::TestOptions {
             target: tsuzuri::driver::Target::Native,
             optimization: 0,
+            stack_size: Some(8 << 20),
             ..Default::default()
         },
     )
@@ -3340,6 +4289,7 @@ test "case A drop order" =
                 target: tsuzuri::driver::Target::Native,
                 optimization: opt,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -3427,6 +4377,7 @@ test "short-circuit drop order matches if" =
                 target: tsuzuri::driver::Target::Native,
                 optimization: opt,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -3591,6 +4542,7 @@ test "rational field scalarization pads unused r64 slot with zeroinitializer" =
                 target: tsuzuri::driver::Target::Native,
                 optimization: opt,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )

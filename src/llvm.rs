@@ -21,7 +21,7 @@ pub(crate) mod accumulate;
 #[path = "call_specialization.rs"]
 pub(crate) mod call_specialization;
 #[path = "llvm_ce_inline.rs"]
-mod ce_inline;
+pub(crate) mod ce_inline;
 #[path = "llvm_control.rs"]
 mod control;
 #[path = "llvm_debug.rs"]
@@ -33,7 +33,7 @@ mod forward;
 #[path = "fusion_law.rs"]
 mod fusion_law;
 #[path = "llvm_io_direct.rs"]
-mod io_direct;
+pub(crate) mod io_direct;
 #[path = "last_use.rs"]
 pub(crate) mod last_use;
 #[path = "llvm_simplify.rs"]
@@ -79,15 +79,13 @@ pub(crate) fn wasm_memcmp_runtime(memory64: bool) -> String {
     include_str!("runtime/wasm-memcmp.ll").replace("iSIZE", if memory64 { "i64" } else { "i32" })
 }
 
-/// GE17: the `target datalayout` that the module header states for a WebAssembly target (`wasm`,
-/// with `memory64` for `wasm64`) or for the native `platform`, as the Clang of the bundled
-/// toolchain (LLVM 21) prints it for the target (`tests/targets.rs` compares the two); `None` on
-/// a host architecture this table does not know. Clang fixes the alignment of every `load`,
-/// `store` and `alloca` that omits it while it parses the text, before `--target` applies, so a
-/// module without this line gets LLVM's default layout: `align 8` on a `wasm32` pointer at
-/// offset 4 and `align 4` on a 64-bit `i64`. `target triple` stays out: its spelling differs from
-/// `--target` (the macOS version) and Clang reports the difference.
-pub fn target_datalayout(
+/// Minimum LLVM/Clang major version whose `target datalayout` matches [`static_target_datalayout`]
+/// (GE17/GE28). Clang 21+ and the bundled toolchain return the static table with zero subprocesses.
+const STATIC_DATALAYOUT_MIN_CLANG_MAJOR: u32 = 21;
+
+/// GE17: static `target datalayout` table matching LLVM/Clang 21–23 and Apple Clang 21; `None` on
+/// a host architecture this table does not know.
+fn static_target_datalayout(
     wasm: bool,
     memory64: bool,
     platform: crate::target::Platform,
@@ -119,6 +117,390 @@ pub fn target_datalayout(
             Some("e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128")
         }
         _ => None,
+    }
+}
+
+/// Extracts an LLVM/Clang major version from a versioned executable or toolchain path such as
+/// `/usr/lib/llvm-18/bin/clang`, `/opt/homebrew/opt/llvm@21/bin/clang`, or `/usr/bin/clang-17`.
+fn path_clang_major(path: &std::path::Path) -> Option<u32> {
+    if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+        let lower = name.to_ascii_lowercase();
+        let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+        if let Some(rest) = stem.strip_prefix("clang-")
+            && !rest.is_empty()
+            && rest.bytes().all(|byte| byte.is_ascii_digit())
+            && let Ok(major) = rest.parse::<u32>()
+            && major >= 10
+        {
+            return Some(major);
+        }
+    }
+    for component in path.components() {
+        let Some(part) = component.as_os_str().to_str() else {
+            continue;
+        };
+        let lower = part.to_ascii_lowercase();
+        if let Some(rest) = lower
+            .strip_prefix("llvm-")
+            .or_else(|| lower.strip_prefix("llvm@"))
+            && !rest.is_empty()
+            && rest.bytes().all(|byte| byte.is_ascii_digit())
+            && let Ok(major) = rest.parse::<u32>()
+            && major >= 10
+        {
+            return Some(major);
+        }
+    }
+    None
+}
+
+/// Extracts the Clang major version from `clang --version` output.
+fn parse_clang_major(text: &str) -> Option<u32> {
+    let (_, after) = text.split_once("clang version ")?;
+    let digits = after
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .filter(|digits| !digits.is_empty())?;
+    digits.parse().ok()
+}
+
+/// Extracts the quoted `target datalayout` value from LLVM IR text.
+fn parse_datalayout_from_ir(ir: &str) -> Option<String> {
+    ir.lines()
+        .find_map(|line| line.strip_prefix("target datalayout = \""))
+        .and_then(|rest| rest.trim_end().strip_suffix('"'))
+        .filter(|layout| !layout.is_empty())
+        .map(str::to_owned)
+}
+
+/// Returns whether `clang` is an LLVM/Clang older than 21 that needs its `target datalayout`
+/// probed instead of using the static LLVM 21–23 table (GE28).
+fn clang_needs_datalayout_probe(
+    clang: &std::ffi::OsStr,
+    cache_root: Option<&std::path::Path>,
+) -> bool {
+    let Ok(invoked) = crate::cache::invoked_path(clang) else {
+        return false;
+    };
+    let real = crate::cache::real_path(&invoked).unwrap_or_else(|_| invoked.clone());
+    if let Some(major) = path_clang_major(&invoked).or_else(|| path_clang_major(&real)) {
+        return major < STATIC_DATALAYOUT_MIN_CLANG_MAJOR;
+    }
+    let Some(stdout) = crate::cache::clang_version_stdout(clang, cache_root) else {
+        return false;
+    };
+    parse_clang_major(&String::from_utf8_lossy(&stdout))
+        .is_some_and(|major| major < STATIC_DATALAYOUT_MIN_CLANG_MAJOR)
+}
+
+/// Returns the `--target=<triple>` argument passed to Clang when probing `target datalayout`.
+fn datalayout_probe_target(
+    wasm: bool,
+    memory64: bool,
+    platform: crate::target::Platform,
+) -> Option<&'static str> {
+    if wasm {
+        return Some(if memory64 {
+            "wasm64-unknown-unknown"
+        } else {
+            "wasm32-unknown-unknown"
+        });
+    }
+    if let Some(triple) = platform.triple() {
+        return Some(triple.clang_target());
+    }
+    if cfg!(windows) {
+        crate::target::Triple::host().map(crate::target::Triple::clang_target)
+    } else {
+        None
+    }
+}
+
+/// Probes `clang [--target=<target>] -x c -S -emit-llvm -o - -` on a minimal C function and
+/// returns the emitted `target datalayout` string.
+fn probe_clang_datalayout(clang: &std::ffi::OsStr, target: Option<&str>) -> Option<String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let mut command = Command::new(clang);
+    if let Some(target) = target {
+        command.arg(format!("--target={target}"));
+    }
+    command
+        .args(["-x", "c", "-S", "-emit-llvm", "-o", "-", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let write_ok = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(b"void tsuzuri_probe(void) {}\n").is_ok());
+    let output = child.wait_with_output().ok()?;
+    if !write_ok || !output.status.success() {
+        return None;
+    }
+    let ir = String::from_utf8(output.stdout).ok()?;
+    parse_datalayout_from_ir(&ir)
+}
+
+/// Probes `clang`'s `target datalayout` once per `(clang, DEVELOPER_DIR, target)` and caches the
+/// result for the lifetime of the process (GE28).
+fn probed_target_datalayout(
+    clang: &std::ffi::OsStr,
+    target: Option<&'static str>,
+) -> Option<String> {
+    type DatalayoutCacheKey = (
+        std::ffi::OsString,
+        Option<std::ffi::OsString>,
+        Option<&'static str>,
+    );
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<BTreeMap<DatalayoutCacheKey, Option<String>>>,
+    > = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()));
+    let key = (
+        clang.to_os_string(),
+        std::env::var_os("DEVELOPER_DIR"),
+        target,
+    );
+    if let Ok(guard) = cache.lock()
+        && let Some(cached) = guard.get(&key)
+    {
+        return cached.clone();
+    }
+    let probed = probe_clang_datalayout(clang, target);
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, probed.clone());
+    }
+    probed
+}
+
+/// GE17/GE28: the `target datalayout` that the module header states for a WebAssembly target
+/// (`wasm`, with `memory64` for `wasm64`) or for the native `platform`; `None` on a host
+/// architecture this table does not know. Clang 21+ and the bundled toolchain use the static
+/// table directly with zero subprocesses. For Clang 17–20, the active Clang is probed once per
+/// `(clang, target)` and cached so `llvm-link` (`--emit bitcode` and runtime IR merges) emits no
+/// datalayout-mismatch warnings. Clang fixes the alignment of every `load`, `store` and `alloca`
+/// that omits it while it parses the text, before `--target` applies, so a module without this
+/// line gets LLVM's default layout: `align 8` on a `wasm32` pointer at offset 4 and `align 4` on
+/// a 64-bit `i64`. `target triple` stays out: its spelling differs from `--target` (the macOS
+/// version) and Clang reports the difference.
+pub fn target_datalayout(
+    wasm: bool,
+    memory64: bool,
+    platform: crate::target::Platform,
+) -> Option<std::borrow::Cow<'static, str>> {
+    let static_layout = static_target_datalayout(wasm, memory64, platform)?;
+    let (source, clang) = crate::driver::resolve_tool("TSUZURI_CLANG", "clang");
+    if source == crate::driver::ToolSource::Bundled || clang.is_empty() {
+        return Some(std::borrow::Cow::Borrowed(static_layout));
+    }
+    let cache_root = crate::cache::default_root();
+    if !clang_needs_datalayout_probe(&clang, cache_root.as_deref()) {
+        return Some(std::borrow::Cow::Borrowed(static_layout));
+    }
+    let target = datalayout_probe_target(wasm, memory64, platform);
+    match probed_target_datalayout(&clang, target) {
+        Some(probed) => Some(std::borrow::Cow::Owned(probed)),
+        None => Some(std::borrow::Cow::Borrowed(static_layout)),
+    }
+}
+
+#[cfg(test)]
+mod datalayout_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn path_and_version_parsers_identify_clang_major_versions() {
+        assert_eq!(
+            path_clang_major(Path::new("/usr/lib/llvm-17/bin/clang")),
+            Some(17)
+        );
+        assert_eq!(
+            path_clang_major(Path::new("/usr/lib/llvm-21/bin/clang")),
+            Some(21)
+        );
+        assert_eq!(
+            path_clang_major(Path::new("/opt/homebrew/opt/llvm@18/bin/clang")),
+            Some(18)
+        );
+        assert_eq!(
+            path_clang_major(Path::new("/opt/homebrew/opt/llvm@23/bin/clang")),
+            Some(23)
+        );
+        assert_eq!(path_clang_major(Path::new("/usr/bin/clang-19")), Some(19));
+        assert_eq!(path_clang_major(Path::new("clang-20.exe")), Some(20));
+        assert_eq!(path_clang_major(Path::new("/tmp/mock-clang-1")), None);
+        assert_eq!(path_clang_major(Path::new("/usr/bin/clang")), None);
+
+        assert_eq!(
+            parse_clang_major("Apple clang version 21.0.0 (clang-2100.5.3.3)\n"),
+            Some(21)
+        );
+        assert_eq!(
+            parse_clang_major("Apple clang version 16.0.0 (clang-1600.0.26.6)\n"),
+            Some(16)
+        );
+        assert_eq!(
+            parse_clang_major("Homebrew clang version 21.1.8\n"),
+            Some(21)
+        );
+        assert_eq!(
+            parse_clang_major("Ubuntu clang version 18.1.3 (1ubuntu1)\n"),
+            Some(18)
+        );
+        assert_eq!(parse_clang_major("clang version 17.0.6\n"), Some(17));
+        assert_eq!(parse_clang_major("comment-wrap v1\n"), None);
+        assert_eq!(parse_clang_major("pb51-p2 clang 1\n"), None);
+
+        assert_eq!(
+            parse_datalayout_from_ir(
+                "; ModuleID = '-'\ntarget datalayout = \"e-m:e-p:64:64-i64:64-S128\"\ntarget triple = \"x86_64-unknown-linux-gnu\"\n"
+            ),
+            Some("e-m:e-p:64:64-i64:64-S128".to_owned())
+        );
+        assert_eq!(
+            parse_datalayout_from_ir("define void @f() { ret void }\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn static_table_matches_clang_21_for_every_supported_target() {
+        for triple in crate::target::Triple::ALL {
+            let layout =
+                static_target_datalayout(false, false, crate::target::Platform::new(Some(triple)))
+                    .expect("known triple has static layout");
+            assert!(
+                layout.contains("-i64:64-i128:128-"),
+                "{}: {layout}",
+                triple.name()
+            );
+        }
+        assert_eq!(
+            static_target_datalayout(true, false, crate::target::Platform::HOST),
+            Some("e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20")
+        );
+        assert_eq!(
+            static_target_datalayout(true, true, crate::target::Platform::HOST),
+            Some("e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probed_datalayout_queries_older_clang_once_and_caches_the_result() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let root = std::env::temp_dir().join(format!(
+            "tsuzuri-datalayout-probe-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let counter = root.join("count.log");
+        let mock_clang = root.join("clang-17");
+        let expected = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128";
+        let script = format!(
+            "#!/bin/sh\necho hit >> \"{}\"\ncat >/dev/null\nprintf 'target datalayout = \"%s\"\\n' '{}'\n",
+            counter.display(),
+            expected
+        );
+        std::fs::write(&mock_clang, script).unwrap();
+        std::fs::set_permissions(&mock_clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(clang_needs_datalayout_probe(mock_clang.as_os_str(), None));
+        let first =
+            probed_target_datalayout(mock_clang.as_os_str(), Some("x86_64-unknown-linux-gnu"));
+        let second =
+            probed_target_datalayout(mock_clang.as_os_str(), Some("x86_64-unknown-linux-gnu"));
+        assert_eq!(first.as_deref(), Some(expected));
+        assert_eq!(second.as_deref(), Some(expected));
+        let hits = std::fs::read_to_string(&counter).unwrap();
+        assert_eq!(hits.lines().count(), 1, "expected exactly one probe call");
+
+        let clang21 = root.join("clang-21");
+        std::fs::write(&clang21, "#!/bin/sh\nexit 99\n").unwrap();
+        std::fs::set_permissions(&clang21, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            !clang_needs_datalayout_probe(clang21.as_os_str(), None),
+            "Clang 21+ must use the static table with zero subprocesses"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unversioned_older_clang_probes_even_when_disk_cache_is_disabled() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let root = std::env::temp_dir().join(format!(
+            "tsuzuri-datalayout-nocache-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let old_dir = root.join("old");
+        let new_dir = root.join("new");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+
+        let version_hits = root.join("version.log");
+        let unversioned_old = old_dir.join("clang");
+        let expected = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128";
+        let old_script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo v >> \"{}\"\n  echo 'clang version 17.0.6'\n  exit 0\nfi\ncat >/dev/null\nprintf 'target datalayout = \"%s\"\\n' '{}'\n",
+            version_hits.display(),
+            expected
+        );
+        std::fs::write(&unversioned_old, old_script).unwrap();
+        std::fs::set_permissions(&unversioned_old, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Disk cache disabled (`cache_root = None`, equivalent to `TSUZURI_CACHE_DIR=""`):
+        // version detection still runs once and memoizes in-process.
+        assert!(
+            clang_needs_datalayout_probe(unversioned_old.as_os_str(), None),
+            "unversioned Clang 17 must require datalayout probe with disk cache disabled"
+        );
+        assert!(
+            clang_needs_datalayout_probe(unversioned_old.as_os_str(), None),
+            "second check must still report Clang 17 via process-local cache"
+        );
+        let hits = std::fs::read_to_string(&version_hits).unwrap();
+        assert_eq!(
+            hits.lines().count(),
+            1,
+            "process-local version cache must avoid repeating --version with disk cache disabled"
+        );
+        let probed = probed_target_datalayout(
+            unversioned_old.as_os_str(),
+            Some("x86_64-unknown-linux-gnu"),
+        );
+        assert_eq!(probed.as_deref(), Some(expected));
+
+        let unversioned_new = new_dir.join("clang");
+        std::fs::write(
+            &unversioned_new,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 'clang version 21.1.0'\n  exit 0\nfi\nexit 99\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&unversioned_new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            !clang_needs_datalayout_probe(unversioned_new.as_os_str(), None),
+            "unversioned Clang 21+ must use the static table even with disk cache disabled"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 
@@ -3478,8 +3860,9 @@ const FUSION_ROUNDS: usize = 12;
 /// language contract (GB45), carries each inlined continuation's body counter through inlining
 /// (GB24), and skips `io_direct`. Simplification and fusion alternate for at most `rounds` rounds
 /// (`FUSION_ROUNDS`), also with trap information, a debugger, the overflow report and coverage
-/// (PB57): `crate::inlined` keeps what those report, and a coverage build leaves the bodies
-/// that it counts as they are (`simplify::Options::keeps`). The effort of the build
+/// (PB57 / PB61): `crate::inlined` keeps what traps/debug/overflow report, and a coverage build
+/// inserts `TypedExprKind::CoverageCounter` nodes before the passes so counted bodies simplify and
+/// fuse while preserving exact counter execution counts. The effort of the build
 /// (`simplify::Effort`, PB58) keeps the result at `-Os` and `-Oz` only for the functions with a
 /// fused pipeline (`keep_fused`), and leaves the accumulator buffers (PS01) to `-O1` to `-O3`.
 fn lower_std_builders<'a>(
@@ -3488,11 +3871,14 @@ fn lower_std_builders<'a>(
     wasm: bool,
     rounds: usize,
 ) -> (std::borrow::Cow<'a, CheckedModule>, Option<Vec<usize>>) {
-    let module = apply_derived_ord_fast(module);
+    let mut module = apply_derived_ord_fast(module);
     let cover = instrumentation.coverage.is_some();
+    if let Some(plan) = instrumentation.coverage {
+        crate::coverage::insert_counters(module.to_mut(), plan);
+    }
     let module = match module {
-        std::borrow::Cow::Borrowed(m) => ce_inline::inline_std_sync_ces(m, cover),
-        std::borrow::Cow::Owned(m) => match ce_inline::inline_std_sync_ces(&m, cover) {
+        std::borrow::Cow::Borrowed(m) => ce_inline::inline_std_sync_ces(m),
+        std::borrow::Cow::Owned(m) => match ce_inline::inline_std_sync_ces(&m) {
             std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
             std::borrow::Cow::Owned(next) => std::borrow::Cow::Owned(next),
         },
@@ -3512,6 +3898,7 @@ fn lower_std_builders<'a>(
             memory64: instrumentation.memory64,
             coverage: cover,
             overflow: overflow.is_some(),
+            debug: instrumentation.debug.is_some(),
             effort: simplify::Effort::current(),
         };
         // The passes move operands; the report names the operator between the ones of the
@@ -3888,7 +4275,7 @@ fn emit_program_tracked_with_reachability_stats(
 /// (`simd::with_wide_integer_alignment`), when the module states a layout (`target_datalayout`). A module without
 /// the line keeps LLVM's default layout, which aligns `i128` to less.
 fn with_layout_alignment(ir: String, wasm: bool, memory64: bool) -> String {
-    if target_datalayout(wasm, memory64, crate::target::current_platform()).is_none() {
+    if static_target_datalayout(wasm, memory64, crate::target::current_platform()).is_none() {
         return ir;
     }
     simd::with_wide_integer_alignment(ir)
@@ -4386,7 +4773,7 @@ fn emit_program_in_sections(
         crate::target::current_platform(),
     ) {
         output.push_str("target datalayout = \"");
-        output.push_str(layout);
+        output.push_str(&layout);
         output.push_str("\"\n");
     }
     output.push_str(
@@ -4695,6 +5082,7 @@ fn emit_program_in_sections(
         drop_plan,
         tag_facts,
         consuming_calls: !io_direct::watches(module),
+        no_alloc_functions: std::sync::Arc::new(crate::self_tail::no_alloc_functions(module)),
         has_plain_bytes_casts: module_has_plain_bytes_casts(module),
         // A debugger of an unoptimized build shows every binding in a slot of its own.
         conventions: if drop_plan == DropPlanMode::Static
@@ -6597,6 +6985,10 @@ pub fn has_recursion(ir: &str) -> bool {
     host_abi::has_recursion(ir)
 }
 
+pub fn has_indirect_calls(ir: &str) -> bool {
+    host_abi::has_indirect_calls(ir)
+}
+
 pub fn large_stack_allocas(sections: &[&str]) -> bool {
     host_abi::large_stack_allocas(sections)
 }
@@ -7044,6 +7436,7 @@ struct WorkerGlobalsTemplate {
     drop_plan: DropPlanMode,
     tag_facts: TagFacts,
     consuming_calls: bool,
+    no_alloc_functions: std::sync::Arc<BTreeSet<usize>>,
     has_plain_bytes_casts: bool,
     conventions: inplace::Conventions,
     strings: StringForm,
@@ -7090,6 +7483,7 @@ impl WorkerGlobalsTemplate {
             drop_plan: self.drop_plan,
             tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
+            no_alloc_functions: std::sync::Arc::clone(&self.no_alloc_functions),
             has_plain_bytes_casts: self.has_plain_bytes_casts,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
@@ -7581,6 +7975,8 @@ struct Globals {
     /// Whether a call consumes the function value of a place at its last use (PR65): no value of the
     /// program shows when it is dropped or how many owners it has (`io_direct::watches`).
     consuming_calls: bool,
+    /// PS25: function IDs marked `@no_alloc` or directly reachable from one.
+    no_alloc_functions: std::sync::Arc<BTreeSet<usize>>,
     /// C26: whether the module uses `Bytes.cast_slice*` / `Bytes.as_bytes*` reinterpret views,
     /// requiring alias-compatible omnipotent-byte TBAA across scalar loads and stores.
     pub(super) has_plain_bytes_casts: bool,
@@ -7654,6 +8050,7 @@ impl Globals {
             drop_plan: self.drop_plan,
             tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
+            no_alloc_functions: std::sync::Arc::clone(&self.no_alloc_functions),
             has_plain_bytes_casts: self.has_plain_bytes_casts,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
@@ -7812,6 +8209,7 @@ impl Default for Globals {
             drop_plan: DropPlanMode::DEFAULT,
             tag_facts: TagFacts::DEFAULT,
             consuming_calls: false,
+            no_alloc_functions: std::sync::Arc::new(BTreeSet::new()),
             has_plain_bytes_casts: false,
             conventions: inplace::Conventions::default(),
             strings: StringForm::DEFAULT,
@@ -11986,6 +12384,16 @@ struct FunctionEmitter<'a, 'b> {
     debug_declarations: Vec<String>,
     debug_scope: Option<usize>,
     debug_switch: bool,
+    /// GE35: stack allocas in `entry:` (valid targets for `llvm.dbg.declare` in `entry:`).
+    debug_allocas: BTreeSet<String>,
+    /// GE35: source types of bound locals when `debug_scope` is active.
+    debug_local_types: BTreeMap<usize, Type>,
+    /// GE35: `Span::source` instance IDs whose substituted inlined parameters have been visited.
+    emitted_debug_instances: BTreeSet<usize>,
+    /// GE35: copy chains whose substituted inlined parameters have been emitted.
+    emitted_inlined_chains: BTreeSet<Vec<usize>>,
+    /// GE35: `(frame_scope, inlined_at, arg_1based)` already declared in this function.
+    declared_inlined_params: BTreeSet<(usize, Option<usize>, usize)>,
     /// The slot, or the storage that a loop or a `match` lends, of each local that has an address.
     locals: BTreeMap<usize, String>,
     /// The value of each local that has no slot (PB16): an immutable binding of a register type
@@ -12605,6 +13013,7 @@ fn emit_typed_builtin(
             drop_plan: shared_globals.drop_plan,
             tag_facts: shared_globals.tag_facts,
             consuming_calls: shared_globals.consuming_calls,
+            no_alloc_functions: std::sync::Arc::clone(&shared_globals.no_alloc_functions),
             conventions: std::sync::Arc::clone(&shared_globals.conventions),
             strings: shared_globals.strings,
             unroll_hints: shared_globals.unroll_hints,

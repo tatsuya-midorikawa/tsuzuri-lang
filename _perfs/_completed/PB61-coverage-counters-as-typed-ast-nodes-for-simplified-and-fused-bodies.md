@@ -6,11 +6,11 @@
 | 分類 | 実行速度（`--coverage` を指定した `-O1`〜`-O3` のランナーでは、ルートパッケージの関数とラムダが簡約・融合されない） |
 | 優先度 | P3（`tsuzuri test` の既定は `-O0` で、影響を受けるのは `--coverage` と `-O1` 以上を同時に指定した実行だけである。カバレッジの結果は正しい） |
 | 規模 | M |
-| 依存 | [PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md), ([PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md)) |
+| 依存 | [PB57](PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md), ([PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md)) |
 | 後続 | [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
 | 親 | [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
-| 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[G18](../_features/_completed/G18-bench-coverage.md)・[GB24](../_features/_completed/GB24-coverage-counts-lines-after-early-exit.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) |
-| 状態 | todo |
+| 関連 | [fp-perf-100x-improvement-plan.md](../../_reports/fp-perf-100x-improvement-plan.md)・[G18](../../_features/_completed/G18-bench-coverage.md)・[GB24](../../_features/_completed/GB24-coverage-counts-lines-after-early-exit.md)・[PR70](PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](PR71-single-law-stream-fusion-and-state-machine-seq.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の受け入れ条件 3 のうち未達の部分と、PB57 の決定事項 D2） |
 | 承認 | 要承認（型付き AST の内部表現の変更。G18 は「カバレッジのために `TypedExpr` の形を変える必要がある」ことを停止条件にしていた） |
 | 主な影響ファイル | `src/coverage.rs`, `src/check.rs`, `src/llvm_simplify.rs`, `src/fusion_law.rs`, `src/llvm_accumulate.rs`, `src/llvm/emitter_expr.rs`, `src/inlined.rs`, `src/llvm.rs`, `tests/coverage.rs`, `_docs/language/01-overview-and-declarations.md` |
@@ -69,8 +69,40 @@
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri test --coverage out.info -O3` で、`xs |> Array.filter f |> Array.map g |> Array.fold h 0` を持つルートパッケージの関数の IR に、`Array.filter`・`Array.map`・`Array.fold` の呼び出しと中間配列の確保が残らない。
-- [ ] `tests/coverage.rs` の `coverage_counts_pipelines_and_small_functions_that_the_passes_leave_alone` が、期待する LCOV の出力を変更せずに `-O0`・`-O1`・`-O3` で通過する（テスト名は、動作に合わせて変更してよい）。
-- [ ] ラムダの即時適用、既知コンストラクタの `match`、短絡評価、早期 `return`、`try` を含む関数で、`-O0` と `-O3` の LCOV の出力が一致するテストがある。
-- [ ] `--coverage` なしの `--emit llvm` の出力が、変更の前後で一致する。
-- [ ] 上のパイプラインを 1,000,000 要素で実行するテストの、`--coverage -O3` の命令数の変更前後の値が、このチケットに記録されている。
+- [x] `tsuzuri test --coverage out.info -O3` で、`xs |> Array.filter f |> Array.map g |> Array.fold h 0` を持つルートパッケージの関数の IR に、`Array.filter`・`Array.map`・`Array.fold` の呼び出しと中間配列の確保が残らない。
+- [x] `tests/coverage.rs` の `coverage_counts_pipelines_and_small_functions_that_the_passes_leave_alone` が、期待する LCOV の出力を変更せずに `-O0`・`-O1`・`-O3` で通過する（テスト名は、動作に合わせて変更してよい）。
+- [x] ラムダの即時適用、既知コンストラクタの `match`、短絡評価、早期 `return`、`try` を含む関数で、`-O0` と `-O3` の LCOV の出力が一致するテストがある。
+- [x] `--coverage` なしの `--emit llvm` の出力が、変更の前後で一致する。
+- [x] 上のパイプラインを 1,000,000 要素で実行するテストの、`--coverage -O3` の命令数の変更前後の値が、このチケットに記録されている。
+
+## 実装と計測（2027-01-02）
+
+### 実装の要約
+
+- **D1 採用**: `src/check.rs` に `TypedExprKind::CoverageCounter(usize)`（型 `Type::Unit`）を追加し、`src/coverage.rs::insert_counters` が `--coverage` ビルドでのみ `coverage::plan` の直後に計測対象関数（`coverage::counted`）の 8 種すべての領域（`Body`・`Then`・`Else`・`Arm`・`Loop`・`Handler`・`ShortCircuit`・`Continuation`）へ 1 対 1 で挿入する。`src/llvm/emitter_expr.rs` は `CoverageCounter(region)` を直接 `atomicrmw add ... monotonic` に出力し、旧 `cover`・`cover_body`・`llvm_ce_inline` の `$cover.body.` 経路を削除した。
+- **D2 採用**:
+  - `src/effects.rs`（`FusionEffects`）では `CoverageCounter` を副作用・トラップ・ヒープ確保なしのノードとして扱い、`src/llvm_simplify.rs`・`src/fusion_law.rs`・`src/llvm_tail_scratch.rs` の DCE や純粋破棄判定には含めないことで、カウンタの削除や再評価を防いだ。
+  - `src/fusion_law.rs` では `p_counted` / `c_counted` を検出し、カウンタを含む生成側（プロデューサ）の view・長さ書き換え・早期脱出・2 パス `filter` を禁止し、さらに生成側（プロデューサ）または消費側（コンシューマ）がトラップしうる場合（`Domain.run` で捕捉される途中トラップなど）は融合を抑止して `-O0` と一致する LCOV カウントを維持する。
+  - `src/llvm_simplify.rs`・`src/fusion_law.rs`・`src/llvm_accumulate.rs` から `Options::keeps` を削除した。
+- **仕様書の同期**: `_docs/language/01-overview-and-declarations.md` の `TSUZURI_SIMPLIFY` と `--coverage` に関する説明を更新した。
+
+### 計測結果（1,000,000 要素パイプライン、`tsuzuri test --coverage -O3`、macOS arm64、5 回実行中央値）
+
+対象関数:
+
+```tsuzuri
+def run_pipe :: ref [i64] -> i64 = \xs ->
+    xs
+    |> Array.filter (\v -> v % 2 == 0)
+    |> Array.map (\v -> v / 2)
+    |> Array.fold (\acc v -> Int.wrapping_add acc v) 0
+```
+
+| 条件 | 実行命令数（中央値） | 実行命令数（最小〜最大） | ピーク RSS（中央値） | LCOV 一致 | `run_pipe` IR |
+| --- | ---: | ---: | ---: | --- | --- |
+| 変更前相当（`TSUZURI_SIMPLIFY=off`） | 37,021,951 | 36,958,708〜37,145,754 | 20.03 MiB | 基準 | 未融合（`Array.filter`/`Array.map`/`Array.fold`・中間配列あり） |
+| 変更後（PB61 既定、`TSUZURI_SIMPLIFY=on`） | 25,293,931 | 25,276,554〜25,411,981 | 9.22 MiB | 完全一致 | 1 ループへ完全融合（中間確保 0、`atomicrmw add` 4 か所） |
+| 変化率 | -31.7% | — | -54.0% | — | — |
+
+- `--coverage` なしの `tsuzuri build examples/functional --emit llvm -O3`: 変更前後で 378,445 バイト完全一致（`cmp -s` 差分なし）。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --test suite_tooling -E 'test(/coverage::/)'`、`cargo nextest run --locked --test suite_codegen --test suite_stdlib`、`node tests/features.mjs target/debug/tsuzuri fusion_traps fusion_order` をすべて通過。

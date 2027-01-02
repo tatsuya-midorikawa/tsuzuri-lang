@@ -860,6 +860,8 @@ fn run_one(
                 let test_options = driver::TestOptions {
                     optimization: options.level,
                     indices,
+                    stack_size: options.build.stack_size,
+                    tzroutine_stack_size: options.build.tzroutine_stack_size,
                     backend: options.build.backend,
                     allocator: options.build.allocator,
                     // A23: a `test` example reports wrapped arithmetic and fails, as `tsuzuri test` does.

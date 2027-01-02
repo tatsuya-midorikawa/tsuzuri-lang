@@ -782,7 +782,7 @@ mod tests {
                     wasm_host: Some(WasmHost::Wasi),
                     ..wasm
                 },
-                "--wasm-host wasi requires wasm32 object or WASM output",
+                "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output",
             ),
             (
                 BuildOptions {
@@ -797,6 +797,53 @@ mod tests {
                     ..wasm
                 },
                 "--trap-mode return is only valid for native object, llvm or header output",
+            ),
+        ] {
+            assert_eq!(
+                options.validate().unwrap_err().message,
+                message,
+                "{options:?}"
+            );
+        }
+        // GE24: `--wasm-host wasi` is accepted for wasm32 LLVM IR, object, and WASM, and stays
+        // rejected for wasm64, header, and `--wasm-feature threads`.
+        for emit in [Emit::Llvm, Emit::Object, Emit::Wasm] {
+            let hosted = BuildOptions {
+                target: Target::Wasm32,
+                emit,
+                wasm_host: Some(WasmHost::Wasi),
+                ..BuildOptions::default()
+            };
+            assert!(hosted.validate().is_ok(), "{hosted:?}");
+        }
+        for (options, message) in [
+            (
+                BuildOptions {
+                    target: Target::Wasm64,
+                    emit: Emit::Llvm,
+                    wasm_host: Some(WasmHost::Wasi),
+                    ..BuildOptions::default()
+                },
+                "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output",
+            ),
+            (
+                BuildOptions {
+                    target: Target::Wasm32,
+                    emit: Emit::Header,
+                    wasm_host: Some(WasmHost::Wasi),
+                    ..BuildOptions::default()
+                },
+                "--wasm-host wasi requires wasm32 LLVM IR, object, or WASM output",
+            ),
+            (
+                BuildOptions {
+                    target: Target::Wasm32,
+                    emit: Emit::Object,
+                    wasm_host: Some(WasmHost::Wasi),
+                    wasm_threads: true,
+                    ..BuildOptions::default()
+                },
+                "--wasm-host wasi cannot be combined with --wasm-feature threads",
             ),
         ] {
             assert_eq!(

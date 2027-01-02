@@ -2053,7 +2053,8 @@ impl Eraser<'_> {
             | TypedExprKind::ConstParam(_)
             | TypedExprKind::RaisedException
             | TypedExprKind::Reraise
-            | TypedExprKind::DynDispatch { .. } => {}
+            | TypedExprKind::DynDispatch { .. }
+            | TypedExprKind::CoverageCounter(_) => {}
             TypedExprKind::Function(fref) => self.func_ref(fref),
             TypedExprKind::GenericFunction(_, args) => {
                 for a in args {

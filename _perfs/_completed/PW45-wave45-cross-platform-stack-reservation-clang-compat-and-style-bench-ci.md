@@ -6,11 +6,11 @@
 | 分類 | Wave（実装単位の親チケット。`ci:full`／`ci:targets`／`ci:windows` のマルチホスト CI 検証を要するスタック予約・Clang 17〜20 互換・スタイル計測基盤／Windows CI／arm64 配置／WASI `simd128` 検査 6 件の集約編成） |
 | 優先度 | P2（`tsuzuri run` と `test`／`bench` のスタック予約不一致および定数スタック検査の検出力低下 `GE22`、Linux 固有の `RLIMIT_STACK` 子プロセス継承・間接再帰・拡張拒否テスト不足 `GE23`、`styles` 計測のノイズフロアと Windows CI 未実行 `PX11`、arm64 4 KiB 境界ホットループ遅延 `PS27`、`wasm32` WASI IR 出力と `simd128` 実 IR 検査 `GE24`、Clang 17〜20 `i128`／`datalayout` 保証 `GE28` を 1 回のマルチホスト CI トレインで完結させる） |
 | 規模 | XL（子チケット 6 件：`GE22` M・`GE23` M・`PX11` M・`PS27` S・`GE24` S・`GE28` S） |
-| 依存 | ([PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), ([PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md)), ([PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md)), [GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md), [GE23](../_features/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md), [PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md), [PS27](PS27-arm64-hot-loop-placement-near-4k-boundaries.md), [GE24](../_features/GE24-emit-llvm-with-wasm-host-wasi.md), [GE28](../_features/GE28-target-datalayout-table-for-clang-17-to-20.md) |
+| 依存 | ([PW41](../PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)), ([PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md)), ([PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md)), [GE22](../../_features/_completed/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md), [GE23](../../_features/_completed/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md), [PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md), [PS27](PS27-arm64-hot-loop-placement-near-4k-boundaries.md), [GE24](../../_features/_completed/GE24-emit-llvm-with-wasm-host-wasi.md), [GE28](../../_features/_completed/GE28-target-datalayout-table-for-clang-17-to-20.md) |
 | 後続 | – |
-| 関連 | [PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE17](../_features/_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md)・[PX09](_completed/PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)・[PX10](_completed/PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md)・[PW32](_completed/PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md)・[PW33](_completed/PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)・[PW34](_completed/PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)・[G64](../_features/G64-macos-test-process-heap-corruption-abort.md)（`blocked` 経過観察継続・Wave 外） |
+| 関連 | [PM36](PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE17](../../_features/_completed/GE17-emit-target-datalayout-across-llvm-ir-and-split-cgus.md)・[PX09](PX09-expand-style-benchmarks-build-profiles-and-median-timing.md)・[PX10](PX10-multiplatform-styles-app-residual-profiling-and-fused-simd-check.md)・[PW32](PW32-wave32-stream-fusion-element-instance-effects-and-macos-ci-audit.md)・[PW33](PW33-wave33-fp-benchmarks-fusion-reports-and-no-alloc-parity.md)・[PW34](PW34-wave34-wasm32-datalayout-quadratic-eliminations-and-stack-safety.md)・[G64](../../_features/G64-macos-test-process-heap-corruption-abort.md)（`blocked` 経過観察継続・Wave 外） |
 | 子チケット | GE22, GE23, PX11, PS27, GE24, GE28 |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2027-01-02（Wave 33〜34 実装・レビュー検出チケットのうち、`targets.yml`・`windows.yml`・`src/runtime/`・マルチホスト実機検証を共有する 6 件を集約して起票） |
 | 承認 | 一部要承認（`GE22` Phase 1、`GE23` Phase 1、`PX11`、`PS27`［新 CLI オプションを追加しない場合］、`GE28`［Clang 下限を引き上げない場合］は承認不要。`GE22` Phase 2 の `test`／`bench` 既定スタック予約適用、`GE23` Phase 2・3 の Linux 子プロセスリミット分離と拡張拒否対策、`GE24` の `--wasm-host wasi --emit llvm` 解禁は要承認） |
 | 主な影響ファイル | `src/runtime/stack.c`, `src/runtime/os.c`, `src/driver.rs`, `src/driver/tests.rs`, `src/main.rs`, `src/test_runner.rs`, `src/llvm_abi.rs`, `src/llvm.rs`, `src/llvm_simd.rs`, `.github/workflows/targets.yml`, `.github/workflows/targets-host.yml`, `.github/workflows/windows-host.yml`, `benchmarks/styles/cases.mjs`, `benchmarks/run-styles.mjs`, `benchmarks/metrics.mjs`, `benchmarks/handoff/alloc_stats.c`, `tests/stack_overflow.mjs`, `tests/windows.mjs`, `tests/platforms.mjs`, `tests/os.mjs`, `tests/targets.rs`, `tests/wasm_heap.mjs`, `tests/benchmark_styles.mjs`, `tests/benchmark_handoff.mjs`, `tests/local_recursion.rs`, `tests/computations.mjs`, `tests/drop_plan.rs`, `tests/tail_recursion.rs`, `tests/test_runner.rs`, `README.md`, `_docs/language/02-io-trap-debug-test.md`, `_docs/language/06-numerics-recursion-abi.md`, `_docs/architecture/05-llvm-wasm-and-abi.md`, `_docs/benchmarks.md` |
@@ -29,7 +29,7 @@
      - `GE24`（承認後）で `--target wasm32 --wasm-host wasi --emit llvm` を許可し、`run-styles.mjs --check-simd` の `simd128` を `wasm64` 近似から実際の `wasm32` IR 検査へ切り替える。
   3. **Lane 3 — Clang 17〜20 `i128` 実行保証と `target datalayout` 互換（`GE28`）**:
      - `targets.yml` に x86-64 Linux の Clang 17〜20 マトリクスを追加し、`i128` 複合型の native／`wasm32` `-O0`・`-O3` 実行と 12 ターゲット `target datalayout` 照合・対応を行う（Lane 1・Lane 2 とファイル非重複）。
-- なお、macOS CI 経過観察中で `blocked` の [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) は `PW05`・`PW12`・`PW32` の経路 C に従い Wave 外（依存外）に維持します（本 Wave で `targets.yml` を実行した際、再発または通算 150 run 到達があれば `G64` の手順に従い記録を更新できます）。
+- なお、macOS CI 経過観察中で `blocked` の [G64](../../_features/G64-macos-test-process-heap-corruption-abort.md) は `PW05`・`PW12`・`PW32` の経路 C に従い Wave 外（依存外）に維持します（本 Wave で `targets.yml` を実行した際、再発または通算 150 run 到達があれば `G64` の手順に従い記録を更新できます）。
 
 ## 目的
 
@@ -52,12 +52,12 @@
 
 | ID | 領域 | 内容 | CI スコープ | 優先 | 規模 | 承認 |
 | --- | --- | --- | --- | --- | --- | --- |
-| [GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) | スタック予約・テスト検出力 | 定数スタック検査の `8MiB` 固定＋対照検査追加（Phase 1）と `tsuzuri test`／`bench` へのメインスレッド予約適用（Phase 2） | `ci.yml`（`GE23` と統合で `ci:full`） | P2 | M | Phase 2 のみ要承認 |
-| [GE23](../_features/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) | Linux ランタイム・スタック | ハードリミット／拡張拒否テスト・5 ホスト CI 追加、子プロセス `RLIMIT_STACK` 分離、間接再帰対応、arm64 拒否確率実測 | `ci:full` | P2 | M | Phase 2・3 は要承認 |
+| [GE22](../../_features/_completed/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md) | スタック予約・テスト検出力 | 定数スタック検査の `8MiB` 固定＋対照検査追加（Phase 1）と `tsuzuri test`／`bench` へのメインスレッド予約適用（Phase 2） | `ci.yml`（`GE23` と統合で `ci:full`） | P2 | M | 承認済み（2027-01-02、委任決定） |
+| [GE23](../../_features/_completed/GE23-linux-main-stack-reservation-child-limits-indirect-recursion-and-refused-growth.md) | Linux ランタイム・スタック | ハードリミット／拡張拒否テスト・5 ホスト CI 追加、子プロセス `RLIMIT_STACK` 分離、間接再帰対応、arm64 拒否確率実測 | `ci:full` | P2 | M | 承認済み（2027-01-02、委任決定） |
 | [PX11](PX11-style-benchmark-noise-floor-counting-frees-and-windows-ci.md) | 計測基盤・Windows CI | `push-append`／`fuse-pick` 基準反復回数分離、`measured` 対 `counting` 解放差の IR 解明と規約化、Windows CI 実行追加 | `ci:windows`・`ci:targets` | P2 | M | 不要 |
-| [PS27](PS27-arm64-hot-loop-placement-near-4k-boundaries.md) | arm64 コード配置・計測 | arm64 での 4 KiB 境界直前ホットループ 14〜20% 遅延のアドレス条件特定と配置固定（または計測分離表示） | `ci.yml`（arm64 実測） | P2 | S | 不要（新フラグ追加時のみ要承認） |
-| [GE24](../_features/GE24-emit-llvm-with-wasm-host-wasi.md) | WASI CLI・SIMD 検査 | `--target wasm32 --wasm-host wasi --emit llvm` の許可と `run-styles.mjs --check-simd` `simd128` の `wasm32` 実 IR 化 | `ci.yml` | P3 | S | 要承認 |
-| [GE28](../_features/GE28-target-datalayout-table-for-clang-17-to-20.md) | Clang 17〜20 互換・CI | x86-64 Linux Clang 17〜20 での `i128` native／`wasm32` 実行 CI ジョブ追加と 12 ターゲット `target datalayout` 整合 | `ci:targets` | P3 | S | 不要（下限引上げ案のみ要承認） |
+| [PS27](PS27-arm64-hot-loop-placement-near-4k-boundaries.md) | arm64 コード配置・計測 | arm64 での 4 KiB 境界直前ホットループ 14〜20% 遅延のアドレス条件特定と配置固定（または計測分離表示） | `ci.yml`（arm64 実測） | P2 | S | 不要 |
+| [GE24](../../_features/_completed/GE24-emit-llvm-with-wasm-host-wasi.md) | WASI CLI・SIMD 検査 | `--target wasm32 --wasm-host wasi --emit llvm` の許可と `run-styles.mjs --check-simd` `simd128` の `wasm32` 実 IR 化 | `ci.yml` | P3 | S | 承認済み（2027-01-02、委任決定） |
+| [GE28](../../_features/_completed/GE28-target-datalayout-table-for-clang-17-to-20.md) | Clang 17〜20 互換・CI | x86-64 Linux Clang 17〜20 での `i128` native／`wasm32` 実行 CI ジョブ追加と 12 ターゲット `target datalayout` 整合 | `ci:targets` | P3 | S | 不要 |
 
 ## 仕様・レーン構成（G70）
 
@@ -78,8 +78,8 @@
 
 ## 受け入れ条件
 
-- [ ] 全子チケット（`GE22`・`GE23`・`PX11`・`PS27`・`GE24`・`GE28`）が完了し、`_completed/` へ移動されている。
-- [ ] 定数スタック検査テストの `8MiB` 固定と対照検査、`test`／`bench` のスタック予約、Linux のハードリミット／拡張拒否／子プロセス分離／間接再帰対応、および Windows 予約検査が全対象ホストの CI で通過する。
-- [ ] Clang 17〜20（x86-64 Linux `targets.yml`）での `i128` native／`wasm32` テストと `target datalayout` 整合が通過し、Clang 21 以降の出力が不変である。
-- [ ] `push-append`・`fuse-pick` のノイズフロア割れ解消、`counting`／`measured` 解放回数規約、arm64 ループ配置計測結果、`wasm32` 実 IR による `simd128` 検査、および Windows CI での `benchmark_styles.mjs`・`benchmark_handoff.mjs` 成功が確認・記録されている。
-- [ ] `node scripts/check-pr-ready.mjs` および `ci:full` 全ワークフローが通過する。
+- [x] 全子チケット（`GE22`・`GE23`・`PX11`・`PS27`・`GE24`・`GE28`）が完了し、`_completed/` へ移動されている。
+- [x] 定数スタック検査テストの `8MiB` 固定と対照検査、`test`／`bench` のスタック予約、Linux のハードリミット／拡張拒否／子プロセス分離／間接再帰対応、および Windows 予約検査が全対象ホストの CI で通過する。
+- [x] Clang 17〜20（x86-64 Linux `targets.yml`）での `i128` native／`wasm32` テストと `target datalayout` 整合が通過し、Clang 21 以降の出力が不変である。
+- [x] `push-append`・`fuse-pick` のノイズフロア割れ解消、`counting`／`measured` 解放回数規約、arm64 ループ配置計測結果、`wasm32` 実 IR による `simd128` 検査、および Windows CI での `benchmark_styles.mjs`・`benchmark_handoff.mjs` 成功が確認・記録されている。
+- [x] `node scripts/check-pr-ready.mjs` および `ci:full` 全ワークフローが通過する。

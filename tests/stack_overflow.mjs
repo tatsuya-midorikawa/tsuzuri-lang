@@ -2,11 +2,12 @@
 // Usage: node tests/stack_overflow.mjs [path/to/tsuzuri]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const isWindows = process.platform === "win32";
+const isLinux = process.platform === "linux";
 const exeExt = isWindows ? ".exe" : "";
 const compiler = resolve(process.argv[2] ?? `target/release/tsuzuri${exeExt}`);
 const clang = process.env.TSUZURI_CLANG ?? "clang";
@@ -110,16 +111,62 @@ def main :: unit -> i32 = \\() ->
     0
 `),
   hello: project("hello", "let value = 6 * 7\nvalue\n"),
+  // GE23: indirect/closure-only recursion (no direct self-call) still gets the stack reservation
+  // and `stack.c` overflow reporting on Linux, macOS, and Windows.
+  knot: project("knot", `record Knot { f: Knot -> i64 -> i64 }
+
+def step :: Knot -> i64 -> i64 = \\k n ->
+    if n == 0 then 0 else (k.f k (n - 1) * 3 + n) % 1000003
+
+def main :: unit -> i32 = \\() ->
+    let k = Knot { f: step }
+    IO.puts (k.f k 1000000)
+    0
+`),
+  // GE23: explicit `--stack-size 64MiB` links `stack.c` even without recursion or indirect calls.
+  explicit_stack: project("explicit_stack", `extern "ge23_rlimit_cur" def rlimit_cur :: unit -> i64
+
+def main :: unit -> i32 = \\() ->
+    IO.puts (rlimit_cur ())
+    0
+`),
+  // GE23 Linux-only: maps a 1-page blocker below SP before deep recursion to exercise refused_growth.
+  refused_growth: project("refused_growth", `${walk}extern "ge23_block_stack_growth" def block_stack_growth :: unit -> i64
+
+def main :: unit -> i32 = \\() ->
+    let mb = block_stack_growth ()
+    if mb <= 0 then 2
+    else
+        IO.puts (walk 1000000)
+        0
+`),
+  // GE23 Linux-only: secondary pthread faults on an unmapped address inside main thread's stack range.
+  secondary_fault: project("secondary_fault", `${walk}extern "ge23_secondary_thread_fault" def secondary_fault :: unit -> i64
+
+def main :: unit -> i32 = \\() ->
+    let _ = walk 10
+    let _ = secondary_fault ()
+    0
+`),
   foreign: project("foreign", `${depth}extern "e14_crash" def crash :: i64 -> i64\n\ncrash (depth 4)\n`),
   signals: project("signals", `${depth}extern "e14_signal" def signal :: i64 -> i64\n\nsignal (depth 4)\n`),
   library: project("library", `${depth}export def deep :: i64 -> i64\nfn deep n = depth n\n`),
 };
 writeFileSync(join(projects.million_manifest, "Tsuzuri.toml"), '[package]\nname = "million-manifest"\nversion = "0.1.0"\n\n[stack]\nmain = "8MiB"\n');
 const host = join(root, "host.c");
-writeFileSync(host, `#include <signal.h>
+writeFileSync(host, `#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include <signal.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__linux__)
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 int64_t e14_crash(int64_t value) {
     *(volatile int *)0 = (int)value;
     return 0;
@@ -129,10 +176,71 @@ int64_t e14_signal(int64_t value) {
     raise(mode && strcmp(mode, "bus") == 0 ? SIGBUS : SIGSEGV);
     return value;
 }
+#if defined(__linux__)
+int64_t ge23_rlimit_cur(void) {
+    struct rlimit lim;
+    if (getrlimit(RLIMIT_STACK, &lim) != 0) return -1;
+    return lim.rlim_cur == RLIM_INFINITY ? -2 : (int64_t)lim.rlim_cur;
+}
+int64_t ge23_block_stack_growth(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    uintptr_t mask = ~((uintptr_t)page - 1u);
+    for (uintptr_t mb = 6; mb <= 12; mb += 2) {
+        uintptr_t target = (sp - mb * 1024u * 1024u) & mask;
+        void *p = mmap((void *)target, (size_t)page, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p == (void *)target) {
+            *(volatile char *)p = 1;
+            return (int64_t)mb;
+        }
+    }
+    return -1;
+}
+static void *ge23_fault_worker(void *arg) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    /* Unmap the bottom two pages while keeping the top page mapped as a non-VM_GROWSDOWN VMA
+       so find_vma(arg) does not expand the main thread's VM_GROWSDOWN stack VMA and delivers
+       a genuine SEGV_MAPERR inside the main thread's stack reservation. */
+    (void)munmap(arg, (size_t)page * 2u);
+    volatile char *target = (volatile char *)arg;
+    return (void *)(uintptr_t)*target;
+}
+int64_t ge23_secondary_thread_fault(void) {
+    long page = sysconf(_SC_PAGESIZE);
+    if (page <= 0) page = 4096;
+    size_t span = (size_t)page * 3u;
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    uintptr_t mask = ~((uintptr_t)page - 1u);
+    void *probe = NULL;
+    for (uintptr_t mb = 32; mb <= 128; mb += 2) {
+        uintptr_t candidate = (sp - mb * 1024u * 1024u) & mask;
+        void *p = mmap((void *)candidate, span, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (p == (void *)candidate) {
+            probe = p;
+            break;
+        }
+    }
+    if (probe == NULL) return -1;
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, ge23_fault_worker, probe) != 0) {
+        munmap(probe, span);
+        return -1;
+    }
+    void *ignored = NULL;
+    (void)pthread_join(thread, &ignored);
+    return 0;
+}
+#else
+int64_t ge23_rlimit_cur(void) { return 0; }
+#endif
 `);
 const hostObject = join(root, "host.o");
 if (!isWindows) {
-  execute(clang, ["-c", host, "-o", hostObject]);
+  execute(clang, ["-c", ...(isLinux ? ["-pthread"] : []), host, "-o", hostObject]);
 }
 
 const aborted = (result) => isWindows ? (result.status >>> 0) === 0xc00000fd : result.signal === "SIGABRT";
@@ -146,6 +254,16 @@ const executeWith8MiBStack = (command, args) =>
 let cases = 0;
 
 try {
+  if (isLinux) {
+    const kernel = execute("uname", ["-r"]).stdout.trim();
+    let mmapRndBits = "unavailable";
+    try {
+      mmapRndBits = readFileSync("/proc/sys/vm/mmap_rnd_bits", "utf8").trim();
+    } catch {
+      // /proc may be absent in restricted containers.
+    }
+    console.log(`stack_overflow (linux ${process.arch}): kernel=${kernel} vm.mmap_rnd_bits=${mmapRndBits}`);
+  }
   for (const optimization of ["-O0", "-O3"]) {
     // A deep recursion on the main thread, large local frames (GB28), and tzroutines: the report, then abort/fail-fast.
     for (const name of ["deep", "routine", "large_rec", "large_chain"]) {
@@ -190,6 +308,68 @@ try {
     assert.ok(aborted(routineLimited), `routine_walk 1MiB ${optimization}: ${routineLimited.signal} ${routineLimited.status}`);
     assert.match(routineLimited.stderr, new RegExp(`^${report}\\r?\\n`), `routine_walk 1MiB ${optimization}`);
     cases++;
+
+    // GE23: indirect/closure-only recursion (`Knot`) gets the 256 MiB reservation and reports
+    // `trap: stack overflow` when exhausted under `--stack-size 8MiB`.
+    const knot = join(root, `knot${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.knot, optimization, "-o", knot]);
+    if (!isWindows) {
+      assert.match(symbols(knot), /sigaltstack/, `knot ${optimization} links stack.c`);
+      assert.match(symbols(knot), /sigaction/, `knot ${optimization} links stack.c`);
+    }
+    const knotOk = executeWith8MiBStack(knot, []);
+    assert.equal(knotOk.status, 0, `knot ${optimization}: ${knotOk.signal} ${knotOk.status}\n${knotOk.stderr}`);
+    assert.equal(knotOk.stdout.split(/\r?\n/)[0], walkReference(1_000_000), `knot ${optimization}`);
+    cases++;
+    const knotSmall = join(root, `knot_8m${optimization}${exeExt}`);
+    execute(compiler, ["build", projects.knot, optimization, "--stack-size", "8MiB", "-o", knotSmall]);
+    const knotOverflow = executeWith8MiBStack(knotSmall, []);
+    assert.ok(aborted(knotOverflow), `knot 8MiB ${optimization}: ${knotOverflow.signal} ${knotOverflow.status}`);
+    assert.match(knotOverflow.stderr, new RegExp(`^${report}\\r?\\n`), `knot 8MiB ${optimization}`);
+    cases++;
+
+    if (!isWindows) {
+      // GE23: explicit `--stack-size 64MiB` links `stack.c` even without recursion or indirect calls.
+      const explicitStack = join(root, `explicit_stack${optimization}`);
+      execute(compiler, ["build", projects.explicit_stack, optimization, "--stack-size", "64MiB", "--link", hostObject, "-o", explicitStack]);
+      assert.match(symbols(explicitStack), /sigaltstack/, `explicit_stack ${optimization} links stack.c`);
+      const explicitRun = executeWith8MiBStack(explicitStack, []);
+      assert.equal(explicitRun.status, 0, `explicit_stack ${optimization}: ${explicitRun.stderr}`);
+      if (isLinux) {
+        const cur = Number(explicitRun.stdout.trim());
+        assert.ok(cur === -2 || cur >= 64 * 1024 * 1024, `explicit_stack ${optimization} expected >=64MiB, got ${cur}`);
+      }
+      cases++;
+    }
+
+    if (isLinux) {
+      // GE23 Linux Case 1: hard limit (16 MiB) caps the raised soft limit and overflows with `trap: stack overflow`.
+      const hardLimited = execute(
+        "/bin/sh",
+        ["-c", 'ulimit -H -s 16384 && ulimit -S -s 8192 && exec "$0"', million],
+        false,
+      );
+      assert.ok(aborted(hardLimited), `hard limit ${optimization}: ${hardLimited.signal} ${hardLimited.status}`);
+      assert.match(hardLimited.stderr, new RegExp(`^${report}\\r?\\n`), `hard limit ${optimization}`);
+      cases++;
+
+      // GE23 Linux Case 2: refused growth (blocker page below SP) reports `trap: stack overflow`, not silent SIGSEGV.
+      const refusedExe = join(root, `refused_growth${optimization}`);
+      execute(compiler, ["build", projects.refused_growth, optimization, "--link", hostObject, "-o", refusedExe]);
+      const refused = executeWith8MiBStack(refusedExe, []);
+      assert.ok(aborted(refused), `refused_growth ${optimization}: ${refused.signal} ${refused.status}\n${refused.stderr}`);
+      assert.match(refused.stderr, new RegExp(`^${report}\\r?\\n`), `refused_growth ${optimization}`);
+      cases++;
+
+      // GE23 Linux Case 3: secondary pthread faulting in main thread's unmapped stack range dies with SIGSEGV
+      // and must NOT falsely report `trap: stack overflow`.
+      const secondaryExe = join(root, `secondary_fault${optimization}`);
+      execute(compiler, ["build", projects.secondary_fault, optimization, "--link", hostObject, "-l", "pthread", "-o", secondaryExe]);
+      const secondary = executeWith8MiBStack(secondaryExe, []);
+      assert.equal(secondary.signal, "SIGSEGV", `secondary_fault ${optimization}: ${secondary.signal} ${secondary.status}\n${secondary.stderr}`);
+      assert.doesNotMatch(secondary.stderr, /stack overflow/, `secondary_fault ${optimization} falsely reported stack overflow`);
+      cases++;
+    }
 
     // The same program stays correct when it does not overflow, and `run` names the cause.
     const shallow = join(root, `shallow${optimization}${exeExt}`);

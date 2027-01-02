@@ -360,6 +360,15 @@ jobs:
       - name: Size levels and artifact size
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/size.mjs target/release/tsuzuri.exe
+      # PX11: paired style benchmarks (--quick, --time, --check-simd, counting allocator via alloc_stats.c) and handoff
+      # benchmark correctness on Windows MSVC. No speed thresholds.
+      - name: Benchmark correctness (PX11)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node tests/benchmark_styles.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "benchmark_styles.mjs failed: $LASTEXITCODE" }
+          node tests/benchmark_handoff.mjs target/release/tsuzuri.exe
+          if ($LASTEXITCODE -ne 0) { throw "benchmark_handoff.mjs failed: $LASTEXITCODE" }
       - name: Integer text against a Python reference
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tests/integer_format.mjs

@@ -9,7 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRecords } from "../benchmarks/metrics.mjs";
 import { budgetSource, GROUPS, groupSizes, inConditionMatrix } from "../benchmarks/styles/cases.mjs";
-import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles, SIMD_TARGETS } from "../benchmarks/run-styles.mjs";
+import {
+  classifyRun, isPlacementSensitive, mergeSummaries, parseArguments, printMergedTables, printSummaryTable, PROFILES,
+  runStyles, SIMD_TARGETS, variantSize,
+} from "../benchmarks/run-styles.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 assert.ok(process.argv[2], "usage: node tests/benchmark_styles.mjs <compiler>");
@@ -60,13 +63,13 @@ for (const entry of GROUPS) {
   }
 }
 
-// PX09: 26 groups of PX08 and 48 of the survey. The build profiles and the time mode cover 70 groups, whose 174
-// functional formulations are the population of the survey.
-assert.equal(GROUPS.length, 74);
-assert.equal(GROUPS.reduce((count, entry) => count + entry.formulations.length, 0), 181);
+// PX09: 26 groups of PX08 and 50 of the survey (including 2 PS26 groups). The build profiles and
+// the time mode cover 72 groups, whose 176 functional formulations are the population of the survey.
+assert.equal(GROUPS.length, 76);
+assert.equal(GROUPS.reduce((count, entry) => count + entry.formulations.length, 0), 183);
 const matrixGroups = GROUPS.filter(inConditionMatrix);
-assert.equal(matrixGroups.length, 70);
-assert.equal(matrixGroups.reduce((count, entry) => count + entry.formulations.length, 0), 174);
+assert.equal(matrixGroups.length, 72);
+assert.equal(matrixGroups.reduce((count, entry) => count + entry.formulations.length, 0), 176);
 assert.deepEqual(GROUPS.filter((entry) => !inConditionMatrix(entry)).map((entry) => entry.group),
   ["list-scaling", "budget-first", "budget-last", "budget-deep"]);
 const groupNamed = (name) => GROUPS.find((entry) => entry.group === name);
@@ -84,12 +87,35 @@ assert.deepEqual(groupSizes(groupNamed("fuse-prefix"), "O3", false),
   [{ n: 10_000, reps: 100_000, visits: 650_000 }, { n: 20_000, reps: 100_000, visits: 650_000 }]);
 assert.deepEqual(groupSizes(groupNamed("fuse-pick"), "O0", false),
   [{ n: 2_500, reps: 100_000, visits: 100_000 }, { n: 5_000, reps: 100_000, visits: 100_000 }]);
+// PX11: baselineReps and repsO3 scale each formulation's repetitions and visits independently in non-quick runs.
+{
+  const pushAppend = groupNamed("push-append");
+  const pushO3 = groupSizes(pushAppend, "O3", false)[0];
+  const pushO0 = groupSizes(pushAppend, "O0", false)[0];
+  assert.deepEqual(variantSize(pushAppend, pushO3, pushAppend.reference, "O3", false), { n: 20_000, reps: 40, visits: 800_000 });
+  assert.deepEqual(variantSize(pushAppend, pushO3, pushAppend.formulations[0], "O3", false), { n: 20_000, reps: 40, visits: 800_000 });
+  assert.deepEqual(variantSize(pushAppend, pushO0, pushAppend.reference, "O0", false), { n: 5_000, reps: 40, visits: 200_000 });
+  assert.deepEqual(variantSize(pushAppend, pushO0, pushAppend.formulations[0], "O0", false), pushO0);
+  assert.deepEqual(variantSize(pushAppend, groupSizes(pushAppend, "O3", true)[0], pushAppend.reference, "O3", true),
+    { n: 1_000, reps: 2, visits: 2_000 });
+  const fusePick = groupNamed("fuse-pick");
+  const pickO3 = groupSizes(fusePick, "O3", false)[0];
+  const pickO0 = groupSizes(fusePick, "O0", false)[0];
+  assert.deepEqual(variantSize(fusePick, pickO3, fusePick.reference, "O3", false), { n: 10_000, reps: 1_500_000, visits: 1_500_000 });
+  assert.deepEqual(variantSize(fusePick, pickO3, fusePick.formulations[0], "O3", false), { n: 10_000, reps: 1_500_000, visits: 1_500_000 });
+  assert.deepEqual(variantSize(fusePick, pickO0, fusePick.reference, "O0", false), { n: 2_500, reps: 1_500_000, visits: 1_500_000 });
+  assert.deepEqual(variantSize(fusePick, pickO0, fusePick.formulations[0], "O0", false), pickO0);
+  assert.deepEqual(variantSize(fusePick, pickO3, { variant: "custom", mode: 56, reps: 250_000 }, "O3", false),
+    { n: 10_000, reps: 250_000, visits: 250_000 });
+}
 assert.equal(groupNamed("table").setup, 9);
 // PX10: the groups that --check-simd reads, and how many functional formulations of each have a kernel.
 assert.deepEqual(GROUPS.filter((entry) => entry.reference.kernel !== undefined)
   .map((entry) => [entry.group, entry.formulations.filter((item) => item.kernel !== undefined).length]),
 [["reduce", 6], ["dot", 3], ["build", 3], ["count", 1], ["max", 2], ["fuse-for", 3], ["fuse-len", 3], ["fuse-three", 1], ["fuse-init", 2], ["fuse-build", 2]]);
 assert.deepEqual(Object.keys(SIMD_TARGETS), ["neon", "sse2", "avx2", "simd128"]);
+assert.equal(SIMD_TARGETS.simd128.ir, "wasm32");
+assert.deepEqual(SIMD_TARGETS.simd128.flags, ["--target=wasm32", "-msimd128"]);
 
 const generated3 = budgetSource(3);
 assert.ok(generated3.includes("def k2 ::"), "budgetSource(3) defines k2");
@@ -186,6 +212,52 @@ close(mergedRow("rec").time.ratio.min, 0.34 / 0.69);
 close(mergedRow("rec").time.ratio.max, 0.36 / 0.71);
 assert.deepEqual(mergedRow("let-rec").instructions, { verdict: "完走しない", status: ["trap: stack overflow"] });
 assert.deepEqual(mergedRow("let-rec").time, { verdict: "完走しない", status: ["trap: stack overflow"] });
+// PS27: a variant whose instruction ratio is <= 1.05 while its time ratio is > 1.10 is marked as placement-sensitive
+// in both single-run and merged outputs.
+assert.equal(isPlacementSensitive(1.00, 1.19), true);
+assert.equal(isPlacementSensitive(1.05, 1.101), true);
+assert.equal(isPlacementSensitive(1.05, 1.10), false);
+assert.equal(isPlacementSensitive(1.06, 1.25), false);
+assert.equal(isPlacementSensitive(null, 1.25), false);
+assert.equal(mergedRow("fold").time.placement_sensitive, undefined);
+assert.equal(mergedRow("rec").time.placement_sensitive, undefined);
+{
+  const placementTrials = [
+    syntheticTrial([["imp-for", 7.00, 0.70], ["read-capture", 7.00, 0.83], ["slower-ir", 7.50, 0.83]]),
+    syntheticTrial([["imp-for", 7.01, 0.71], ["read-capture", 7.01, 0.84], ["slower-ir", 7.51, 0.84]]),
+    syntheticTrial([["imp-for", 7.02, 0.69], ["read-capture", 7.02, 0.82], ["slower-ir", 7.52, 0.82]]),
+  ];
+  const mergedPlacement = mergeSummaries(placementTrials);
+  const flagged = mergedPlacement.rows.find((row) => row.variant === "read-capture");
+  const notFlagged = mergedPlacement.rows.find((row) => row.variant === "slower-ir");
+  assert.equal(flagged.time.placement_sensitive, true);
+  assert.equal(notFlagged.time.placement_sensitive, undefined);
+  const captureLines = (fn) => {
+    const out = [];
+    const orig = console.log;
+    console.log = (line) => out.push(line);
+    try {
+      fn();
+    } finally {
+      console.log = orig;
+    }
+    return out.join("\n");
+  };
+  const mergedOut = captureLines(() => printMergedTables(mergedPlacement));
+  assert.match(mergedOut, /`read-capture`[^\n]*（配置の影響の可能性あり）/);
+  assert.doesNotMatch(mergedOut, /`slower-ir`[^\n]*（配置の影響の可能性あり）/);
+  const singleSummary = {
+    ...placementTrials[0],
+    groups: [{
+      ...placementTrials[0].groups[0],
+      formulations: placementTrials[0].groups[0].formulations.map((item) => (item.variant === "read-capture"
+        ? { ...item, time: { ...item.time, placement_sensitive: true } } : item)),
+    }],
+  };
+  const singleOut = captureLines(() => printSummaryTable(singleSummary, "linux"));
+  assert.match(singleOut, /`read-capture`[^\n]*1\.19（配置の影響の可能性あり）/);
+  assert.doesNotMatch(singleOut, /`slower-ir`[^\n]*（配置の影響の可能性あり）/);
+}
 // `fold` counts as 1, `rec` as the geometric mean of its smallest and largest ratio, `let-rec` as incomplete.
 const instructionCounts = mergedSynthetic.distribution.find((entry) => entry.metric === "instructions");
 assert.deepEqual({ ...instructionCounts, geomean: null }, {
@@ -378,6 +450,28 @@ try {
   const hostMerged = mergeSummaries([hostSummary, hostSummary, hostSummary]);
   assert.ok(hostMerged.rows.every((row) => row.instructions === undefined && row.time !== undefined), "a host without counters merges its times");
 
+  // PX11: a non-quick run of a group with baselineReps uses different repetition counts for the reference and the
+  // variant at -O0, verifies their checksums at the variant's repetition count, and divides instructions/visit and
+  // ratio by each side's own visits.
+  const splitRepsSummary = runStyles(parseArguments([compiler, "--samples", "1", "--opt", "O0", "--only", "push-append"]));
+  const splitGroup = splitRepsSummary.groups.find((group) => group.group === "push-append" && group.scale === 1);
+  assert.equal(splitGroup.reps, 2);
+  assert.equal(splitGroup.reference_reps, 40);
+  assert.equal(splitGroup.reference_visits, 200_000);
+  const splitRef = splitGroup.formulations.find((item) => item.variant === splitGroup.reference);
+  const splitVar = splitGroup.formulations.find((item) => item.variant === "append-fold");
+  assert.equal(splitRef.reps, 40);
+  assert.equal(splitRef.visits, 200_000);
+  assert.equal(splitVar.reps, undefined);
+  assert.equal(splitVar.status, "ok");
+  if (splitRepsSummary.instructions === "measured") {
+    assert.ok(splitRef.instructions_per_visit > 0);
+    assert.equal(splitRef.ratio, 1);
+    const expectedRatio = splitVar.instructions_per_visit / splitRef.instructions_per_visit;
+    assert.ok(Math.abs(splitVar.ratio - expectedRatio) / expectedRatio < 1e-3,
+      `ratio ${splitVar.ratio} should match per-visit ratio ${expectedRatio}`);
+  }
+
   // The summaries of real runs merge: the same quick summary three times gives ranges of one value.
   const merged = mergeSummaries([summary, summary, summary]);
   assert.equal(merged.rows.length, summary.groups.reduce((count, group) => count + group.formulations.length, 0));
@@ -386,7 +480,7 @@ try {
     assert.equal(row.time !== undefined, inConditionMatrix(row), `${row.group}/${row.variant}: merged time`);
     assert.ok(["基準", "同等", "差あり", "ノイズ以下"].includes(row.time?.verdict ?? "基準"), `${row.group}/${row.variant}: verdict`);
   }
-  for (const entry of merged.distribution) assert.equal(entry.formulations, 174, `${entry.condition}/${entry.metric}: population`);
+  for (const entry of merged.distribution) assert.equal(entry.formulations, 176, `${entry.condition}/${entry.metric}: population`);
   const mergedFile = join(temporary, "merged.json");
   const mergeCli = spawnSync(process.execPath, [join(root, "benchmarks/run-styles.mjs"), "--merge", summaryFile, summaryFile, summaryFile, "--json", mergedFile], {
     cwd: root, encoding: "utf8", timeout: 60_000,
