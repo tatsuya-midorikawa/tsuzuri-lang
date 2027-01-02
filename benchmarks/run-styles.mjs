@@ -155,6 +155,19 @@ function kernelArgs(program, mode, size) {
     : [String(mode), String(size.n), String(size.reps)];
 }
 
+// Effective `{ n, reps, visits }` for one formulation (the reference or a variant). When `item.reps`,
+// `spec.baselineReps`, or `spec.repsO3` (at `-O3`) overrides the group's `reps` in a non-quick run (PX11), `visits`
+// scales proportionally with `reps`.
+export function variantSize(spec, size, item, opt, quick) {
+  if (quick || size.reps === null) return size;
+  const isRef = item.variant === spec.reference.variant;
+  const reps = item.reps
+    ?? (isRef ? spec.baselineReps : undefined)
+    ?? (opt === "O3" ? spec.repsO3 : undefined);
+  if (reps === undefined || reps === size.reps) return size;
+  return { n: size.n, reps, visits: Math.round(reps * (size.visits / size.reps)) };
+}
+
 function sha256(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
@@ -472,7 +485,7 @@ export function runStyles(options, { system = platform() } = {}) {
     }
 
     const summaryGroups = [];
-    // The kernel instructions of every reference of the plain -O3 build, which a profile is also compared with.
+    // The kernel instructions per visit of every reference of the plain -O3 build, which a profile is also compared with.
     const plainReference = new Map();
     for (const condition of conditions) {
       const { opt } = condition;
@@ -484,22 +497,33 @@ export function runStyles(options, { system = platform() } = {}) {
         const previous = new Map();
         for (const size of sizes) {
           const label = `${spec.group}/${condition.name}`;
-          const setupRun = runVariant(executable, spec.program, setupMode, size, samples, {
-            system,
-            setupMedian: 0,
-            counted,
-            expectedStdout: null,
-            label: `${label}/mode${setupMode}`,
-          });
-          if (!setupRun.completed) {
-            throw new Error(`MODE ${setupMode} failed for ${spec.group} (${condition.name}, n=${size.n}): ${setupRun.reason}`);
-          }
-          const setupMedian = counted ? median(setupRun.instSamples) : 0;
-          const setupSpread = counted ? spread(setupRun.instSamples) : null;
+          const setupCache = new Map();
+          const setupFor = (targetSize) => {
+            const key = targetSize.reps;
+            if (setupCache.has(key)) return setupCache.get(key);
+            const run = runVariant(executable, spec.program, setupMode, targetSize, samples, {
+              system,
+              setupMedian: 0,
+              counted,
+              expectedStdout: null,
+              label: `${label}/mode${setupMode}`,
+            });
+            if (!run.completed) {
+              throw new Error(`MODE ${setupMode} failed for ${spec.group} (${condition.name}, n=${targetSize.n}): ${run.reason}`);
+            }
+            const result = {
+              median: counted ? median(run.instSamples) : 0,
+              spread: counted ? spread(run.instSamples) : null,
+            };
+            setupCache.set(key, result);
+            return result;
+          };
 
-          const refRun = runVariant(executable, spec.program, spec.reference.mode, size, samples, {
+          const refSize = variantSize(spec, size, spec.reference, opt, quick);
+          const refSetup = setupFor(refSize);
+          const refRun = runVariant(executable, spec.program, spec.reference.mode, refSize, samples, {
             system,
-            setupMedian,
+            setupMedian: refSetup.median,
             counted,
             expectedStdout: null,
             label: `${label}/${spec.reference.variant}`,
@@ -508,26 +532,52 @@ export function runStyles(options, { system = platform() } = {}) {
             throw new Error(`reference ${spec.reference.variant} failed for ${spec.group} (${condition.name}, n=${size.n}): ${refRun.reason}`);
           }
 
-          let baseFrees = null;
-          const setupArgs = kernelArgs(spec.program, setupMode, size);
-          if (freesExecutable) baseFrees = frees.count(freesExecutable, setupArgs, { timeoutMs: RUN_TIMEOUT_MS }).frees;
+          const refChecksums = new Map([[refSize.reps, refRun.checksum]]);
+          const expectedChecksumFor = (targetSize) => {
+            if (refChecksums.has(targetSize.reps)) return refChecksums.get(targetSize.reps);
+            const check = runVariant(executable, spec.program, spec.reference.mode, targetSize, 1, {
+              system,
+              setupMedian: 0,
+              counted: false,
+              expectedStdout: null,
+              label: `${label}/${spec.reference.variant}/checksum`,
+            });
+            if (!check.completed) {
+              throw new Error(`reference ${spec.reference.variant} failed checksum check for ${spec.group} (${condition.name}, n=${targetSize.n}): ${check.reason}`);
+            }
+            refChecksums.set(targetSize.reps, check.checksum);
+            return check.checksum;
+          };
+
+          const baseFreesCache = new Map();
+          const baseFreesFor = (targetSize) => {
+            if (!freesExecutable) return null;
+            const key = targetSize.reps;
+            if (!baseFreesCache.has(key)) {
+              baseFreesCache.set(key, frees.count(freesExecutable, kernelArgs(spec.program, setupMode, targetSize), { timeoutMs: RUN_TIMEOUT_MS }).frees);
+            }
+            return baseFreesCache.get(key);
+          };
 
           const refMedian = counted ? median(refRun.instSamples) : null;
-          const belowNoise = counted && refMedian <= setupSpread;
+          const refPerVisit = counted ? refMedian / refSize.visits : null;
+          const belowNoise = counted && refMedian <= refSetup.spread;
           const plainKey = `${spec.group}\0${size.n}`;
-          if (condition.name === "O3" && counted && !belowNoise) plainReference.set(plainKey, refMedian);
-          const candidates = [{ ...spec.reference, measures: [], run: refRun }];
+          if (condition.name === "O3" && counted && !belowNoise) plainReference.set(plainKey, refPerVisit);
+          const candidates = [{ ...spec.reference, measures: [], size: refSize, setup: refSetup, run: refRun }];
           const loops = condition.name === "O3" ? simd.get(spec.program) : undefined;
           for (const formulation of spec.formulations) {
             if (formulation.maxN !== undefined && size.n > formulation.maxN) continue;
-            const run = runVariant(executable, spec.program, formulation.mode, size, samples, {
+            const itemSize = variantSize(spec, size, formulation, opt, quick);
+            const itemSetup = setupFor(itemSize);
+            const run = runVariant(executable, spec.program, formulation.mode, itemSize, samples, {
               system,
-              setupMedian,
+              setupMedian: itemSetup.median,
               counted,
-              expectedStdout: refRun.checksum,
+              expectedStdout: expectedChecksumFor(itemSize),
               label: `${label}/${formulation.variant}`,
             });
-            candidates.push({ ...formulation, run });
+            candidates.push({ ...formulation, size: itemSize, setup: itemSetup, run });
           }
           const completed = candidates.filter((item) => item.run.completed);
           const timing = time && condition.profile === null && inConditionMatrix(spec)
@@ -535,7 +585,6 @@ export function runStyles(options, { system = platform() } = {}) {
             : null;
 
           const entries = [];
-          const repsDivisor = size.reps ?? 1;
           const suiteRecords = [];
           for (const item of candidates) {
             if (!item.run.completed) {
@@ -545,40 +594,48 @@ export function runStyles(options, { system = platform() } = {}) {
               entries.push(failed);
               continue;
             }
+            const itemSize = item.size;
+            const itemSetup = item.setup;
             const entry = {
               variant: item.variant,
               measures: item.measures,
               status: "ok",
               checksum: item.run.checksum,
             };
+            if (itemSize.reps !== size.reps) {
+              entry.reps = itemSize.reps;
+              entry.visits = itemSize.visits;
+            }
             const before = previous.get(item.variant);
-            const scaling = { visits: size.visits };
+            const scaling = { visits: itemSize.visits };
             if (counted) {
               const med = median(item.run.instSamples);
-              entry.instructions_per_visit = Number((med / size.visits).toFixed(4));
+              const perVisit = med / itemSize.visits;
+              entry.instructions_per_visit = Number(perVisit.toFixed(4));
               if (belowNoise) {
                 entry.below_noise = true;
               } else {
-                entry.ratio = med / refMedian;
+                entry.ratio = perVisit / refPerVisit;
                 if (condition.profile !== null && plainReference.has(plainKey)) {
-                  entry.ratio_to_plain_reference = med / plainReference.get(plainKey);
+                  entry.ratio_to_plain_reference = perVisit / plainReference.get(plainKey);
                 }
               }
-              if (before?.median > before?.noise && med > setupSpread) {
+              if (before?.median > before?.noise && med > itemSetup.spread) {
                 if (spec.program === "list-scaling") entry.growth = med / before.median;
-                entry.per_visit_growth = (med / size.visits) / (before.median / before.visits);
+                entry.per_visit_growth = perVisit / (before.median / before.visits);
               }
               scaling.median = med;
-              scaling.noise = setupSpread;
+              scaling.noise = itemSetup.spread;
             } else {
               entry.instructions_per_visit = null;
               entry.ratio = null;
             }
             entry.peak_rss_bytes = item.run.rssSamples.length > 0 ? Math.round(median(item.run.rssSamples)) : null;
             if (freesExecutable) {
-              const freed = frees.count(freesExecutable, kernelArgs(spec.program, item.mode, size), { timeoutMs: RUN_TIMEOUT_MS });
-              assert.equal(freed.stdout.trim(), refRun.checksum, `${spec.group}/${item.variant}: checksum of the run that counts frees`);
-              entry.frees_per_rep = (freed.frees - baseFrees) / repsDivisor;
+              const baseFrees = baseFreesFor(itemSize);
+              const freed = frees.count(freesExecutable, kernelArgs(spec.program, item.mode, itemSize), { timeoutMs: RUN_TIMEOUT_MS });
+              assert.equal(freed.stdout.trim(), item.run.checksum, `${spec.group}/${item.variant}: checksum of the run that counts frees`);
+              entry.frees_per_rep = (freed.frees - baseFrees) / (itemSize.reps ?? 1);
             }
             if (loops && item.kernel !== undefined) {
               entry.simd = loops.get(item.kernel);
@@ -613,8 +670,8 @@ export function runStyles(options, { system = platform() } = {}) {
                 opt,
                 cpu_mode: "generic",
               };
-              if (counted) suiteRecords.push(makeRecord(context, { ...fields, size: size.visits, metric: "instructions", samples: item.run.instSamples }));
-              if (item.run.rssSamples.length > 0) suiteRecords.push(makeRecord(context, { ...fields, size: size.visits, metric: "peak_rss", samples: item.run.rssSamples }));
+              if (counted) suiteRecords.push(makeRecord(context, { ...fields, size: itemSize.visits, metric: "instructions", samples: item.run.instSamples }));
+              if (item.run.rssSamples.length > 0) suiteRecords.push(makeRecord(context, { ...fields, size: itemSize.visits, metric: "peak_rss", samples: item.run.rssSamples }));
               // The time of one repetition over `n` elements: the chosen repetition count is not part of the key.
               if (timed?.completed) suiteRecords.push(makeRecord(context, { ...fields, size: size.n, metric: "wall_time", samples: timed.msPerRepSamples }));
             }
@@ -634,9 +691,13 @@ export function runStyles(options, { system = platform() } = {}) {
             reference: spec.reference.variant,
             formulations: entries,
           };
+          if (refSize.reps !== size.reps) {
+            groupRecord.reference_reps = refSize.reps;
+            groupRecord.reference_visits = refSize.visits;
+          }
           if (condition.profile !== null) groupRecord.profile = condition.profile;
           if (sizes.length > 1) groupRecord.scale = size.n / sizes[0].n;
-          if (counted) groupRecord.setup_spread = Math.round(setupSpread);
+          if (counted) groupRecord.setup_spread = Math.round(refSetup.spread);
           if (timing) groupRecord.time_setup_ms = Number(timing.setupMs.toFixed(3));
           summaryGroups.push(groupRecord);
         }
