@@ -6393,8 +6393,9 @@ fn build_complete_keyed_inner(
     // inline (PM02) is for `-O1` to `-O3`; the other levels of native code leave the inlining to the compiler. The
     // notes of a WebAssembly build tell whoever compiles the IR by hand which flags its instructions need.
     let simplify_mode = llvm::SimplifyMode::from_environment()?;
-    // PB58: `-Os` and `-Oz` run the passes with a smaller budget of growth, and `-O0` runs the light rules when
-    // `TSUZURI_SIMPLIFY=light` asks for them; a debugger at `-O0` reads the code as it is written.
+    // PB58 / PB60 (D1 Plan A): `-Os` and `-Oz` run the passes with a smaller budget of growth,
+    // and `-O0` `build` runs the light rules only when `TSUZURI_SIMPLIFY=light` asks for them; a
+    // debugger at `-O0` reads the code as it is written.
     let simplify_effort = match options.optimization {
         OptLevel::O1 | OptLevel::O2 | OptLevel::O3 => Some(llvm::SimplifyEffort::Full),
         OptLevel::Os | OptLevel::Oz => Some(llvm::SimplifyEffort::Size),

@@ -50,9 +50,12 @@ pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_SIMPLIFY";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SimplifyMode {
     Off,
+    /// Default (PB60 D1 Plan A): runs `Effort::Full` at `-O1`..`-O3`, `Effort::Size` at
+    /// `-Os`/`-Oz`, and `Effort::Light` in `-O0` `tsuzuri test` (without `-g`). Regular `-O0`
+    /// `build` remains un-simplified under `on` and uses `Effort::Light` only with `light`.
     #[default]
     On,
-    /// `on`, and a build at `-O0` without `-g` runs the passes with [`Effort::Light`] (PB58).
+    /// `on`, and a `-O0` `build` without `-g` also runs [`Effort::Light`] (PB58 / PB60).
     Light,
 }
 
@@ -101,7 +104,8 @@ pub enum Effort {
     /// of it. Simplification adds no more nodes than the function has, fusion copies neither the
     /// element of a producer nor the body of a consumer, and no accumulator gets a buffer (PS01).
     Size,
-    /// `-O0` with `TSUZURI_SIMPLIFY=light`: every rule but the buffers of accumulators (PS01).
+    /// `-O0` in `tsuzuri test` (without `-g`) by default, and `-O0` `build` (without `-g`) with
+    /// `TSUZURI_SIMPLIFY=light` (PB58 / PB60): every rule but the buffers of accumulators (PS01).
     Light,
 }
 
@@ -1659,6 +1663,10 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 match base_inner.kind {
                     TypedExprKind::Record(fields)
                         if !base_inner.ty.has_user_drop(&types)
+                            && !matches!(
+                                base_inner.ty,
+                                Type::Record(id, _) if self.module.records[id].packed.is_some()
+                            )
                             && fields.iter().all(|(fi, fe)| {
                                 *fi == idx
                                     || (!fe.ty.needs_drop(&types)

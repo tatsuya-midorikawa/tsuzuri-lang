@@ -145,7 +145,7 @@ section("the level changes only the inline attribute of the closure functions of
   assert.equal(withoutGenerated(emit("-O0", wasm)), withoutGenerated(reference), "wasm32 -O0");
 });
 
-section("-Os and -Oz fuse a pipeline as -O3 does, and -O0 does with TSUZURI_SIMPLIFY=light (PB58)", () => {
+section("-Os, -Oz, and -O0 test runner fuse a pipeline by default, and -O0 build does with TSUZURI_SIMPLIFY=light (PB58 / PB60)", () => {
   const project = join(directory, "pb58-pipeline");
   mkdirSync(project, { recursive: true });
   writeFileSync(
@@ -240,10 +240,13 @@ section("-Os and -Oz fuse a pipeline as -O3 does, and -O0 does with TSUZURI_SIMP
       assert.equal(calls(emit([level, ...target])), 0, `${label} ${level} fuses the pipeline`);
       assert.equal(calls(emit([level, ...target], "off")), 2, `${label} ${level} with TSUZURI_SIMPLIFY=off calls the map and the sum`);
     }
-    assert.equal(calls(emit(["-O0", ...target])), 2, `${label} -O0 calls the map and the sum`);
+    assert.equal(calls(emit(["-O0", ...target])), 2, `${label} -O0 build keeps calls by default`);
     assert.equal(calls(emit(["-O0", ...target], "light")), 0, `${label} -O0 with TSUZURI_SIMPLIFY=light fuses the pipeline`);
+    assert.equal(calls(emit(["-O0", ...target], "off")), 2, `${label} -O0 with TSUZURI_SIMPLIFY=off calls the map and the sum`);
     // A debugger at -O0 reads the code as it is written, whatever the variable says.
+    assert.equal(calls(emit(["-O0", "-g", ...target])), 2, `${label} -g -O0 keeps the calls by default`);
     assert.equal(calls(emit(["-O0", "-g", ...target], "light")), 2, `${label} -g -O0 keeps the calls`);
+    assert.equal(emit(["-O0", "-g", ...target]), emit(["-O0", "-g", ...target], "off"), `${label} -g -O0 is unchanged by PB60`);
     assert.equal(emit(["-O3", ...target], "light"), emit(["-O3", ...target]), `${label}: light is on at -O3`);
     // The size levels rewrite only a function with a fused pipeline: a program without one compiles to the IR of a
     // build without the passes, which -O3 does not.
@@ -263,7 +266,7 @@ section("-Os and -Oz fuse a pipeline as -O3 does, and -O0 does with TSUZURI_SIMP
     const result = execute(build(project, [level], suffix, environment(simplify)));
     assert.deepEqual([result.status, result.stdout], [0, "20\n"], `${level} ${simplify ?? ""}`);
   }
-  for (const [level, simplify, status] of [["-O0", "on", 1], ["-O0", "light", 0], ["-O3", "on", 0]]) {
+  for (const [level, simplify, status] of [["-O0", undefined, 0], ["-O0", "on", 0], ["-O0", "light", 0], ["-O0", "off", 1], ["-O3", "on", 0]]) {
     tsuzuri(["test", tests, level, "--allocator", "counting"], { environment: environment(simplify), status });
   }
   const invalid = tsuzuri(["build", project, "--emit", "llvm", "-o", join(directory, "invalid.ll")], { environment: environment("fast"), status: 1 });

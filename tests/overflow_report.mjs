@@ -168,29 +168,32 @@ for (const optimization of ["0", "3"]) {
   };
   // In the order that the program wraps them for the first time without the passes.
   const wrapped = [site("v * k", 2, "mul"), site("acc + v", 4, "add"), site("acc * v", 4, "mul"), site("a - b", 2, "sub")];
-  // PB58: the light rules of -O0 and the size level run the passes too.
-  const builds = [["0", "on"], ["0", "light"], ["1", "on"], ["3", "on"], ["3", "off"], ["s", "on"]];
+  // PB58 / PB60: -O0 (unset/on/light) and the size level run the passes too; off keeps them disabled.
+  const builds = [["0", undefined], ["0", "on"], ["0", "light"], ["0", "off"], ["1", "on"], ["3", "on"], ["3", "off"], ["s", "on"]];
   for (const [optimization, simplify] of builds) {
-    const env = { ...process.env, TSUZURI_SIMPLIFY: simplify };
+    const env = { ...process.env };
+    if (simplify === undefined) delete env.TSUZURI_SIMPLIFY;
+    else env.TSUZURI_SIMPLIFY = simplify;
+    const tag = simplify ?? "default";
     for (const report of [false, true]) {
-      const ir = join(project, `native-${optimization}-${simplify}-${report}.ll`);
-      const executable = join(project, `host-${optimization}-${simplify}-${report}${process.platform === "win32" ? ".exe" : ""}`);
+      const ir = join(project, `native-${optimization}-${tag}-${report}.ll`);
+      const executable = join(project, `host-${optimization}-${tag}-${report}${process.platform === "win32" ? ".exe" : ""}`);
       run(compiler, ["build", project, "--emit", "llvm", `-O${optimization}`, "-o", ir, ...(report ? ["--overflow-report"] : [])], env);
       run(clang, [`-O${optimization}`, "-Wno-override-module", host, ir, "-o", executable]);
       const result = run(executable, []);
-      const label = `passes native -O${optimization} simplify=${simplify} report=${report}`;
+      const label = `passes native -O${optimization} simplify=${tag} report=${report}`;
       assert.equal(lines(result.stdout), `${values(0)}\n${values(1)}\n`, label);
       assert.equal(lines(result.stderr), report ? wrapped.map((message) => `warning: ${message}\n`).join("") : "", label);
       runs += 1;
     }
-    const module = join(project, `report-${optimization}-${simplify}.wasm`);
+    const module = join(project, `report-${optimization}-${tag}.wasm`);
     run(compiler, ["build", project, "--target", "wasm32", `-O${optimization}`, "--overflow-report", "-o", module], env);
     const compiled = new WebAssembly.Module(readFileSync(module));
     const table = JSON.parse(readFileSync(`${module}.overflow.json`, "utf8"));
     const hits = (exports) => table.sites.filter((entry) => exports.tsuzuri_overflow_hit(entry.id) !== 0).map((entry) => entry.message).sort();
     for (const which of [0, 1]) {
       const exports = new WebAssembly.Instance(compiled, {}).exports;
-      const label = `passes wasm32 -O${optimization} simplify=${simplify} inputs=${which}`;
+      const label = `passes wasm32 -O${optimization} simplify=${tag} inputs=${which}`;
       for (const name of names) {
         assert.equal(BigInt(exports[`tz_${name}`](...inputs[name][which].map(Number))), references[name](...inputs[name][which]), `${label} ${name}`);
       }

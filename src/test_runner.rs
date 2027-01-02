@@ -1119,11 +1119,12 @@ fn build_runner(
         .map(|(path, text)| crate::trap::TrapSource { path, text })
         .collect();
     let simplify_mode = llvm::SimplifyMode::from_environment()?;
-    // PB58: a runner at `-O0` runs the light rules when `TSUZURI_SIMPLIFY=light` asks for them.
+    // PB58 / PB60: a runner at `-O0` runs the light rules by default (`TSUZURI_SIMPLIFY=off`
+    // disables them); `build_debug_runner` keeps `-g -O0` un-simplified.
     let simplify_effort = if options.optimization >= 1 {
         Some(llvm::SimplifyEffort::Full)
     } else {
-        (simplify_mode == llvm::SimplifyMode::Light).then_some(llvm::SimplifyEffort::Light)
+        (simplify_mode != llvm::SimplifyMode::Off).then_some(llvm::SimplifyEffort::Light)
     };
     let _simplify_effort = simplify_effort.map(llvm::SimplifyEffortScope::enter);
     let opt_level = OptLevel::from_speed_level(options.optimization).unwrap_or(OptLevel::O0);

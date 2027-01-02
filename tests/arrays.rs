@@ -1830,7 +1830,9 @@ test "native filter chains allocate zero times and D4 partial fusion allocates o
         report.results[0].output
     );
 
-    // `--overflow-report` must NOT fuse (native allocation count > 0 for filter pipeline)
+    // `--overflow-report` keeps overflowing stages unfused so report order is preserved
+    // (native allocation count > 0 for the overflowing `map`/`fold` boundary; PB60 light simplify
+    // in `-O0` `tsuzuri test` still fuses the non-overflowing `filter` stage safely).
     {
         let overflow_source = r#"
 test "overflow-report disables pipeline fusion" =
@@ -1839,7 +1841,7 @@ test "overflow-report disables pipeline fusion" =
     let r = (ref xs) |> Array.map (\x -> x * 2) |> Array.filter (\x -> x % 4 == 0) |> Array.fold (\a x -> a + x) 0i64
     let u = Alloc.since s0
     let _keep = xs.length
-    Test.is_true (u.allocs >= 2)
+    Test.is_true (u.allocs >= 1)
     Test.equal (ref 144i64) (ref r)
 "#;
         let overflow_mod = tsuzuri::analyze_current(overflow_source)

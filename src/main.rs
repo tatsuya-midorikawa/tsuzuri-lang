@@ -510,10 +510,11 @@ Code generation:
                          on out-of-range tags, for tests. Any other value is an error.
   TSUZURI_SIMPLIFY       on, off, or light (default: on). on runs generic typed-AST simplification
                          (known function propagation, lambda/higher-order inlining, capture
-                         embedding, and cleanup) at -O1..-O3, also with --trap-info, -g,
-                         --overflow-report, and --coverage, and at -Os and -Oz in the functions
-                         where it fuses a pipeline; light also runs it at -O0 without -g; off
-                         skips it. Any other value is an error.
+                         embedding, and cleanup) at -O1..-O3 (also with --trap-info, -g,
+                         --overflow-report, and --coverage), at -Os and -Oz in the functions
+                         where it fuses a pipeline, and in -O0 'tsuzuri test' without -g
+                         (excluding PS01 accumulator buffers); light also runs it in -O0 builds
+                         without -g; off skips it. Any other value is an error.
 
 Exports use the tz_ prefix in both C and WebAssembly. Native executables print
 the numeric, bool, or UTF-8 string result of Main.tz's top-level code; unit
