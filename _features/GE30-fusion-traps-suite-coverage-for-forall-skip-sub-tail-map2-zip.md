@@ -7,7 +7,8 @@
 | 優先度 | P2（融合後のコードがトラップの位置や有無を変える不具合が入っても、現在のテストでは検出できない。`--trap-info` 付きのビルドは、PB57 の統合後は同じ融合を実行するが、融合されていることを検査するテストがないので、融合が無効になるデグレが入るとトラップ種別の検査は融合されない呼び出しを実行する） |
 | 規模 | S |
 | 依存 | [PS04](../_perfs/_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [PB57](../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
-| 後続 | – |
+| 後続 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
 | 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[PS08](../_perfs/_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](../_perfs/PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 3 と、PS04 の「レビュー指摘の修正（トラップする入力を実行する構成）」） |

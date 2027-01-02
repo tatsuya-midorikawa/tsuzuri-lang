@@ -6,8 +6,9 @@
 | 分類 | 診断・ツール（知識グラフの `recursion` と、`--warn implicit-copy`・`@no_copy`・`@no_alloc` の判定が、PS02・PS03 でループになった自己呼び出しを反映していない） |
 | 優先度 | P3（生成コードは正しい。知識グラフは定数スタックで実行される関数を通常の再帰と表示し、複写の診断は実行時に確保しない位置を複写として報告する） |
 | 規模 | M |
-| 依存 | [PS02](../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md) |
-| 後続 | – |
+| 依存 | [PS02](../_perfs/_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md), [PS03](../_perfs/_completed/PS03-owned-array-rest-pattern-zero-copy-offset-transfer.md), ([PS30](../_perfs/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)), ([PS25](../_perfs/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)) |
+| 後続 | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
+| 親 | [PW43](../_perfs/PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [GE19](_completed/GE19-fusion-and-optimization-budget-diagnostic-reports.md)・[GE20](_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)・[GE21](GE21-no-alloc-verdict-for-function-value-calls-matches-runtime-allocations.md)・[GE31](GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PS25](../_perfs/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md)・[PS30](../_perfs/PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md)・[A61](_completed/A61-ownership-propagation-traces-and-stack-escape-warnings.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02・PS03 の実装報告の起票候補 1・5 と、PS02 の決定事項 D2、PS03 の決定事項 D8） |

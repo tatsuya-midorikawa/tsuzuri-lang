@@ -6,8 +6,9 @@
 | 分類 | 実行速度（`--coverage` を指定した `-O1`〜`-O3` のランナーでは、ルートパッケージの関数とラムダが簡約・融合されない） |
 | 優先度 | P3（`tsuzuri test` の既定は `-O0` で、影響を受けるのは `--coverage` と `-O1` 以上を同時に指定した実行だけである。カバレッジの結果は正しい） |
 | 規模 | M |
-| 依存 | [PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
-| 後続 | – |
+| 依存 | [PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md), ([PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md)) |
+| 後続 | [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
+| 親 | [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)・[G18](../_features/_completed/G18-bench-coverage.md)・[GB24](../_features/_completed/GB24-coverage-counts-lines-after-early-exit.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB57 の受け入れ条件 3 のうち未達の部分と、PB57 の決定事項 D2） |

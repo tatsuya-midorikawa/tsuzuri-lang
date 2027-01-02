@@ -6,8 +6,9 @@
 | 分類 | ビルド速度と実行速度の選択（`-O0` のビルド時間を増やして、`-O0` の実行ファイルと `tsuzuri test` の実行時間を短くするかどうか） |
 | 優先度 | P2（`-O0` では関数型の書き方の命令数が、手続き型の基準の幾何平均 4.26 倍になる。PB58 が軽量な簡約を実装したが、環境変数で指定した場合にだけ実行される） |
 | 規模 | S |
-| 依存 | [PB58](_completed/PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md), [PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
-| 後続 | – |
+| 依存 | [PB58](_completed/PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md), [PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md), ([GE35](../_features/GE35-debug-parameters-of-inlined-frames-and-optimized-debug-test-runner.md)) |
+| 後続 | [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
+| 親 | [PW44](PW44-wave44-o0-default-simplify-typed-coverage-counters-and-inlined-debug-args.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-B03、FP-G13）・[PB42](_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`-O0` の既定のバックエンド）・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[PS28](PS28-accumulator-promotion-for-self-tail-recursion-moved-buffers-and-size-levels.md)・`_features/GUIDE.md` の D-75 |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PB58 の Phase 2 のうち、承認が必要な既定の変更） |
