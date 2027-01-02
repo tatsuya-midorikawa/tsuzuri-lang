@@ -571,15 +571,33 @@ test("mcp_tools_list_row_or_skip", async () => {
   assert.deepEqual(await mcpToolsList(mock(),scratch),{chars:count.chars,est_tokens:estimateTokens(count.ascii,count.other),tools:1});
   const invalid=put(join(scratch,"invalid.mjs"),'#!/usr/bin/env node\nconsole.log("not JSON");\n');
   chmodSync(invalid,0o755); assert.equal(await mcpToolsList(invalid,scratch),null);
-  put(invalid,`#!/usr/bin/env node
+  const respond=(reply1,reply2)=>{
+    put(invalid,`#!/usr/bin/env node
 import {createInterface} from "node:readline";
 createInterface({input:process.stdin}).on("line",line=>{
   const x=JSON.parse(line);
-  if(x.id===1) console.log(JSON.stringify({jsonrpc:"2.0",id:1,result:{protocolVersion:"2025-06-18"}}));
-  if(x.id===2) console.log('{"jsonrpc":"2.0","id":2,"result":{"tools":'+'['.repeat(12000)+'0'+']'.repeat(12000)+'}}');
+  if(x.id===1) console.log(${reply1});
+  if(x.id===2) console.log(${reply2});
 });
 `);
-  assert.equal(await mcpToolsList(invalid,scratch),null);
+  };
+  const validInit=JSON.stringify(JSON.stringify({jsonrpc:"2.0",id:1,result:{protocolVersion:"2025-06-18"}}));
+  for (const [reply1,reply2] of [
+    [JSON.stringify(JSON.stringify({jsonrpc:"1.0",id:1,result:{protocolVersion:"2025-06-18"}})), validInit],
+    [JSON.stringify(JSON.stringify({jsonrpc:"2.0",id:1,result:{protocolVersion:"1999-01-01"}})), validInit],
+    [validInit, JSON.stringify(JSON.stringify({jsonrpc:"2.0",id:2,result:{tools:{}}}))],
+    [validInit, JSON.stringify(JSON.stringify({jsonrpc:"2.0",id:2,error:{code:-32601,message:"unsupported"}}))],
+  ]) {
+    respond(reply1,reply2);
+    assert.equal(await mcpToolsList(invalid,scratch),null);
+  }
+  const nestedTools="[".repeat(12000)+"0"+"]".repeat(12000);
+  respond(validInit, JSON.stringify(`{"jsonrpc":"2.0","id":2,"result":{"tools":${nestedTools}}}`));
+  const nested=await mcpToolsList(invalid,scratch);
+  if (nested !== null) {
+    const nestedCount=countText(nestedTools);
+    assert.deepEqual(nested,{chars:nestedCount.chars,est_tokens:estimateTokens(nestedCount.ascii,nestedCount.other),tools:1});
+  }
   runTwice();
   if(meta.skipped.some((s)=>s.strategy==="mcp-tools-list")) skip("G29 MCP tools/list unavailable");
   else assert.ok(readFileSync(join(firstOut,"static.jsonl"),"utf8").includes("mcp-tools-list"));

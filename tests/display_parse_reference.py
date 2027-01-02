@@ -7,7 +7,8 @@ import random
 import re
 import sys
 
-sys.set_int_max_str_digits(0)
+if hasattr(sys, "set_int_max_str_digits"):
+    sys.set_int_max_str_digits(0)
 rng = random.Random(314159)
 BINARY = [(16, 10, 15), (32, 23, 127), (64, 52, 1023), (128, 112, 16383)]
 DECIMAL = [(32, 7, -95, 96, 23, 101), (64, 16, -383, 384, 53, 398),

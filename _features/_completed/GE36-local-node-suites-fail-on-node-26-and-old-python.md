@@ -7,10 +7,10 @@
 | 優先度 | P3（CI は Node.js 24 と Python 3.11 以降で実行するので成功する。手元で T2 を実行する開発者とエージェントが、変更と関係のない失敗を調査することになる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 親 | [PW46](../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
-| 関連 | [GE33](GE33-doc-check-scripts-default-to-a-stale-release-compiler.md)（手元の検査だけで起こる失敗） |
-| 状態 | todo |
+| 後続 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 親 | [PW46](../../_perfs/PW46-wave46-mcp-perf-warnings-doc-script-compiler-selection-and-local-test-compat.md) |
+| 関連 | [GE33](../GE33-doc-check-scripts-default-to-a-stale-release-compiler.md)（手元の検査だけで起こる失敗） |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレインの最終検証で検出） |
 | 承認 | 不要（テストコードだけの変更） |
 | 主な影響ファイル | `tests/ai_cost.mjs`, `tests/integer_format_reference.py`, `tests/display_parse_reference.py` |
@@ -59,5 +59,26 @@ macOS arm64、Node.js v26.15.1、Python 3.9.6 での結果は次のとおりで�
 
 ## 受け入れ条件
 
-- [ ] Node.js 24 と 26 の両方で、`tests/ai_cost.mjs` の失敗が 0 件になる。
-- [ ] Python 3.9 と 3.11 以降で、2 つの参照値の生成スクリプトの出力が一致する。
+- [x] Node.js 24 と 26 の両方で、`tests/ai_cost.mjs` の失敗が 0 件になる。
+- [x] Python 3.9 と 3.11 以降で、2 つの参照値の生成スクリプトの出力が一致する。
+
+## 実装と検証（2027-01-02）
+
+### 実装内容
+- **Phase 1 (`tests/ai_cost.mjs`)**: `mcp_tools_list_row_or_skip` に、`mcpToolsList` が Node.js のバージョンに依存せず `null` を返す不正応答の検査（`jsonrpc` 不一致、`protocolVersion` 不一致、非配列 `tools`、JSON-RPC `error` 応答）を追加した。12,000 段の入れ子配列応答は、`null`（Node.js 24 以下のスタック上限例外）または `{ chars: 24001, est_tokens: 6001, tools: 1 }`（Node.js 26 の正常計測）のどちらも許容するように更新した。
+- **Phase 2 (`tests/integer_format_reference.py`, `tests/display_parse_reference.py`)**: `sys.set_int_max_str_digits(0)` の呼び出しを `if hasattr(sys, "set_int_max_str_digits"):` でガードした。
+
+### 検証コマンドと結果（macOS arm64、Node.js v26.15.1、Python 3.9.6）
+- `node scripts/slot.mjs -- cargo build`: 成功
+- `node scripts/slot.mjs -- node tests/ai_cost.mjs target/debug/tsuzuri`: 44 passed, 0 failed, 1 skipped
+- `node scripts/slot.mjs -- node tests/integer_format.mjs target/debug/tsuzuri`: O0 / O3 / Os / Oz すべて成功（各 47,029 format・15,200 spec・71,235 parse cases、native / WASM）
+- `node scripts/slot.mjs -- node tests/display_parse.mjs target/debug/tsuzuri`: O0 / O3 成功（各 109,803 exact displays・147,480 parse/round-trip・22,380 spec-entry differential cases、native / WASM）
+
+### 変更したファイル
+- `tests/ai_cost.mjs`
+- `tests/integer_format_reference.py`
+- `tests/display_parse_reference.py`
+- `_features/_completed/GE36-local-node-suites-fail-on-node-26-and-old-python.md`（移動・更新）
+
+### 文書更新
+- テストコードのみの変更のため、仕様書・`tsuzuri-docs` の更新は不要である。
