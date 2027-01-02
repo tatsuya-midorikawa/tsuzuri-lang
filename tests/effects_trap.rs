@@ -717,3 +717,92 @@ fn reads_in_slack_windows_are_trap_free() {
         "slices without a proof",
     );
 }
+
+#[test]
+fn vec_into_array_is_trap_free_keeps_alloc_and_emits_no_allocation_size_guard() {
+    // GE29: bounded stdlib builders ending in `Vec.__into_array` are callable from `@no_trap`,
+    // while `@no_alloc` still rejects them with `E1031` (`effect_alloc_in_no_alloc`).
+    let no_trap_source = r#"@no_trap
+def choose_positive :: ref [i64] -> [i64] = \xs ->
+    Array.choose (\x -> if x > 0 then Some (x * 2) else None) xs
+
+@no_trap
+def running_sum :: ref [i64] -> [i64] = \xs ->
+    Array.scan (\acc x -> acc + x) 0 xs
+
+@no_trap
+def map_with_total :: ref [i64] -> ([i64] * i64) = \xs ->
+    Array.map_fold (\total x -> (total + x, total + x)) 0 xs
+
+@no_trap
+def split_positive :: ref [i64] -> ([i64] * [i64]) = \xs ->
+    Array.partition (\x -> x > 0) xs
+
+@no_trap
+def split_pairs :: ref [(i64 * i64)] -> ([i64] * [i64]) = \pairs ->
+    Array.unzip pairs
+
+def main :: unit -> i32 = \() -> 0
+"#;
+    let module = tsuzuri::analyze_current(no_trap_source)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+
+    for alloc_fn in [
+        "@no_alloc\ndef f :: ref [i64] -> [i64] = \\xs -> Array.choose (\\x -> if x > 0 then Some x else None) xs",
+        "@no_alloc\ndef f :: ref [i64] -> [i64] = \\xs -> Array.scan (\\acc x -> acc + x) 0 xs",
+        "@no_alloc\ndef f :: ref [i64] -> ([i64] * i64) = \\xs -> Array.map_fold (\\s x -> (s + x, s + x)) 0 xs",
+    ] {
+        let err = tsuzuri::analyze_current(&format!("{alloc_fn}\n{MAIN}"))
+            .expect_err(&format!("expected E1031 for {alloc_fn}"));
+        assert_eq!(err.code, "E1031", "{alloc_fn}\n{}", err.message);
+        assert_eq!(
+            err.kind,
+            Some("effect_alloc_in_no_alloc"),
+            "{alloc_fn}\n{}",
+            err.message
+        );
+    }
+
+    // `Vec.__into_array` itself must emit no `TrapKind::AllocationSize` guard (or any trap call).
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+        let mut found = 0usize;
+        for line in ir.lines() {
+            if line.starts_with("define") && line.contains("@tz.builtin.Vec.__into_array.") {
+                found += 1;
+            }
+        }
+        assert!(found > 0, "expected Vec.__into_array definition in IR");
+        let parsed = ir_scan::parse(&ir);
+        for (symbol, func) in parsed
+            .iter()
+            .filter(|(symbol, _)| symbol.starts_with("@tz.builtin.Vec.__into_array."))
+        {
+            assert!(
+                func.reports.is_empty() && func.context_kinds.is_empty(),
+                "wasm={wasm} {symbol} emitted unexpected traps: reports={:?} kinds={:?}",
+                func.reports,
+                func.context_kinds
+            );
+        }
+        for (symbol, _) in parsed
+            .iter()
+            .filter(|(symbol, _)| symbol.starts_with("@tz.builtin.Vec.__into_array."))
+        {
+            let start = ir
+                .find(&format!("define internal %tz.array {symbol}("))
+                .or_else(|| ir.find(&format!("define %tz.array {symbol}(")))
+                .unwrap_or_else(|| panic!("missing body for {symbol}"));
+            let rest = &ir[start..];
+            let body = &rest[..rest.find("\n}\n").map_or(rest.len(), |end| end + 2)];
+            assert!(
+                !body.contains("@tz.trap") && !body.contains("udiv"),
+                "wasm={wasm} {symbol} must not emit AllocationSize guard:\n{body}"
+            );
+        }
+    }
+}

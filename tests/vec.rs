@@ -2094,3 +2094,154 @@ let _v = it.values
     .expect_err("Vec.IntoIter field access outside std/Vec.tz must be rejected");
     assert_eq!(sealed_error.code, "E1022", "{}", sealed_error.message);
 }
+
+/// GE29: `Vec.__into_array` covers capacity 0, length 0 with non-zero capacity, exact fit
+/// (`len == cap`), shrink (`0 < len < cap`), and zero-sized elements on native and wasm32 at
+/// `-O0` and `-O3` with exact results and allocation/reallocation/free counts.
+#[test]
+fn vec_into_array_cases_and_alloc_counts() {
+    let source = r#"record EmptyRec {}
+
+test "Vec.__into_array capacity 0 and empty-with-capacity branches" =
+    let opaque = Alloc.snapshot ()
+    let empty_src: [i64] = []
+    let s0 = Alloc.snapshot ()
+    let out0 = Array.choose (\x -> Some x) empty_src
+    Bench.consume (ref out0)
+    let u0 = Alloc.since s0
+    Test.equal (ref 0il) (ref out0.length)
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref 0il) (ref u0.reallocs)
+    Test.equal (ref 0il) (ref u0.frees)
+
+    let four = [10il, 20, 30, 40]
+    let hi = if opaque.allocs >= 0il then 100il else 0il
+    let s1 = Alloc.snapshot ()
+    let out1 = Array.choose (\x -> if x > hi then Some x else None) four
+    Bench.consume (ref out1)
+    let u1 = Alloc.since s1
+    Test.equal (ref 0il) (ref out1.length)
+    Test.equal (ref 1il) (ref u1.allocs)
+    Test.equal (ref 0il) (ref u1.reallocs)
+    Test.equal (ref 1il) (ref u1.frees)
+
+test "Vec.__into_array exact fit and shrink branches" =
+    let opaque = Alloc.snapshot ()
+    let four = [10il, 20, 30, 40]
+    let lo = if opaque.allocs >= 0il then 0il else 100il
+    let s_exact = Alloc.snapshot ()
+    let exact_len =
+        let out = Array.choose (\x -> if x > lo then Some (x + 1) else None) four
+        Bench.consume (ref out)
+        let mid = Alloc.since s_exact
+        Test.equal (ref 1il) (ref mid.allocs)
+        Test.equal (ref 0il) (ref mid.reallocs)
+        Test.equal (ref 0il) (ref mid.frees)
+        Test.equal (ref 11il) (ref out[0])
+        Test.equal (ref 41il) (ref out[3])
+        out.length
+    let u_exact = Alloc.since s_exact
+    Test.equal (ref 4il) (ref exact_len)
+    Test.equal (ref 1il) (ref u_exact.allocs)
+    Test.equal (ref 0il) (ref u_exact.reallocs)
+    Test.equal (ref 1il) (ref u_exact.frees)
+
+    let mod_by = if opaque.allocs >= 0il then 20il else 1il
+    let s_shrink = Alloc.snapshot ()
+    let shrink_len =
+        let out = Array.choose (\x -> if x % mod_by == 0 then Some (x + 5) else None) four
+        Bench.consume (ref out)
+        let mid = Alloc.since s_shrink
+        Test.equal (ref 1il) (ref mid.allocs)
+        Test.equal (ref 1il) (ref mid.reallocs)
+        Test.equal (ref 0il) (ref mid.frees)
+        Test.equal (ref 25il) (ref out[0])
+        Test.equal (ref 45il) (ref out[1])
+        out.length
+    let u_shrink = Alloc.since s_shrink
+    Test.equal (ref 2il) (ref shrink_len)
+    Test.equal (ref 1il) (ref u_shrink.allocs)
+    Test.equal (ref 1il) (ref u_shrink.reallocs)
+    Test.equal (ref 1il) (ref u_shrink.frees)
+
+test "Vec.__into_array zero-sized element branches" =
+    let opaque = Alloc.snapshot ()
+    let empty_zst: [EmptyRec] = []
+    let s0 = Alloc.snapshot ()
+    let out0 = Array.choose (\e -> Some e) empty_zst
+    Bench.consume (ref out0)
+    let u0 = Alloc.since s0
+    Test.equal (ref 0il) (ref out0.length)
+    Test.equal (ref 0il) (ref u0.allocs)
+    Test.equal (ref 0il) (ref u0.reallocs)
+    Test.equal (ref 0il) (ref u0.frees)
+
+    let nums = [1il, 2, 3, 4]
+    let hi = if opaque.allocs >= 0il then 100il else 0il
+    let s_empty = Alloc.snapshot ()
+    let out_empty: [EmptyRec] = Array.choose (\x -> if x > hi then Some (EmptyRec {}) else None) nums
+    Bench.consume (ref out_empty)
+    let u_empty = Alloc.since s_empty
+    Test.equal (ref 0il) (ref out_empty.length)
+    Test.equal (ref 1il) (ref u_empty.allocs)
+    Test.equal (ref 0il) (ref u_empty.reallocs)
+    Test.equal (ref 1il) (ref u_empty.frees)
+
+    let lo = if opaque.allocs >= 0il then 0il else 100il
+    let s_exact = Alloc.snapshot ()
+    let exact_len =
+        let out: [EmptyRec] = Array.choose (\x -> if x > lo then Some (EmptyRec {}) else None) nums
+        Bench.consume (ref out)
+        let mid = Alloc.since s_exact
+        Test.equal (ref 1il) (ref mid.allocs)
+        Test.equal (ref 0il) (ref mid.reallocs)
+        Test.equal (ref 0il) (ref mid.frees)
+        out.length
+    let u_exact = Alloc.since s_exact
+    Test.equal (ref 4il) (ref exact_len)
+    Test.equal (ref 1il) (ref u_exact.allocs)
+    Test.equal (ref 0il) (ref u_exact.reallocs)
+    Test.equal (ref 1il) (ref u_exact.frees)
+
+    let cut = if opaque.allocs >= 0il then 2il else 0il
+    let s_shrink = Alloc.snapshot ()
+    let shrink_len =
+        let out: [EmptyRec] = Array.choose (\x -> if x <= cut then Some (EmptyRec {}) else None) nums
+        Bench.consume (ref out)
+        let mid = Alloc.since s_shrink
+        Test.equal (ref 1il) (ref mid.allocs)
+        Test.equal (ref 1il) (ref mid.reallocs)
+        Test.equal (ref 0il) (ref mid.frees)
+        out.length
+    let u_shrink = Alloc.since s_shrink
+    Test.equal (ref 2il) (ref shrink_len)
+    Test.equal (ref 1il) (ref u_shrink.allocs)
+    Test.equal (ref 1il) (ref u_shrink.reallocs)
+    Test.equal (ref 1il) (ref u_shrink.frees)
+"#;
+    let module = tsuzuri::analyze_current(source)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
+            assert_eq!(report.results.len(), 3);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}
