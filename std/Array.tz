@@ -1833,6 +1833,21 @@ def to_seqr :: ref ['a] -> Seq<ref 'a> = \values ->
             Maybe.Some (ref items[i])
         else Maybe.None) values 0 values.length
 
+/// Consumes `values` and yields its owned elements in index order without copying them.
+/// On early exit, unconsumed elements are dropped in reverse index order and the buffer is freed once.
+///
+/// @complexity O(n)
+/// @since 0.1.0
+/// @see Vec.into_iter
+///
+/// ```tsuzuri run=abbccc
+/// let words = ["a", "bb", "ccc"]
+/// let mut out = ""
+/// for word in Array.into_iter words do out = out + word
+/// out
+/// ```
+def into_iter :: own ['a] -> Vec.IntoIter<'a> = \values -> Vec.into_iter (Vec.of_array values)
+
 // ---- Duplicates and groups ----
 
 /// Whether `key` equals itself. A NaN does not, and neither does a tuple or record that holds one. `HashMap` rejects

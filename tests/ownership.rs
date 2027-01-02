@@ -2536,3 +2536,60 @@ def main :: unit -> i32 = \() ->
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// GE26: moving a non-Copy array element or `..rest` slice binding out of an array pattern
+// continues to report `E1012` with the existing message while attaching targeted help pointing to
+// `Array.into_iter`, without attaching that array-specific help to non-array `E1012` errors.
+#[test]
+fn ge26_e1012_array_pattern_move_suggests_array_into_iter() {
+    let expected_help = "to consume an owned array of non-Copy elements from the front without copying, iterate over 'Array.into_iter array'";
+    for (label, source) in [
+        (
+            "recursive rest move on own [string]",
+            "def rec walk :: own [string] -> own i64 -> i64\nfn rec walk xs acc =\n    match xs with\n    | [] -> acc\n    | [s, ..rest] -> walk rest (acc + s.length)\n0\n",
+        ),
+        (
+            "head element move from array pattern on own [string]",
+            "def take :: own string -> i64\nfn take s = s.length\ndef head_len :: own [string] -> i64\nfn head_len xs =\n    match xs with\n    | [] -> 0\n    | [s, ..rest] -> take s\n0\n",
+        ),
+    ] {
+        let error = analyze(source).unwrap_err();
+        assert_eq!(error.code, "E1012", "{label}: {}", error.message);
+        assert_eq!(
+            error.help.as_deref(),
+            Some(expected_help),
+            "{label}: unexpected help {:?} (message: {})",
+            error.help,
+            error.message
+        );
+    }
+    for (label, source) in [
+        (
+            "direct index move from own [string]",
+            "def first :: own [string] -> string\nfn first xs = xs[0]\n0\n",
+        ),
+        (
+            "direct index move from own [|string|] list",
+            "def first :: own [|string|] -> string\nfn first xs = xs[0]\n0\n",
+        ),
+        (
+            "move out of plain ref [string]",
+            "def take :: ref [string] -> [string]\nfn take r = deref r\n0\n",
+        ),
+        (
+            "move out of plain ref string",
+            "def take :: ref string -> string\nfn take r = deref r\n0\n",
+        ),
+    ] {
+        let error = analyze(source).unwrap_err();
+        assert_eq!(error.code, "E1012", "{label}: {}", error.message);
+        assert!(
+            !error
+                .help
+                .as_deref()
+                .is_some_and(|h| h.contains("Array.into_iter")),
+            "{label}: should not attach Array.into_iter help, got {:?}",
+            error.help
+        );
+    }
+}
