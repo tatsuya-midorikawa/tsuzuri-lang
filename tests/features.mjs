@@ -5931,6 +5931,18 @@ const suites = {
       ["std_get", [5n, 3n], 5n],
       ["std_get", [5n, 4n], 10n],
       ["std_last", [3n], 10n],
+      // GE30: additional PS04 fused shapes (`Array.forall`, `skip`, `sub`, `tail`, `map2`, `zip`).
+      ["std_forall", [5n, 10n], 1n],
+      ["std_forall", [5n, 4n], 0n],
+      ["std_skip", [5n, 2n], 18n],
+      ["std_skip", [5n, 5n], 0n],
+      ["std_skip", [5n, -1n], 22n],
+      ["std_sub", [5n, 1n, 3n], 10n],
+      ["std_sub", [5n, 5n, 0n], 0n],
+      ["std_tail", [4n, 1n], 10n],
+      ["std_map2_left", [3n, 1n, 3n], 22n],
+      ["std_map2_right", [3n, 3n, 1n], 22n],
+      ["std_zip", [3n, 3n, 1n], 29n],
     ],
     traps: [
       ["first_empty", [4n], "allocation size overflow"],
@@ -5962,6 +5974,28 @@ const suites = {
       ["std_get", [5n, 5n], "index out of bounds"],
       ["std_get", [5n, -1n], "index out of bounds"],
       ["std_last", [0n], "assertion failed"],
+      // GE30: producer traps, out-of-range traps, and producer-before-range traps for the remaining PS04 shapes.
+      ["std_forall", [6n, 1n], "integer division by zero"],
+      ["std_forall", [6n, 100n], "integer division by zero"],
+      ["std_skip", [6n, 6n], "integer division by zero"],
+      ["std_skip", [6n, 9n], "integer division by zero"],
+      ["std_skip", [5n, 6n], "assertion failed"],
+      ["std_sub", [6n, 0n, 2n], "integer division by zero"],
+      ["std_sub", [6n, 4n, 5n], "integer division by zero"],
+      ["std_sub", [5n, 4n, 2n], "assertion failed"],
+      ["std_sub", [5n, -1n, 1n], "assertion failed"],
+      ["std_tail", [4n, 0n], "integer division by zero"],
+      ["std_tail", [3n, -2n], "integer division by zero"],
+      ["std_tail", [0n, 1n], "assertion failed"],
+      ["std_map2_left", [3n, -1n, 3n], "integer division by zero"],
+      ["std_map2_left", [3n, 1n, 2n], "assertion failed"],
+      ["std_map2_left", [3n, -1n, 2n], "assertion failed"],
+      ["std_map2_right", [3n, 3n, -1n], "integer division by zero"],
+      ["std_map2_right", [3n, 2n, 1n], "assertion failed"],
+      ["std_map2_right", [2n, 3n, -1n], "assertion failed"],
+      ["std_zip", [1n, 1n, -1n], "integer division by zero"],
+      ["std_zip", [3n, 2n, 1n], "assertion failed"],
+      ["std_zip", [0n, 2n, -1n], "assertion failed"],
     ],
     wasmTraps: [
       ["seek", [2500000n, 5n], "allocation failed"],
@@ -5971,12 +6005,24 @@ const suites = {
       ["chained", [2500000n], "integer division by zero", "48:37"],
       ["widen_ref", [2500000n], "integer division by zero", "63:50"],
     ],
-    // PS04: std functions are expanded, and a pipeline of them fuses, in a build without `--trap-info`: the native
-    // program and the WebAssembly module at `-O3` that run the cases and the traps above. `ir` is the IR of each of
-    // them, so the inputs that trap run the fused loops. The build with `--trap-info` that reports the kinds may
-    // keep the calls of the std functions.
+    // PS04 / PB57 / GE30: std functions are expanded and fused at `-O3` both without `--trap-info`
+    // (native and WebAssembly) and with `--trap-info` (WebAssembly `traced`). `inspect` runs on each
+    // emitted IR to guarantee the trap value and trap-kind checks execute fused loops.
     inspect(ir) {
-      for (const name of ["mapped_take", "mapped_exists", "mapped_find", "mapped_get", "mapped_last"]) {
+      for (const name of [
+        "mapped_take",
+        "mapped_exists",
+        "mapped_find",
+        "mapped_get",
+        "mapped_last",
+        "mapped_forall",
+        "mapped_skip",
+        "mapped_sub",
+        "mapped_tail",
+        "mapped_map2_left",
+        "mapped_map2_right",
+        "mapped_zip",
+      ]) {
         const start = ir.indexOf(`@tz.fn.Main.${name}(`);
         assert.ok(start >= 0, `fusion_traps: ${name} is missing`);
         assert.doesNotMatch(ir.slice(start).split("\n}\n")[0], /@tz\.(alloc|free|specialized|fn\.Array)\b/, `fusion_traps: ${name} must fuse`);
@@ -6637,10 +6683,14 @@ int main(int argc, char **argv) {
         }
       }
       if (name === "fusion_traps" && optimization === "3") {
-        // The IR that the options of the module above emit: its pipelines of std functions are fused too.
+        // The IR that the options of the module above emit: its pipelines of std functions are fused both
+        // without `--trap-info` and with `--trap-info` (matching `traced` above).
         const fused = join(temporary, "fusion_traps-O3.ll");
-        cli(["build", fixture, "--target", wasmTarget, ...wasmOptions, "-O3", "--emit", "llvm", "-o", fused]);
+        cli(["build", fixture, ...(suite.options ?? []), "--target", wasmTarget, ...wasmOptions, "-O3", "--emit", "llvm", "-o", fused]);
         suite.inspect(readFileSync(fused, "utf8"));
+        const tracedFused = join(temporary, "fusion_traps-trap-kinds-O3.ll");
+        cli(["build", fixture, ...(suite.options ?? []), "--target", wasmTarget, ...wasmOptions, "--trap-info", "-O3", "--emit", "llvm", "-o", tracedFused]);
+        suite.inspect(readFileSync(tracedFused, "utf8"));
       }
       if (name === "fusion_traps" && wasmTarget === "wasm32") {
         // Under a smaller --wasm-max-memory, WasmHeapFits<ubyte>(10000000) must stay trapping so
