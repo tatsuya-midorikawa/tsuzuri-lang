@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRecords } from "../benchmarks/metrics.mjs";
 import { budgetSource, GROUPS, groupSizes, inConditionMatrix } from "../benchmarks/styles/cases.mjs";
-import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles, SIMD_TARGETS } from "../benchmarks/run-styles.mjs";
+import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles, SIMD_TARGETS, variantSize } from "../benchmarks/run-styles.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 assert.ok(process.argv[2], "usage: node tests/benchmark_styles.mjs <compiler>");
@@ -84,6 +84,27 @@ assert.deepEqual(groupSizes(groupNamed("fuse-prefix"), "O3", false),
   [{ n: 10_000, reps: 100_000, visits: 650_000 }, { n: 20_000, reps: 100_000, visits: 650_000 }]);
 assert.deepEqual(groupSizes(groupNamed("fuse-pick"), "O0", false),
   [{ n: 2_500, reps: 100_000, visits: 100_000 }, { n: 5_000, reps: 100_000, visits: 100_000 }]);
+// PX11: baselineReps and repsO3 scale each formulation's repetitions and visits independently in non-quick runs.
+{
+  const pushAppend = groupNamed("push-append");
+  const pushO3 = groupSizes(pushAppend, "O3", false)[0];
+  const pushO0 = groupSizes(pushAppend, "O0", false)[0];
+  assert.deepEqual(variantSize(pushAppend, pushO3, pushAppend.reference, "O3", false), { n: 20_000, reps: 40, visits: 800_000 });
+  assert.deepEqual(variantSize(pushAppend, pushO3, pushAppend.formulations[0], "O3", false), { n: 20_000, reps: 40, visits: 800_000 });
+  assert.deepEqual(variantSize(pushAppend, pushO0, pushAppend.reference, "O0", false), { n: 5_000, reps: 40, visits: 200_000 });
+  assert.deepEqual(variantSize(pushAppend, pushO0, pushAppend.formulations[0], "O0", false), pushO0);
+  assert.deepEqual(variantSize(pushAppend, groupSizes(pushAppend, "O3", true)[0], pushAppend.reference, "O3", true),
+    { n: 1_000, reps: 2, visits: 2_000 });
+  const fusePick = groupNamed("fuse-pick");
+  const pickO3 = groupSizes(fusePick, "O3", false)[0];
+  const pickO0 = groupSizes(fusePick, "O0", false)[0];
+  assert.deepEqual(variantSize(fusePick, pickO3, fusePick.reference, "O3", false), { n: 10_000, reps: 1_500_000, visits: 1_500_000 });
+  assert.deepEqual(variantSize(fusePick, pickO3, fusePick.formulations[0], "O3", false), { n: 10_000, reps: 1_500_000, visits: 1_500_000 });
+  assert.deepEqual(variantSize(fusePick, pickO0, fusePick.reference, "O0", false), { n: 2_500, reps: 1_500_000, visits: 1_500_000 });
+  assert.deepEqual(variantSize(fusePick, pickO0, fusePick.formulations[0], "O0", false), pickO0);
+  assert.deepEqual(variantSize(fusePick, pickO3, { variant: "custom", mode: 56, reps: 250_000 }, "O3", false),
+    { n: 10_000, reps: 250_000, visits: 250_000 });
+}
 assert.equal(groupNamed("table").setup, 9);
 // PX10: the groups that --check-simd reads, and how many functional formulations of each have a kernel.
 assert.deepEqual(GROUPS.filter((entry) => entry.reference.kernel !== undefined)
@@ -377,6 +398,28 @@ try {
   assert.deepEqual(JSON.parse(readFileSync(hostFile, "utf8")), JSON.parse(JSON.stringify(hostSummary)));
   const hostMerged = mergeSummaries([hostSummary, hostSummary, hostSummary]);
   assert.ok(hostMerged.rows.every((row) => row.instructions === undefined && row.time !== undefined), "a host without counters merges its times");
+
+  // PX11: a non-quick run of a group with baselineReps uses different repetition counts for the reference and the
+  // variant at -O0, verifies their checksums at the variant's repetition count, and divides instructions/visit and
+  // ratio by each side's own visits.
+  const splitRepsSummary = runStyles(parseArguments([compiler, "--samples", "1", "--opt", "O0", "--only", "push-append"]));
+  const splitGroup = splitRepsSummary.groups.find((group) => group.group === "push-append" && group.scale === 1);
+  assert.equal(splitGroup.reps, 2);
+  assert.equal(splitGroup.reference_reps, 40);
+  assert.equal(splitGroup.reference_visits, 200_000);
+  const splitRef = splitGroup.formulations.find((item) => item.variant === splitGroup.reference);
+  const splitVar = splitGroup.formulations.find((item) => item.variant === "append-fold");
+  assert.equal(splitRef.reps, 40);
+  assert.equal(splitRef.visits, 200_000);
+  assert.equal(splitVar.reps, undefined);
+  assert.equal(splitVar.status, "ok");
+  if (splitRepsSummary.instructions === "measured") {
+    assert.ok(splitRef.instructions_per_visit > 0);
+    assert.equal(splitRef.ratio, 1);
+    const expectedRatio = splitVar.instructions_per_visit / splitRef.instructions_per_visit;
+    assert.ok(Math.abs(splitVar.ratio - expectedRatio) / expectedRatio < 1e-3,
+      `ratio ${splitVar.ratio} should match per-visit ratio ${expectedRatio}`);
+  }
 
   // The summaries of real runs merge: the same quick summary three times gives ranges of one value.
   const merged = mergeSummaries([summary, summary, summary]);

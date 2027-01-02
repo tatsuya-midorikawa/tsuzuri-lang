@@ -569,8 +569,9 @@ export function countAllocations(library, command, args, options) {
 // How this host counts the heap blocks that a program frees: `flags` build the program, and `count` runs it.
 // `measured` loads free_probe.c into a program of the system allocator and counts the calls of free with a pointer
 // that is not null. A host that cannot load a probe (Windows) links benchmarks/handoff/alloc_stats.c into a program
-// of the counting allocator, which reports its own count: `counting`. The two are not compared with each other: on
-// macOS the counting allocator reports more frees than the probe for 8 of the 244 kernels of a quick run.
+// of the counting allocator, which reports its own count: `counting`. The two are not compared with each other (PX11):
+// LLVM can elide non-escaping malloc/free pairs under `--allocator system`, whereas `--allocator counting` emits
+// non-elidable `atomicrmw` updates on `@tz.heap.counts` inside `@tz.heap.change`, so `counting >= measured`.
 export function freeCounter(directory, { clang = process.env.TSUZURI_CLANG ?? "clang", system = platform() } = {}) {
   const probe = buildFreeProbe(directory, { clang, system });
   if (probe) {
