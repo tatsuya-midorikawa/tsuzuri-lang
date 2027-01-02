@@ -74,6 +74,27 @@ pub(crate) struct WrapOptions {
     pub(crate) allow_defer: bool,
 }
 
+/// Inputs for the single shared wrapped self-call adoption predicate (GE25 Phase 1), called by
+/// `FunctionEmitter::wrap_plan`, `self_tail::plan_for_kg`, and quadratic-copy analysis (GE31).
+#[derive(Clone, Copy)]
+pub(crate) struct WrapAdoption<'a> {
+    /// Whether the function body contains a guaranteed mutual `musttail` call (PM09).
+    pub(crate) has_guaranteed_tail: bool,
+    /// `!io_direct::watches(module)`: true when no value in the program can observe drop order or
+    /// `Arc`/`Rc` reference counts (PS02 D10).
+    pub(crate) consuming_calls: bool,
+    /// Whether integer `+` and `*` must report per-operation overflow (A23).
+    pub(crate) overflow_counted: bool,
+    /// Whether WebAssembly limited-heap mode disables Phase 2 heap-spilling deferred loops (PS25 D1).
+    pub(crate) wasm_limited_heap: bool,
+    /// Function IDs marked `@no_alloc` or directly reachable from one (PS25 D3).
+    pub(crate) no_alloc_functions: &'a BTreeSet<usize>,
+    /// Whether to match unspecialized `GenericFunction` self-references (true for KG).
+    pub(crate) allow_generic: bool,
+    /// Optional traversal node budget (set by KG).
+    pub(crate) node_budget: Option<usize>,
+}
+
 /// The operation that a function applies to the result of a self call which is the last thing it
 /// evaluates (PS02, PS25). The emitter makes a jump of such a call too: every round sets its
 /// operands aside, and the exits of the loop apply what the rounds have gathered to the value they
@@ -293,6 +314,9 @@ pub(crate) struct Plan {
     calls: BTreeMap<usize, CallPlan>,
     params: Vec<ParamRole>,
     skipped: BTreeSet<usize>,
+    /// `address(arg) -> param_index` for jumping self-tail arguments classified as
+    /// `ParamPass::ArrayView` (PS03, GE25 Phase 2).
+    array_view_args: BTreeMap<usize, usize>,
     jump_count: usize,
     has_non_jump_self: bool,
     wrap: Option<Wrap>,
@@ -377,6 +401,12 @@ impl Plan {
     /// self-tail call. The emitter passes the parameter on without evaluating it (GD90).
     pub(crate) fn skips_argument(&self, expression: usize) -> bool {
         self.skipped.contains(&expression)
+    }
+
+    /// Parameter index of `expression` (an `address`) when it is passed as a zero-copy
+    /// `ParamPass::ArrayView` argument of a jumping self-tail call (PS03, GE25 Phase 2).
+    pub(crate) fn array_view_param(&self, expression: usize) -> Option<usize> {
+        self.array_view_args.get(&expression).copied()
     }
 
     /// Whether `span` lies within a jumping self-tail call that keeps `local_id` borrowed as a
@@ -492,6 +522,7 @@ pub(crate) fn no_alloc_functions(module: &CheckedModule) -> BTreeSet<usize> {
         while let Some(expression) = stack.pop() {
             match &expression.kind {
                 TypedExprKind::Function(FunctionRef::User(callee))
+                | TypedExprKind::GenericFunction(callee, _)
                 | TypedExprKind::Closure(callee, _)
                     if no_alloc.insert(*callee) =>
                 {
@@ -503,6 +534,45 @@ pub(crate) fn no_alloc_functions(module: &CheckedModule) -> BTreeSet<usize> {
         }
     }
     no_alloc
+}
+
+/// Single source of truth for adopting a wrapped self-call loop plan (PS02, PS30, PS25, GE25).
+/// Called by `FunctionEmitter::wrap_plan`, `self_tail::plan_for_kg`, and quadratic-copy analysis
+/// (`GE31`). Returns `Some(plan)` iff `function` is eligible to lower its wrapped self-calls into
+/// a loop under `adoption`.
+pub(crate) fn adopt_wrapped_plan(
+    function_id: usize,
+    function: &CheckedFunction,
+    module: &CheckedModule,
+    mutated: &BTreeSet<usize>,
+    adoption: WrapAdoption<'_>,
+) -> Option<Plan> {
+    if adoption.has_guaranteed_tail || crate::ranges::body_has_early_return(&function.body) {
+        return None;
+    }
+    let allow_defer =
+        !adoption.wasm_limited_heap && !adoption.no_alloc_functions.contains(&function_id);
+    let wraps = Wraps {
+        module,
+        mutated,
+        options: WrapOptions {
+            overflow_counted: adoption.overflow_counted,
+            allow_defer,
+        },
+        allow_generic: adoption.allow_generic,
+    };
+    let types = module.types();
+    let plan = build_plan(
+        function_id,
+        function,
+        &types,
+        adoption.allow_generic,
+        adoption.node_budget,
+        Some(&wraps),
+    );
+    plan.wrap?;
+    crate::llvm::io_direct::may_jump_wrapped_plan(function, &types, adoption.consuming_calls, &plan)
+        .then_some(plan)
 }
 
 /// The plan of `plan` in which the self calls whose result one operation takes (`Wrap`) jump as
@@ -519,6 +589,7 @@ pub(crate) fn plan_wrapped(
         module,
         mutated,
         options,
+        allow_generic: false,
     };
     let plan = build_plan(
         function_id,
@@ -552,6 +623,7 @@ pub(crate) fn copied_array_parts(
         module,
         mutated,
         options,
+        allow_generic: false,
     });
     build_plan(
         function_id,
@@ -565,14 +637,43 @@ pub(crate) fn copied_array_parts(
 }
 
 /// Builds the self-tail-call plan for the knowledge graph, matching unspecialized
-/// `GenericFunction` self-references and honoring `node_budget`.
+/// `GenericFunction` self-references, honoring `node_budget`, and consulting the single shared
+/// wrapped-plan adoption predicate [`adopt_wrapped_plan`] under build-option-independent default
+/// native flags (`overflow_counted: false, wasm_limited_heap: false`) (GE25 Phase 1).
 pub(crate) fn plan_for_kg(
     function_id: usize,
     function: &CheckedFunction,
-    types: &TypeContext<'_>,
+    module: &CheckedModule,
+    consuming_calls: bool,
+    no_alloc_functions: &BTreeSet<usize>,
     node_budget: usize,
 ) -> Plan {
-    build_plan(function_id, function, types, true, Some(node_budget), None)
+    let mutated = crate::llvm::call_specialization::mutated_locals(function);
+    if let Some(wrapped) = adopt_wrapped_plan(
+        function_id,
+        function,
+        module,
+        &mutated,
+        WrapAdoption {
+            has_guaranteed_tail: false,
+            consuming_calls,
+            overflow_counted: false,
+            wasm_limited_heap: false,
+            no_alloc_functions,
+            allow_generic: true,
+            node_budget: Some(node_budget),
+        },
+    ) {
+        return wrapped;
+    }
+    build_plan(
+        function_id,
+        function,
+        &module.types(),
+        true,
+        Some(node_budget),
+        None,
+    )
 }
 
 /// What tells the wrapped self calls of a function (PS02, PS25).
@@ -580,11 +681,19 @@ struct Wraps<'a> {
     module: &'a CheckedModule,
     mutated: &'a BTreeSet<usize>,
     options: WrapOptions,
+    allow_generic: bool,
 }
 
-fn called_builtin_of(callee: &TypedExpr, module: &CheckedModule) -> Option<Builtin> {
+fn called_builtin_of(
+    callee: &TypedExpr,
+    module: &CheckedModule,
+    allow_generic: bool,
+) -> Option<Builtin> {
     match &callee.kind {
         TypedExprKind::Function(FunctionRef::User(id)) => {
+            builtin_wrapper(&module.functions[*id]).map(|instance| instance.builtin)
+        }
+        TypedExprKind::GenericFunction(id, _) if allow_generic => {
             builtin_wrapper(&module.functions[*id]).map(|instance| instance.builtin)
         }
         TypedExprKind::Function(FunctionRef::Builtin(instance)) => Some(instance.builtin),
@@ -599,7 +708,7 @@ impl Wraps<'_> {
     ///   slot (under `overflow_counted`, integer `+` and `*` use an order-preserving deferred loop
     ///   when `allow_defer` is set, and stay calls otherwise);
     /// - when `allow_defer` is set, binary float (`f16`/`f32`/`f64`) `+`, `*`, `-`, `/` and
-    ///   `@checked` integer `+`, `*`, `-`, `/` record operands and replay in reverse order;
+    ///   `@checked` integer `+`, `*`, `-` record operands and replay in reverse order;
     /// - `List.cons` and the constructor of a recursive union store their operands;
     /// - an operand evaluated after the call must be a literal or an unchanged local.
     fn site<'e>(
@@ -612,7 +721,7 @@ impl Wraps<'_> {
             matches!(
                 &call.kind,
                 TypedExprKind::Call(callee, arguments)
-                    if is_self_callee(callee, function_id, false)
+                    if is_self_callee(callee, function_id, self.allow_generic)
                         && arguments.len() == function.parameters.len()
             )
         };
@@ -698,7 +807,7 @@ impl Wraps<'_> {
                 }
             }
             TypedExprKind::Call(callee, arguments) => {
-                let builtin = called_builtin_of(callee, self.module)?;
+                let builtin = called_builtin_of(callee, self.module, self.allow_generic)?;
                 match builtin {
                     Builtin::ListCons => match arguments.as_slice() {
                         [_, call] if is_call(call) => Wrapped {
@@ -810,6 +919,19 @@ pub(crate) fn call_arguments(expression: &TypedExpr) -> Option<(Vec<&TypedExpr>,
     split_call_args(expression).map(|(_, args, is_pipe)| (args, is_pipe))
 }
 
+/// Extracts `(callee_id, arguments)` when `expression` is a saturated direct or piped call to a
+/// known user function `callee_id` (GE25 Phase 2).
+pub(crate) fn saturated_user_call<'a>(
+    expression: &'a TypedExpr,
+    module: &CheckedModule,
+) -> Option<(usize, Vec<&'a TypedExpr>)> {
+    let (callee, args, _) = split_call_args(expression)?;
+    let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind else {
+        return None;
+    };
+    (args.len() == module.functions[id].parameters.len()).then_some((id, args))
+}
+
 fn split_call_args(expression: &TypedExpr) -> Option<(&TypedExpr, Vec<&TypedExpr>, bool)> {
     match &expression.kind {
         TypedExprKind::Call(callee, arguments) => Some((callee, arguments.iter().collect(), false)),
@@ -851,6 +973,7 @@ fn build_plan(
     let mut calls = BTreeMap::new();
     let mut params = vec![ParamRole::Invariant; function.parameters.len()];
     let mut skipped = BTreeSet::new();
+    let mut array_view_args = BTreeMap::new();
     let mut jump_count = 0usize;
     let mut has_non_jump_self = false;
     let mut visited = 0usize;
@@ -893,11 +1016,13 @@ fn build_plan(
                             *role = ParamRole::Carried;
                         }
                     }
-                    for (&arg, &pass) in arguments.iter().zip(&passes) {
+                    for (param_index, (&arg, &pass)) in arguments.iter().zip(&passes).enumerate() {
                         if pass == ParamPass::FunctionCarrier
                             && matches!(arg.kind, TypedExprKind::Local(_))
                         {
                             skipped.insert(address(arg));
+                        } else if pass == ParamPass::ArrayView {
+                            array_view_args.insert(address(arg), param_index);
                         }
                     }
                     jump_count += 1;
@@ -988,6 +1113,7 @@ fn build_plan(
         calls,
         params,
         skipped,
+        array_view_args,
         jump_count,
         has_non_jump_self,
         wrap,

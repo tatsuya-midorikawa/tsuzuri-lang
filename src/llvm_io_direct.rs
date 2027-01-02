@@ -1434,7 +1434,7 @@ pub(super) fn may_jump_wrapped(
 /// PS02 + PS30: [`may_jump_wrapped`] refined with the function's wrapped self-tail `plan`,
 /// exempting immutable `ParamPass::FunctionCarrier` parameters that are only called in place and
 /// forwarded unchanged to every jumping self-call.
-pub(super) fn may_jump_wrapped_plan(
+pub(crate) fn may_jump_wrapped_plan(
     function: &CheckedFunction,
     types: &TypeContext<'_>,
     consuming_calls: bool,
@@ -1731,7 +1731,17 @@ pub(super) fn seen_to_drop(ty: &Type, types: &TypeContext<'_>) -> bool {
 /// Whether some value of the program is `watched`. Where none is, only the counters of the heap tell
 /// when a value is dropped and whether a body works on a copy of it: a call may then consume a
 /// function value too (PR65).
-pub(super) fn watches(module: &CheckedModule) -> bool {
+pub(crate) fn watches(module: &CheckedModule) -> bool {
+    watches_matching(module, |_| true)
+}
+
+/// `watches` restricted to the functions accepted by `include`. Used by the knowledge graph on the
+/// unpruned checked module so unreachable standard-library declarations do not mark a user program
+/// as drop-observing (GE25).
+pub(crate) fn watches_matching(
+    module: &CheckedModule,
+    mut include: impl FnMut(usize) -> bool,
+) -> bool {
     fn walk<'a>(
         expression: &'a TypedExpr,
         types: &TypeContext<'_>,
@@ -1751,12 +1761,13 @@ pub(super) fn watches(module: &CheckedModule) -> bool {
     let types = module.types();
     let mut known = BTreeSet::new();
     !module.user_drops.is_empty()
-        || module.functions.iter().any(|function| {
-            function.parameters.iter().any(|parameter| {
-                known.insert(&parameter.ty)
-                    && parameter
-                        .ty
-                        .stores_some(&types, |part| watched(part, &types))
-            }) || walk(&function.body, &types, &mut known)
+        || module.functions.iter().enumerate().any(|(id, function)| {
+            include(id)
+                && (function.parameters.iter().any(|parameter| {
+                    known.insert(&parameter.ty)
+                        && parameter
+                            .ty
+                            .stores_some(&types, |part| watched(part, &types))
+                }) || walk(&function.body, &types, &mut known))
         })
 }
