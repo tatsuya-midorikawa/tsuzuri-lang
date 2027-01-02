@@ -51,6 +51,7 @@ Usage:
     tsuzuri fmt [--check] source.tz|source.tt|source.tc|directory [--json]
     tsuzuri test source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [-O0|-O1|-O2|-O3]
                              [--target native|wasm32|wasm64|TRIPLE] [--wasm-max-memory SIZE] [--wasm-stack-size SIZE]
+                             [--stack-size SIZE] [--tzroutine-stack-size SIZE]
                              [--coverage PATH] [--seed N] [--affected BASE] [--allow-overflow]
     tsuzuri test source.tz|directory --index N -g -o PATH [-O0|-O1|-O2|-O3] [--seed N] [--json]
                              Build test N alone with debug information as PATH without running it;
@@ -59,6 +60,7 @@ Usage:
                              Run the examples in the doc comments instead of the tests
     tsuzuri bench source.tz|directory [--list] [--filter TEXT] [--index N] [--json] [--samples N] [--allocs]
                               [-O0|-O1|-O2|-O3] [--target native|TRIPLE]
+                              [--stack-size SIZE] [--tzroutine-stack-size SIZE]
     tsuzuri watch check|build|test source.tz|directory [options of that command]
                              Run it again each time a source or manifest that it reads changes
     tsuzuri serve directory [--idle-timeout SECONDS]
@@ -266,16 +268,18 @@ Build options:
                             at most 4GiB-64KiB on wasm32 and 16GiB on wasm64)
     --wasm-stack-size SIZE  WASM main stack size (WASM output/test; default 1MiB)
                             Tsuzuri.toml [wasm] max-memory/stack-size set project defaults
-    --stack-size SIZE      Native executable (build or run): the address space reserved for the stack
-                         of the main thread (default 256MiB; a multiple of 64KiB from 1MiB to
-                         512MiB). Memory is used only where the stack is touched. Linux raises the
-                         soft stack limit to SIZE when the program starts, in a program that reports
-                         its stack overflows (one that recurses, holds large locals or spawns)
+    --stack-size SIZE      Native executable (build, run, test, or bench): the address space reserved
+                         for the stack of the main thread (default 256MiB; a multiple of 64KiB from
+                         1MiB to 512MiB). Memory is used only where the stack is touched. Linux
+                         raises the soft stack limit to SIZE when the program starts, in a program
+                         that reports its stack overflows (one that recurses, holds large locals or
+                         spawns)
     --tzroutine-stack-size SIZE
-                           Native executable (build or run): the stack of a tzroutine that has no
-                         static bound, such as one that recurses (default 8MiB; a multiple of 64KiB
-                         from 1MiB to 1024MiB). Bounded tzroutines keep their 48KiB and 128KiB
-                         stacks. Tsuzuri.toml [stack] main/tzroutine set project defaults
+                           Native executable (build, run, test, or bench): the stack of a tzroutine
+                         that has no static bound, such as one that recurses (default 8MiB; a
+                         multiple of 64KiB from 1MiB to 1024MiB). Bounded tzroutines keep their
+                         48KiB and 128KiB stacks. Tsuzuri.toml [stack] main/tzroutine set project
+                         defaults
     --emit KIND            exe, object, llvm, header, wasm, wgsl, wgsl-relaxed, spirv,
                          spirv-relaxed, shared, bitcode, bindings-js, bindings-cs, bindings-py,
                          bindings-cpp, bindings-swift, app, tzlib, tzmod, or tzapi
@@ -1919,11 +1923,14 @@ fn parse_arguments(arguments: &[OsString]) -> Result<Arguments, Diagnostic> {
         ));
     }
     if (stack_size.is_some() || tzroutine_stack_size.is_some())
-        && !matches!(action, Action::Build | Action::Run)
+        && !matches!(
+            action,
+            Action::Build | Action::Run | Action::Test | Action::Bench
+        )
     {
         return Err(command_line_error(
             DiagnosticKind::OptionInvalidForCommand,
-            "--stack-size and --tzroutine-stack-size are only valid with build or run",
+            "--stack-size and --tzroutine-stack-size are only valid with build, run, test, or bench",
         ));
     }
     if bolt_use.is_some() && !matches!(action, Action::Build | Action::Run) {
@@ -2734,6 +2741,8 @@ fn run_test_action(
         indices: arguments.test_indices.clone(),
         wasm_max_memory: arguments.options.wasm_max_memory,
         wasm_stack_size: arguments.options.wasm_stack_size,
+        stack_size: arguments.options.stack_size,
+        tzroutine_stack_size: arguments.options.tzroutine_stack_size,
         coverage: arguments.coverage.is_some(),
         seed: arguments.test_seed,
         triple: arguments.options.triple,
@@ -3202,6 +3211,8 @@ fn run_bench_action(
         macos_min_version: arguments.options.macos_min_version,
         cet_compat: arguments.options.cet_compat,
         cf_guard: arguments.options.cf_guard,
+        stack_size: arguments.options.stack_size,
+        tzroutine_stack_size: arguments.options.tzroutine_stack_size,
     };
     if options
         .indices
@@ -9776,7 +9787,22 @@ mod tests {
                 (Some(512 << 20), None)
             );
         }
-        let unused = "--stack-size and --tzroutine-stack-size are only valid with build or run";
+        assert_eq!(
+            sizes(&["test", "app", "--stack-size", "8MiB"]),
+            (Some(8 << 20), None)
+        );
+        assert_eq!(
+            sizes(&[
+                "bench",
+                "app",
+                "--stack-size",
+                "64MiB",
+                "--tzroutine-stack-size",
+                "4MiB"
+            ]),
+            (Some(64 << 20), Some(4 << 20))
+        );
+        let unused = "--stack-size and --tzroutine-stack-size are only valid with build, run, test, or bench";
         let output = |option: &str| {
             format!(
                 "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
@@ -9791,8 +9817,12 @@ mod tests {
                 unused.to_string(),
             ),
             (
-                vec!["test", "app", "--tzroutine-stack-size", "8MiB"],
+                vec!["doc", "app", "-o", "out", "--tzroutine-stack-size", "8MiB"],
                 unused.to_string(),
+            ),
+            (
+                vec!["test", "app", "--target", "wasm32", "--stack-size", "8MiB"],
+                output("--stack-size"),
             ),
             (
                 vec!["build", "app", "--stack-size"],

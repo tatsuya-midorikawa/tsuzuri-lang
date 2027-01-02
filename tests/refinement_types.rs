@@ -796,7 +796,10 @@ test \"a60_all_phases\" =\n\
         ("fast", vec!["--backend", "fast"], None),
     ] {
         let mut cmd = std::process::Command::new(bin);
-        cmd.arg("test").arg(&dir).args(&extra_args);
+        cmd.arg("test")
+            .arg(&dir)
+            .args(["--stack-size", "8MiB"])
+            .args(&extra_args);
         if let Some(flag) = env_flags {
             cmd.env("TSUZURI_RANGE_FLAGS", flag);
         }

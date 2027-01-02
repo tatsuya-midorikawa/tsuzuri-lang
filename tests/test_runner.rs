@@ -885,3 +885,177 @@ fn gb29_runner_cache_key_includes_link_attribute_names() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+/// GE22 Phase 2: `tsuzuri test` and `tsuzuri bench` reserve 256 MiB for the main thread by
+/// default, honor `Tsuzuri.toml` `[stack]` and `--stack-size`, report `trap: stack overflow` on
+/// exhaustion, and keep reporting sibling tests when one test overflows.
+#[test]
+fn ge22_native_test_and_bench_stack_reservation_and_overflow_reporting() {
+    use std::{
+        fs,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-ge22-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let project = root.join("project");
+    let cache = root.join("cache");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(&cache).unwrap();
+
+    let compiler = env!("CARGO_BIN_EXE_tsuzuri");
+    let run_cli = |args: &[&str]| {
+        #[cfg(unix)]
+        {
+            Command::new("/bin/sh")
+                .args(["-c", "ulimit -S -s 8192 && exec \"$0\" \"$@\""])
+                .arg(compiler)
+                .args(args)
+                .env("TSUZURI_CACHE_DIR", &cache)
+                .output()
+                .unwrap()
+        }
+        #[cfg(not(unix))]
+        {
+            Command::new(compiler)
+                .args(args)
+                .env("TSUZURI_CACHE_DIR", &cache)
+                .output()
+                .unwrap()
+        }
+    };
+
+    let walk_expected = {
+        let mut value: i64 = 0;
+        for n in 1..=1_000_000i64 {
+            value = (value * 3 + n) % 1_000_003;
+        }
+        value
+    };
+    let source = format!(
+        r#"def rec walk :: i64 -> i64
+fn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003
+
+test "million non-tail recursion" =
+    assert (walk 1000000 == {walk_expected})
+
+bench "million non-tail recursion" =
+    Bench.of (\() -> walk 1000000)
+"#
+    );
+    fs::write(project.join("Main.tz"), &source).unwrap();
+    let project_str = project.to_str().unwrap();
+
+    // 1. Depth 1,000,000 non-tail recursion at -O0 passes under default 256 MiB reservation.
+    let default_test = run_cli(&["test", project_str, "-O0"]);
+    assert!(
+        default_test.status.success(),
+        "default test failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&default_test.stdout),
+        String::from_utf8_lossy(&default_test.stderr)
+    );
+
+    // 2. `tsuzuri bench` also applies the 256 MiB default reservation and `--stack-size`.
+    let default_bench = run_cli(&["bench", project_str, "-O0", "--samples", "1"]);
+    assert!(
+        default_bench.status.success(),
+        "default bench failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&default_bench.stdout),
+        String::from_utf8_lossy(&default_bench.stderr)
+    );
+    let limited_bench = run_cli(&[
+        "bench",
+        project_str,
+        "-O0",
+        "--samples",
+        "1",
+        "--stack-size",
+        "8MiB",
+    ]);
+    assert!(
+        !limited_bench.status.success(),
+        "8MiB bench must overflow:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&limited_bench.stdout),
+        String::from_utf8_lossy(&limited_bench.stderr)
+    );
+    let limited_bench_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&limited_bench.stdout),
+        String::from_utf8_lossy(&limited_bench.stderr)
+    );
+    assert!(
+        limited_bench_text.contains("trap: stack overflow"),
+        "8MiB bench must report trap: stack overflow:\n{limited_bench_text}"
+    );
+
+    // 3. `Tsuzuri.toml` `[stack] main = "8MiB"` causes the same test to fail with `trap: stack overflow`,
+    //    and `--stack-size 256MiB` overrides the manifest.
+    fs::write(
+        project.join("Tsuzuri.toml"),
+        "[package]\nname = \"ge22-test\"\nversion = \"0.1.0\"\n\n[stack]\nmain = \"8MiB\"\n",
+    )
+    .unwrap();
+    let manifest_test = run_cli(&["test", project_str, "-O0"]);
+    assert!(
+        !manifest_test.status.success(),
+        "8MiB manifest test must overflow:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&manifest_test.stdout),
+        String::from_utf8_lossy(&manifest_test.stderr)
+    );
+    let manifest_text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&manifest_test.stdout),
+        String::from_utf8_lossy(&manifest_test.stderr)
+    );
+    assert!(
+        manifest_text.contains("trap: stack overflow"),
+        "8MiB manifest test must report trap: stack overflow:\n{manifest_text}"
+    );
+    let override_test = run_cli(&["test", project_str, "-O0", "--stack-size", "256MiB"]);
+    assert!(
+        override_test.status.success(),
+        "--stack-size 256MiB must override manifest:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&override_test.stdout),
+        String::from_utf8_lossy(&override_test.stderr)
+    );
+
+    // 4. Infinite recursion in one test reports `trap: stack overflow` and still outputs sibling test results.
+    let sibling_dir = root.join("siblings");
+    fs::create_dir_all(&sibling_dir).unwrap();
+    fs::write(
+        sibling_dir.join("Main.tz"),
+        r#"def rec forever :: i64 -> i64
+fn rec forever n = forever (n + 1) * 3 + n
+
+test "sibling before" =
+    assert (1 + 1 == 2)
+
+test "infinite recursion" =
+    assert (forever 0 >= 0)
+
+test "sibling after" =
+    assert (2 + 2 == 4)
+"#,
+    )
+    .unwrap();
+    let sibling_out = run_cli(&["test", sibling_dir.to_str().unwrap(), "-O0"]);
+    assert!(!sibling_out.status.success());
+    let stdout = String::from_utf8_lossy(&sibling_out.stdout);
+    assert!(
+        stdout.contains("ok 1 - Main sibling before")
+            && stdout.contains("not ok 2 - Main infinite recursion")
+            && stdout.contains("trap: stack overflow")
+            && stdout.contains("ok 3 - Main sibling after")
+            && stdout.contains("2 passed; 1 failed"),
+        "unexpected sibling output:\nstdout:\n{stdout}\nstderr:\n{}",
+        String::from_utf8_lossy(&sibling_out.stderr)
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}

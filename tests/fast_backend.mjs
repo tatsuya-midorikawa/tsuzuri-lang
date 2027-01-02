@@ -571,19 +571,23 @@ def main :: unit -> i32 = \\() ->
           const dir = join(splitCache, "units");
           return existsSync(dir) ? readdirSync(dir).filter((name) => /^[0-9a-f]{64}$/.test(name)) : [];
         };
+        const runWith8MiB = (program) =>
+          windows
+            ? execute(program, [])
+            : execute("/bin/sh", ["-c", 'ulimit -S -s 8192 && exec "$0" "$@"', program]);
         const out1 = join(work, `split-fast-1${executable}`);
-        cli(["build", splitProject, "-O0", "--backend", "fast", "-o", out1], {
+        cli(["build", splitProject, "-O0", "--backend", "fast", "--stack-size", "8MiB", "-o", out1], {
           env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
         });
-        assert.equal(execute(out1, []).stdout.replaceAll("\r\n", "\n"), "42\n");
+        assert.equal(runWith8MiB(out1).stdout.replaceAll("\r\n", "\n"), "42\n");
         const coldCount = splitUnits().length;
         assert.ok(coldCount >= 4, `expected split fast units in cache, got ${coldCount}`);
         writeFileSync(join(splitProject, "Gamma.tz"), "def offset :: unit -> i64\nfn offset _unit = 99\n");
         const out2 = join(work, `split-fast-2${executable}`);
-        cli(["build", splitProject, "-O0", "--backend", "fast", "-o", out2], {
+        cli(["build", splitProject, "-O0", "--backend", "fast", "--stack-size", "8MiB", "-o", out2], {
           env: { TSUZURI_CACHE_DIR: splitCache, TSUZURI_CODEGEN_UNITS: "split" },
         });
-        assert.equal(execute(out2, []).stdout.replaceAll("\r\n", "\n"), "100\n");
+        assert.equal(runWith8MiB(out2).stdout.replaceAll("\r\n", "\n"), "100\n");
         assert.equal(splitUnits().length, coldCount + 1, "editing Gamma.tz should add only one fast unit");
         const outLlvm = join(work, `split-llvm-2${executable}`);
         cli(["build", splitProject, "-O0", "--backend", "llvm", "-o", outLlvm], {

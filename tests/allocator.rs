@@ -961,9 +961,17 @@ export def loop_growing_vec :: i64 -> i64 = \\n ->
             target: Target::Native,
             emit: Emit::Executable,
             optimization: opt,
+            stack_size: Some(8 << 20),
             ..BuildOptions::default()
         };
         tsuzuri::driver::build(&checked, &project, &exe, opts).unwrap();
+        #[cfg(unix)]
+        let out = Command::new("/bin/sh")
+            .args(["-c", "ulimit -S -s 8192 && exec \"$0\" \"$@\""])
+            .arg(&exe)
+            .output()
+            .unwrap();
+        #[cfg(not(unix))]
         let out = Command::new(&exe).output().unwrap();
         assert!(out.status.success(), "{out:?}");
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);

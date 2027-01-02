@@ -747,7 +747,13 @@ test "gb45 ownership under coverage" =
         let report = root.join(format!("gb45{optimization}.info"));
         let output = tsuzuri(
             &root,
-            &["--coverage", report.to_str().unwrap(), optimization],
+            &[
+                "--coverage",
+                report.to_str().unwrap(),
+                "--stack-size",
+                "8MiB",
+                optimization,
+            ],
         );
         assert!(output.status.success(), "{optimization}: {output:?}");
         let lcov = fs::read_to_string(&report).unwrap();

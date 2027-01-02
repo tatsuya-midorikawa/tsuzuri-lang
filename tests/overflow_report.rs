@@ -266,6 +266,7 @@ test "overflowing wrapped addition reports exact site" =
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 overflow: Some(OverflowTests {
                     fail: true,
                     sources: vec![Source {

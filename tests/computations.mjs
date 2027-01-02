@@ -25,6 +25,12 @@ function execute(program, args, success = true) {
   return result;
 }
 const cli = (args, success) => execute(compiler, args, success);
+// GE22: match `tests/stack_overflow.mjs` so 1e6 constant-stack checks run under an 8 MiB stack
+// on Linux as well as macOS/Windows (instead of fitting inside the 256 MiB default reservation).
+const executeWith8MiBStack = (command, args) =>
+  process.platform === "win32"
+    ? execute(command, args, false)
+    : execute("/bin/sh", ["-c", 'ulimit -S -s 8192 && exec "$0" "$@"', command, ...args], false);
 const cases = [
   ["generic", [40n], 42n],
   ["generic", [(1n << 63n) - 1n], -(1n << 63n) + 1n],
@@ -743,11 +749,33 @@ fn run_twice n =
 let! ordered = pair (trace "first" 1) (trace "second" 2)
 IO.puts $"{ordered} {collect_io 1000000} {sum_io 1000000}"
 `);
+  // GE22 negative control: a non-tail IO recursion at the same depth (1,000,000) overflows 8 MiB.
+  const ioControl = join(temporary, "io-rounds-control");
+  mkdirSync(ioControl);
+  writeFileSync(join(ioControl, "Main.tz"), String.raw`
+def rec non_tail_io :: i64 -> IO<i64> = \n -> IO {
+    if n == 0 then return 0
+    else
+        let! r = non_tail_io (n - 1)
+        return (r * 3 + n) % 1000003
+}
+let! answer = non_tail_io 1000000
+IO.puts answer
+`);
+  const ioControlExe = join(temporary, `io-rounds-control-bin${exeSuffix}`);
+  cli(["build", ioControl, "-O0", "--stack-size", "8MiB", "-o", ioControlExe]);
+  const controlResult = executeWith8MiBStack(ioControlExe, []);
+  assert.notEqual(controlResult.status, 0, "GE22 negative control must overflow 8 MiB stack");
+  assert.match(controlResult.stderr, /^trap: stack overflow\r?\n/, `GE22 negative control: ${controlResult.stderr}`);
+
   const ioLibrary = join(temporary, "io-rounds");
   mkdirSync(ioLibrary);
   writeFileSync(join(ioLibrary, "Main.tz"), ioRounds);
   for (const optimization of [0, 3]) {
-    const ran = cli(["run", ioRun, `-O${optimization}`]);
+    const ioExe = join(temporary, `io-rounds-${optimization}${exeSuffix}`);
+    cli(["build", ioRun, `-O${optimization}`, "--stack-size", "8MiB", "-o", ioExe]);
+    const ran = executeWith8MiBStack(ioExe, []);
+    assert.equal(ran.status, 0, `PR66 -O${optimization}: ${ran.signal} ${ran.status}\n${ran.stderr}`);
     // 1e6 items after the first one, 1000000, and the sum 1 + ... + 1e6.
     assert.equal(ran.stdout.replace(/\r\n/g, "\n"), "12 2000000 500000500000\n", `PR66 -O${optimization}`);
     assert.equal(ran.stderr.replace(/\r\n/g, "\n"), "first1\nsecond2\n", `PR66 argument order -O${optimization}`);

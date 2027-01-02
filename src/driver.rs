@@ -1537,27 +1537,11 @@ impl BuildOptions {
                 ));
             }
         }
-        for (option, size, largest) in [
-            ("--stack-size", self.stack_size, MAX_STACK_SIZE),
-            (
-                "--tzroutine-stack-size",
-                self.tzroutine_stack_size,
-                MAX_TZROUTINE_STACK_SIZE,
-            ),
-        ] {
-            let Some(bytes) = size else { continue };
-            if !self.native_executable() {
-                return Err(driver_error_of(
-                    DiagnosticKind::OptionRequiresBuild,
-                    format!(
-                        "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
-                    ),
-                ));
-            }
-            if let Some(message) = stack_size_error(option, bytes, largest) {
-                return Err(driver_error_of(DiagnosticKind::OptionInvalidValue, message));
-            }
-        }
+        validate_native_stack_sizes(
+            self.native_executable(),
+            self.stack_size,
+            self.tzroutine_stack_size,
+        )?;
         if self.emit == Emit::App {
             self.validate_app(cfg!(target_os = "macos"))?;
             // Every other rule is the rule of the executable inside the bundle.
@@ -9909,12 +9893,42 @@ pub(crate) fn msvc_linker_for(platform: Platform) -> bool {
     platform.msvc() && msvc_linker()
 }
 
+/// PM36, GE22: validates `--stack-size` and `--tzroutine-stack-size` for `build`, `run`, `test`, and `bench`.
+pub(crate) fn validate_native_stack_sizes(
+    native_executable: bool,
+    stack_size: Option<u64>,
+    tzroutine_stack_size: Option<u64>,
+) -> Result<(), Diagnostic> {
+    for (option, size, largest) in [
+        ("--stack-size", stack_size, MAX_STACK_SIZE),
+        (
+            "--tzroutine-stack-size",
+            tzroutine_stack_size,
+            MAX_TZROUTINE_STACK_SIZE,
+        ),
+    ] {
+        let Some(bytes) = size else { continue };
+        if !native_executable {
+            return Err(driver_error_of(
+                DiagnosticKind::OptionRequiresBuild,
+                format!(
+                    "{option} requires a native executable (--emit exe or app); a WASM module takes --wasm-stack-size"
+                ),
+            ));
+        }
+        if let Some(message) = stack_size_error(option, bytes, largest) {
+            return Err(driver_error_of(DiagnosticKind::OptionInvalidValue, message));
+        }
+    }
+    Ok(())
+}
+
 /// PM36: the linker arguments that reserve `bytes` of address space for the stack of the main thread of an
 /// executable. Mach-O and PE carry the size in the executable. An ELF executable has no such size: there
 /// `src/runtime/stack.c` raises the limit of the stack when the program starts (`stack_reserve_define`).
 /// The linker of the target reads the PE argument, so `clang` decides its spelling and not the machine
 /// that builds: a cross link of an MSVC target runs `lld-link`, which has no `--stack`.
-fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsString> {
+pub(crate) fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsString> {
     if platform.mach_o() {
         vec![format!("-Wl,-stack_size,{bytes:#x}").into()]
     } else if !platform.windows() {
@@ -9926,9 +9940,14 @@ fn stack_link_args(platform: Platform, bytes: u64, clang: &OsStr) -> Vec<OsStrin
     }
 }
 
+/// PM36, GE22: the macro that tells `src/runtime/stack.c` the bytes of `--stack-size`.
+pub(crate) fn stack_reserve_define_bytes(bytes: u64) -> OsString {
+    format!("-DTZ_STACK_RESERVE={bytes}").into()
+}
+
 /// PM36: the macro that tells `src/runtime/stack.c` the bytes of `--stack-size`.
 fn stack_reserve_define(options: BuildOptions) -> OsString {
-    format!("-DTZ_STACK_RESERVE={}", options.stack_reserve()).into()
+    stack_reserve_define_bytes(options.stack_reserve())
 }
 
 /// W09: Clang linker flags selecting the Windows PE subsystem while keeping C `main` as entry.

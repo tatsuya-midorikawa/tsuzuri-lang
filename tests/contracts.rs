@@ -1003,7 +1003,7 @@ fn requires_keeps_the_self_tail_call() {
         "def rec down :: i64 -> i64 -> i64 = \\n acc ->\n    @requires n >= 0\n    if n == 0 then acc else down (n - 1) (acc + 1)\n\
          def main :: unit -> i32 = \\() -> (down 10000000 0 - 10000000) as i32\n",
     );
-    let run = tsuzuri(&["run", "-O0"], &root);
+    let run = tsuzuri(&["run", "-O0", "--stack-size", "8MiB"], &root);
     assert!(
         run.status.success(),
         "{}",

@@ -536,6 +536,7 @@ test "pr85_drop_order_and_deep_recursive" =
             target: Target::Native,
             optimization: 3,
             backend: Backend::Llvm,
+            stack_size: Some(8 << 20),
             ..Default::default()
         },
     )
@@ -544,6 +545,41 @@ test "pr85_drop_order_and_deep_recursive" =
         report.results[0].failure.is_none(),
         "{:?}",
         report.results[0]
+    );
+
+    // GE22 negative control: a non-tail recursion at the same depth (1,000,000) overflows an
+    // 8 MiB native test runner stack and reports `trap: stack overflow`.
+    let control_src = r#"
+def rec walk :: i64 -> i64
+fn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003
+
+test "non_tail_overflows_8mib" =
+    assert (walk 1000000 >= 0)
+"#;
+    let control_mod = analyze_with_edition(control_src, Edition::E2028)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let control_report = run_tests(
+        &control_mod,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 0,
+            backend: Backend::Llvm,
+            stack_size: Some(8 << 20),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(control_report.results.len(), 1);
+    assert!(
+        control_report.results[0].failure.is_some(),
+        "GE22 negative control must overflow 8 MiB stack"
+    );
+    assert!(
+        control_report.results[0]
+            .output
+            .contains("trap: stack overflow"),
+        "GE22 negative control output: {}",
+        control_report.results[0].output
     );
 }
 

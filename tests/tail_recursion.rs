@@ -930,6 +930,7 @@ test "100k self tail recursion over >512B owned record runs in O(1) stack" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1071,6 +1072,7 @@ test "every block that a loop passes on is freed" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1297,6 +1299,7 @@ fn mutual_tail_calls_that_pass_owned_values_in_memory_run_in_constant_stack() {
                 target: Target::Native,
                 optimization,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -1346,6 +1349,7 @@ test "the record of a round is dropped before the next round runs" =
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -1442,6 +1446,7 @@ test "100k rounds of a state that comes back, and of a pair that trades places, 
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -1591,6 +1596,7 @@ test "depth 1000000 loops and sibling closure consume keeps live == 0" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -2147,6 +2153,7 @@ test "functions that own no such value loop" =
                         target,
                         optimization,
                         wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                        stack_size: (target == Target::Native).then_some(8 << 20),
                         overflow,
                         ..Default::default()
                     },
@@ -2266,6 +2273,7 @@ test "forwarded callback map_rec runs depth 1,000,000 in a Drop-observing progra
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(128 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -2454,6 +2462,7 @@ test "float and checked wrapped self calls preserve exact order and no_alloc" =
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -2507,6 +2516,7 @@ test "checked overflow after heap spill traps at the checked site" =
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 trap_sources: vec![("./Main.tz".into(), deep_source.to_owned())],
                 ..Default::default()
             },
@@ -2953,6 +2963,7 @@ test "ArrayView self-tail functions run with zero extra allocations" =
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(64 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -3175,6 +3186,7 @@ test "constructor fields" =
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(256 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -3191,6 +3203,31 @@ test "constructor fields" =
             }
         }
     }
+    // GE22 negative control: a non-tail recursion at the same depth (1,000,000) overflows an
+    // 8 MiB native test runner stack and reports `trap: stack overflow`.
+    let control = analyze(
+        "def rec walk :: i64 -> i64\nfn rec walk n = if n == 0 then 0 else (walk (n - 1) * 3 + n) % 1000003\n\ntest \"non-tail 1m overflows 8MiB\" =\n    assert (walk 1000000 >= 0)\n",
+    )
+    .unwrap();
+    let control_report = run_tests(
+        &control,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 0,
+            stack_size: Some(8 << 20),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(control_report.results.len(), 1);
+    assert!(control_report.results[0].failure.is_some());
+    assert!(
+        control_report.results[0]
+            .output
+            .contains("trap: stack overflow"),
+        "GE22 negative control output: {}",
+        control_report.results[0].output
+    );
 }
 
 // PS03: an owned `[T]` parameter that its function only reads in place takes a part of its own
@@ -3472,6 +3509,7 @@ test "other uses of the parameter copy and stay balanced" =
                     target,
                     optimization,
                     wasm_max_memory: (target == Target::Wasm32).then_some(256 * 1024 * 1024),
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -3562,6 +3600,7 @@ test "the token of a round drops before the next round" =
                 &TestOptions {
                     target,
                     optimization,
+                    stack_size: (target == Target::Native).then_some(8 << 20),
                     ..Default::default()
                 },
             )
@@ -3816,6 +3855,7 @@ fn ga59_large_copy_mutual_tail_calls_run_in_constant_stack() {
             &TestOptions {
                 target: Target::Native,
                 optimization,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -4020,6 +4060,7 @@ test \"mixed parameter order forwarding cycle stays constant stack\" =
         &tsuzuri::driver::TestOptions {
             target: tsuzuri::driver::Target::Native,
             optimization: 0,
+            stack_size: Some(8 << 20),
             ..Default::default()
         },
     )
@@ -4248,6 +4289,7 @@ test "case A drop order" =
                 target: tsuzuri::driver::Target::Native,
                 optimization: opt,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -4335,6 +4377,7 @@ test "short-circuit drop order matches if" =
                 target: tsuzuri::driver::Target::Native,
                 optimization: opt,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
@@ -4499,6 +4542,7 @@ test "rational field scalarization pads unused r64 slot with zeroinitializer" =
                 target: tsuzuri::driver::Target::Native,
                 optimization: opt,
                 backend,
+                stack_size: Some(8 << 20),
                 ..Default::default()
             },
         )
