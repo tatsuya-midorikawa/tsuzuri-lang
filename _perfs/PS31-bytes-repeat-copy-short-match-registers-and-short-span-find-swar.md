@@ -11,7 +11,7 @@
 | 関連 | [PR60](_completed/PR60-functional-bulk-bytes-and-scanner-stdlib-combinators.md)・[D35](../_features/D35-bytes-32bit-ascii-integer-scanners-and-fast-digit-loops.md)・[PS34](PS34-pure-fp-deflate-and-dijkstra-representation-and-scanner-refinements.md) |
 | 親 | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
 | 状態 | todo |
-| 起票 | 2027-01-02（`benchmarks/algorithm` の `Tsuzuri (FP)` 対 `Tsuzuri` 差分プロファイルから起票。`tsuzuri 2027.1.1+stable.4`） |
+| 起票 | 2027-01-02（`benchmarks/algorithm` の `Tsuzuri (FP)` 対 `Tsuzuri` 差分プロファイルから起票。`tsuzuri 2027.1.1+stable.4`。同日、削減量の上限の計測結果を追記） |
 | 承認 | 不要（公開 API・トラップ条件・自己重複周期意味論・検索結果インデックスを 1 ビットも変えない内部コード生成最適化） |
 | 主な影響ファイル | `src/llvm_bulk.rs`, `src/llvm_bytes_search.rs`, `tests/bytes.rs` |
 
@@ -46,6 +46,20 @@
   - 手続き型 `1.202 ms`（`13.858 M` 命令）に対し、関数型は `2.307 ms`（`21.854 M` 命令、`1.92×`）。
   - `parse_csv_line`（CPU `35.3%`）が約 18〜45 B の行に対して `Bytes.find_from ','B` を 3 回呼び出しており、2 回目・3 回目の呼び出しでは残り `< 16` B のため SIMD `splat` 準備後に 1 バイトずつのループへフォールバックしている。
 
+### 試作計測（2027-01-02）
+
+計測条件は [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) の「試作計測」の節と同じです（Apple M1 Max、1 反復あたりの CPU サイクル数、単位は M、5 回の中央値と［最小..最大］）。本チケットの変更そのものは試作していません。次の値は、削減できる量の上限です。
+
+| 構成（`deflate/inflate`） | サイクル数（M） |
+| --- | ---: |
+| 手続き型版（一致の複写は 16 B 非整列ストアのインライン展開） | 2.766 |
+| 手続き型版の一致の複写を、すべて `Bytes.copy_within_repeat`（`@tz.bytes.repeat_copy`）の呼び出しへ置き換えた版 | 3.167 ［3.165..3.172］ |
+| FP 版（`Bytes.repeat_within` を一致ごとに呼び出す） | 4.038 |
+
+- **Phase 1 の上限**: 一致ごとに `@tz.bytes.repeat_copy` を通すコストは 0.40 M サイクルです。Phase 1 で削減できるのは最大でこの 0.40 M（FP 版 `inflate` の約 10%、手続き型版との差 1.27 M の約 32%）です。
+- **プロファイルの比率との関係**: 置き換えた版でも `_platform_memmove` がサンプルの 31.0%、`tz.bytes.repeat_copy` が 3.8% を占めます（FP 版は 28.0% と 3.2%）。この比率は複写そのものの時間を含むため、`_platform_memmove` の比率がそのまま削減量にはなりません。
+- **Phase 2 の上限**: FP 版 `dijkstra/build` で、`Bytes.find_from` は 126 命令の独立した関数として呼び出され、サンプルの 2.1% を占めます。`dijkstra/build` に対する Phase 2 の削減量は、最大でこの 2.1% です。
+
 ## 変えてはいけない意味
 
 1. **スライス終端を超える過書き・過読みの禁止**: `@tz.bytes.repeat_copy` の書き込み範囲は厳密に `[dst, dst + count)`、読み取り範囲は `[dst - distance, dst - distance + count)` のみとする。容量余剰が保証されない `Bytes.copy_within_repeat` でも共有されるため、`count` バイトを 1 バイトでも超える過書き・過読み（例: `count = 3` で 8 B ロード／ストアする操作）は絶対に行わない。
@@ -79,5 +93,5 @@
 ## 受け入れ条件
 
 - [ ] `@tz.bytes.repeat_copy` の非重複 `count = 1..=16`（全 16 長 × `distance = count, count + 1, 32`）および `count = 17, 31, 32, 64, 258`、さらに重複 `distance = 1..=15 < count` の境界テストが Native / `wasm32` / `wasm64` × `-O0` / `-O3` で完全一致し、バッファ末尾直後への過書きが 0 バイトであることが検証される。
-- [ ] `deflate/tsuzuri_fp` のソース無変更のまま、`inflate` の 1 反復あたり実行命令数と実行時間が改善し、プロファイル上の外部 `_platform_memmove` / `memcpy` 占有率が大幅に低下する（変更前後の実測値を本チケットに記録する）。
+- [ ] `deflate/tsuzuri_fp` のソース無変更のまま、`inflate` の 1 反復あたり実行命令数と実行時間が改善し、プロファイル上の外部 `_platform_memmove` / `memcpy` 占有率が大幅に低下する（変更前後の実測値を本チケットに記録する。削減量の上限は 1 反復あたり 0.40 M サイクル）。
 - [ ] `Bytes.find`・`Bytes.find_from` の長さ `0..=80` B × 全一致位置・不一致・負の `start`・範囲外 `start` の網羅テストが Native / `wasm32`（`simd128` 有無）/ `wasm64` × `-O0` / `-O3` で通過し、短スパン（`<= 15` B）検索の実行命令数が減少する。
