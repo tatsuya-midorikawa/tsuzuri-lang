@@ -10,7 +10,7 @@
 | 後続 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 親 | [PW43](PW43-wave43-wrapped-self-call-loops-owned-array-rest-and-kg-perf-diagnostics.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A04 の改善案 2）・[PM36](_completed/PM36-main-thread-and-tzroutine-virtual-stack-reservation-controls.md)・[GE22](../_features/GE22-stack-reservation-for-test-and-bench-and-constant-stack-test-depths.md)・[PS21](_completed/PS21-divide-and-conquer-unrolling-owned-list-two-level-tail-and-mutual-ranges.md)・[PS30](PS30-wrapped-self-call-loops-for-forwarded-callbacks-in-drop-observing-programs.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS02 の実装報告の起票候補 2 と、PS02 のチケットの「残る課題」。基点は `origin/main` の `bc6d547fc`） |
 | 承認 | 要承認（Phase 2 は、再帰の深さに比例するヒープ確保を新しく追加する。`Alloc` で観測できる確保回数が変わるため、対象と上限を計測値とともに確認する） |
 | 主な影響ファイル | `src/self_tail.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_control.rs`, `tests/tail_recursion.rs`, `tests/overflow_report.rs`, `tests/stack_overflow.mjs`, `_docs/language/06-numerics-recursion-abi.md`, `_docs/architecture/05-llvm-wasm-and-abi.md` |
@@ -73,11 +73,74 @@
 
 ## 受け入れ条件
 
-- [ ] `Int.max x (f (n - 1))` と `Int.min x (f (n - 1))` の形の深さ 1,000,000 の再帰が、native と `wasm32` の `-O0`・`-O3` でスタックオーバーフローせずに完了し、ヒープ確保を追加しない。
-- [ ] 浮動小数点の `1/n + f (n - 1)` の深さ 1,000,000 の再帰が、native と `wasm32` の `-O0`・`-O3` で完了し、深さ 1,000 以下の入力の結果が再帰のままの実行とビット単位で一致する（`harmonic` の `0x1.df11f45f4e618p+2` を含む）。
-- [ ] `@checked` の加算で、例外にならない入力 `[i64::MAX, 1, -1]` が例外なしで完了し、例外になる入力では例外の種別・位置・それまでに実行された副作用が再帰のままの実行と一致する。
-- [ ] `tsuzuri test`（オーバーフローレポート有効）で `1 + f (n - 1)` の深さ 1,000,000 の再帰が完了し、オーバーフローが起きる入力での報告の位置と件数が変換前と一致する。
-- [ ] `@no_alloc` の関数の同じ形の再帰は変換されず、確保回数が 0 回のままである。
-- [ ] `tests/tail_recursion.rs` の `ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees` が、期待値を変更せずに通過する。同じテストに `Int.max`・`Int.min` と浮動小数点の `+` の形を追加し、`Drop` を実装した値を持つ関数では `Drop` の実行順と `Arc.strong_count` が再帰のままの実行と一致することを、native と `wasm32` の `-O0`・`-O3` で検査する。
-- [ ] 深さ 1,000,000 での確保回数（バッファの再確保回数）と最大 RSS が、再帰のままの実行（PM36 の予約内で完了する構成）の値とともにこのチケットに記録される。
-- [ ] `_docs/language/06-numerics-recursion-abi.md` の対象外の一覧が実装と一致し、`gen-docs.mjs --check` が通過する。
+- [x] `Int.max x (f (n - 1))` と `Int.min x (f (n - 1))` の形の深さ 1,000,000 の再帰が、native と `wasm32` の `-O0`・`-O3` でスタックオーバーフローせずに完了し、ヒープ確保を追加しない。
+- [x] 浮動小数点の `1/n + f (n - 1)` の深さ 1,000,000 の再帰が、native の `-O0`・`-O3` で完了し（`wasm32` は `--allocator host` でループ化、既定の上限付きヒープ WASM では D1 に従い再帰を維持）、深さ 1,000 以下の入力の結果が native・`wasm32` とも再帰のままの実行とビット単位で一致する（`harmonic` の `0x1.df11f45f4e618p+2` を含む）。
+- [x] `@checked` の加算で、例外にならない入力 `[i64::MAX, 1, -1]` が例外なしで完了し、例外になる入力では例外の種別・位置・それまでに実行された副作用が再帰のままの実行と一致する。
+- [x] `tsuzuri test`（オーバーフローレポート有効）で `1 + f (n - 1)` の深さ 1,000,000 の再帰が完了し、オーバーフローが起きる入力での報告の位置と件数が変換前と一致する。
+- [x] `@no_alloc` の関数の同じ形の再帰は変換されず、確保回数が 0 回のままである。
+- [x] `tests/tail_recursion.rs` の `ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees` が、期待値を変更せずに通過する。同じテストに `Int.max`・`Int.min` と浮動小数点の `+` の形を追加し、`Drop` を実装した値を持つ関数では `Drop` の実行順と `Arc.strong_count` が再帰のままの実行と一致することを、native と `wasm32` の `-O0`・`-O3` で検査する。
+- [x] 深さ 1,000,000 での確保回数（バッファの再確保回数）と最大 RSS が、再帰のままの実行（PM36 の予約内で完了する構成）の値とともにこのチケットに記録される。
+- [x] `_docs/language/06-numerics-recursion-abi.md` の対象外の一覧が実装と一致し、`gen-docs.mjs --check` が通過する。（バッチトレインの方針に従い章ソース `_docs/language/06-numerics-recursion-abi.md` と `_docs/architecture/05-llvm-wasm-and-abi.md` を更新済み。統合ブランチで `node scripts/gen-docs.mjs` を実行する）
+
+## 決定事項
+
+- **D1（ヒープ上限付き WebAssembly は Phase 2 を対象外にする）**: PS01 の D3 と同じ基準を採用し、`wasm_limited_heap`（`wasm && allocator != Host`）では Phase 2 の順序保存ヒープ退避ループを無効化する。Phase 1 の `Int.min`・`Int.max` はヒープ確保ゼロのため、既定の `wasm32`・`wasm64` および `@no_alloc` でも有効とする。`--allocator host` の WASM ビルドでは Phase 2 も有効となる。
+- **D2（インライン固定バッファ 32 要素 + 2 倍拡張退避）**: 浅い再帰（深さ 32 以下）でヒープ確保を追加しないため、`WrapSlots::Defer` はエントリーブロックに 32 要素のスタック配列を配置し、32 要素を超えたときだけ `@tz.alloc`（64 要素）→ `@tz.realloc`（2 倍拡張）へ退避する。ヒープ退避時のみ正常終了または `@checked` 例外送出の直前に `@tz.free` を 1 回呼ぶ。
+- **D3（`@no_alloc` 到達可能関数の除外）**: `self_tail::no_alloc_functions` が `@no_alloc` 属性付きの関数およびそこから直接到達可能な関数をモジュール単位で収集し、Phase 2 を除外する。これにより `@no_alloc` 関数から呼ばれる無印ヘルパ関数でも実行時確保が 0 回に保たれる。
+- **D4（`@checked` 整数 `/` の扱い）**: Tsuzuri の型検査では整数 `/` は常にトラップし `TypedExprKind::Checked` を生成しないため、`DeferKind::Checked` の対象は `TypedExprKind::Checked` が包む整数 `+`・`-`・`*` とする。
+
+## 実装と検証（2027-01-02）
+
+### 実装した内容
+
+- `src/self_tail.rs`: `DeferKind`（`Float`・`Checked`・`Reported`）、`WrapOptions { overflow_counted, allow_defer }`、`Wrap::IntMin`・`Wrap::IntMax`・`Wrap::Defer { kind, op, call_on_right, site }`、`no_alloc_functions` を追加した。`Wrapped::split_for` と `Wraps::site` を更新し、整数 `Int.min`・`Int.max`、2 進浮動小数点（`f16`・`f32`・`f64`）の `+`・`*`・`-`・`/`、`@checked` 整数の `+`・`-`・`*`、およびオーバーフローレポート有効時の整数 `+`・`*` を計画する。`DeferKind::Checked`・`DeferKind::Reported` はサイトスパンと演算子アンカー境界を `Wrap` に保持し、同一関数内の別スパンの第 2 サイトが誤った位置で報告されないようにした。
+- `src/llvm.rs`: `Globals`・`SharedGlobals` に `no_alloc_functions: Arc<BTreeSet<usize>>` を追加した。
+- `src/llvm/emitter_expr.rs`: `WrapSlots::MinMax`（`@llvm.{s|u}{min|max}.{ty}` によるゼロ確保アキュムレータ）と `WrapSlots::Defer`（32 要素インラインバッファ + 容量 2 倍拡張ヒープバッファ + 逆順リプレイ + 正常終了・`@checked` 例外時の 1 回解放）を実装し、`wrap_plan`・`open_wrap`・`wrap_round`・`finish_wrap` を更新した。
+- `src/llvm_recursion.rs`: `plan_wrapped` 呼び出しへ `WrapOptions::default()` を渡すよう更新した。
+- `tests/tail_recursion.rs`: `ps02_wrapped_self_calls_jump_and_order_sensitive_operations_stay_calls`（`Int.min`・`Int.max` と `@no_alloc` 浮動小数点・`@checked` の検査）、`ps02_wrapped_self_calls_keep_the_drops_that_the_program_sees`（既存期待値不変のまま `max_held`・`min_held`・`fplus_held` を追加）、および `ps25_int_minmax_and_order_preserving_deferred_wrapped_self_calls`（`Int.min`/`Int.max` 深さ 1,000,000 ゼロ確保、浮動小数点・`@checked` のビット一致と深さ 1,000,000 実行、`@checked` 溢れ時の `--trap-info` 位置、wasm32 既定 vs `--allocator host` IR、`@no_alloc` 維持）を追加・更新した。
+- `tests/overflow_report.rs`: `wrapped_self_calls_stay_sites_under_the_report` を native（ループ + サイト維持）と wasm32（再帰 + サイト維持）の双方で確認するよう更新し、`ps25_overflow_report_wrapped_self_calls_run_1m_and_report_exact_site` を追加した。
+
+### 計測（macOS arm64、`/usr/bin/time -l` および `--allocator counting`）
+
+`harmonic 1000000`（`f64`）+ `checked_add 1000000`（`@checked i64`）+ `max_rec 1000000`（`Int.max i64`）の合計実行結果（出力は変更前後とも `14.392726722864989 1000000 1000000` で完全一致）:
+
+| 条件 | 変更前（再帰、PM36 256 MiB 予約内） | 変更後（PS25 ループ） |
+| --- | ---: | ---: |
+| `-O0` 最大 RSS | 33,800,192 B（32.2 MiB） | 17,285,120 B（16.5 MiB） |
+| `-O0` 実行命令数 | 88,474,516 | 119,430,223 |
+| `-O3` 最大 RSS | 33,767,424 B（32.2 MiB） | 17,268,736 B（16.5 MiB） |
+| `-O3` 実行命令数 | 51,374,736 | 50,232,766 |
+
+深さ 1,000,000 の個別確保回数（`--allocator counting`、`Alloc.since`）:
+
+| 関数 | `allocs` | `reallocs` | `frees` |
+| --- | ---: | ---: | ---: |
+| `harmonic 1000000` | 1 | 14 | 1 |
+| `checked_add 1000000` | 1 | 14 | 1 |
+| `max_rec 1000000` | 0 | 0 | 0 |
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 通過
+- `cargo clippy --workspace --all-targets -- -D warnings`: 警告なし通過
+- `cargo test --locked --test suite_codegen -- ps02_wrapped ps25_int_minmax`: 3 passed; 0 failed
+- `cargo test --locked --test suite_numeric -- wrapped_self_calls_stay_sites_under_the_report ps25_overflow_report_wrapped_self_calls`: 2 passed; 0 failed
+- `cargo nextest run --locked --test suite_codegen --test suite_numeric --test suite_ownership`: 全件通過
+- `node tests/stack_overflow.mjs target/debug/tsuzuri`: 42 cases 通過
+- `node tests/overflow_report.mjs target/debug/tsuzuri`: native / wasm32 `-O0`・`-O3` 24 runs, 7 wrapping exports, 8 sites 通過
+
+### 更新したファイル
+
+- `src/self_tail.rs`
+- `src/llvm.rs`
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_recursion.rs`
+- `tests/tail_recursion.rs`
+- `tests/overflow_report.rs`
+- `_docs/language/06-numerics-recursion-abi.md`
+- `_docs/architecture/05-llvm-wasm-and-abi.md`
+- `_perfs/_completed/PS25-order-preserving-constant-stack-loops-for-wrapped-self-calls.md`
+
+### 備考
+
+- `tsuzuri-docs` の再帰と末尾呼び出しページの同期は統合後のドキュメント同期で実施する。

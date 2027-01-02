@@ -4695,6 +4695,7 @@ fn emit_program_in_sections(
         drop_plan,
         tag_facts,
         consuming_calls: !io_direct::watches(module),
+        no_alloc_functions: std::sync::Arc::new(crate::self_tail::no_alloc_functions(module)),
         has_plain_bytes_casts: module_has_plain_bytes_casts(module),
         // A debugger of an unoptimized build shows every binding in a slot of its own.
         conventions: if drop_plan == DropPlanMode::Static
@@ -7044,6 +7045,7 @@ struct WorkerGlobalsTemplate {
     drop_plan: DropPlanMode,
     tag_facts: TagFacts,
     consuming_calls: bool,
+    no_alloc_functions: std::sync::Arc<BTreeSet<usize>>,
     has_plain_bytes_casts: bool,
     conventions: inplace::Conventions,
     strings: StringForm,
@@ -7090,6 +7092,7 @@ impl WorkerGlobalsTemplate {
             drop_plan: self.drop_plan,
             tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
+            no_alloc_functions: std::sync::Arc::clone(&self.no_alloc_functions),
             has_plain_bytes_casts: self.has_plain_bytes_casts,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
@@ -7581,6 +7584,8 @@ struct Globals {
     /// Whether a call consumes the function value of a place at its last use (PR65): no value of the
     /// program shows when it is dropped or how many owners it has (`io_direct::watches`).
     consuming_calls: bool,
+    /// PS25: function IDs marked `@no_alloc` or directly reachable from one.
+    no_alloc_functions: std::sync::Arc<BTreeSet<usize>>,
     /// C26: whether the module uses `Bytes.cast_slice*` / `Bytes.as_bytes*` reinterpret views,
     /// requiring alias-compatible omnipotent-byte TBAA across scalar loads and stores.
     pub(super) has_plain_bytes_casts: bool,
@@ -7654,6 +7659,7 @@ impl Globals {
             drop_plan: self.drop_plan,
             tag_facts: self.tag_facts,
             consuming_calls: self.consuming_calls,
+            no_alloc_functions: std::sync::Arc::clone(&self.no_alloc_functions),
             has_plain_bytes_casts: self.has_plain_bytes_casts,
             conventions: std::sync::Arc::clone(&self.conventions),
             strings: self.strings,
@@ -7812,6 +7818,7 @@ impl Default for Globals {
             drop_plan: DropPlanMode::DEFAULT,
             tag_facts: TagFacts::DEFAULT,
             consuming_calls: false,
+            no_alloc_functions: std::sync::Arc::new(BTreeSet::new()),
             has_plain_bytes_casts: false,
             conventions: inplace::Conventions::default(),
             strings: StringForm::DEFAULT,
@@ -12605,6 +12612,7 @@ fn emit_typed_builtin(
             drop_plan: shared_globals.drop_plan,
             tag_facts: shared_globals.tag_facts,
             consuming_calls: shared_globals.consuming_calls,
+            no_alloc_functions: std::sync::Arc::clone(&shared_globals.no_alloc_functions),
             conventions: std::sync::Arc::clone(&shared_globals.conventions),
             strings: shared_globals.strings,
             unroll_hints: shared_globals.unroll_hints,
