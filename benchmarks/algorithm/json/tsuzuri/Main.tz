@@ -1,0 +1,175 @@
+// CLI benchmark harness for the imperative Tsuzuri JSON engine.
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let stamp = Time.mono ()
+        return (match stamp with
+            | Result.Ok ns -> ns
+            | Result.Error _ -> 0)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = new [string](vals.length, \i -> $"{vals[i]:.6f}")
+    let sep = ","
+    "[" + String.join sep parts + "]"
+
+private def read_uint_until :: ref [ubyte] -> own i64 -> own ubyte -> (i64 * i64) = \buf start delim ->
+    let mut p = start
+    let mut v = 0
+    while p < buf.length && buf[p] != delim do
+        v = v * 10 + ((buf[p] - 48uy) as i64)
+        p += 1
+    (v, p + 1)
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let (num_cases, p0) = read_uint_until buf 0 10uy
+    let ok_pfx = u8"OK "
+    let err_line = u8"ERR\n"
+    let mut p = p0
+    let mut out: Vec<ubyte> = Vec.with_cap (buf.length + 256)
+    for _c in 0 ..< num_cases do
+        let is_parse = buf[p] == 112uy
+        while p < buf.length && buf[p] != 32uy do p += 1
+        p += 1
+        let (blen, p1) = read_uint_until buf p 10uy
+        let slice = ref buf[p1 ..< p1 + blen]
+        p = p1 + blen + 1
+        if is_parse then
+            match JsonEngine.parse slice with
+            | Result.Ok v ->
+                let enc = JsonEngine.encode_value v
+                Vec.extend_slice (Utf8String.as_bytes ok_pfx) out
+                Vec.extend_slice enc out
+                Vec.push_mut 10uy out
+            | Result.Error _ -> Vec.extend_slice (Utf8String.as_bytes err_line) out
+        else
+            match JsonEngine.decode_orders slice with
+            | Result.Ok ords ->
+                let enc = JsonEngine.encode_orders ords
+                Vec.extend_slice (Utf8String.as_bytes ok_pfx) out
+                Vec.extend_slice enc out
+                Vec.push_mut 10uy out
+            | Result.Error _ -> Vec.extend_slice (Utf8String.as_bytes err_line) out
+    Vec.to_array out
+
+def main :: unit -> i32 = \() ->
+    let args = match Env.args () with
+        | Result.Ok a -> a
+        | Result.Error _ -> return 2
+    if args.length < 1 then return 2
+
+    let cmd = ref args[0]
+    if cmd == "check" then
+        if args.length != 3 then return 2
+        let! bundle = must_read (ref args[1])
+        let out_bytes = run_check_bundle bundle
+        do! must_write (ref args[2]) out_bytes
+        return 0
+
+    if cmd == "rss" then
+        if args.length != 4 then return 2
+        let mode = ref args[1]
+        let! corpus = must_read (ref args[2])
+        let expected = parse_int (ref args[3])
+        if mode == "parse" then
+            match JsonEngine.parse corpus with
+            | Result.Error _ -> return 1
+            | Result.Ok tree ->
+                let (nc, csum) = JsonEngine.hash_value tree
+                if nc != expected then return 1
+                if csum == 1u then return 3
+                return 0
+        else
+            match JsonEngine.decode_orders corpus with
+            | Result.Error _ -> return 1
+            | Result.Ok orders ->
+                let csum = JsonEngine.hash_orders orders
+                if orders.length != expected then return 1
+                if csum == 1u then return 3
+                return 0
+
+    if cmd == "bench" then
+        if args.length != 4 then return 2
+        let! corpus = must_read (ref args[1])
+        let warmups = parse_int (ref args[2])
+        let samples = parse_int (ref args[3])
+
+        let mut t_parse: [f64] = Array.zero_create samples
+        let mut t_decode: [f64] = Array.zero_create samples
+        let mut t_encode: [f64] = Array.zero_create samples
+
+        let mut last_tree = JsonEngine.JNull
+        let mut last_orders: [JsonEngine.Order] = []
+        let mut last_encoded: [ubyte] = []
+        let mut sink = 0il
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let parsed = JsonEngine.parse corpus
+            let! t1 = now_ns ()
+            match parsed with
+            | Result.Error _ -> return 1
+            | Result.Ok tree ->
+                match ref tree with
+                | JsonEngine.JArr items -> sink ^= items.length
+                | _ -> sink ^= 1
+                last_tree = tree
+            if i >= 0 then t_parse[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let (node_count, parse_csum) = JsonEngine.hash_value last_tree
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let decoded = JsonEngine.decode_orders corpus
+            let! t1 = now_ns ()
+            match decoded with
+            | Result.Error _ -> return 1
+            | Result.Ok orders ->
+                sink ^= orders.length
+                last_orders = orders
+            if i >= 0 then t_decode[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let order_count = last_orders.length
+        let decode_csum = JsonEngine.hash_orders last_orders
+
+        for i in (0 - warmups) ..< samples do
+            let! t0 = now_ns ()
+            let enc = JsonEngine.encode_orders last_orders
+            let! t1 = now_ns ()
+            sink ^= enc.length
+            last_encoded = enc
+            if i >= 0 then t_encode[i] = ((t1 - t0) as f64) / 1000000.0
+
+        let encoded_bytes = last_encoded.length
+        let encode_csum = JsonEngine.hash_bytes last_encoded
+        if sink == -9223372036854775807 then return 3
+
+        let s_parse = format_ms_array t_parse
+        let s_decode = format_ms_array t_decode
+        let s_encode = format_ms_array t_encode
+        IO.puts ($"{{\"raw_bytes\":{corpus.length},\"node_count\":{node_count},\"parse_checksum\":{parse_csum},\"order_count\":{order_count},\"decode_checksum\":{decode_csum},\"encoded_bytes\":{encoded_bytes},\"encode_checksum\":{encode_csum},\"parse_ms\":{s_parse},\"decode_ms\":{s_decode},\"encode_ms\":{s_encode}}}")
+        return 0
+
+    2

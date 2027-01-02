@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { readRecords } from "../benchmarks/metrics.mjs";
 import { boundaryCases, crc32, generateCanonicalDeflate, generateCorpus } from "../benchmarks/algorithm/corpus.mjs";
 import { computeExpectedDijkstraMetrics, dijkstraBoundaryCases, generateDijkstraCorpus } from "../benchmarks/algorithm/dijkstra_corpus.mjs";
+import { computeExpectedJsonMetrics, generateJsonCorpus, jsonBoundaryCases } from "../benchmarks/algorithm/json_corpus.mjs";
 import { computeExpectedBenchmarkMetrics, generateRegexCorpus, regexBoundaryCases } from "../benchmarks/algorithm/regex_corpus.mjs";
 import { ALL_LANGUAGES, ALL_SUITES, collectSloc, parseArguments, renderMarkdownReport, runAlgorithmBenchmark } from "../benchmarks/algorithm/run.mjs";
 import { countSourceText } from "../benchmarks/algorithm/sloc.mjs";
@@ -198,6 +199,7 @@ for (const rel of [
   "benchmarks/algorithm/deflate/tsuzuri_fp/Deflate.tz",
   "benchmarks/algorithm/regex/tsuzuri_fp/RegexEngine.tz",
   "benchmarks/algorithm/dijkstra/tsuzuri_fp/Dijkstra.tz",
+  "benchmarks/algorithm/json/tsuzuri_fp/JsonEngine.tz",
 ]) {
   const text = readFileSync(join(root, rel), "utf8");
   const violations = findImperativeViolations(text);
@@ -215,7 +217,7 @@ assert.deepEqual(
 );
 
 // 2. All language implementations (9 languages + functional Tsuzuri variant) exist across every registered suite (`deflate`, `regex`, `dijkstra`) with positive core and harness SLOC.
-assert.deepEqual(ALL_SUITES, ["deflate", "regex", "dijkstra"]);
+assert.deepEqual(ALL_SUITES, ["deflate", "regex", "dijkstra", "json"]);
 assert.ok(ALL_LANGUAGES.includes("tsuzuri") && ALL_LANGUAGES.includes("tsuzuri_fp"));
 for (const suite of ALL_SUITES) {
   const sloc = collectSloc(ALL_LANGUAGES, suite);
@@ -248,6 +250,13 @@ assert.equal(dijkstraBoundaryCases().length, 28);
 const dkExpected = computeExpectedDijkstraMetrics(d1);
 assert.ok(dkExpected.num_nodes > 0 && dkExpected.num_edges > 0 && dkExpected.sssp_visited > 0 && dkExpected.bidir_reachable > 0);
 
+const j1 = generateJsonCorpus(8192);
+const j2 = generateJsonCorpus(8192);
+assert.ok(j1.equals(j2), "json corpus generation must be deterministic");
+assert.equal(jsonBoundaryCases().length, 35);
+const jsExpected = computeExpectedJsonMetrics(j1);
+assert.ok(jsExpected.node_count > 0 && jsExpected.order_count > 0 && jsExpected.encoded_bytes > 0);
+
 // 4. Quick smoke run across Tsuzuri + Tsuzuri (FP) + C + JavaScript + Python for all suites (`deflate`, `regex`, `dijkstra`) with schema-1 metrics validation.
 const tmp = mkdtempSync(join(tmpdir(), "tsuzuri-test-algo-"));
 try {
@@ -256,7 +265,7 @@ try {
   const opts = parseArguments(args);
   const report = runAlgorithmBenchmark(opts);
   const md = renderMarkdownReport(report);
-  assert.ok(md.includes("DEFLATE") && md.includes("Regex") && md.includes("Dijkstra") && md.includes("Tsuzuri") && md.includes("Tsuzuri (FP)") && md.includes("Python"));
+  assert.ok(md.includes("DEFLATE") && md.includes("Regex") && md.includes("Dijkstra") && md.includes("JSON") && md.includes("Tsuzuri") && md.includes("Tsuzuri (FP)") && md.includes("Python"));
   for (const lang of ["tsuzuri", "tsuzuri_fp", "c", "javascript", "python"]) {
     assert.equal(report.suites.deflate.results[lang].speed.fast_compressed_bytes, report.suites.deflate.results.c.speed.fast_compressed_bytes);
     assert.equal(report.suites.deflate.results[lang].speed.default_compressed_bytes, report.suites.deflate.results.c.speed.default_compressed_bytes);
@@ -267,6 +276,9 @@ try {
     assert.equal(report.suites.dijkstra.results[lang].speed.num_edges, report.suites.dijkstra.results.c.speed.num_edges);
     assert.equal(report.suites.dijkstra.results[lang].speed.sssp_visited, report.suites.dijkstra.results.c.speed.sssp_visited);
     assert.equal(report.suites.dijkstra.results[lang].speed.bidir_reachable, report.suites.dijkstra.results.c.speed.bidir_reachable);
+    assert.equal(report.suites.json.results[lang].speed.node_count, report.suites.json.results.c.speed.node_count);
+    assert.equal(report.suites.json.results[lang].speed.order_count, report.suites.json.results.c.speed.order_count);
+    assert.equal(report.suites.json.results[lang].speed.encoded_bytes, report.suites.json.results.c.speed.encoded_bytes);
   }
   const records = readRecords(metricsDir);
   assert.ok(records.some((r) => r.workload === "deflate-compress-fast" && r.language === "tsuzuri" && r.variant === "default"));
@@ -278,7 +290,11 @@ try {
   assert.ok(records.some((r) => r.workload === "dijkstra-graph-build" && r.language === "tsuzuri" && r.variant === "functional"));
   assert.ok(records.some((r) => r.workload === "dijkstra-sssp" && r.language === "tsuzuri" && r.variant === "functional"));
   assert.ok(records.some((r) => r.workload === "dijkstra-bidir" && r.language === "tsuzuri" && r.variant === "functional"));
-  assert.ok(records.length >= 60, `expected metrics records across all 3 suites and variants, got ${records.length}`);
+  assert.ok(records.some((r) => r.workload === "json-parse" && r.language === "tsuzuri" && r.variant === "default"));
+  assert.ok(records.some((r) => r.workload === "json-parse" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "json-decode" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.some((r) => r.workload === "json-encode" && r.language === "tsuzuri" && r.variant === "functional"));
+  assert.ok(records.length >= 80, `expected metrics records across all 4 suites and variants, got ${records.length}`);
 } finally {
   rmSync(tmp, { recursive: true, force: true });
 }

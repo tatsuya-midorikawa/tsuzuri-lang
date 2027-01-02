@@ -1,0 +1,179 @@
+// CLI benchmark harness for the pure functional Tsuzuri JSON engine.
+
+private def now_ns :: own unit -> IO<i64> = \_unit ->
+    IO {
+        let stamp = Time.mono ()
+        return (Result.or 0 stamp)
+    }
+
+private def must_read :: ref string -> IO<[ubyte]> = \path ->
+    IO {
+        let res = File.read_all (path + "")
+        return (match res with
+            | Result.Ok bytes -> bytes
+            | Result.Error _ ->
+                assert false
+                [])
+    }
+
+private def must_write :: ref string -> own [ubyte] -> IO<unit> = \path bytes ->
+    IO {
+        let res = File.write_all (path + "") bytes
+        return (match res with
+            | Result.Ok () -> ()
+            | Result.Error _ -> assert false)
+    }
+
+private def parse_int :: ref string -> i64 = \s ->
+    let parsed: Maybe<i64> = Parse.parse s
+    Maybe.get parsed
+
+private def format_ms_array :: ref [f64] -> string = \vals ->
+    let parts = Array.map (\v -> $"{v:.6f}") vals
+    let sep = ","
+    "[" + String.join sep parts + "]"
+
+private pure def read_uint_until :: ref [ubyte] -> own i64 -> own ubyte -> (i64 * i64) = \buf start delim ->
+    let rec go = \p v ->
+        | p < buf.length && buf[p] != delim -> go (p + 1) (v * 10 + ((buf[p] - 48uy) as i64))
+        | otherwise -> (v, p + 1)
+    go start 0
+
+private pure def skip_until :: ref [ubyte] -> own i64 -> own ubyte -> i64 = \buf start delim ->
+    let rec go = \p ->
+        | p < buf.length && buf[p] != delim -> go (p + 1)
+        | otherwise -> p + 1
+    go start
+
+private def run_check_bundle :: ref [ubyte] -> [ubyte] = \buf ->
+    let (num_cases, p0) = read_uint_until buf 0 10uy
+    let ok_pfx = u8"OK "
+    let err_line = u8"ERR\n"
+    let (_, out_vec) =
+        Iter.range 0 num_cases
+        |> Iter.fold (\acc _c ->
+            let (p, out) = acc
+            let is_parse = buf[p] == 112uy
+            let p_len = skip_until buf p 32uy
+            let (blen, p1) = read_uint_until buf p_len 10uy
+            let slice = ref buf[p1 ..< p1 + blen]
+            let next_out =
+                if is_parse then
+                    match JsonEngine.parse slice with
+                    | Result.Ok v ->
+                        let enc = JsonEngine.encode_value v
+                        out
+                        |> Vec.add_range (Utf8String.as_bytes ok_pfx)
+                        |> Vec.add_range enc
+                        |> Vec.push_owned 10uy
+                    | Result.Error _ -> Vec.add_range (Utf8String.as_bytes err_line) out
+                else
+                    match JsonEngine.decode_orders slice with
+                    | Result.Ok ords ->
+                        let enc = JsonEngine.encode_orders ords
+                        out
+                        |> Vec.add_range (Utf8String.as_bytes ok_pfx)
+                        |> Vec.add_range enc
+                        |> Vec.push_owned 10uy
+                    | Result.Error _ -> Vec.add_range (Utf8String.as_bytes err_line) out
+            (p1 + blen + 1, next_out)) (p0, Vec.with_cap (buf.length + 256))
+    Vec.to_array out_vec
+
+private def rec time_samples_loop :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> own Vec<f64> -> own i64 -> IO<('a * [f64] * i64)> = \i samples ctx action times sink ->
+    IO {
+        let! t0 = now_ns ()
+        let (res, tag) = action ctx
+        let! t1 = now_ns ()
+        let next_sink = sink ^ tag
+        let next_times =
+            if i >= 0 then Vec.push_owned (((t1 - t0) as f64) / 1000000.0) times
+            else times
+        if i + 1 < samples then
+            return! time_samples_loop (i + 1) samples ctx action next_times next_sink
+        else
+            return (res, Vec.to_array next_times, next_sink)
+    }
+
+private def time_samples :: own i64 -> own i64 -> ref 'ctx -> own (ref 'ctx -> ('a * i64)) -> IO<('a * [f64] * i64)> = \warmups samples ctx action ->
+    time_samples_loop (0 - warmups) samples ctx action (Vec.with_cap samples) 0
+
+def main :: unit -> i32 = \() ->
+    match Env.args () with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        if args.length < 1 then 2
+        else
+            let cmd = ref args[0]
+            if cmd == "check" then
+                if args.length != 3 then 2
+                else
+                    let! bundle = must_read (ref args[1])
+                    let out_bytes = run_check_bundle bundle
+                    do! must_write (ref args[2]) out_bytes
+                    0
+            elif cmd == "rss" then
+                if args.length != 4 then 2
+                else
+                    let mode = ref args[1]
+                    let! corpus = must_read (ref args[2])
+                    let expected = parse_int (ref args[3])
+                    if mode == "parse" then
+                        match JsonEngine.parse corpus with
+                        | Result.Error _ -> 1
+                        | Result.Ok tree ->
+                            let (nc, csum) = JsonEngine.hash_value tree
+                            if nc != expected then 1
+                            elif csum == 1u then 3
+                            else 0
+                    else
+                        match JsonEngine.decode_orders corpus with
+                        | Result.Error _ -> 1
+                        | Result.Ok orders ->
+                            let csum = JsonEngine.hash_orders orders
+                            if orders.length != expected then 1
+                            elif csum == 1u then 3
+                            else 0
+            elif cmd == "bench" then
+                if args.length != 4 then 2
+                else
+                    let! corpus = must_read (ref args[1])
+                    let warmups = parse_int (ref args[2])
+                    let samples = parse_int (ref args[3])
+
+                    let! (parse_res, t_parse, s1) = time_samples warmups samples corpus (\c ->
+                        match JsonEngine.parse c with
+                        | Result.Ok tree ->
+                            let tag = match ref tree with
+                                | JsonEngine.JArr items -> items.length
+                                | _ -> 1
+                            (Result.Ok tree, tag)
+                        | Result.Error e -> (Result.Error e, -1))
+                    match parse_res with
+                    | Result.Error _ -> 1
+                    | Result.Ok last_tree ->
+                        let (node_count, parse_csum) = JsonEngine.hash_value last_tree
+                        let! (decode_res, t_decode, s2) = time_samples warmups samples corpus (\c ->
+                            match JsonEngine.decode_orders c with
+                            | Result.Ok ords ->
+                                let tag = ords.length
+                                (Result.Ok ords, tag)
+                            | Result.Error e -> (Result.Error e, -1))
+                        match decode_res with
+                        | Result.Error _ -> 1
+                        | Result.Ok last_orders ->
+                            let order_count = last_orders.length
+                            let decode_csum = JsonEngine.hash_orders last_orders
+                            let! (last_encoded, t_encode, s3) = time_samples warmups samples last_orders (\ords ->
+                                let enc = JsonEngine.encode_orders ords
+                                let tag = enc.length
+                                (enc, tag))
+                            let encoded_bytes = last_encoded.length
+                            let encode_csum = JsonEngine.hash_bytes last_encoded
+                            if (s1 ^ s2 ^ s3) == -9223372036854775807 then 3
+                            else
+                                let s_parse = format_ms_array t_parse
+                                let s_decode = format_ms_array t_decode
+                                let s_encode = format_ms_array t_encode
+                                IO.puts ($"{{\"raw_bytes\":{corpus.length},\"node_count\":{node_count},\"parse_checksum\":{parse_csum},\"order_count\":{order_count},\"decode_checksum\":{decode_csum},\"encoded_bytes\":{encoded_bytes},\"encode_checksum\":{encode_csum},\"parse_ms\":{s_parse},\"decode_ms\":{s_decode},\"encode_ms\":{s_encode}}}")
+                                0
+            else 2
