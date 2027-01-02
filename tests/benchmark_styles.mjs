@@ -9,7 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readRecords } from "../benchmarks/metrics.mjs";
 import { budgetSource, GROUPS, groupSizes, inConditionMatrix } from "../benchmarks/styles/cases.mjs";
-import { classifyRun, mergeSummaries, parseArguments, PROFILES, runStyles, SIMD_TARGETS, variantSize } from "../benchmarks/run-styles.mjs";
+import {
+  classifyRun, isPlacementSensitive, mergeSummaries, parseArguments, printMergedTables, printSummaryTable, PROFILES,
+  runStyles, SIMD_TARGETS, variantSize,
+} from "../benchmarks/run-styles.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 assert.ok(process.argv[2], "usage: node tests/benchmark_styles.mjs <compiler>");
@@ -207,6 +210,52 @@ close(mergedRow("rec").time.ratio.min, 0.34 / 0.69);
 close(mergedRow("rec").time.ratio.max, 0.36 / 0.71);
 assert.deepEqual(mergedRow("let-rec").instructions, { verdict: "完走しない", status: ["trap: stack overflow"] });
 assert.deepEqual(mergedRow("let-rec").time, { verdict: "完走しない", status: ["trap: stack overflow"] });
+// PS27: a variant whose instruction ratio is <= 1.05 while its time ratio is > 1.10 is marked as placement-sensitive
+// in both single-run and merged outputs.
+assert.equal(isPlacementSensitive(1.00, 1.19), true);
+assert.equal(isPlacementSensitive(1.05, 1.101), true);
+assert.equal(isPlacementSensitive(1.05, 1.10), false);
+assert.equal(isPlacementSensitive(1.06, 1.25), false);
+assert.equal(isPlacementSensitive(null, 1.25), false);
+assert.equal(mergedRow("fold").time.placement_sensitive, undefined);
+assert.equal(mergedRow("rec").time.placement_sensitive, undefined);
+{
+  const placementTrials = [
+    syntheticTrial([["imp-for", 7.00, 0.70], ["read-capture", 7.00, 0.83], ["slower-ir", 7.50, 0.83]]),
+    syntheticTrial([["imp-for", 7.01, 0.71], ["read-capture", 7.01, 0.84], ["slower-ir", 7.51, 0.84]]),
+    syntheticTrial([["imp-for", 7.02, 0.69], ["read-capture", 7.02, 0.82], ["slower-ir", 7.52, 0.82]]),
+  ];
+  const mergedPlacement = mergeSummaries(placementTrials);
+  const flagged = mergedPlacement.rows.find((row) => row.variant === "read-capture");
+  const notFlagged = mergedPlacement.rows.find((row) => row.variant === "slower-ir");
+  assert.equal(flagged.time.placement_sensitive, true);
+  assert.equal(notFlagged.time.placement_sensitive, undefined);
+  const captureLines = (fn) => {
+    const out = [];
+    const orig = console.log;
+    console.log = (line) => out.push(line);
+    try {
+      fn();
+    } finally {
+      console.log = orig;
+    }
+    return out.join("\n");
+  };
+  const mergedOut = captureLines(() => printMergedTables(mergedPlacement));
+  assert.match(mergedOut, /`read-capture`[^\n]*（配置の影響の可能性あり）/);
+  assert.doesNotMatch(mergedOut, /`slower-ir`[^\n]*（配置の影響の可能性あり）/);
+  const singleSummary = {
+    ...placementTrials[0],
+    groups: [{
+      ...placementTrials[0].groups[0],
+      formulations: placementTrials[0].groups[0].formulations.map((item) => (item.variant === "read-capture"
+        ? { ...item, time: { ...item.time, placement_sensitive: true } } : item)),
+    }],
+  };
+  const singleOut = captureLines(() => printSummaryTable(singleSummary, "linux"));
+  assert.match(singleOut, /`read-capture`[^\n]*1\.19（配置の影響の可能性あり）/);
+  assert.doesNotMatch(singleOut, /`slower-ir`[^\n]*（配置の影響の可能性あり）/);
+}
 // `fold` counts as 1, `rec` as the geometric mean of its smallest and largest ratio, `let-rec` as incomplete.
 const instructionCounts = mergedSynthetic.distribution.find((entry) => entry.metric === "instructions");
 assert.deepEqual({ ...instructionCounts, geomean: null }, {
