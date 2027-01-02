@@ -414,7 +414,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 
 | Wave | 親 | 子チケット | CI スコープ | 承認 |
 | --- | --- | --- | --- | --- |
-| 47. JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件） | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md)・[PX13](PX13-concurrent-channel-pipeline-multi-language-benchmark.md)・[PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | `ci:targets`（計測と公開だけのプルリクエストは `ci.yml`） | `PX12` Phase 3 の Rust の行（D5）のみ要承認 |
+| 47. JSON・並行パイプライン・B+ 木の多言語ベンチマークと、標準ライブラリどうしの比較の追加（3 件） | [PW47](PW47-wave47-json-pipeline-and-bplus-tree-cross-language-benchmarks.md) | [PX12](PX12-json-algorithm-suite-and-standard-json-library-comparison.md)・[PX13](PX13-concurrent-channel-pipeline-multi-language-benchmark.md)・[PX14](PX14-bplus-tree-suite-and-standard-ordered-map-comparison.md) | `ci:targets`（計測と公開だけのプルリクエストは `ci.yml`） | 承認済み（`PX12` の D5） |
 
 - 実装（Stage A）を `main` へマージしてから、計測と公開（Stage B）と標準ライブラリの比較（Stage C）に進みます。`json` と `bptree` の公開は、全スイートの再計測と同じ回に行います（`PW47` の D3）。
 - ほかの Wave の完了を待たずに着手できます。
@@ -1343,7 +1343,7 @@ graph LR
 
 | チケット | 要承認の決定 |
 | --- | --- |
-| PX12 | D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）、D6（C / C++ の外部 JSON ライブラリ。既定案は加えず、そのまま進める場合は承認不要）。Phase 1・2 と、Phase 3 の Rust 以外の行は承認不要 |
+| PX12 | 承認済み（2027-01-02、利用者が承認）: D5（Phase 3 の Rust の行に使う、`serde`・`serde_json` の Cargo プロジェクトの追加）。D6（C / C++ の外部 JSON ライブラリ。既定案は加えず、そのまま進める場合は承認不要） |
 | PX13 | D3（Rust に `crossbeam-channel` の行を追加するか。既定案は標準ライブラリだけで、そのまま進める場合は承認不要） |
 | PM45 | D1（Phase 2: 単一スレッド実行ファイルの大ブロック保持上限を `64 KiB` 超・最大 `2 MiB` へ拡大する既定切り替え。Phase 1 の A/B 計測は承認不要） |
 | PS32 | D2（Phase 4: キューの所有権を受け取る `pop`・`pop_push`・`push_pop` へ単一パスのシフトを適用する方法。Phase 1〜3 は承認不要） |
