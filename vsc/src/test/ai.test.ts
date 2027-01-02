@@ -194,8 +194,15 @@ test('VS Code languageModelTools schemas match MCP tools.json constraints', () =
 			if (prop === 'project') { continue; }
 			const mcpSpec = mcp.inputSchema.properties[prop];
 			assert.ok(mcpSpec, `${tool.name}.${prop} missing in tools.json`);
+			assert.equal(spec.type, mcpSpec.type, `${tool.name}.${prop}.type`);
 			for (const bound of ['minLength', 'maxLength', 'minimum', 'maximum'] as const) {
 				assert.equal(spec[bound], mcpSpec[bound], `${tool.name}.${prop}.${bound}`);
+			}
+		}
+		if (tool.name === 'tsuzuri_check') {
+			for (const flag of ['implicit_copy', 'perf', 'stack_escape']) {
+				assert.equal(tool.inputSchema.properties[flag]?.type, 'boolean', `tsuzuri_check.${flag}`);
+				assert.equal(mcp.inputSchema.properties[flag]?.default, false, `tz_check.${flag}.default`);
 			}
 		}
 	}
