@@ -217,3 +217,25 @@ export def std_zip :: i64 -> i64 -> i64 -> i64 = \n m start ->
     let xs = divisors n
     let ys = shifted m start
     mapped_zip (ref xs) (ref ys)
+
+@inline(never)
+def slice_take_map :: i64 -> ref [i64] -> i64 = \k xs -> xs |> Array.take k |> Array.map (\x -> 10 / x) |> Array.sum
+
+@inline(never)
+def slice_sub_map :: i64 -> i64 -> ref [i64] -> i64 = \start count xs -> xs |> Array.sub start count |> Array.map (\x -> 10 / x) |> Array.sum
+
+@inline(never)
+def list_map_take :: i64 -> ref [|i64|] -> i64 = \k ls -> List.map (\x -> 10 / x) ls |> List.take k |> List.sum
+
+export def std_slice_take_map :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    slice_take_map k (ref xs)
+
+export def std_slice_sub_map :: i64 -> i64 -> i64 -> i64 = \n start count ->
+    let xs = divisors n
+    slice_sub_map start count (ref xs)
+
+export def std_list_map_take :: i64 -> i64 -> i64 = \n k ->
+    let xs = divisors n
+    let ls = List.of_array (ref xs)
+    list_map_take k (ref ls)

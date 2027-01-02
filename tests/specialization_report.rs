@@ -526,7 +526,7 @@ fn budgets_report_names_the_cell_reuse_limit_only_where_a_cell_could_be_reused()
 fn pass_and_lambda_limit_source() -> String {
     let mut chain = String::from("xs");
     for index in 1..=30 {
-        chain = format!("Array.map (\\x -> x + {index}) ({chain})");
+        chain = format!("Array.map ({{ let c = xs.length + {index}; \\x -> x + c }}) ({chain})");
     }
     let mut source = format!(
         "def chain :: ref [i64] -> i64 = \\xs ->\n    {chain} |> Array.sum\n\n\

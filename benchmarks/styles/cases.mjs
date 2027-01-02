@@ -325,6 +325,8 @@ export const GROUPS = Object.freeze([
   survey("fuse", "fuse-pick", ["imp", 55], [["map-index", 56]], { n: 10_000, reps: 100_000, visitsPerRep: 1, scaling: true }),
   survey("fuse", "fuse-build", ["imp", 60, "imp_build"], [["iter-to-array", 61, "fp_iter_to_array"], ["map", 62, "fp_map_build"]],
     { n: 1_000_000, reps: 5 }),
+  survey("fuse_ps26", "fuse-trap-exists", ["imp", 1], [["map-exists", 2]], { n: 100_000, reps: 10 }),
+  survey("fuse_ps26", "fuse-list-take", ["imp", 10], [["map-take", 11]], { n: 10_000, reps: 100_000, visitsPerRep: 6.5 }),
 ]);
 
 // list-scaling (how the cost grows with the length) and budget-* (the specialisation budget) each answer one question

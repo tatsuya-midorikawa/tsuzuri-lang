@@ -1,0 +1,62 @@
+// Paired styles (PS26): Trap-only producer with Array.exists (no match) and List.map |> List.take.
+// Usage: fuse_ps26 MODE N REPS (MODE 0 only builds the input).
+
+def mix :: own i64 -> i64 = \i -> (i ^ (Bits.ushr i 7)) * 6364136223846793005 + 1442695040888963407
+
+// ---- group fuse-trap-exists: Trap-only producer + Array.exists with no matching element
+@inline(never)
+def imp_trap_exists :: own i64 -> ref [i64] -> i64 = \want xs ->
+    let mut found = false
+    for x in xs do
+        if (1000000 / x) == want then
+            found = true
+            break
+    if found then 1 else 0
+
+// 2: Array.map (1000000 / x) |> Array.exists (== want)
+@inline(never)
+def fp_trap_exists :: own i64 -> ref [i64] -> i64 = \want xs ->
+    if Array.map (\x -> 1000000 / x) xs |> Array.exists (\y -> y == want) then 1 else 0
+
+// ---- group fuse-list-take: total of v * 3 + 1 over the first `count` elements of a list
+@inline(never)
+def imp_list_take :: own i64 -> ref [|i64|] -> i64 = \count ls ->
+    let mut total = 0
+    let mut i = 0
+    for v in ls do
+        if i == count then break
+        total = total + (v * 3 + 1)
+        i = i + 1
+    total
+
+// 11: List.map |> List.take |> List.sum
+@inline(never)
+def fp_list_take :: own i64 -> ref [|i64|] -> i64 = \count ls ->
+    List.map (\v -> v * 3 + 1) ls |> List.take count |> List.sum
+
+def run :: own i64 -> own i64 -> ref [i64] -> ref [|i64|] -> i64 = \mode k xs ls ->
+    match mode with
+    | 0 -> 0
+    | 1 -> imp_trap_exists (1000001 + k) xs
+    | 2 -> fp_trap_exists (1000001 + k) xs
+    | 10 -> imp_list_take (5 + k) ls
+    | 11 -> fp_list_take (5 + k) ls
+    | _ -> -1
+
+def main :: unit -> i32 = \() ->
+    let args_res = Env.args ()
+    match args_res with
+    | Result.Error _ -> 2
+    | Result.Ok args ->
+        let m: Maybe<i64> = Parse.parse (ref args[0])
+        let n: Maybe<i64> = Parse.parse (ref args[1])
+        let r: Maybe<i64> = Parse.parse (ref args[2])
+        let mode = Maybe.get m
+        let count = Maybe.get n
+        let reps = Maybe.get r
+        let xs = new [i64](count, \i -> ((mix i) & 4095) + 1)
+        let ls = List.of_array (ref xs)
+        let mut total = 0
+        for rep in 0 ..< reps do total = total + run mode (rep & 3) (ref xs) (ref ls)
+        IO.puts total
+        0
