@@ -60,13 +60,13 @@ for (const entry of GROUPS) {
   }
 }
 
-// PX09: 26 groups of PX08 and 48 of the survey. The build profiles and the time mode cover 70 groups, whose 174
-// functional formulations are the population of the survey.
-assert.equal(GROUPS.length, 74);
-assert.equal(GROUPS.reduce((count, entry) => count + entry.formulations.length, 0), 181);
+// PX09: 26 groups of PX08 and 50 of the survey (including 2 PS26 groups). The build profiles and
+// the time mode cover 72 groups, whose 176 functional formulations are the population of the survey.
+assert.equal(GROUPS.length, 76);
+assert.equal(GROUPS.reduce((count, entry) => count + entry.formulations.length, 0), 183);
 const matrixGroups = GROUPS.filter(inConditionMatrix);
-assert.equal(matrixGroups.length, 70);
-assert.equal(matrixGroups.reduce((count, entry) => count + entry.formulations.length, 0), 174);
+assert.equal(matrixGroups.length, 72);
+assert.equal(matrixGroups.reduce((count, entry) => count + entry.formulations.length, 0), 176);
 assert.deepEqual(GROUPS.filter((entry) => !inConditionMatrix(entry)).map((entry) => entry.group),
   ["list-scaling", "budget-first", "budget-last", "budget-deep"]);
 const groupNamed = (name) => GROUPS.find((entry) => entry.group === name);
@@ -386,7 +386,7 @@ try {
     assert.equal(row.time !== undefined, inConditionMatrix(row), `${row.group}/${row.variant}: merged time`);
     assert.ok(["基準", "同等", "差あり", "ノイズ以下"].includes(row.time?.verdict ?? "基準"), `${row.group}/${row.variant}: verdict`);
   }
-  for (const entry of merged.distribution) assert.equal(entry.formulations, 174, `${entry.condition}/${entry.metric}: population`);
+  for (const entry of merged.distribution) assert.equal(entry.formulations, 176, `${entry.condition}/${entry.metric}: population`);
   const mergedFile = join(temporary, "merged.json");
   const mergeCli = spawnSync(process.execPath, [join(root, "benchmarks/run-styles.mjs"), "--merge", summaryFile, summaryFile, summaryFile, "--json", mergedFile], {
     cwd: root, encoding: "utf8", timeout: 60_000,

@@ -6253,3 +6253,273 @@ test "PS29 Drop capture order and count" =
     );
     run_all_modes(drop_source);
 }
+
+#[test]
+fn ps26_nested_map_chains_slice_producers_list_take_and_residual_iv() {
+    let source = r#"
+def f1 :: own i64 -> i64 = \x -> x + 1
+def f2 :: own i64 -> i64 = \x -> x * 2
+def f3 :: own i64 -> i64 = \x -> x - 3
+def f4 :: own i64 -> i64 = \x -> x ^ 5
+def f5 :: own i64 -> i64 = \x -> x + 7
+def f6 :: own i64 -> i64 = \x -> x - 2
+def f7 :: own i64 -> i64 = \x -> x * 3
+def f8 :: own i64 -> i64 = \x -> x + 11
+
+@inline(never)
+def chain3_sum :: ref [i64] -> i64 = \xs ->
+    Array.map f3 (Array.map f2 (Array.map f1 xs)) |> Array.sum
+
+@inline(never)
+def chain5_sum :: ref [i64] -> i64 = \xs ->
+    Array.map f5 (Array.map f4 (Array.map f3 (Array.map f2 (Array.map f1 xs)))) |> Array.sum
+
+@inline(never)
+def chain8_sum :: ref [i64] -> i64 = \xs ->
+    Array.map f8 (Array.map f7 (Array.map f6 (Array.map f5 (Array.map f4 (Array.map f3 (Array.map f2 (Array.map f1 xs))))))) |> Array.sum
+
+@inline(never)
+def chain5_ret :: ref [i64] -> [i64] = \xs ->
+    Array.map (\x -> x + 5) (Array.map (\x -> x + 4) (Array.map (\x -> x + 3) (Array.map (\x -> x + 2) (Array.map (\x -> x + 1) xs))))
+
+@inline(never)
+def chain5_div_sum :: ref [i64] -> i64 = \xs ->
+    Array.map (\x -> x + 5) (Array.map (\x -> x + 4) (Array.map (\x -> 100 / x) (Array.map (\x -> x + 2) (Array.map (\x -> x + 1) xs)))) |> Array.sum
+
+@inline(never)
+def take_map_sum :: own i64 -> ref [i64] -> i64 = \k xs ->
+    xs |> Array.take k |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def skip_map_sum :: own i64 -> ref [i64] -> i64 = \k xs ->
+    xs |> Array.skip k |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def sub_map_sum :: own i64 -> own i64 -> ref [i64] -> i64 = \s c xs ->
+    xs |> Array.sub s c |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def tail_map_sum :: ref [i64] -> i64 = \xs ->
+    xs |> Array.tail |> Array.map (\v -> v * 3 + 1) |> Array.sum
+
+@inline(never)
+def slice_expr_map_sum :: own i64 -> own i64 -> ref [i64] -> i64 = \a b xs ->
+    let view = deref (ref xs[a ..< b])
+    Array.map (\v -> v * 3 + 1) (ref view) |> Array.sum
+
+@inline(never)
+def list_map_take_sum :: own i64 -> ref [|i64|] -> i64 = \k ls ->
+    List.map (\v -> v * 3 + 1) ls |> List.take k |> List.sum
+
+@inline(never)
+def list_map_trap_take_sum :: own i64 -> ref [|i64|] -> i64 = \k ls ->
+    List.map (\v -> 100 / v) ls |> List.take k |> List.sum
+
+@inline(never)
+def list_map_take_only :: own i64 -> ref [|i64|] -> [|i64|] = \k ls ->
+    List.map (\v -> v * 3 + 1) ls |> List.take k
+
+@inline(never)
+def trap_exists :: own i64 -> ref [i64] -> bool = \want xs ->
+    Array.map (\x -> 1000000 / x) xs |> Array.exists (\y -> y == want)
+
+test "PS26 fused nested chains, slice producers, List.take, and residual IV values" =
+    let xs = [1, 2, 3, 4, 5]
+    let ls = [|1, 2, 3, 4, 5|]
+    Test.equal (ref 25i64) (ref (chain3_sum (ref xs)))
+    Test.equal (ref 59i64) (ref (chain5_sum (ref xs)))
+    Test.equal (ref 202i64) (ref (chain8_sum (ref xs)))
+    let r5 = chain5_ret (ref xs)
+    Test.equal (ref 5i64) (ref r5.length)
+    Test.equal (ref 16i64) (ref r5[0])
+    Test.equal (ref 20i64) (ref r5[4])
+    Test.equal (ref 132i64) (ref (chain5_div_sum (ref xs)))
+    Test.equal (ref 21i64) (ref (take_map_sum 3 (ref xs)))
+    Test.equal (ref 39i64) (ref (skip_map_sum 2 (ref xs)))
+    Test.equal (ref 30i64) (ref (sub_map_sum 1 3 (ref xs)))
+    Test.equal (ref 46i64) (ref (tail_map_sum (ref xs)))
+    Test.equal (ref 30i64) (ref (slice_expr_map_sum 1 4 (ref xs)))
+    Test.equal (ref 21i64) (ref (list_map_take_sum 3 (ref ls)))
+    Test.equal (ref 183i64) (ref (list_map_trap_take_sum 3 (ref ls)))
+    let lt = list_map_take_only 3 (ref ls)
+    Test.equal (ref 3i64) (ref lt.length)
+    Test.equal (ref 21i64) (ref (List.sum (ref lt)))
+    Test.equal (ref false) (ref (trap_exists 99999999 (ref xs)))
+    Test.equal (ref true) (ref (trap_exists 500000 (ref xs)))
+"#;
+    // Verify 0 fusion report items for all PS26 functions.
+    let module = tsuzuri::analyze_current(source).expect("PS26 source should analyze");
+    let opts = llvm::EmitOptions {
+        entry: llvm::Entry::TestRunner,
+        wasm: false,
+        wasm_simd128: false,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: llvm::Allocator::Counting,
+        f16: llvm::F16Path::Soft,
+    };
+    let (_, records) =
+        tsuzuri::optimization_report::collect(|| llvm::emit_simplified(&module, opts).unwrap());
+    struct OneSource<'a>(&'a str);
+    impl tsuzuri::parallel_report::Sources for OneSource<'_> {
+        fn text(&self, _span: tsuzuri::diagnostic::Span) -> &str {
+            self.0
+        }
+        fn path(&self, _span: tsuzuri::diagnostic::Span) -> String {
+            String::from("Main.tz")
+        }
+    }
+    let entries = tsuzuri::optimization_report::unfused(&module, &records, &OneSource(source));
+    let unexpected: Vec<_> = entries
+        .iter()
+        .filter(|item| !item.function.contains("test"))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "PS26 functions must have 0 unfused producers in --report fusion: {unexpected:?}"
+    );
+
+    // Verify 0 intermediate allocations in `-O3` IR on native and wasm32.
+    for wasm in [false, true] {
+        let ir = emit_test_ir(source, wasm, llvm::Allocator::Counting, false);
+        for name in [
+            "chain3_sum",
+            "chain5_sum",
+            "chain8_sum",
+            "chain5_div_sum",
+            "take_map_sum",
+            "skip_map_sum",
+            "sub_map_sum",
+            "tail_map_sum",
+            "slice_expr_map_sum",
+            "list_map_take_sum",
+            "list_map_trap_take_sum",
+            "trap_exists",
+        ] {
+            let body = fn_body(&ir, name);
+            assert!(
+                !body.contains("@tz.alloc(")
+                    && !body.contains("@tz.builtin.Vec.with_cap")
+                    && !body.contains("@tz.fn.Array.")
+                    && !body.contains("@tz.fn.List."),
+                "PS26 {name} (wasm={wasm}) must have 0 intermediate allocations:\n{body}"
+            );
+        }
+        let ret_body = fn_body(&ir, "chain5_ret");
+        assert_eq!(
+            ret_body.matches("@tz.builtin.Vec.with_cap").count(),
+            1,
+            "PS26 chain5_ret (wasm={wasm}) must allocate only the single output array:\n{ret_body}"
+        );
+        assert!(
+            !ret_body.contains("@tz.alloc("),
+            "PS26 chain5_ret (wasm={wasm}) must not allocate intermediate arrays:\n{ret_body}"
+        );
+        let take_only = fn_body(&ir, "list_map_take_only");
+        assert!(
+            !take_only.contains("@tz.fn.List.map") && !take_only.contains("@tz.fn.List.take"),
+            "PS26 list_map_take_only (wasm={wasm}) must fuse List.map and List.take:\n{take_only}"
+        );
+    }
+    run_all_modes(source);
+}
+
+#[test]
+fn ps26_regressions_mutated_arg_order_multihop_forwarding_and_step2_break() {
+    let source = r#"
+@inline(never)
+def mutated_arg_before_chain :: unit -> i64 = \() ->
+    let mut start = 0
+    Array.sub start 1 (Array.map (\x -> x + 1) ({ start = 1; new [i64](3, \i -> i + 10) })) |> Array.sum
+
+@inline(never)
+def mutated_capture_before_chain :: unit -> i64 = \() ->
+    let mut delta = 10
+    Array.map (\x -> x + delta) (Array.map (\x -> x + 1) ({ delta = 100; new [i64](3, \i -> i) })) |> Array.sum
+
+def make_arr_c :: own i64 -> [i64] = \n -> new [i64](n, \i -> i + 1)
+def make_arr_b :: own i64 -> [i64] = \n -> make_arr_c n
+def make_arr_a :: own i64 -> [i64] = \n ->
+    assert (n >= 0)
+    make_arr_b n
+
+@inline(never)
+def forward_3hop_sum :: own i64 -> i64 = \n -> make_arr_a n |> Array.sum
+
+def make_arr_b2 :: own i64 -> [i64] = \n ->
+    let lim = n + 1
+    assert (lim > 0)
+    make_arr_c n
+
+def make_arr_a2 :: own i64 -> [i64] = \n ->
+    let ok = n <= 100
+    assert ok
+    make_arr_b2 n
+
+@inline(never)
+def forward_3hop_multi_prefix_sum :: own i64 -> i64 = \n -> make_arr_a2 n |> Array.sum
+
+@inline(never)
+def step2_break_sum :: own i64 -> ref [|i64|] -> i64 = \k xs ->
+    let mapped = List.map (\x -> 10 / x) xs
+    assert (k >= 0 && k <= mapped.length)
+    let mut i = 0
+    let mut total = 0
+    for v in mapped do
+        if i == k then break
+        total = total + v
+        i = i + 2
+    total
+
+test "PS26 regressions preserve eval order, 3-hop forwarding prefixes, and non-unit break loops" =
+    Test.equal (ref 11i64) (ref (mutated_arg_before_chain ()))
+    Test.equal (ref 36i64) (ref (mutated_capture_before_chain ()))
+    Test.equal (ref 10i64) (ref (forward_3hop_sum 4))
+    Test.equal (ref 10i64) (ref (forward_3hop_multi_prefix_sum 4))
+    let ls = [|1i64, 2, 5, 10|]
+    Test.equal (ref 18i64) (ref (step2_break_sum 3 (ref ls)))
+    Test.equal (ref 10i64) (ref (step2_break_sum 2 (ref ls)))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in ["forward_3hop_sum", "forward_3hop_multi_prefix_sum"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("@tz.fn.Main.make_arr_"),
+            "{name} must fuse 3-hop forwarding without allocating:\n{body}"
+        );
+    }
+    run_all_modes(source);
+
+    let trap_source = r#"
+def make_arr_c :: own i64 -> [i64] = \n -> new [i64](n, \i -> i + 1)
+def make_arr_b :: own i64 -> [i64] = \n -> make_arr_c n
+def make_arr_a :: own i64 -> [i64] = \n ->
+    assert (n >= 0)
+    make_arr_b n
+
+@inline(never)
+def forward_3hop_sum :: own i64 -> i64 = \n -> make_arr_a n |> Array.sum
+
+def make_arr_b2 :: own i64 -> [i64] = \n ->
+    let lim = n + 1
+    assert (lim > 0)
+    make_arr_c n
+
+def make_arr_a2 :: own i64 -> [i64] = \n ->
+    let ok = n <= 100
+    assert ok
+    make_arr_b2 n
+
+@inline(never)
+def forward_3hop_multi_prefix_sum :: own i64 -> i64 = \n -> make_arr_a2 n |> Array.sum
+
+test "PS26 3-hop forwarding preserves prefix assertions" =
+    match Domain.run (\() -> forward_3hop_sum (-1)) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+    match Domain.run (\() -> forward_3hop_multi_prefix_sum 101) with
+    | Result.Ok _ -> assert false
+    | Result.Error _ -> ()
+"#;
+    run_native_modes(trap_source);
+}

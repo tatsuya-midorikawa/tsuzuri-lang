@@ -5943,6 +5943,12 @@ const suites = {
       ["std_map2_left", [3n, 1n, 3n], 22n],
       ["std_map2_right", [3n, 3n, 1n], 22n],
       ["std_zip", [3n, 3n, 1n], 29n],
+      // PS26: slice producers (`Array.take`/`sub` |> `Array.map`) and `List.map |> List.take`.
+      ["std_slice_take_map", [6n, 3n], 7n],
+      ["std_slice_take_map", [6n, 0n], 0n],
+      ["std_slice_sub_map", [6n, 1n, 3n], 10n],
+      ["std_list_map_take", [5n, 3n], 7n],
+      ["std_list_map_take", [5n, 0n], 0n],
     ],
     traps: [
       ["first_empty", [4n], "allocation size overflow"],
@@ -5996,6 +6002,17 @@ const suites = {
       ["std_zip", [1n, 1n, -1n], "integer division by zero"],
       ["std_zip", [3n, 2n, 1n], "assertion failed"],
       ["std_zip", [0n, 2n, -1n], "assertion failed"],
+      // PS26: slice producer bounds/map traps and `List.map |> List.take` producer-before-bounds traps.
+      ["std_slice_take_map", [6n, 6n], "integer division by zero"],
+      ["std_slice_take_map", [5n, 6n], "assertion failed"],
+      ["std_slice_take_map", [5n, -1n], "assertion failed"],
+      ["std_slice_sub_map", [6n, 3n, 3n], "integer division by zero"],
+      ["std_slice_sub_map", [6n, 4n, 5n], "assertion failed"],
+      ["std_list_map_take", [6n, 1n], "integer division by zero"],
+      ["std_list_map_take", [6n, 9n], "integer division by zero"],
+      ["std_list_map_take", [6n, -1n], "integer division by zero"],
+      ["std_list_map_take", [5n, 6n], "assertion failed"],
+      ["std_list_map_take", [5n, -1n], "assertion failed"],
     ],
     wasmTraps: [
       ["seek", [2500000n, 5n], "allocation failed"],
@@ -6022,10 +6039,13 @@ const suites = {
         "mapped_map2_left",
         "mapped_map2_right",
         "mapped_zip",
+        "slice_take_map",
+        "slice_sub_map",
+        "list_map_take",
       ]) {
         const start = ir.indexOf(`@tz.fn.Main.${name}(`);
         assert.ok(start >= 0, `fusion_traps: ${name} is missing`);
-        assert.doesNotMatch(ir.slice(start).split("\n}\n")[0], /@tz\.(alloc|free|specialized|fn\.Array)\b/, `fusion_traps: ${name} must fuse`);
+        assert.doesNotMatch(ir.slice(start).split("\n}\n")[0], /@tz\.(alloc|free|specialized|fn\.(Array|List))\b/, `fusion_traps: ${name} must fuse`);
       }
     },
   },
