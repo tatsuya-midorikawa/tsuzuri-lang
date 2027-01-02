@@ -7,7 +7,8 @@
 | 優先度 | P2（PS01 が昇格するのはループと `fold` のアキュムレータに限られる。自己末尾再帰の引数として運ぶアキュムレータと、`-Os`・`-Oz` のビルドでは、要素数の 2 乗に比例する再確保が残る） |
 | 規模 | L（Phase ごとに独立したコミットにできる） |
 | 依存 | [PS01](_completed/PS01-loop-accumulator-builder-promotion-for-array-string-and-list.md), ([PB58](_completed/PB58-o0-test-lightweight-simplify-size-fusion-and-thinlto-cgu-colocation.md)), ([GE20](../_features/_completed/GE20-quadratic-accumulation-warnings-and-fp-perf-guides.md)) |
-| 後続 | – |
+| 後続 | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
+| 親 | [PW41](PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md) |
 | 関連 | [fp-perf-100x-improvement-plan.md](../_reports/fp-perf-100x-improvement-plan.md)（FP-A01 の改善案 1 のうち自己末尾再帰の部分、FP-A02、FP-H04）・[PB60](PB60-o0-light-simplify-by-default-for-builds-and-test-runner.md)（`-O0` の簡約の既定化）・[PS02](_completed/PS02-trmc-associative-accumulator-and-borrowed-list-view-tail-loops.md)・[PS12](_completed/PS12-non-copy-vec-into-single-chunk-list-and-builtin-list-stream-fusion.md)・[GE31](../_features/GE31-w1016-missed-part-copies-computed-slices-and-single-chunk-lists.md)・[PB57](_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
 | 状態 | todo |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS01 の実装報告の起票候補 6〜9、PS01 の「範囲外として残したもの」、PS01 の決定事項 D9 の修正の後に残った 2 つの形） |

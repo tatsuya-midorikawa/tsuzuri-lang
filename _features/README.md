@@ -282,6 +282,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D32 | [UTF-8 エラー位置特定・ゼロコピー借用検証・Lossy 置換（`U+FFFD`）・チャンク跨ぎストリーミングデコード API](_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md) | P2 | M | D02, C03, D19, (PR29) | done（2026-12-08。`Utf8String.Error`・`valid_up_to`・ゼロコピー借用 `validate`/`try_borrow`・WHATWG 準拠 `from_slice_lossy`/`String.from_utf8_lossy`・値型 `StreamDecoder`） |
 | D33 | [符号なし多倍長算術プリミティブ（`Int.carrying_add`・`Int.borrowing_sub`・`Int.mul_wide`）の追加](_completed/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | P2 | M | – | done（2026-12-28、Wave 29 / D-78 D1） |
 | D34 | [`std/Regex` の 2-byte SIMD Teddy・単語境界多肢プレフィルタ・32B 開始状態スキップ・平坦 `i32` DFA・One-Pass キャプチャ DFA](_completed/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | P2 | L | GD17, PR89, (PR98) | done（2026-12-28、Wave 29） |
+| D35 | [`std/Bytes.tz` の 18/19 桁高速整数走査ループと 32 ビット ASCII 整数スキャナ API（`read_i32`・`read_u32`・`parse_i32`・`parse_u32`）](D35-bytes-32bit-ascii-integer-scanners-and-fast-digit-loops.md) | P2 | S | D20, D30 | todo |
 
 ### E. モジュール・ホスト連携
 
@@ -2223,7 +2224,6 @@ graph LR
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
-| [GA27](_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md) | 不具合（借用検査・std） | 借用を持つ反復子（`Iter.slice`、行・区切りの反復子）にアダプタを重ねると、std の行で `E1014`・`E1013` になる。`Iter.filter` は `Iter.count` でも通らない。アダプタ越しに要素を保持する `last`・`find`・`nth`・`to_vec`・`to_array` も通らない | 不要（Phase 2 は、PR の前に健全性の独立したレビューを受ける） |
 | [GA28](_completed/GA28-macos-realloc-doubling-retains-freed-large-blocks.md) | 不具合（ランタイム） | macOS で、`Vec` などを再確保の 2 倍の伸長で約 6 MiB 以上にしてから解放すると、そのメモリがプロセスに残り続ける。libc の `realloc` の挙動で、C だけのプログラムでも再現する | 不要 |
 | [GA29](_completed/GA29-let-bound-lambda-as-callback-fails-with-e1003.md) | 不具合（型検査） | 型を書かずに `let` で束縛したラムダ式を `Array.map`・`List.map`・`fold` などへ渡すと、`E1003` になるか、結果の型に `ref` が入る。同じラムダ式を直接書くと通る | D2 だけ要承認（今受理されるプログラムの型が変わる） |
 | [GA30](_completed/GA30-capturing-let-rec-first-round-drops-last.md) | 不具合（コード生成） | 捕捉を持つローカルな `let rec` を、定義した本体から呼ぶと、1 反復目のローカルだけが再帰の最後に解放される | 不要 |
@@ -2774,3 +2774,11 @@ SHA-256 オブジェクト形式の Git リポジトリ依存解決と、事前�
 | [E43](_completed/E43-tzlib-preanalyzed-ast-and-summary-sections.md) | 機能（パッケージ・フロントエンド高速化） | `.tzlib` フォーマット 2 に事前解析 AST パックと構文到達可能性サマリのオプションセクションを追加する | 承認済み（2026-12-31） |
 | [E44](_completed/E44-tzmod-precompiled-target-module-sidecar.md) | 機能（事前コンパイル・ThinLTO） | ターゲット固有の事前コンパイル済みサイドカー `.tzmod`（`--emit tzmod`）と自動検出・専用 CGU 供給・フォールバックを追加する | 承認済み（2026-12-31） |
 | [E45](_completed/E45-tzapi-closed-distribution-inlinable-and-opaque-types.md) | 機能（言語属性・クローズド配布） | `@inlinable`・`@opaque` 属性とクローズド配布形式 `.tzapi`（`--emit tzapi`）および必須 `.tzmod` リンクを追加する | 承認済み（2026-12-31） |
+
+## 追加チケット（2027-01-02。Wave 41 `std/Bytes` 高速整数走査と 32 ビット ASCII 整数スキャナ API：D35）
+
+[PW41](../_perfs/PW41-wave41-fp-algorithm-parity-bulk-collections-unpacking-and-pure-scanners.md)（純粋関数型アルゴリズム残差の解消）の一環として、既存 `Bytes.read_i64`／`read_u64` の先頭 18/19 桁高速ループ化（Phase 1）と、32 ビット ASCII 10 進整数スキャナ 4 関数の公開追加（Phase 2）を起票しました。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [D35](D35-bytes-32bit-ascii-integer-scanners-and-fast-digit-loops.md) | 機能・高速化（標準ライブラリ `std/Bytes.tz`） | `read_i64`・`read_u64` の先頭 18/19 桁オーバーフロー検査省略ループ（Phase 1）と、`read_i32`・`read_u32`・`parse_i32`・`parse_u32` の追加（Phase 2、D-59・D-70 準拠） | Phase 2 のみ要承認 |
