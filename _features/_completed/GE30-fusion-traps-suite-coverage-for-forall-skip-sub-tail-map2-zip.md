@@ -6,11 +6,11 @@
 | 分類 | 検査漏れ（テストの不足。PS04 が融合する std 関数のパイプラインのうち 6 種類は、トラップする入力を融合後のコードで実行するテストがない） |
 | 優先度 | P2（融合後のコードがトラップの位置や有無を変える不具合が入っても、現在のテストでは検出できない。`--trap-info` 付きのビルドは、PB57 の統合後は同じ融合を実行するが、融合されていることを検査するテストがないので、融合が無効になるデグレが入るとトラップ種別の検査は融合されない呼び出しを実行する） |
 | 規模 | S |
-| 依存 | [PS04](../_perfs/_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [PB57](../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
-| 後続 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 親 | [PW42](../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[PS08](../_perfs/_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](../_perfs/PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
-| 状態 | todo |
+| 依存 | [PS04](../../_perfs/_completed/PS04-random-access-view-fusion-and-early-exit-residual-trap-loops.md), [PB57](../../_perfs/_completed/PB57-last-uses-instance-id-for-trap-info-debug-and-overflow-fusion.md) |
+| 後続 | [PW42](../../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 親 | [PW42](../../_perfs/PW42-wave42-stream-fusion-capture-borrows-linear-codegen-and-effect-parity.md) |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合則）・[PS08](../../_perfs/_completed/PS08-silent-producer-consumer-trap-fusion-multistage-builders-and-drop-items.md)・[PS26](../../_perfs/PS26-nested-map-chains-slice-producers-list-take-consumers-and-residual-loop-counters.md) |
+| 状態 | done |
 | 起票 | 2026-12-31（PW33〜PW35 のバッチトレイン実装中に検出。PS04 の追加修正（`fixup`）の報告の起票候補 3 と、PS04 の「レビュー指摘の修正（トラップする入力を実行する構成）」） |
 | 承認 | 不要（テストの追加。コンパイラと標準ライブラリを変更しない） |
 | 主な影響ファイル | `tests/features.mjs`, `tests/fixtures/fusion_traps/Main.tz`, `tests/fusion_law.rs` |
@@ -68,9 +68,28 @@
 
 ## 受け入れ条件
 
-- [ ] `fusion_traps` に、`Array.forall`・`skip`・`sub`・`tail`・`map2`（左入力がプロデューサ、右入力がプロデューサ）・`zip` の 7 つの形の関数があり、それぞれ値のケースが 1 件以上、トラップのケースが 2 件以上ある。
-- [ ] 追加した関数が `inspect` の対象に含まれ、`--trap-info` を指定しない `-O3` の IR に確保・解放・std 関数の呼び出しがない。
-- [ ] 追加したトラップのケースが、native（`clang -O0`・`-O3`）と WebAssembly の `-O0`・`-O3` で、融合しない構成と同じ入力でトラップする。
-- [ ] 事前検査ループと残余ループを出力しないよう変更したコンパイラで、追加したケースの 1 件以上が失敗することを確認し、失敗したケース名をこのチケットに記録する。
-- [ ] `--trap-info` 付きの `-O3` で生成した IR に `inspect` を適用し、既存の 5 つの関数と追加した関数のすべてで、確保・解放・std 関数の呼び出しがない。
-- [ ] `tests/fixtures/fusion_traps/Main.tz` の既存の関数の行番号が変わらず、既存のケースが期待値を変更せずに通過する。
+- [x] `fusion_traps` に、`Array.forall`・`skip`・`sub`・`tail`・`map2`（左入力がプロデューサ、右入力がプロデューサ）・`zip` の 7 つの形の関数があり、それぞれ値のケースが 1 件以上、トラップのケースが 2 件以上ある。
+- [x] 追加した関数が `inspect` の対象に含まれ、`--trap-info` を指定しない `-O3` の IR に確保・解放・std 関数の呼び出しがない。
+- [x] 追加したトラップのケースが、native（`clang -O0`・`-O3`）と WebAssembly の `-O0`・`-O3` で、融合しない構成と同じ入力でトラップする。
+- [x] 事前検査ループと残余ループを出力しないよう変更したコンパイラで、追加したケースの 1 件以上が失敗することを確認し、失敗したケース名をこのチケットに記録する。
+- [x] `--trap-info` 付きの `-O3` で生成した IR に `inspect` を適用し、既存の 5 つの関数と追加した関数のすべてで、確保・解放・std 関数の呼び出しがない。
+- [x] `tests/fixtures/fusion_traps/Main.tz` の既存の関数の行番号が変わらず、既存のケースが期待値を変更せずに通過する。
+
+## 実装と検証（2027-01-02）
+
+- **Phase 1・Phase 2 の実装内容**:
+  - `tests/fixtures/fusion_traps/Main.tz` の既存の 160 行を変更せず、末尾へヘルパ `shifted` と 7 つの `@inline(never)` 関数（`mapped_forall`・`mapped_skip`・`mapped_sub`・`mapped_tail`・`mapped_map2_left`・`mapped_map2_right`・`mapped_zip`）および対応するエクスポート関数（`std_forall`・`std_skip`・`std_sub`・`std_tail`・`std_map2_left`・`std_map2_right`・`std_zip`）を追加した。
+  - `tests/features.mjs` の `fusion_traps` に値のケース 11 件・トラップのケース 21 件（プロデューサのゼロ除算、範囲外・長さ不一致、両方成立時にプロデューサのトラップが先になるケース）を追加した。
+  - `fusion_traps.inspect` の対象を 12 関数へ拡張し、`--trap-info` を指定しない `-O3` IR に加えて、`--trap-info -O3 --emit llvm` で生成した `traced` 相当の IR にも `inspect` を適用して、古いコメントを更新した。
+- **チケット記述との差分・補足**:
+  - `Array.zip xs (Array.map (\v -> v + 1) ys) |> Array.fold (10 / b を含む関数) 0` では、1 段目の `Array.map` は `Array.zip` へ融合されるが、2 段目の `Array.zip` 展開後の式が境界検査による `Effect::Trap` を持つため、`Trap` を持つ `Array.fold` との融合は `E3` で不成立となる。このため `mapped_zip` は `tests/fusion_law.rs` の `zip_right` と同じ silent な `Array.fold` で両段を 0 確保へ融合し、畳み込み結果に対する `1000 / s` でゼロ除算と長さ不一致の順序（長さ不一致が先に `assertion failed` となること）を検査する形にした。
+- **不具合検出の確認（一時ミューテーション）**:
+  - `src/fusion_law.rs` でビューの事前検査ループ（`is_view && !p_is_silent`）と残余ループ（`residual_exits > 0` の 2 箇所）を無効化したコンパイラをビルドし、`tests/fixtures/fusion_traps` を `--target wasm32 -O3` で実行したところ、追加したケースのうち次の 4 件がトラップせず値を返して失敗した: `std_forall (6, 1) => 0`、`std_skip (6, 6) => 0`、`std_sub (6, 0, 2) => 4`、`std_tail (4, 0) => 18`。確認後に `git checkout -- src/fusion_law.rs` で変更を破棄した。
+- **実行した検証コマンドと結果**:
+  - `node tests/features.mjs target/debug/tsuzuri fusion_traps fusion_order list_chunks`: `list_chunks` 4868 件・`fusion_traps` 31 件・`fusion_order` 5 件すべて通過
+  - `TSUZURI_TEST_ALLOCATOR=small node tests/features.mjs target/debug/tsuzuri fusion_traps`: 31 件通過
+  - `TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri fusion_traps`: 31 件通過
+  - `TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri fusion_traps`: 31 件通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(/fusion_law::/)'`: 通過
+- **更新した文書**: なし（テストのみの追加）。
+- **変更したファイル**: `tests/fixtures/fusion_traps/Main.tz`, `tests/features.mjs`, `_features/_completed/GE30-fusion-traps-suite-coverage-for-forall-skip-sub-tail-map2-zip.md`。
