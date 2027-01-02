@@ -20,6 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { loadavg, platform, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { generateBpTreeCorpus } from "./algorithm/bptree_corpus.mjs";
 import { generateCanonicalDeflate, generateCorpus } from "./algorithm/corpus.mjs";
 import { generateDijkstraCorpus } from "./algorithm/dijkstra_corpus.mjs";
 import { generateJsonCorpus } from "./algorithm/json_corpus.mjs";
@@ -242,6 +243,7 @@ function writeCorpora(directory) {
     regex: [write("regex.txt", generateRegexCorpus())],
     dijkstra: [write("dijkstra.csv", generateDijkstraCorpus())],
     json: [write("json.json", generateJsonCorpus())],
+    bptree: [write("bptree.bin", generateBpTreeCorpus())],
   };
 }
 

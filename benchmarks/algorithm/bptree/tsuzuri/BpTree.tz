@@ -1,0 +1,472 @@
+// Imperative 64-ary B+ tree using flat stride-65/64 node pools, free lists, and leaf next links.
+
+const MAX_LEAF: i32 = 64
+const MIN_LEAF: i32 = 32
+const MAX_CHILDREN: i32 = 64
+const MIN_CHILDREN: i32 = 32
+const LEAF_STRIDE: i64 = 65
+const INT_KEY_STRIDE: i64 = 64
+const INT_CH_STRIDE: i64 = 65
+const SCAN_QUERIES: i64 = 4096
+const SCAN_LIMIT: i64 = 100
+const FNV_OFFSET: i32u = 2166136261u
+const FNV_PRIME: i32u = 16777619u
+
+record BpTree {
+    leaf_keys: Vec<i64>,
+    leaf_vals: Vec<i64>,
+    leaf_len: Vec<i32>,
+    leaf_next: Vec<i32>,
+    free_leaves: Vec<i32>,
+    int_keys: Vec<i64>,
+    int_ch: Vec<i32>,
+    int_nch: Vec<i32>,
+    free_ints: Vec<i32>,
+    root: i32,
+    root_is_leaf: bool,
+    height: i32,
+    size: i64
+}
+
+record TreeStats {
+    count: i64,
+    leaves: i64,
+    height: i64,
+    checksum: i32u
+}
+
+pure def fnv1a_step :: own i32u -> own i32u -> i32u = \h v -> (h ^ v) * FNV_PRIME
+
+pure def fnv1a_i64 :: own i32u -> own i64 -> i32u = \h v ->
+    let u = v as i64u
+    let h1 = fnv1a_step h ((u &&& 0xfffffffful) as i32u)
+    fnv1a_step h1 (((u >>> 32ul) &&& 0xfffffffful) as i32u)
+
+private def alloc_leaf :: ref mut BpTree -> i32 = \t ->
+    match Vec.pop_mut t.free_leaves with
+    | Maybe.Some id ->
+        t.leaf_len[id as i64] = 0
+        t.leaf_next[id as i64] = -1
+        id
+    | Maybe.None ->
+        let id = (Vec.len t.leaf_len) as i32
+        Vec.push_mut 0 t.leaf_len
+        Vec.push_mut (-1) t.leaf_next
+        let base = (id as i64) * LEAF_STRIDE
+        let need = base + LEAF_STRIDE
+        Vec.reserve_mut LEAF_STRIDE t.leaf_keys
+        Vec.reserve_mut LEAF_STRIDE t.leaf_vals
+        while Vec.len t.leaf_keys < need do
+            Vec.push_mut 0il t.leaf_keys
+            Vec.push_mut 0il t.leaf_vals
+        id
+
+private def free_leaf :: own i32 -> ref mut BpTree -> unit = \id t ->
+    t.leaf_len[id as i64] = 0
+    t.leaf_next[id as i64] = -1
+    Vec.push_mut id t.free_leaves
+
+private def alloc_int :: ref mut BpTree -> i32 = \t ->
+    match Vec.pop_mut t.free_ints with
+    | Maybe.Some id ->
+        t.int_nch[id as i64] = 0
+        id
+    | Maybe.None ->
+        let id = (Vec.len t.int_nch) as i32
+        Vec.push_mut 0 t.int_nch
+        let need_k = ((id as i64) + 1) * INT_KEY_STRIDE
+        let need_c = ((id as i64) + 1) * INT_CH_STRIDE
+        Vec.reserve_mut INT_KEY_STRIDE t.int_keys
+        Vec.reserve_mut INT_CH_STRIDE t.int_ch
+        while Vec.len t.int_keys < need_k do Vec.push_mut 0il t.int_keys
+        while Vec.len t.int_ch < need_c do Vec.push_mut 0 t.int_ch
+        id
+
+private def free_int :: own i32 -> ref mut BpTree -> unit = \id t ->
+    t.int_nch[id as i64] = 0
+    Vec.push_mut id t.free_ints
+
+def create :: own i64 -> BpTree = \cap_hint ->
+    let est_leaves = if cap_hint > 64 then (cap_hint / 40) + 16 else 8
+    let est_ints = (est_leaves / 32) + 8
+    let mut t = BpTree {
+        leaf_keys: Vec.with_cap (est_leaves * LEAF_STRIDE),
+        leaf_vals: Vec.with_cap (est_leaves * LEAF_STRIDE),
+        leaf_len: Vec.with_cap est_leaves,
+        leaf_next: Vec.with_cap est_leaves,
+        free_leaves: Vec.with_cap 64,
+        int_keys: Vec.with_cap (est_ints * INT_KEY_STRIDE),
+        int_ch: Vec.with_cap (est_ints * INT_CH_STRIDE),
+        int_nch: Vec.with_cap est_ints,
+        free_ints: Vec.with_cap 16,
+        root: 0,
+        root_is_leaf: true,
+        height: 1,
+        size: 0
+    }
+    let r = alloc_leaf t
+    t.root = r
+    t
+
+private pure def lower_bound_pool :: ref Vec<i64> -> own i64 -> own i64 -> own i64 -> i64 = \pool base len key ->
+    let mut lo = 0il
+    let mut hi = len
+    while lo < hi do
+        let mid = (lo + hi) >>> 1
+        if pool[base + mid] < key then lo = mid + 1
+        else hi = mid
+    lo
+
+private pure def upper_bound_pool :: ref Vec<i64> -> own i64 -> own i64 -> own i64 -> i64 = \pool base len key ->
+    let mut lo = 0il
+    let mut hi = len
+    while lo < hi do
+        let mid = (lo + hi) >>> 1
+        if pool[base + mid] <= key then lo = mid + 1
+        else hi = mid
+    lo
+
+private def insert_leaf :: ref mut BpTree -> own i32 -> own i64 -> own i64 -> (bool * i64 * i32) = \t node key val ->
+    let base = (node as i64) * LEAF_STRIDE
+    let len = t.leaf_len[node as i64] as i64
+    let idx = lower_bound_pool (ref t.leaf_keys) base len key
+    if idx < len && t.leaf_keys[base + idx] == key then
+        t.leaf_vals[base + idx] = val
+        return (false, 0il, -1)
+    let mut i = len
+    while i > idx do
+        t.leaf_keys[base + i] = t.leaf_keys[base + i - 1]
+        t.leaf_vals[base + i] = t.leaf_vals[base + i - 1]
+        i -= 1
+    t.leaf_keys[base + idx] = key
+    t.leaf_vals[base + idx] = val
+    let new_len = (len + 1) as i32
+    t.leaf_len[node as i64] = new_len
+    t.size += 1
+    if new_len <= MAX_LEAF then return (false, 0il, -1)
+    let right = alloc_leaf t
+    let rbase = (right as i64) * LEAF_STRIDE
+    for j in 0 ..< 32 do
+        t.leaf_keys[rbase + j] = t.leaf_keys[base + 33 + j]
+        t.leaf_vals[rbase + j] = t.leaf_vals[base + 33 + j]
+    t.leaf_len[node as i64] = 33
+    t.leaf_len[right as i64] = 32
+    t.leaf_next[right as i64] = t.leaf_next[node as i64]
+    t.leaf_next[node as i64] = right
+    (true, t.leaf_keys[rbase], right)
+
+private def rec insert_at_depth :: ref mut BpTree -> own i32 -> own i32 -> own i64 -> own i64 -> (bool * i64 * i32) = \t node depth key val ->
+    if depth == 1 then return insert_leaf t node key val
+    let kbase = (node as i64) * INT_KEY_STRIDE
+    let cbase = (node as i64) * INT_CH_STRIDE
+    let nch = t.int_nch[node as i64] as i64
+    let nkeys = nch - 1
+    let cidx = upper_bound_pool (ref t.int_keys) kbase nkeys key
+    let child = t.int_ch[cbase + cidx]
+    let (did_split, sep, rchild) = insert_at_depth t child (depth - 1) key val
+    if !did_split then return (false, 0il, -1)
+
+    let mut i = nkeys
+    while i > cidx do
+        t.int_keys[kbase + i] = t.int_keys[kbase + i - 1]
+        i -= 1
+    t.int_keys[kbase + cidx] = sep
+    let mut j = nch
+    while j > cidx + 1 do
+        t.int_ch[cbase + j] = t.int_ch[cbase + j - 1]
+        j -= 1
+    t.int_ch[cbase + cidx + 1] = rchild
+    let new_nch = (nch + 1) as i32
+    t.int_nch[node as i64] = new_nch
+    if new_nch <= MAX_CHILDREN then return (false, 0il, -1)
+
+    let promoted = t.int_keys[kbase + 32]
+    let right = alloc_int t
+    let rkbase = (right as i64) * INT_KEY_STRIDE
+    let rcbase = (right as i64) * INT_CH_STRIDE
+    for m in 0 ..< 31 do t.int_keys[rkbase + m] = t.int_keys[kbase + 33 + m]
+    for m in 0 ..< 32 do t.int_ch[rcbase + m] = t.int_ch[cbase + 33 + m]
+    t.int_nch[node as i64] = 33
+    t.int_nch[right as i64] = 32
+    (true, promoted, right)
+
+def insert :: own i64 -> own i64 -> ref mut BpTree -> unit = \key val t ->
+    let (did_split, sep, right) = insert_at_depth t t.root t.height key val
+    if did_split then
+        let new_root = alloc_int t
+        let kbase = (new_root as i64) * INT_KEY_STRIDE
+        let cbase = (new_root as i64) * INT_CH_STRIDE
+        t.int_keys[kbase] = sep
+        t.int_ch[cbase] = t.root
+        t.int_ch[cbase + 1] = right
+        t.int_nch[new_root as i64] = 2
+        t.root = new_root
+        t.root_is_leaf = false
+        t.height += 1
+
+private def remove_int_entry :: ref mut BpTree -> own i32 -> own i64 -> own i64 -> unit = \t node key_idx ch_idx ->
+    let kbase = (node as i64) * INT_KEY_STRIDE
+    let cbase = (node as i64) * INT_CH_STRIDE
+    let nch = t.int_nch[node as i64] as i64
+    let nkeys = nch - 1
+    for i in key_idx ..< (nkeys - 1) do t.int_keys[kbase + i] = t.int_keys[kbase + i + 1]
+    for i in ch_idx ..< (nch - 1) do t.int_ch[cbase + i] = t.int_ch[cbase + i + 1]
+    t.int_nch[node as i64] = (nch - 1) as i32
+
+private def rebalance_leaf_child :: ref mut BpTree -> own i32 -> own i64 -> unit = \t parent cidx ->
+    let kbase = (parent as i64) * INT_KEY_STRIDE
+    let cbase = (parent as i64) * INT_CH_STRIDE
+    let nch = t.int_nch[parent as i64] as i64
+    let child = t.int_ch[cbase + cidx]
+    let clen = t.leaf_len[child as i64]
+    if clen >= MIN_LEAF then return ()
+    let cb = (child as i64) * LEAF_STRIDE
+
+    if cidx > 0 then
+        let left = t.int_ch[cbase + cidx - 1]
+        let llen = t.leaf_len[left as i64]
+        if llen >= MIN_LEAF + 1 then
+            let lb = (left as i64) * LEAF_STRIDE
+            let mut i = clen as i64
+            while i > 0 do
+                t.leaf_keys[cb + i] = t.leaf_keys[cb + i - 1]
+                t.leaf_vals[cb + i] = t.leaf_vals[cb + i - 1]
+                i -= 1
+            let llast = (llen - 1) as i64
+            t.leaf_keys[cb] = t.leaf_keys[lb + llast]
+            t.leaf_vals[cb] = t.leaf_vals[lb + llast]
+            t.leaf_len[left as i64] = llen - 1
+            t.leaf_len[child as i64] = clen + 1
+            t.int_keys[kbase + cidx - 1] = t.leaf_keys[cb]
+            return ()
+
+    if cidx + 1 < nch then
+        let right = t.int_ch[cbase + cidx + 1]
+        let rlen = t.leaf_len[right as i64]
+        if rlen >= MIN_LEAF + 1 then
+            let rb = (right as i64) * LEAF_STRIDE
+            let cend = clen as i64
+            t.leaf_keys[cb + cend] = t.leaf_keys[rb]
+            t.leaf_vals[cb + cend] = t.leaf_vals[rb]
+            for i in 0 ..< ((rlen - 1) as i64) do
+                t.leaf_keys[rb + i] = t.leaf_keys[rb + i + 1]
+                t.leaf_vals[rb + i] = t.leaf_vals[rb + i + 1]
+            t.leaf_len[child as i64] = clen + 1
+            t.leaf_len[right as i64] = rlen - 1
+            t.int_keys[kbase + cidx] = t.leaf_keys[rb]
+            return ()
+
+    if cidx > 0 then
+        let left = t.int_ch[cbase + cidx - 1]
+        let llen = t.leaf_len[left as i64] as i64
+        let lb = (left as i64) * LEAF_STRIDE
+        for i in 0 ..< (clen as i64) do
+            t.leaf_keys[lb + llen + i] = t.leaf_keys[cb + i]
+            t.leaf_vals[lb + llen + i] = t.leaf_vals[cb + i]
+        t.leaf_len[left as i64] = (llen + (clen as i64)) as i32
+        t.leaf_next[left as i64] = t.leaf_next[child as i64]
+        free_leaf child t
+        remove_int_entry t parent (cidx - 1) cidx
+    else
+        let right = t.int_ch[cbase + cidx + 1]
+        let rlen = t.leaf_len[right as i64] as i64
+        let rb = (right as i64) * LEAF_STRIDE
+        let cl = clen as i64
+        for i in 0 ..< rlen do
+            t.leaf_keys[cb + cl + i] = t.leaf_keys[rb + i]
+            t.leaf_vals[cb + cl + i] = t.leaf_vals[rb + i]
+        t.leaf_len[child as i64] = (cl + rlen) as i32
+        t.leaf_next[child as i64] = t.leaf_next[right as i64]
+        free_leaf right t
+        remove_int_entry t parent cidx (cidx + 1)
+
+private def rebalance_int_child :: ref mut BpTree -> own i32 -> own i64 -> unit = \t parent cidx ->
+    let pkbase = (parent as i64) * INT_KEY_STRIDE
+    let pcbase = (parent as i64) * INT_CH_STRIDE
+    let pnch = t.int_nch[parent as i64] as i64
+    let child = t.int_ch[pcbase + cidx]
+    let cnch = t.int_nch[child as i64]
+    if cnch >= MIN_CHILDREN then return ()
+    let ckbase = (child as i64) * INT_KEY_STRIDE
+    let ccbase = (child as i64) * INT_CH_STRIDE
+    let cnkeys = (cnch - 1) as i64
+
+    if cidx > 0 then
+        let left = t.int_ch[pcbase + cidx - 1]
+        let lnch = t.int_nch[left as i64]
+        if lnch >= MIN_CHILDREN + 1 then
+            let lkbase = (left as i64) * INT_KEY_STRIDE
+            let lcbase = (left as i64) * INT_CH_STRIDE
+            let mut i = cnkeys
+            while i > 0 do
+                t.int_keys[ckbase + i] = t.int_keys[ckbase + i - 1]
+                i -= 1
+            t.int_keys[ckbase] = t.int_keys[pkbase + cidx - 1]
+            let mut j = cnch as i64
+            while j > 0 do
+                t.int_ch[ccbase + j] = t.int_ch[ccbase + j - 1]
+                j -= 1
+            t.int_ch[ccbase] = t.int_ch[lcbase + ((lnch - 1) as i64)]
+            t.int_keys[pkbase + cidx - 1] = t.int_keys[lkbase + ((lnch - 2) as i64)]
+            t.int_nch[left as i64] = lnch - 1
+            t.int_nch[child as i64] = cnch + 1
+            return ()
+
+    if cidx + 1 < pnch then
+        let right = t.int_ch[pcbase + cidx + 1]
+        let rnch = t.int_nch[right as i64]
+        if rnch >= MIN_CHILDREN + 1 then
+            let rkbase = (right as i64) * INT_KEY_STRIDE
+            let rcbase = (right as i64) * INT_CH_STRIDE
+            let rnkeys = (rnch - 1) as i64
+            t.int_keys[ckbase + cnkeys] = t.int_keys[pkbase + cidx]
+            t.int_ch[ccbase + (cnch as i64)] = t.int_ch[rcbase]
+            t.int_keys[pkbase + cidx] = t.int_keys[rkbase]
+            for i in 0 ..< (rnkeys - 1) do t.int_keys[rkbase + i] = t.int_keys[rkbase + i + 1]
+            for i in 0 ..< ((rnch - 1) as i64) do t.int_ch[rcbase + i] = t.int_ch[rcbase + i + 1]
+            t.int_nch[child as i64] = cnch + 1
+            t.int_nch[right as i64] = rnch - 1
+            return ()
+
+    if cidx > 0 then
+        let left = t.int_ch[pcbase + cidx - 1]
+        let lnch = t.int_nch[left as i64] as i64
+        let lnkeys = lnch - 1
+        let lkbase = (left as i64) * INT_KEY_STRIDE
+        let lcbase = (left as i64) * INT_CH_STRIDE
+        t.int_keys[lkbase + lnkeys] = t.int_keys[pkbase + cidx - 1]
+        for i in 0 ..< cnkeys do t.int_keys[lkbase + lnkeys + 1 + i] = t.int_keys[ckbase + i]
+        for i in 0 ..< (cnch as i64) do t.int_ch[lcbase + lnch + i] = t.int_ch[ccbase + i]
+        t.int_nch[left as i64] = (lnch + (cnch as i64)) as i32
+        free_int child t
+        remove_int_entry t parent (cidx - 1) cidx
+    else
+        let right = t.int_ch[pcbase + cidx + 1]
+        let rnch = t.int_nch[right as i64] as i64
+        let rnkeys = rnch - 1
+        let rkbase = (right as i64) * INT_KEY_STRIDE
+        let rcbase = (right as i64) * INT_CH_STRIDE
+        t.int_keys[ckbase + cnkeys] = t.int_keys[pkbase + cidx]
+        for i in 0 ..< rnkeys do t.int_keys[ckbase + cnkeys + 1 + i] = t.int_keys[rkbase + i]
+        for i in 0 ..< rnch do t.int_ch[ccbase + (cnch as i64) + i] = t.int_ch[rcbase + i]
+        t.int_nch[child as i64] = ((cnch as i64) + rnch) as i32
+        free_int right t
+        remove_int_entry t parent cidx (cidx + 1)
+
+private def rec delete_at_depth :: ref mut BpTree -> own i32 -> own i32 -> own i64 -> bool = \t node depth key ->
+    if depth == 1 then
+        let base = (node as i64) * LEAF_STRIDE
+        let len = t.leaf_len[node as i64] as i64
+        let idx = lower_bound_pool (ref t.leaf_keys) base len key
+        if idx >= len || t.leaf_keys[base + idx] != key then return false
+        for i in idx ..< (len - 1) do
+            t.leaf_keys[base + i] = t.leaf_keys[base + i + 1]
+            t.leaf_vals[base + i] = t.leaf_vals[base + i + 1]
+        t.leaf_len[node as i64] = (len - 1) as i32
+        t.size -= 1
+        return true
+
+    let kbase = (node as i64) * INT_KEY_STRIDE
+    let cbase = (node as i64) * INT_CH_STRIDE
+    let nch = t.int_nch[node as i64] as i64
+    let cidx = upper_bound_pool (ref t.int_keys) kbase (nch - 1) key
+    let child = t.int_ch[cbase + cidx]
+    let removed = delete_at_depth t child (depth - 1) key
+    if !removed then return false
+    if depth == 2 then rebalance_leaf_child t node cidx
+    else rebalance_int_child t node cidx
+    true
+
+def remove :: own i64 -> ref mut BpTree -> unit = \key t ->
+    let _removed = delete_at_depth t t.root t.height key
+    if !(t.root_is_leaf) && t.int_nch[t.root as i64] == 1 then
+        let old_root = t.root
+        let only_child = t.int_ch[(old_root as i64) * INT_CH_STRIDE]
+        free_int old_root t
+        t.root = only_child
+        t.height -= 1
+        if t.height == 1 then t.root_is_leaf = true
+
+def lookup :: own i64 -> ref BpTree -> Maybe<i64> = \key t ->
+    let mut cur = t.root
+    let mut d = t.height
+    while d > 1 do
+        let kbase = (cur as i64) * INT_KEY_STRIDE
+        let cbase = (cur as i64) * INT_CH_STRIDE
+        let nch = t.int_nch[cur as i64] as i64
+        let cidx = upper_bound_pool (ref t.int_keys) kbase (nch - 1) key
+        cur = t.int_ch[cbase + cidx]
+        d -= 1
+    let base = (cur as i64) * LEAF_STRIDE
+    let len = t.leaf_len[cur as i64] as i64
+    let idx = lower_bound_pool (ref t.leaf_keys) base len key
+    if idx < len && t.leaf_keys[base + idx] == key then Maybe.Some t.leaf_vals[base + idx]
+    else Maybe.None
+
+def scan_into :: own i64 -> own i64 -> own i32u -> ref BpTree -> (i64 * i32u) = \start_key limit h0 t ->
+    if limit <= 0 then return (0il, h0)
+    let mut cur = t.root
+    let mut d = t.height
+    while d > 1 do
+        let kbase = (cur as i64) * INT_KEY_STRIDE
+        let cbase = (cur as i64) * INT_CH_STRIDE
+        let nch = t.int_nch[cur as i64] as i64
+        let cidx = upper_bound_pool (ref t.int_keys) kbase (nch - 1) start_key
+        cur = t.int_ch[cbase + cidx]
+        d -= 1
+    let mut idx = lower_bound_pool (ref t.leaf_keys) ((cur as i64) * LEAF_STRIDE) (t.leaf_len[cur as i64] as i64) start_key
+    let mut h = h0
+    let mut taken = 0il
+    while cur >= 0 && taken < limit do
+        let base = (cur as i64) * LEAF_STRIDE
+        let len = t.leaf_len[cur as i64] as i64
+        while idx < len && taken < limit do
+            h = fnv1a_i64 h t.leaf_keys[base + idx]
+            h = fnv1a_i64 h t.leaf_vals[base + idx]
+            idx += 1
+            taken += 1
+        cur = t.leaf_next[cur as i64]
+        idx = 0
+    (taken, h)
+
+def stats :: ref BpTree -> TreeStats = \t ->
+    let mut cur = t.root
+    let mut d = t.height
+    while d > 1 do
+        cur = t.int_ch[(cur as i64) * INT_CH_STRIDE]
+        d -= 1
+    let mut leaves = 0il
+    let mut entries = 0il
+    let mut h = FNV_OFFSET
+    while cur >= 0 do
+        leaves += 1
+        let base = (cur as i64) * LEAF_STRIDE
+        let len = t.leaf_len[cur as i64] as i64
+        for i in 0 ..< len do
+            h = fnv1a_i64 h t.leaf_keys[base + i]
+            h = fnv1a_i64 h t.leaf_vals[base + i]
+            entries += 1
+        cur = t.leaf_next[cur as i64]
+    TreeStats { count: entries, leaves, height: t.height as i64, checksum: h }
+
+def run_lookup_batch :: ref [i64] -> ref BpTree -> (i64 * i32u) = \keys t ->
+    let n = keys.length
+    let mut misses = 0il
+    let mut h = FNV_OFFSET
+    for i in 0 ..< n do
+        let idx = (i * 40503) % n
+        match lookup keys[idx] t with
+        | Maybe.None -> misses += 1
+        | Maybe.Some v -> h = fnv1a_i64 h v
+    (misses, h)
+
+def run_scan_batch :: ref [i64] -> ref BpTree -> (i64 * i32u) = \keys t ->
+    let n = keys.length
+    let mut total = 0il
+    let mut h = FNV_OFFSET
+    for j in 0 ..< SCAN_QUERIES do
+        let idx = (j * 40503 + 1) % n
+        let (cnt, h1) = scan_into keys[idx] SCAN_LIMIT h t
+        total += cnt
+        h = h1
+    (total, h)

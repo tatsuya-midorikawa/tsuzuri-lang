@@ -178,14 +178,14 @@ try {
     }
   };
   const unprofiled = profileOn({ system: "win32" });
-  assert.deepEqual(unprofiled.profile, ["deflate", "regex", "dijkstra", "json"].map((suite) =>
+  assert.deepEqual(unprofiled.profile, ["deflate", "regex", "dijkstra", "json", "bptree"].map((suite) =>
     ({ suite, implementation: "tsuzuri_fp", lto: "default", allocations: null, unit: null, reason: "no profiler on win32", functions: [] })));
-  assert.match(lines.join("\n"), /`deflate` `tsuzuri_fp` \| 測れない \| 測れない \| 測れない \| 測れない \|[^]*`json` の関数別の内訳: 測れない（no profiler on win32）/);
+  assert.match(lines.join("\n"), /`deflate` `tsuzuri_fp` \| 測れない \| 測れない \| 測れない \| 測れない \|[^]*`bptree` の関数別の内訳: 測れない（no profiler on win32）/);
 
   // PX10: this host. With a probe, every suite names the functions of the program that allocate in every sample, most
   // calls first. The profiler gives the share of each function, or the reason it failed.
   const profiled = profileOn({});
-  assert.deepEqual(profiled.profile.map((row) => [row.suite, row.implementation, row.lto]), ["deflate", "regex", "dijkstra", "json"].map((suite) => [suite, "tsuzuri_fp", "default"]));
+  assert.deepEqual(profiled.profile.map((row) => [row.suite, row.implementation, row.lto]), ["deflate", "regex", "dijkstra", "json", "bptree"].map((suite) => [suite, "tsuzuri_fp", "default"]));
   for (const row of profiled.profile) {
     if (allocProbe) {
       // The symbol table names it: a call from outside the program's code would have no function.

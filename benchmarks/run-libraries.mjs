@@ -1,9 +1,9 @@
 // Multi-language standard-library comparison runner (`benchmarks/libraries/`).
-// Currently supports `--tables json` (7 languages / 8 standard JSON libraries).
+// Supports `--tables json,ordered_map` (7-language standard JSON libraries and 5-language ordered maps).
 //
 // Usage:
-//   node benchmarks/run-libraries.mjs [compiler] [--tables json] [--languages list]
-//     [--quick] [--samples N] [--warmups W] [--cpu generic|native]
+//   node benchmarks/run-libraries.mjs [compiler] [--tables json,ordered_map] [--languages list]
+//     [--sizes N,...] [--quick] [--samples N] [--warmups W] [--cpu generic|native]
 //     [--metrics dir] [--markdown file.md] [--out file.json]
 
 import assert from "node:assert/strict";
@@ -19,20 +19,27 @@ import {
   generateJsonCorpus,
 } from "./algorithm/json_corpus.mjs";
 import { discoverTools } from "./algorithm/run.mjs";
-import { captureRun, makeRecord, summarize, writeRecords } from "./metrics.mjs";
+import { captureRun, makeRecord, measureProcess, summarize, writeRecords } from "./metrics.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const root = resolve(dirname(__filename), "..");
 const libsRoot = join(root, "benchmarks/libraries");
 const exeSuffix = platform() === "win32" ? ".exe" : "";
 
-export const ALL_TABLES = Object.freeze(["json"]);
+export const ALL_TABLES = Object.freeze(["json", "ordered_map"]);
 
 export const JSON_LIBRARY_LANGUAGES = Object.freeze([
   "tsuzuri", "rust", "go", "csharp", "javascript", "python", "zig",
 ]);
 
-const USAGE = "Usage: node benchmarks/run-libraries.mjs [compiler] [--tables json] [--languages list] [--quick] [--samples N] [--warmups W] [--cpu generic|native] [--metrics dir] [--markdown file.md] [--out file.json]";
+export const ORDERED_MAP_LANGUAGES = Object.freeze([
+  "tsuzuri", "rust", "cpp", "csharp", "zig",
+]);
+
+export const DEFAULT_ORDERED_MAP_SIZES = Object.freeze([10_000, 100_000, 1_000_000]);
+export const QUICK_ORDERED_MAP_SIZES = Object.freeze([4_096]);
+
+const USAGE = "Usage: node benchmarks/run-libraries.mjs [compiler] [--tables json,ordered_map] [--languages list] [--sizes N,...] [--quick] [--samples N] [--warmups W] [--cpu generic|native] [--metrics dir] [--markdown file.md] [--out file.json]";
 
 export function parseArguments(argv) {
   const defaultCompiler = existsSync(join(root, "target/release", `tsuzuri${exeSuffix}`))
@@ -42,6 +49,7 @@ export function parseArguments(argv) {
     compiler: defaultCompiler,
     tables: [...ALL_TABLES],
     languages: null,
+    sizes: null,
     quick: false,
     samples: null,
     warmups: null,
@@ -74,6 +82,10 @@ export function parseArguments(argv) {
       const picked = next.split(",").map((s) => s.trim()).filter(Boolean);
       assert.ok(picked.length > 0, `invalid --languages: ${next}`);
       options.languages = [...new Set(picked)];
+    } else if (arg === "--sizes") {
+      const picked = next.split(",").map((s) => Number(s.trim()));
+      assert.ok(picked.length > 0 && picked.every((n) => Number.isSafeInteger(n) && n >= 1), `invalid --sizes: ${next}`);
+      options.sizes = [...new Set(picked)];
     } else if (arg === "--samples") {
       options.samples = Number(next);
       assert.ok(Number.isSafeInteger(options.samples) && options.samples >= 1, `invalid --samples: ${next}`);
@@ -378,6 +390,235 @@ function runJsonTable(options, tools, workDir, context) {
   };
 }
 
+function buildOrderedMapTargets(languages, tools, cpu, workDir) {
+  const targets = [];
+  const omDir = join(libsRoot, "ordered_map");
+  const nativeArchFlag = ["x64", "ia32"].includes(arch()) ? "-march=native" : "-mcpu=native";
+
+  for (const lang of languages) {
+    if (lang === "tsuzuri") {
+      if (!tools.tsuzuri) {
+        console.error("[libraries/ordered_map] skip tsuzuri: compiler not available");
+        continue;
+      }
+      const out = join(workDir, `lib-om-tsuzuri${exeSuffix}`);
+      runChecked(tools.tsuzuri.program, [
+        "build", join(root, "benchmarks/ordered"), "-O3", "--cpu", cpu, "--no-kg", "-o", out,
+      ], { env: { ...process.env, TSUZURI_CACHE_DIR: join(workDir, "tz-cache") } });
+      targets.push({
+        id: "tsuzuri:std-map",
+        label: "Tsuzuri `std/Map`",
+        language: "tsuzuri",
+        variant: "std-map",
+        opt: "O3",
+        toolchain: tools.tsuzuri.version,
+        cmd: out,
+        prefix: [],
+        env: process.env,
+      });
+    } else if (lang === "rust") {
+      if (!tools.rustc) {
+        console.error("[libraries/ordered_map] skip rust: rustc not available");
+        continue;
+      }
+      const out = join(workDir, `lib-om-rust${exeSuffix}`);
+      const flags = [
+        "--edition=2021", "-C", "opt-level=3", "-C", "lto=thin", "-C", "codegen-units=1", "-C", "panic=abort",
+      ];
+      if (cpu === "native") flags.push("-C", "target-cpu=native");
+      runChecked(tools.rustc.program, [...flags, join(omDir, "rust/main.rs"), "-o", out]);
+      targets.push({
+        id: "rust:btreemap",
+        label: "Rust `BTreeMap`",
+        language: "rust",
+        variant: "btreemap",
+        opt: "O3",
+        toolchain: tools.rustc.version,
+        cmd: out,
+        prefix: [],
+        env: process.env,
+      });
+    } else if (lang === "cpp") {
+      if (!tools.clang) {
+        console.error("[libraries/ordered_map] skip cpp: clang not available");
+        continue;
+      }
+      const out = join(workDir, `lib-om-cpp${exeSuffix}`);
+      const flags = ["--driver-mode=g++", "-std=c++20", "-O3", "-Wall", "-Wextra"];
+      if (cpu === "native") flags.push(nativeArchFlag);
+      runChecked(tools.clang.program, [...flags, join(omDir, "cpp/main.cpp"), "-o", out]);
+      targets.push({
+        id: "cpp:std-map",
+        label: "C++ `std::map`",
+        language: "cpp",
+        variant: "std-map",
+        opt: "O3",
+        toolchain: tools.clang.version,
+        cmd: out,
+        prefix: [],
+        env: process.env,
+      });
+    } else if (lang === "csharp") {
+      if (!tools.dotnet) {
+        console.error("[libraries/ordered_map] skip csharp: dotnet not available");
+        continue;
+      }
+      const csproj = join(omDir, "csharp/OrderedMapBench.csproj");
+      const csEnv = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" };
+      const art = join(workDir, "cs-om-art");
+      const outDir = join(workDir, "cs-om-out");
+      runChecked(tools.dotnet.program, ["restore", csproj, "--nologo", `--packages=${join(workDir, "nuget-pkgs")}`, "--artifacts-path", art], { env: csEnv });
+      runChecked(tools.dotnet.program, ["build", csproj, "-c", "Release", "--no-restore", "--nologo", "--artifacts-path", art, "-o", outDir], { env: csEnv });
+      targets.push({
+        id: "csharp:sorted-dictionary",
+        label: "C# `SortedDictionary`",
+        language: "csharp",
+        variant: "sorted-dictionary",
+        opt: "O3",
+        toolchain: `.NET SDK ${tools.dotnet.version}`,
+        cmd: tools.dotnet.program,
+        prefix: [join(outDir, "OrderedMapBench.dll")],
+        env: csEnv,
+      });
+    } else if (lang === "zig") {
+      if (!tools.zig) {
+        console.error("[libraries/ordered_map] skip zig: zig not available");
+        continue;
+      }
+      const out = join(workDir, `lib-om-zig${exeSuffix}`);
+      const mcpu = `-mcpu=${cpu === "native" ? "native" : "baseline"}`;
+      runChecked(tools.zig.program, [
+        "build-exe", join(omDir, "zig/main.zig"), "-lc", "-O", "ReleaseSafe", mcpu, `-femit-bin=${out}`,
+      ], {
+        env: {
+          ...process.env,
+          ZIG_GLOBAL_CACHE_DIR: join(workDir, "zig-global"),
+          ZIG_LOCAL_CACHE_DIR: join(workDir, "zig-local"),
+        },
+      });
+      targets.push({
+        id: "zig:std-treap",
+        label: "Zig `std.Treap`",
+        language: "zig",
+        variant: "std-treap",
+        opt: "O3",
+        toolchain: `zig ${tools.zig.version}`,
+        cmd: out,
+        prefix: [],
+        env: process.env,
+      });
+    }
+  }
+  return targets;
+}
+
+function runOrderedMapTable(options, tools, workDir, context) {
+  const langs = options.languages
+    ? options.languages.filter((l) => ORDERED_MAP_LANGUAGES.includes(l))
+    : [...ORDERED_MAP_LANGUAGES];
+  assert.ok(langs.length > 0, `no valid languages for ordered_map table: ${options.languages?.join(",")}`);
+
+  const sizes = options.sizes ?? (options.quick ? [...QUICK_ORDERED_MAP_SIZES] : [...DEFAULT_ORDERED_MAP_SIZES]);
+  const targets = buildOrderedMapTargets(langs, tools, options.cpu, workDir);
+  const rssRuns = options.quick ? 1 : (options.metrics ? 9 : 5);
+  const canMeasureRss = ["darwin", "linux"].includes(platform());
+
+  const bySize = [];
+  const records = [];
+
+  for (const size of sizes) {
+    let expected = null;
+    const rows = [];
+    for (const t of targets) {
+      console.error(`[libraries/ordered_map] measuring ${t.label} at N=${size.toLocaleString("en-US")} (${t.toolchain})...`);
+      const verifyOut = runChecked(t.cmd, [...t.prefix, "verify", String(size)], { env: t.env, timeout: 600_000 });
+      const verified = JSON.parse(verifyOut.stdout.trim());
+      assert.equal(verified.size, size, `${t.id}: verify size mismatch`);
+      assert.equal(verified.asc_len, size, `${t.id}: verify asc_len mismatch`);
+      if (!expected) {
+        expected = verified;
+      } else {
+        assert.equal(verified.insert_len, expected.insert_len, `${t.id} (N=${size}): insert_len mismatch`);
+        assert.equal(verified.insert_hash >>> 0, expected.insert_hash >>> 0, `${t.id} (N=${size}): insert_hash mismatch`);
+        assert.equal(verified.half_delete_len, expected.half_delete_len, `${t.id} (N=${size}): half_delete_len mismatch`);
+        assert.equal(verified.half_delete_hash >>> 0, expected.half_delete_hash >>> 0, `${t.id} (N=${size}): half_delete_hash mismatch`);
+        assert.equal(String(verified.lookup_checksum), String(expected.lookup_checksum), `${t.id} (N=${size}): lookup_checksum mismatch`);
+      }
+
+      const warmups = options.warmups ?? (options.quick ? 1 : (t.language === "csharp" ? 3 : 2));
+      const benchOut = runChecked(t.cmd, [...t.prefix, "lib-bench", String(size), String(warmups), String(options.samples)], {
+        env: t.env,
+        timeout: 900_000,
+      });
+      const parsed = JSON.parse(benchOut.stdout.trim());
+      assert.equal(parsed.size, size, `${t.id} (N=${size}): bench size mismatch`);
+      assert.equal(parsed.insert_len, expected.insert_len, `${t.id} (N=${size}): bench insert_len mismatch`);
+      assert.equal(String(parsed.lookup_checksum), String(expected.lookup_checksum), `${t.id} (N=${size}): bench lookup_checksum mismatch`);
+      assert.equal(parsed.remove_len, 0, `${t.id} (N=${size}): bench remove_len must be 0`);
+      assert.equal(parsed.asc_len, size, `${t.id} (N=${size}): bench asc_len mismatch`);
+
+      let peakRss = null;
+      let peakRssSamples = null;
+      if (canMeasureRss) {
+        const m = measureProcess(t.cmd, [...t.prefix, "insert_random", String(size)], {
+          cwd: root,
+          env: t.env,
+          runs: rssRuns,
+          warmups: 0,
+        });
+        peakRssSamples = m.peak_rss_bytes;
+        peakRss = summarize(peakRssSamples);
+      }
+
+      const insertRandom = summarize(parsed.insert_random_ms);
+      const lookupRandom = summarize(parsed.lookup_random_ms);
+      const removeRandom = summarize(parsed.remove_random_ms);
+      const insertAscending = summarize(parsed.insert_ascending_ms);
+
+      rows.push({
+        id: t.id,
+        label: t.label,
+        language: t.language,
+        variant: t.variant,
+        toolchain: t.toolchain,
+        insert_random: insertRandom,
+        lookup_random: lookupRandom,
+        remove_random: removeRandom,
+        insert_ascending: insertAscending,
+        peak_rss_bytes: peakRss,
+      });
+
+      if (context) {
+        const base = {
+          suite: "libraries-ordered-map",
+          size,
+          language: t.language,
+          variant: t.variant,
+          opt: t.opt,
+          cpu_mode: options.cpu,
+        };
+        records.push(makeRecord(context, { ...base, workload: "insert_random", metric: "wall_time", samples: parsed.insert_random_ms }));
+        records.push(makeRecord(context, { ...base, workload: "lookup_random", metric: "wall_time", samples: parsed.lookup_random_ms }));
+        records.push(makeRecord(context, { ...base, workload: "remove_random", metric: "wall_time", samples: parsed.remove_random_ms }));
+        records.push(makeRecord(context, { ...base, workload: "insert_ascending", metric: "wall_time", samples: parsed.insert_ascending_ms }));
+        if (peakRssSamples) {
+          records.push(makeRecord(context, { ...base, workload: "insert_random", metric: "peak_rss", samples: peakRssSamples }));
+        }
+      }
+    }
+    bySize.push({ size, verification: expected, rows });
+  }
+
+  if (context && records.length > 0) {
+    writeRecords(options.metrics, "libraries-ordered-map", records);
+  }
+
+  return {
+    table: "ordered_map",
+    sizes: bySize,
+  };
+}
+
 export function renderLibrariesMarkdown(report) {
   const sections = [];
   if (report.tables?.json) {
@@ -416,6 +657,36 @@ export function renderLibrariesMarkdown(report) {
     lines.push("");
     sections.push(lines.join("\n"));
   }
+  if (report.tables?.ordered_map) {
+    const om = report.tables.ordered_map;
+    const lines = [
+      "# 標準順序付きマップ比較（5 言語）",
+      "",
+      `- **測定日時**: \`${report.measured_at}\``,
+      `- **環境**: ${report.host.cpu} (${report.host.arch}, ${report.host.cores} cores, ${report.host.os} ${report.host.os_version}) / \`cpu_mode: ${report.cpu_mode}\``,
+      `- **反復数**: **${report.samples} サンプル中央値**`,
+      "",
+    ];
+    for (const block of om.sizes) {
+      const v = block.verification;
+      lines.push(
+        `## N = ${block.size.toLocaleString("en-US")} 件`,
+        "",
+        `- **検証値**: 挿入後 \`len=${v.insert_len}\` / \`hash=${v.insert_hash}\`, 半数削除後 \`len=${v.half_delete_len}\` / \`hash=${v.half_delete_hash}\`, 検索 \`checksum=${v.lookup_checksum}\``,
+        "",
+        "| ライブラリ | `insert_random` (ms) | `lookup_random` (ms) | `remove_random` (ms) | `insert_ascending` (ms) | ピーク RSS (MiB) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
+      );
+      for (const r of block.rows) {
+        const rss = r.peak_rss_bytes ? (r.peak_rss_bytes.median / (1024 * 1024)).toFixed(2) : "–";
+        lines.push(
+          `| ${r.label} | ${r.insert_random.median.toFixed(3)} | ${r.lookup_random.median.toFixed(3)} | ${r.remove_random.median.toFixed(3)} | ${r.insert_ascending.median.toFixed(3)} | ${rss} |`,
+        );
+      }
+      lines.push("");
+    }
+    sections.push(lines.join("\n"));
+  }
   return sections.join("\n---\n\n");
 }
 
@@ -431,6 +702,9 @@ export function runLibrariesBenchmark(options) {
     const tables = {};
     if (options.tables.includes("json")) {
       tables.json = runJsonTable(options, tools, workDir, context);
+    }
+    if (options.tables.includes("ordered_map")) {
+      tables.ordered_map = runOrderedMapTable(options, tools, workDir, context);
     }
 
     const processors = cpus();
