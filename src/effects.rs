@@ -339,6 +339,10 @@ pub struct FunctionEffects {
     cycle_targets: BTreeMap<usize, usize>,
     /// Earliest owned-parameter span whose type may hide a user `Drop` (GC35).
     drops_param_spans: Vec<Option<Span>>,
+    /// GE21: parameters called with 2 or more arguments (`(param_index, arity) -> earliest_span`).
+    /// Propagates across call sites; a `@no_alloc` function with non-empty entries (or a call site
+    /// passing a non-direct callback for such a parameter) reports `E1031` (`effect_alloc_in_no_alloc`).
+    multi_arg_params: Vec<BTreeMap<(usize, usize), Span>>,
     empty: Summary,
 }
 
@@ -1425,8 +1429,16 @@ pub(crate) fn precompiled_summaries(module: &CheckedModule) -> Vec<(u32, u64)> {
     effects
         .summaries
         .iter()
-        .map(|summary| {
+        .enumerate()
+        .map(|(id, summary)| {
             let mut raw = u32::from(summary.effects.bits());
+            if effects
+                .multi_arg_params
+                .get(id)
+                .is_some_and(|params| !params.is_empty())
+            {
+                raw |= 1u32 << bit(Effect::Alloc);
+            }
             if let Some(unknown) = summary.unknown {
                 let bit = match unknown {
                     Unknown::Dyn => DYN,
@@ -1485,6 +1497,10 @@ struct CallSite {
     callee: usize,
     span: Span,
     arguments: Vec<Arg>,
+    /// GE21: for each open argument position, `Some(arity)` when the argument resolves to a single
+    /// 0-capture direct-callable user function or non-capturing lambda of exact parameter count
+    /// `arity`; `None` otherwise.
+    direct_zero_alloc_arities: Vec<Option<usize>>,
 }
 
 /// What the scan of one body found.
@@ -1500,6 +1516,8 @@ struct Local {
     calls: Vec<CallSite>,
     /// Calls of the function's own parameters: the bit set and the first call of each.
     param_calls: u64,
+    /// GE21: parameters called with 2 or more arguments (`(param_index, arity) -> earliest_span`).
+    multi_arg_params: BTreeMap<(usize, usize), Span>,
     /// The references to attributed functions, with what uses them (resolved after the scan).
     references: Vec<(usize, Span, Consumer)>,
     /// Earliest owned parameter span whose type hides values that may carry a user `Drop` (GC35).
@@ -2442,6 +2460,24 @@ impl<'s, 'a> Scan<'s, 'a> {
         self.record_call(callee, supplied, span);
     }
 
+    /// Resolves an immutable local alias (`let g = add`, transitively `let h = g`) to a direct-
+    /// callable named user function (or non-capturing lambda) whose arity matches `arity` (GE21).
+    fn direct_user_callee(&self, callee: &'a TypedExpr, arity: usize) -> Option<usize> {
+        let module = self.state.module;
+        let id = crate::llvm::call_specialization::resolve_direct_user_function(
+            callee,
+            module,
+            |local| {
+                (!self.parameters.contains_key(&local))
+                    .then(|| self.aliases.get(&local).copied())
+                    .flatten()
+            },
+        )?;
+        (module.functions[id].parameters.len() == arity
+            && crate::llvm::call_specialization::can_emit_saturated_direct_call(module, id))
+        .then_some(id)
+    }
+
     /// The call of the function value `callee` with `values`, as a call expression makes it and as
     /// a pipe makes it with the piped value last (GE18: `x |> f a` is the call `f a x`).
     fn applied(&mut self, callee: &'a TypedExpr, values: &[&'a TypedExpr], span: Span) {
@@ -2457,7 +2493,37 @@ impl<'s, 'a> Scan<'s, 'a> {
                     self.value_call(None, values, span);
                 }
             }
-            _ => self.value_call(Some(callee), values, span),
+            _ => {
+                if let Some(id) = self.direct_user_callee(callee, values.len()) {
+                    self.host_call_here(id, span);
+                    self.call_site(id, &[], values, span);
+                    return;
+                }
+                self.value_call(Some(callee), values, span);
+                // GE21 Phase 2: calling an unknown function value with 2+ arguments may allocate
+                // an intermediate partial-application closure when the value lacks a `whole` entry
+                // (e.g. closure-returning functions or `Arc`-capturing closures). For a parameter
+                // callee, defer the check to `multi_arg_params` so unattributed higher-order
+                // helpers like `Array.fold` stay `@no_alloc` when passed a direct 0-alloc callback.
+                if values.len() >= 2 {
+                    match self.classify(callee) {
+                        Arg::Param(index) if index < PARAMETER_BITS => {
+                            self.local
+                                .multi_arg_params
+                                .entry((index, values.len()))
+                                .and_modify(|first| {
+                                    if position(span) < position(*first) {
+                                        *first = span;
+                                    }
+                                })
+                                .or_insert(span);
+                        }
+                        _ => {
+                            self.source(Effect::Alloc, span, "partial-application");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2522,6 +2588,25 @@ impl<'s, 'a> Scan<'s, 'a> {
         if !open.contains(&true) {
             return;
         }
+        let direct_zero_alloc_arities = supplied
+            .iter()
+            .enumerate()
+            .map(|(index, value)| {
+                if open.get(index).copied().unwrap_or(false) {
+                    crate::llvm::call_specialization::direct_zero_alloc_callback_arity(
+                        value,
+                        self.state.module,
+                        |local| {
+                            (!self.parameters.contains_key(&local))
+                                .then(|| self.aliases.get(&local).copied())
+                                .flatten()
+                        },
+                    )
+                } else {
+                    None
+                }
+            })
+            .collect();
         let arguments = supplied
             .iter()
             .enumerate()
@@ -2537,6 +2622,7 @@ impl<'s, 'a> Scan<'s, 'a> {
             callee,
             span,
             arguments,
+            direct_zero_alloc_arities,
         });
     }
 
@@ -3069,8 +3155,14 @@ impl<'s, 'a> Scan<'s, 'a> {
                     if partially_applies(head, supplied.len()) {
                         self.source(Effect::Alloc, span, "partial-application");
                     } else if !bound.is_empty()
-                        && crate::llvm::call_specialization::as_saturated_direct_call(
-                            expression, module,
+                        && (crate::llvm::call_specialization::as_saturated_direct_call_with_aliases(
+                            expression,
+                            module,
+                            |local| {
+                                (!self.parameters.contains_key(&local))
+                                    .then(|| self.aliases.get(&local).copied())
+                                    .flatten()
+                            },
                         )
                         .is_some_and(|call| {
                             crate::llvm::call_specialization::can_emit_saturated_direct_call(
@@ -3078,9 +3170,16 @@ impl<'s, 'a> Scan<'s, 'a> {
                                 call.function,
                             )
                         })
+                            || matches!(
+                                self.classify(head),
+                                Arg::Param(index) if index < PARAMETER_BITS
+                            ))
                     {
-                        // The emitter writes one direct call of the named function with every
-                        // argument. Any other `right` is built as a closure and then applied.
+                        // GE18 / GE21: the emitter writes one direct call of the named function
+                        // (directly or through an immutable local alias) with every argument, and
+                        // parameter callees track multi-arg allocation via `multi_arg_params` in
+                        // `applied` so `n |> g a` matches `g a n`. Any other `right` is built as
+                        // a closure and then applied.
                         self.piped_partials
                             .insert(right.as_ref() as *const TypedExpr);
                     }
@@ -3261,14 +3360,15 @@ impl<'s, 'a> Scan<'s, 'a> {
                     }
                     return true;
                 }
-                let values: Vec<&'a TypedExpr> = arguments.iter().collect();
-                self.applied(callee, &values, span);
-                if partially_applies(callee, arguments.len())
-                    && !self
-                        .piped_partials
-                        .contains(&(expression as *const TypedExpr))
+                if !self
+                    .piped_partials
+                    .contains(&(expression as *const TypedExpr))
                 {
-                    self.source(Effect::Alloc, span, "partial-application");
+                    let values: Vec<&'a TypedExpr> = arguments.iter().collect();
+                    self.applied(callee, &values, span);
+                    if partially_applies(callee, arguments.len()) {
+                        self.source(Effect::Alloc, span, "partial-application");
+                    }
                 }
                 // M01, M02, W25: the string argument of `ObjC.sel`, `ObjC.literal` and `Com.create`
                 // is a compile-time constant read at the call site, so no runtime string is built.
@@ -4067,6 +4167,7 @@ fn summarize_roots(
         references: vec![Vec::new(); count],
         cycle_targets: BTreeMap::new(),
         drops_param_spans: vec![None; count],
+        multi_arg_params: vec![BTreeMap::new(); count],
         empty: Summary::default(),
     };
     let roots: Vec<usize> = match (given, options.scope) {
@@ -4183,6 +4284,8 @@ fn summarize_roots(
             for &id in &component {
                 let mut calls_params = locals[&id].param_calls;
                 let mut unknown_calls = Vec::new();
+                let mut propagated_multi = Vec::new();
+                let mut multi_alloc_spans = Vec::new();
                 for site in &locals[&id].calls {
                     let callee_params = if members.contains(&site.callee) {
                         locals[&site.callee].param_calls
@@ -4203,11 +4306,68 @@ fn summarize_roots(
                             Some(Arg::Param(_) | Arg::Unknown) => unknown_calls.push(site.span),
                         }
                     }
+                    let callee_multi = if members.contains(&site.callee) {
+                        &locals[&site.callee].multi_arg_params
+                    } else {
+                        &result.multi_arg_params[site.callee]
+                    };
+                    for &(index, arity) in callee_multi.keys() {
+                        match site.arguments.get(index) {
+                            None => {}
+                            Some(Arg::Known(_)) => {
+                                if site.direct_zero_alloc_arities.get(index).copied().flatten()
+                                    != Some(arity)
+                                {
+                                    multi_alloc_spans.push(site.span);
+                                }
+                            }
+                            Some(Arg::Param(parameter)) if *parameter < PARAMETER_BITS => {
+                                propagated_multi.push((*parameter, arity, site.span));
+                            }
+                            Some(Arg::Param(_) | Arg::Unknown) => {
+                                multi_alloc_spans.push(site.span);
+                            }
+                        }
+                    }
                 }
                 let local = locals.get_mut(&id).unwrap();
                 if calls_params != local.param_calls {
                     local.param_calls = calls_params;
                     changed = true;
+                }
+                for (parameter, arity, span) in propagated_multi {
+                    match local.multi_arg_params.get_mut(&(parameter, arity)) {
+                        Some(first) => {
+                            if position(span) < position(*first) {
+                                *first = span;
+                                changed = true;
+                            }
+                        }
+                        None => {
+                            local.multi_arg_params.insert((parameter, arity), span);
+                            changed = true;
+                        }
+                    }
+                }
+                if options.computed.contains(Effect::Alloc) {
+                    let alloc_bit = bit(Effect::Alloc);
+                    for span in multi_alloc_spans {
+                        if !local.bits.contains(alloc_bit)
+                            || local.first[alloc_bit]
+                                .is_some_and(|(first, _)| position(span) < position(first))
+                        {
+                            local.source(alloc_bit, span, why("partial-application"));
+                            if options.sites {
+                                local.sites.push(Site {
+                                    effect: Effect::Alloc,
+                                    span,
+                                    why: "partial-application",
+                                    exempt: false,
+                                });
+                            }
+                            changed = true;
+                        }
+                    }
                 }
                 for span in unknown_calls {
                     if !local.bits.contains(VALUE_CALL)
@@ -4263,6 +4423,11 @@ fn summarize_roots(
                 drops_params: locals[&id].drops_param.is_some(),
             };
             result.drops_param_spans[id] = locals[&id].drops_param;
+            result.multi_arg_params[id] = if open[id] {
+                locals[&id].multi_arg_params.clone()
+            } else {
+                BTreeMap::new()
+            };
             result.reached[id] = true;
             result.locals[id] = locals[&id].bits.effects().intersection(options.computed);
         }
@@ -5059,6 +5224,14 @@ impl Report<'_> {
         }
         let param_drop_span = (summary.drops_params && drop_offender.is_some())
             .then(|| self.effects.drops_param_spans[id].unwrap_or(self.module.functions[id].span));
+        let multi_arg_alloc_span = (kind == EffectKind::NoAlloc)
+            .then(|| {
+                self.effects
+                    .multi_arg_params
+                    .get(id)
+                    .and_then(|params| params.values().copied().min_by_key(|span| position(*span)))
+            })
+            .flatten();
         let index = candidates.into_iter().min_by_key(|&index| {
             self.effects
                 .witness_bit(id, index)
@@ -5070,6 +5243,23 @@ impl Report<'_> {
         let name = declared_name(&self.module.functions[id]);
         let attribute = kind.name();
         let Some(index) = index else {
+            if let Some(span) = multi_arg_alloc_span {
+                let (what, help) = phrase(Effect::Alloc, "partial-application");
+                let mut diagnostic = Diagnostic::of(
+                    DiagnosticKind::EffectAllocInNoAlloc,
+                    format!("'{name}' is marked '@{attribute}' but this expression {what}; {help}"),
+                    span,
+                )
+                .with_help(help);
+                if let Some(at) = self.attribute_span(id, kind) {
+                    diagnostic = diagnostic.related(
+                        RelatedRole::RequiredBy,
+                        "required by this attribute",
+                        at,
+                    );
+                }
+                return Some(diagnostic);
+            }
             let span = param_drop_span?;
             let drop_ty = drop_offender?;
             let mut diagnostic = Diagnostic::of(
@@ -5441,6 +5631,7 @@ pub fn validate_trusted(
         references: Vec::new(),
         cycle_targets: BTreeMap::new(),
         drops_param_spans: Vec::new(),
+        multi_arg_params: Vec::new(),
         empty: Summary::default(),
     };
     let base = effects.unwrap_or(&empty);
